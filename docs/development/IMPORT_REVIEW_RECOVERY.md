@@ -272,6 +272,11 @@ The picker labels its choices with the linked library series title (or selected
 catalog title for a new series), not the source group. If ComicInfo names a
 different series, the picker withholds a number-only suggestion and explains
 how to import the file from the correct issue. It does not assign a new owner.
+For unresolved files in an already registered Mylar group, a recorded issue ID
+absent from the linked catalog is not a number-only candidate. Follow-up can
+link to a currently verified Metron/GCD issue in that series without a ComicVine
+ID. This is navigation, not approval to assign or place a file. Without such a
+link, the reviewer can open the library series instead.
 Terminal retries without a saved identity must also pass the exact-number
 check before queuing a file; this does not promote an ambiguous numeric match.
 These retries check the title against the linked library series, never the

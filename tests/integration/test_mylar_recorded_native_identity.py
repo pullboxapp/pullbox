@@ -26,6 +26,101 @@ from tests.integration.test_metron_folder_import import _archive
 from tests.integration.test_mylar_native_extras import seed_mylar_native_extra
 
 
+async def seed_ordinary_mylar_followup(db_session, tmp_path, namespace, base=0):
+    from pullbox.models.import_job import ImportSeriesStatus, ImportSourceType
+    from pullbox.models.issue import Issue
+    from tests.integration.test_metron_folder_import import _setup
+    from tests.unit.test_import_orphans import _create_imported_series, _create_job_row
+
+    destination, series, native = await _setup(
+        db_session,
+        tmp_path,
+        namespace=IdentityNamespace(namespace),
+        series_external_id=str(base + 21),
+        issue_external_id=str(base + 101),
+        default_destination=False,
+    )
+    series.comicvine_id = base + 900
+    db_session.add(Issue(series_id=series.id, comicvine_id=base + 902, issue_number=2))
+    job = await _create_job_row(db_session)
+    job.source_type = ImportSourceType.MYLAR3
+    job.target_library_root_id = destination.id
+    group = await _create_imported_series(
+        db_session, job, name=series.title, status=ImportSeriesStatus.IMPORTED
+    )
+    group.series_id, group.cv_id, group.cv_match_method = (
+        series.id,
+        series.comicvine_id,
+        "mylar3_cv_id",
+    )
+    group.files_no_match = 1
+    path = tmp_path / "source" / "002.cbz"
+    _archive(path, primary=namespace, issue_id=str(base + 101), series_id=str(base + 21))
+    file = ImportedFile(
+        import_job_id=job.id,
+        import_series_id=group.id,
+        file_path=str(path),
+        file_name=path.name,
+        file_size=path.stat().st_size,
+        file_format="cbz",
+        parsed_issue_number=2,
+        comicvine_issue_id=base + 999,
+        status=ImportedFileStatus.NO_MATCH,
+        diagnostics={
+            "metadata_signals": {"comicvine_issue_id": "mylar3"},
+            "source_metadata": {
+                "metron_import": {
+                    "identities": [
+                        {"namespace": namespace, "kind": "issue", "id": str(base + 101)},
+                    ]
+                }
+            },
+        },
+    )
+    db_session.add(file)
+    await db_session.commit()
+    return job, group, file, native
+
+
+@pytest.mark.parametrize("namespace", ["metron", "gcd"])
+async def test_ordinary_followup_for_a_missing_mylar_issue_id(db_session, tmp_path, namespace):
+    from pullbox.schemas.import_job import OrphanRecoveryResponse
+    from tests.unit.test_import_orphans import _make_service
+
+    _, group, file, native = await seed_ordinary_mylar_followup(db_session, tmp_path, namespace)
+    source = Path(file.file_path)
+    original = source.read_bytes()
+    service = _make_service()
+
+    async def read():
+        context = await service.get_orphan_recovery_context(db_session, group.id)
+        result = OrphanRecoveryResponse.model_validate(context)
+        assert not result.mylar_conflicts_only
+        assert [o.issue_cv_id for o in result.issue_options] == [902]
+        return result.files[0]
+
+    row = await read()
+    assert row.suggested_issue_cv_id is None
+    assert [(entry.provider, entry.library_issue_id) for entry in row.provider_issues] == [
+        (namespace, native.id)
+    ]
+    link = await db_session.scalar(
+        select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == native.id)
+    )
+    link.verification_state = IdentityVerificationState.STALE
+    await db_session.flush()
+    row = await read()
+    assert row.suggested_issue_cv_id is None and not row.provider_issues
+    assert row.comicvine_issue_id == 999 and file.matched_issue_id is None
+    assert await db_session.scalar(select(LibraryFile.id)) is None
+    # Losing a provider link does not invalidate an exact, recorded Mylar match.
+    file.comicvine_issue_id = 902
+    await db_session.flush()
+    row = await read()
+    assert row.suggested_issue_cv_id == 902 and not row.recorded_issue_unavailable
+    assert source.read_bytes() == original
+
+
 @pytest.mark.parametrize("namespace", ["metron", "gcd"])
 async def test_completed_mylar_conflict_links_only_current_verified_issue(
     db_session, tmp_path, namespace

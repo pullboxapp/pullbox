@@ -11,9 +11,51 @@ from tests.e2e.pages.import_page import ImportPage
 from tests.integration.test_metron_folder_import import _archive
 from tests.integration.test_mylar_first_series_followup import import_first_mylar_series
 from tests.integration.test_mylar_native_extras import seed_mylar_native_extra
-from tests.integration.test_mylar_recorded_native_identity import run_late_mylar_conflict
+from tests.integration.test_mylar_recorded_native_identity import (
+    run_late_mylar_conflict,
+    seed_ordinary_mylar_followup,
+)
 
 pytestmark = pytest.mark.e2e
+
+
+@pytest.mark.parametrize("namespace", ["metron", "gcd"])
+def test_missing_mylar_id_opens_the_verified_library_issue(
+    authed_page, seeded_server, tmp_path, browser_name, namespace
+):
+    from pullbox.database import get_session_factory
+
+    base = 91600000 + 1000 * int(namespace == "gcd") + 10000 * int(browser_name == "firefox")
+
+    async def seed():
+        async with get_session_factory()() as session:
+            rows = await seed_ordinary_mylar_followup(session, tmp_path, namespace, base)
+            return [row.id for row in rows]
+
+    job, group, file, native = _run_async_blocking(seed())
+    source = tmp_path / "source" / "002.cbz"
+    original = source.read_bytes()
+    page = authed_page
+    page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job}")
+    page.get_by_test_id(f"import-orphaned-recover-{group}").click()
+    row = page.get_by_test_id(f"orphaned-recovery-file-{file}")
+    expect(row.get_by_text(f"Mylar CV {base + 999}")).to_be_visible()
+    expect(row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")).to_have_value("")
+    label = "Metron" if namespace == "metron" else "GCD"
+    with page.expect_popup() as opened:
+        row.get_by_role("link", name=f"Open {label} issue").click()
+    issue_page = opened.value
+    expect(issue_page).to_have_url(f"{seeded_server}/issues/{native}")
+    expect(issue_page.get_by_test_id("issue-action-import")).to_be_visible()
+    issue_page.close()
+    expect(row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")).to_have_value("")
+    row.get_by_test_id(f"orphaned-recovery-skip-{file}").click()
+    page.get_by_test_id("orphaned-recovery-save").click()
+    expect(page.get_by_test_id(f"import-orphaned-recover-{group}")).to_have_count(0)
+    page.reload()
+    expect(page.get_by_test_id("import-follow-up-job-panel")).to_be_visible()
+    expect(page.get_by_test_id(f"import-orphaned-recover-{group}")).to_have_count(0)
+    assert source.read_bytes() == original
 
 
 def test_new_mylar_series_can_skip_conflicts_then_remaining_unidentified_file(

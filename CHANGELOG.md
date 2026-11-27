@@ -243,6 +243,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Opening **Match issues** directly also shows the series the choices belong
   to. If ComicInfo names another series, the picker explains the difference
   instead of preselecting an issue by number.
+- If a recorded Mylar issue ID is missing from the linked series catalog,
+  Follow-up no longer substitutes an issue by filename number. Open the verified
+  Metron or GCD issue to review your copy, or open the library series if no
+  verified issue link is available.
 
 - If Media Management cannot load naming settings, its previews now stop
   spinning. Choose **Reload this scope** to try again without leaving the page.

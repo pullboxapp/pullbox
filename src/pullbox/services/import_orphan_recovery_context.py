@@ -29,6 +29,7 @@ from pullbox.services.import_mylar_followup import (
     review_rows,
 )
 from pullbox.services.import_mylar_native_identity import (
+    has_recorded_mylar_issue,
     load_mylar_native_owners,
     recorded_native_refs,
 )
@@ -140,9 +141,27 @@ async def build_orphan_recovery_context(
     issue_options = (
         [] if native else await _load_recovery_issue_options(session, item, metadata_service)
     )
+    registered_mylar = registered_mylar_series(job, item)
     file_rows, files_remaining, files_completed = _build_recovery_file_rows(
-        files, issue_options, selected_title=selected_title
+        files, issue_options, selected_title=selected_title, registered_mylar=registered_mylar
     )
+    missing = [
+        (file, view)
+        for file, view in zip(files, file_rows, strict=True)
+        if view["recorded_issue_unavailable"]
+    ]
+    if missing:
+        owners = await load_mylar_native_owners(session, [file for file, _ in missing])
+        for file, view in missing:
+            view["provider_issues"] = [
+                {"provider": ref[0], "library_issue_id": owner.issue_id}
+                for ref in sorted(recorded_native_refs(file))
+                if ref[1] == "issue"
+                and (owner := owners.get(ref)) is not None
+                and owner.series_id == item.series_id
+                and owner.issue_id is not None
+                and owner.issue_cv_id is None
+            ]
 
     available_library_roots: list[dict[str, Any]] = []
     selected_library_root_id = job.target_library_root_id
@@ -162,7 +181,7 @@ async def build_orphan_recovery_context(
         "imported_series": item,
         "selected_series_title": selected_title,
         "native_recovery": native,
-        "can_skip_without_assignment": registered_mylar_series(job, item),
+        "can_skip_without_assignment": registered_mylar,
         "issue_options": issue_options,
         "files": file_rows,
         "requires_library_root": requires_library_root,
@@ -231,6 +250,7 @@ def _build_recovery_file_rows(
     issue_options: list[dict[str, Any]],
     *,
     selected_title: str | None = None,
+    registered_mylar: bool = False,
 ) -> tuple[list[dict[str, Any]], int, int]:
     issue_label_by_cv_id: dict[int, str] = {}
     issue_number_to_cv_ids: dict[str, list[int]] = {}
@@ -263,9 +283,17 @@ def _build_recovery_file_rows(
         suggested_issue_cv_id = current_issue_cv_id
         if suggested_issue_cv_id is None and imp_file.comicvine_issue_id in issue_label_by_cv_id:
             suggested_issue_cv_id = imp_file.comicvine_issue_id
+        recorded_issue_unavailable = (
+            registered_mylar
+            and imp_file.status is ImportedFileStatus.NO_MATCH
+            and suggested_issue_cv_id is None
+            and imp_file.comicvine_issue_id is not None
+            and has_recorded_mylar_issue(imp_file)
+        )
         conflicting_title = None
         if (
             suggested_issue_cv_id is None
+            and not recorded_issue_unavailable
             and file_number is not None
             and len(issue_number_to_cv_ids.get(file_number, [])) == 1
         ):
@@ -305,6 +333,7 @@ def _build_recovery_file_rows(
                 "matched_issue_cv_id": current_issue_cv_id,
                 "suggested_issue_cv_id": suggested_issue_cv_id,
                 "conflicting_comicinfo_series": conflicting_title,
+                "recorded_issue_unavailable": recorded_issue_unavailable,
                 "suggested_issue_label": (
                     issue_label_by_cv_id.get(suggested_issue_cv_id)
                     if suggested_issue_cv_id is not None

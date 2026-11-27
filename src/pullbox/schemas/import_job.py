@@ -931,6 +931,7 @@ class OrphanRecoveryFileRead(BaseModel):
     suggested_issue_cv_id: int | None = None
     suggested_issue_label: str | None = None
     conflicting_comicinfo_series: str | None = None
+    recorded_issue_unavailable: bool = False
     decision_locked: bool = False
     recorded_issue_id: int | None = None
     provider_issues: list[OrphanRecoveryProviderIssue] = Field(default_factory=list)

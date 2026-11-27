@@ -26,10 +26,16 @@ class NativeIdentityOwner(NamedTuple):
     issue_cv_id: int | None = None
 
 
-def recorded_native_refs(file: ImportedFile) -> set[tuple[str, str, str]]:
+def has_recorded_mylar_issue(file: ImportedFile) -> bool:
     source = (file.diagnostics or {}).get("source_metadata") or {}
     signals = (file.diagnostics or {}).get("metadata_signals") or {}
-    if not source.get("mylar3_issue") and signals.get("comicvine_issue_id") != "mylar3":
+    return bool(isinstance(source, dict) and source.get("mylar3_issue")) or (
+        isinstance(signals, dict) and signals.get("comicvine_issue_id") == "mylar3"
+    )
+
+
+def recorded_native_refs(file: ImportedFile) -> set[tuple[str, str, str]]:
+    if not has_recorded_mylar_issue(file):
         return set()
     return {
         (ref["namespace"], ref["kind"], ref["id"])

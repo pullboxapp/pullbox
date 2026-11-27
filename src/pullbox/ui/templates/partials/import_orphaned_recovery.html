@@ -187,7 +187,7 @@
                             <span class="pill pill-neutral">Parsed #{{ file.parsed_issue_number_text }}</span>
                           {% endif %}
                           {% if file.comicvine_issue_id %}
-                            <span class="pill pill-info">{{ 'Mylar CV' if mylar_conflicts_only else 'ComicInfo CV' }} {{ file.comicvine_issue_id }}</span>
+                            <span class="pill pill-info">{{ 'Mylar CV' if mylar_conflicts_only or file.recorded_issue_unavailable else 'Source CV' }} {{ file.comicvine_issue_id }}</span>
                           {% endif %}
                           {% if file.suggested_issue_label and not file.decision_locked %}
                             <span class="pill pill-success">Suggested {{ file.suggested_issue_label }}</span>
@@ -198,6 +198,14 @@
                         {% endif %}
                         {% if file.conflicting_comicinfo_series and not file.decision_locked %}
                           <p class="mt-2 text-xs text-pb-text-dim">ComicInfo names {{ file.conflicting_comicinfo_series }}, not {{ display_title }}. The issue number alone is not a match. If this file belongs to the other series, open the correct issue and use Import File.</p>
+                        {% endif %}
+                        {% if file.recorded_issue_unavailable %}
+                          <p class="mt-2 text-xs text-pb-text-dim">The issue ID recorded by Mylar is not in this series catalog. Check the issue in your library. If its file is missing, use Import File on the issue page. Once you have the correct copy, skip this reference.</p>
+                          {% for link in file.provider_issues %}
+                            <a class="btn-ghost btn-sm" href="/issues/{{ link.library_issue_id }}" target="_blank" rel="noopener noreferrer">Open {{ 'Metron' if link.provider == 'metron' else 'GCD' }} issue</a>
+                          {% else %}
+                            <a class="btn-ghost btn-sm" href="/series/{{ imported_series.series_id }}" target="_blank" rel="noopener noreferrer">Open library series</a>
+                          {% endfor %}
                         {% endif %}
                       </div>
                     </td>
