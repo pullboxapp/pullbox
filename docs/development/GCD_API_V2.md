@@ -6,6 +6,25 @@
 the access card is hidden and the registry does not construct a GCD API client.
 This beta integration is not a production activation or an upstream API change.
 
+## V2.0 Production Connection Checklist
+
+GCD API v2 is in production. The public [production schema](https://www.comics.org/api/v2/schema/)
+on 2026-11-28 listed token authentication, series, issues, and Story Arc list/detail.
+Pullbox still uses the beta host. Enabling a tested, opt-in production connection
+is a v2.0 release requirement, not a completed deployment.
+
+- [ ] Switch the fixed API base, token exchange and same-origin pagination
+  checks together. Require explicit authorization for production credentials;
+  don't silently send a saved beta token to the new origin.
+- [ ] Qualify Settings connection test, series search/add, paginated issue
+  retrieval and refresh in isolation. Verify that disabling the source makes
+  no requests and that auth and rate-limit failures are actionable.
+- [ ] Qualify Story Arc membership separately. The published schema did not list
+  `story-arcs/{id}/issues/` or a Story Arc filter on the issues list. Confirm
+  whether the arc detail's `stories[].issue` references can supply complete
+  issue membership within existing limits, or whether a paginated route is
+  required. Do not enable arc preview and Add on a partial list.
+
 With the flag enabled, Metadata settings offers a masked GCD API token field,
 explicit enable/disable, token removal, and revision-checked saves. Credentials
 use the existing encrypted source-policy storage. Saving does not make a remote
