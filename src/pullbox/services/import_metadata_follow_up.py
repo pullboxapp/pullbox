@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
@@ -87,6 +88,7 @@ async def load_metadata_write_follow_up(
         "metadata_total": total,
         "metadata_page": page,
         "metadata_pages": pages,
+        "paired_retry_enabled": get_settings().metadata_paired_import_writer_enabled,
         "metadata_retry_allowed": job.status is ImportJobStatus.COMPLETED
         and job.control_request is ImportControlRequest.NONE,
     }
@@ -137,6 +139,14 @@ async def retry_import_metadata_write(
         return False
     if details.get("status") != "failed":
         raise ValidationError("This file has no failed metadata write to retry.")
+    if (
+        details.get("requires_paired_writer")
+        and not get_settings().metadata_paired_import_writer_enabled
+    ):
+        raise ValidationError(
+            "Open the issue to review and write both metadata documents. "
+            "A ComicInfo-only retry cannot resolve this conflict."
+        )
     if file.library_file_id is None or await session.get(LibraryFile, file.library_file_id) is None:
         raise ValidationError("The library file is no longer registered. Rescan its series first.")
     active = await session.scalar(

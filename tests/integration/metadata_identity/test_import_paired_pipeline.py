@@ -5,7 +5,7 @@ import io
 import shutil
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
 import pytest
@@ -14,7 +14,9 @@ from PIL import Image
 from py7zr import SevenZipFile
 from sqlalchemy import delete, select, update
 
+from pullbox.config import get_settings
 from pullbox.core.events import EventBus
+from pullbox.core.exceptions import ValidationError
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.models import Issue, LibraryFile, LibraryRoot, Series, SystemConfig
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -36,6 +38,10 @@ from pullbox.schemas.import_job import ConfirmImportRequest, ImportJobCreate
 from pullbox.services.import_catalog_hydration import run_pending_catalog_hydration
 from pullbox.services.import_comicinfo_enrichment import comicinfo_enrichment_tasks
 from pullbox.services.import_job_execution import _load_duplicate_import_series
+from pullbox.services.import_metadata_follow_up import (
+    count_failed_metadata_writes,
+    retry_import_metadata_write,
+)
 from pullbox.services.import_service import ImportService
 from pullbox.services.metadata_service import MetadataService
 from pullbox.services.series_service import SeriesService
@@ -181,6 +187,7 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
     source_format,
     size_approval=False,
     changed_source=False,
+    legacy_pair=False,
 ):
     _, factory, _ = identity_probe_db
     source_root = tmp_path / "source"
@@ -198,6 +205,16 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
                 f"<Title>My local title {number}</Title></ComicInfo>"
             ).encode(),
         }
+        if legacy_pair:
+            pages = 12 if number == 1 else 2
+            fields = f"<PageCount>{pages}</PageCount>"
+            members["ComicInfo.xml"] = members["ComicInfo.xml"].replace(
+                b"</ComicInfo>", f"{fields}</ComicInfo>".encode()
+            )
+            members["MetronInfo.xml"] = (
+                f"<MetronInfo><Series><Name>Example</Name></Series><Number>{number}</Number>"
+                f"<Stories><Story>My local title {number}</Story></Stories>{fields}</MetronInfo>"
+            ).encode()
         if source_format == "pdf":
             pdf_source(path)
         elif source_format == "cbr":
@@ -356,6 +373,9 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
                 path.write_bytes(originals[path])
         result = await service.run_import(session, job_id)
         await session.commit()
+        if legacy_pair:
+            await _check_legacy_import(factory, service, job_id, originals, in_place)
+            return
         if changed_source:
             files = list(
                 await session.scalars(
@@ -484,6 +504,95 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
         assert await session.scalar(select(Issue)) is None
         if size_approval:
             assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+
+
+async def _check_legacy_import(factory, service, job_id, originals, in_place):
+    await service.recover_pending_comicinfo_enrichment(factory)
+    async with factory() as session:
+        assert (await session.get(ImportJob, job_id)).status is ImportJobStatus.COMPLETED
+        files = list(await session.scalars(select(ImportedFile).order_by(ImportedFile.file_name)))
+        libraries = list(await session.scalars(select(LibraryFile)))
+        assert len(files) == len(libraries) == 2
+        assert all(file.status is ImportedFileStatus.IMPORTED for file in files)
+        if in_place:
+            assert all(row.storage_mode is LibraryFileStorageMode.REFERENCED for row in libraries)
+            assert all("comicinfo_enrichment" not in file.diagnostics for file in files)
+            assert await service.rollback_import(session, job_id)
+            await session.commit()
+            assert all(path.read_bytes() == data for path, data in originals.items())
+            return
+        blocked, compatible = files
+        by_id = {row.id: Path(row.file_path) for row in libraries}
+        for file in files:
+            with ZipFile(by_id[file.library_file_id]) as managed, ZipFile(file.file_path) as src:
+                assert managed.read("MetronInfo.xml") == src.read("MetronInfo.xml")
+                if file is blocked:
+                    assert managed.read("ComicInfo.xml") == src.read("ComicInfo.xml")
+                else:
+                    assert managed.read("ComicInfo.xml") != src.read("ComicInfo.xml")
+                    assert (
+                        ElementTree.fromstring(managed.read("ComicInfo.xml")).findtext("PageCount")
+                        == "2"
+                    )
+        review = blocked.diagnostics["comicinfo_enrichment"]
+        assert review["status"] == "failed"
+        assert review["error"] == "paired_xml_review_required"
+        assert review["issue_id"] and review["action_id"]
+        assert compatible.diagnostics.get("comicinfo_enrichment", {}).get("status") != "failed"
+        assert await count_failed_metadata_writes(session, job_id) == 1
+        snapshot = by_id[blocked.library_file_id].read_bytes()
+        with pytest.raises(ValidationError, match="Open the issue"):
+            await retry_import_metadata_write(session, job_id, blocked.id, actor="operator")
+        paired_at_admission = patch(
+            "pullbox.services.import_metadata_follow_up.get_settings",
+            return_value=get_settings().model_copy(
+                update={"metadata_paired_import_writer_enabled": True}
+            ),
+        )
+        with paired_at_admission:
+            assert await retry_import_metadata_write(session, job_id, blocked.id, actor="operator")
+        await session.commit()
+    assert await service.recover_pending_comicinfo_enrichment(factory) == 1
+    async with factory() as session:
+        retried = await session.get(ImportedFile, blocked.id)
+        assert retried.diagnostics["comicinfo_enrichment"]["error"] == "paired_xml_review_required"
+        assert await count_failed_metadata_writes(session, job_id) == 1
+        assert by_id[blocked.library_file_id].read_bytes() == snapshot
+        # A replacement can be installed between queue admission and the worker's turn.
+        with paired_at_admission:
+            assert await retry_import_metadata_write(session, job_id, blocked.id, actor="operator")
+        await session.commit()
+    path = by_id[blocked.library_file_id]
+    saved = path.rename(path.with_suffix(".original"))
+    with ZipFile(path, "w") as replacement:
+        replacement.writestr("page.jpg", b"a different book")
+    replacement_bytes = path.read_bytes()
+    assert await service.recover_pending_comicinfo_enrichment(factory) == 1
+    assert path.read_bytes() == replacement_bytes
+    saved.replace(path)
+    async with factory() as session:
+        assert await service.rollback_import(session, job_id)
+        await session.commit()
+    assert all(path.read_bytes() == data for path, data in originals.items())
+    assert not any(path.exists() for path in by_id.values())
+
+
+@pytest.mark.parametrize("paired_import_writer_setting", [False], indirect=True)
+@pytest.mark.parametrize("source_type", list(ImportSourceType))
+@pytest.mark.parametrize("in_place", [False, True], ids=["copy", "in-place"])
+async def test_legacy_pair_import_preserves_both_documents(
+    identity_probe_db, tmp_path, monkeypatch, source_type, in_place
+):
+    await test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
+        identity_probe_db,
+        tmp_path,
+        monkeypatch,
+        source_type,
+        in_place,
+        False,
+        "cbz",
+        legacy_pair=True,
+    )
 
 
 @pytest.mark.parametrize("source_type", list(ImportSourceType))

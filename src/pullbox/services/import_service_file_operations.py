@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -15,6 +16,11 @@ from pullbox.services.import_comicinfo_metadata import (
 )
 from pullbox.services.import_comicinfo_metadata import (
     issue_needs_comicinfo_enrichment as import_issue_needs_comicinfo_enrichment,
+)
+from pullbox.services.import_comicinfo_pair import (
+    check_import_pair,
+    inspect_import_metadata,
+    render_open_import_pair,
 )
 from pullbox.services.import_file_interruptible_ops import (
     convert_import_file_interruptible as run_convert_import_file_interruptible,
@@ -34,7 +40,6 @@ from pullbox.services.import_file_preparation import (
     build_comicinfo_payload_for_issue,
     cleanup_prepared_file,
     format_comicinfo_issue_number,
-    inspect_archive_page_count,
     prepare_import_file,
     repaired_cbz_output_path,
     rewrite_import_file_comicinfo,
@@ -267,7 +272,7 @@ class ImportServiceFileOperationsMixin:
         apply_comicinfo_to_imported_artifact(
             artifact_path,
             comicinfo_payload,
-            embedder=embed_comicinfo_in_cbz,
+            embedder=partial(embed_comicinfo_in_cbz, pair_renderer=render_open_import_pair),
         )
 
     @staticmethod
@@ -292,9 +297,12 @@ class ImportServiceFileOperationsMixin:
     ) -> dict[str, Any]:
         """Build authoritative ComicInfo.xml fields for a chosen issue."""
         page_count = None
+        existing_pair = None
         if source_path is not None:
             page_count_started_at = time.monotonic()
-            page_count = await asyncio.to_thread(inspect_archive_page_count, source_path)
+            page_count, existing_pair = await asyncio.to_thread(
+                inspect_import_metadata, source_path
+            )
             if timing is not None:
                 timing.update(
                     {
@@ -316,11 +324,14 @@ class ImportServiceFileOperationsMixin:
             propagate_retryable_provider_errors=propagate_retryable_provider_errors,
             timing=timing,
         )
-        return await build_comicinfo_payload_for_issue(
+        payload = await build_comicinfo_payload_for_issue(
             session,
             enriched_issue,
             page_count=page_count,
         )
+        if existing_pair is not None and source_path is not None:
+            await asyncio.to_thread(check_import_pair, existing_pair, payload, source_path)
+        return payload
 
     async def _build_cached_comicinfo_payload_for_issue(
         self: ImportServiceFileOperationContext,

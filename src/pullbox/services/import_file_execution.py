@@ -53,6 +53,7 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, MatchConfidence
 from pullbox.models.series import Series
+from pullbox.services.import_comicinfo_pair import ImportPairReviewError
 from pullbox.services.import_file_match_targets import (
     PROVIDER_MISSING_ISSUE_PLACEHOLDER_KIND,
     PROVIDER_ZERO_ISSUE_PLACEHOLDER_KIND,
@@ -1261,6 +1262,7 @@ async def process_import_series_files(
                 continue
 
             comicinfo_payload: dict[str, Any] | None = None
+            metadata_review: str | None = None
             with session.no_autoflush:
                 try:
                     prepared = await prepare_file(
@@ -1345,18 +1347,23 @@ async def process_import_series_files(
                     comicinfo_payload_cache_key = (resolved_issue.id, str(prepared_source_path))
                     comicinfo_payload = comicinfo_payload_cache.get(comicinfo_payload_cache_key)
                     if comicinfo_payload is None:
-                        comicinfo_payload = await _build_comicinfo_payload_with_progress(
-                            session,
-                            resolved_issue,
-                            source_path=prepared_source_path,
-                            build_comicinfo_payload=build_comicinfo_payload,
-                            report_file_progress=report_file_progress,
-                            imp_file=imp_file,
-                            file_index=file_index,
-                            total_files=total_importable_files,
-                            defer_issue_enrichment=defer_comicinfo_enrichment,
-                        )
-                        comicinfo_payload_cache[comicinfo_payload_cache_key] = comicinfo_payload
+                        try:
+                            comicinfo_payload = await _build_comicinfo_payload_with_progress(
+                                session,
+                                resolved_issue,
+                                source_path=prepared_source_path,
+                                build_comicinfo_payload=build_comicinfo_payload,
+                                report_file_progress=report_file_progress,
+                                imp_file=imp_file,
+                                file_index=file_index,
+                                total_files=total_importable_files,
+                                defer_issue_enrichment=defer_comicinfo_enrichment,
+                            )
+                        except ImportPairReviewError as exc:
+                            effective_embedded_comicinfo = False
+                            metadata_review = str(exc)
+                        else:
+                            comicinfo_payload_cache[comicinfo_payload_cache_key] = comicinfo_payload
 
                 issue_status_before_registration = {
                     "issue_id": resolved_issue.id,
@@ -1478,24 +1485,40 @@ async def process_import_series_files(
                 and comicinfo_payload is not None
                 and resolved_issue.comicvine_id is not None
             )
-            if comicinfo_enrichment_deferred:
+            if comicinfo_enrichment_deferred or metadata_review:
                 diagnostics = dict(imp_file.diagnostics or {})
                 diagnostics[_COMICINFO_ENRICHMENT_DIAGNOSTIC_KEY] = {
-                    "status": "pending",
-                    "reason": "deferred_during_import",
+                    **(
+                        {
+                            "status": "failed",
+                            "error": metadata_review,
+                            "requires_paired_writer": True,
+                        }
+                        if metadata_review
+                        else {
+                            "status": "pending",
+                            "reason": "deferred_during_import",
+                            "queued_at": datetime.now(UTC).isoformat(),
+                        }
+                    ),
                     "issue_id": resolved_issue.id,
                     "issue_cv_id": resolved_issue.comicvine_id,
                     "library_file_id": library_file.id,
                     "artifact_path": library_file.file_path,
-                    "queued_at": datetime.now(UTC).isoformat(),
                 }
                 imp_file.diagnostics = diagnostics
                 await log_event(
                     session,
                     job_id,
-                    "DEBUG",
-                    "import_file_comicinfo_enrichment_deferred",
-                    message=f"Deferred full ComicInfo metadata refresh: {final_file_name}",
+                    "WARNING" if metadata_review else "DEBUG",
+                    "import_file_metadata_needs_review"
+                    if metadata_review
+                    else "import_file_comicinfo_enrichment_deferred",
+                    message=(
+                        f"Imported without changing embedded metadata: {final_file_name}"
+                        if metadata_review
+                        else f"Deferred full ComicInfo metadata refresh: {final_file_name}"
+                    ),
                     source_path=imp_file.file_path,
                     destination_path=library_file.file_path,
                     library_file_id=library_file.id,
@@ -1565,7 +1588,9 @@ async def process_import_series_files(
                     ),
                 },
             )
-            if comicinfo_enrichment_deferred and isinstance(placement_action.id, int):
+            if (comicinfo_enrichment_deferred or metadata_review) and isinstance(
+                placement_action.id, int
+            ):
                 diagnostics = dict(imp_file.diagnostics)
                 diagnostics[_COMICINFO_ENRICHMENT_DIAGNOSTIC_KEY] = {
                     **diagnostics[_COMICINFO_ENRICHMENT_DIAGNOSTIC_KEY],

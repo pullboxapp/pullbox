@@ -272,6 +272,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a folder or Mylar import updates only ComicInfo.xml, Pullbox now checks
+  it against any existing MetronInfo.xml. If they would disagree, the comic
+  still imports with both documents untouched. Open the issue from Import
+  Follow-up to review its metadata; there is no need to import the comic again.
+
 - **Import File** no longer asks you to repair a readable ZIP comic just
   because it is named `.cbr`. Paired metadata preview uses the detected
   archive format and keeps the usual identity and safety checks.
