@@ -184,6 +184,7 @@ async def execute_manual_issue_import(
     prepared: PreparedManualIssueImport,
     *,
     use_paired_metadata: bool = True,
+    preserve_source: bool = False,
     metadata_approval: FileMetadataApproval | None = None,
     restore_only: bool = False,
     recovery_editor: IssueMetadataEditorReview | None = None,
@@ -222,8 +223,9 @@ async def execute_manual_issue_import(
         metadata_approval if isinstance(metadata_approval, ManualMetadataApproval) else None
     )
     editor = manual_approval.editor if manual_approval is not None else recovery_editor
-    # Paired metadata imports always copy to the library, even under a Move policy.
-    if not paired and prepared.ingest_policy.post_processing_method == "move":
+    # A Follow-up reference must remain usable even if the normal policy is Move.
+    copy_source = paired or preserve_source
+    if not copy_source and prepared.ingest_policy.post_processing_method == "move":
         await asyncio.to_thread(_check_move_source, prepared.source_path)
     if staged_pack_member is not None:
         prepared = await prepare_manual_issue_import(
@@ -390,6 +392,23 @@ async def execute_manual_issue_import(
         )
 
     existing_library_file = getattr(prepared.issue, "__dict__", {}).get("library_file")
+
+    async def require_separate_copy(*, target_path: Path, **_: Any) -> None:
+        try:
+            same = await asyncio.to_thread(prepared.source_path.samefile, target_path)
+        except FileNotFoundError:
+            same = prepared.source_path == await asyncio.to_thread(
+                target_path.resolve, strict=False
+            )
+        if same:
+            raise ManualIssueImportError(
+                status_code=409,
+                detail="The selected source is already at the library location. "
+                "Choose a separate source file; the original was left unchanged.",
+            )
+
+    if preserve_source and existing_library_file is not None:
+        await require_separate_copy(target_path=Path(existing_library_file.file_path))
     if manual_approval is not None and editor is not None:
         current_file_id = existing_library_file.id if existing_library_file is not None else None
         if manual_approval.replace_file_id != current_file_id:
@@ -410,14 +429,16 @@ async def execute_manual_issue_import(
         library_root_id=preferred_managed_root_id(prepared.issue.series),
         loaded_issue=prepared.issue,
         ingest_policy=prepared.ingest_policy,
-        transfer_method="copy" if paired else None,
+        transfer_method="copy" if copy_source else None,
+        placement_started_callback=require_separate_copy if preserve_source else None,
         comicinfo_payload={} if paired else None,
         allow_resource_safety_exception=allow_resource_safety_exception,
         transfer_progress_callback=transfer_progress_callback,
         converter=converter,
         comicinfo_progress_callback=comicinfo_progress_callback,
         comicinfo_materializer=materialize_cbz_with_progress,
-        strict_import_target=restore_only or (editor is not None and existing_library_file is None),
+        strict_import_target=restore_only
+        or ((preserve_source or editor is not None) and existing_library_file is None),
         reviewed_replacement_signature=reviewed.replacement_signature if reviewed else None,
         replace_existing_library_file=not restore_only and existing_library_file is not None,
         replacement_trash_dir=await resolve_configured_utility_trash_dir(session)
@@ -463,6 +484,6 @@ async def execute_manual_issue_import(
         issue_id=prepared.issue_id,
         library_file=library_file,
         ingest_policy=replace(prepared.ingest_policy, post_processing_method="copy")
-        if paired
+        if copy_source
         else prepared.ingest_policy,
     )

@@ -247,6 +247,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Follow-up no longer substitutes an issue by filename number. Open the verified
   Metron or GCD issue to review your copy, or open the library series if no
   verified issue link is available.
+  **Import File** from these Follow-up links makes a separate library copy,
+  even when your normal transfer method is Move. Skipping the old Mylar
+  reference leaves the original and the owned copy intact.
 
 - If Media Management cannot load naming settings, its previews now stop
   spinning. Choose **Reload this scope** to try again without leaving the page.

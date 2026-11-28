@@ -267,6 +267,28 @@ async def test_move_requires_directory_permission_before_replacing_an_owned_file
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("alias", [False, True])
+async def test_preserved_source_cannot_replace_itself(monkeypatch, tmp_path, alias):
+    source = tmp_path / "original.cbz"
+    source.write_bytes(b"original")
+    owned = source
+    if alias:
+        owned = tmp_path / "also-owned.cbz"
+        os.link(source, owned)
+    register = AsyncMock()
+    monkeypatch.setattr(issue_import_service, "register_library_file", register)
+    with pytest.raises(ManualIssueImportError, match="Choose a separate source"):
+        await execute_manual_issue_import(
+            _FakeSession(None),
+            _prepared(source, library_file=SimpleNamespace(file_path=str(owned))),
+            use_paired_metadata=False,
+            preserve_source=True,
+        )
+    register.assert_not_awaited()
+    assert owned.read_bytes() == source.read_bytes() == b"original"
+
+
+@pytest.mark.asyncio
 async def test_execute_manual_issue_import_wires_converter_progress(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

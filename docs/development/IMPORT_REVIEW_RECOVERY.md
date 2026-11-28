@@ -277,6 +277,11 @@ absent from the linked catalog is not a number-only candidate. Follow-up can
 link to a currently verified Metron/GCD issue in that series without a ComicVine
 ID. This is navigation, not approval to assign or place a file. Without such a
 link, the reviewer can open the library series instead.
+Follow-up issue links (including issue links reached through **Open library
+series**) request copy-only manual import. The background worker preserves
+the selected source regardless of the normal transfer method. This does not
+approve a metadata disagreement or replacement. Normal issue-page imports
+outside this context keep the configured policy.
 Terminal retries without a saved identity must also pass the exact-number
 check before queuing a file; this does not promote an ambiguous numeric match.
 These retries check the title against the linked library series, never the

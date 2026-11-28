@@ -20,16 +20,38 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("namespace", ["metron", "gcd"])
-def test_missing_mylar_id_opens_the_verified_library_issue(
-    authed_page, seeded_server, tmp_path, browser_name, namespace
+@pytest.mark.parametrize("verified_link", [True, False])
+def test_missing_mylar_id_imports_from_the_verified_library_issue(
+    authed_page, seeded_server, tmp_path, browser_name, namespace, verified_link
 ):
-    from pullbox.database import get_session_factory
+    from zipfile import ZipFile
 
-    base = 91600000 + 1000 * int(namespace == "gcd") + 10000 * int(browser_name == "firefox")
+    from sqlalchemy import select
+
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.database import get_session_factory
+    from pullbox.models.issue import Issue, IssueStatus
+    from pullbox.models.library import LibraryFile
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+
+    base = (
+        91600000
+        + 1000 * int(namespace == "gcd")
+        + 10000 * int(browser_name == "firefox")
+        + 100000 * int(not verified_link)
+    )
 
     async def seed():
         async with get_session_factory()() as session:
             rows = await seed_ordinary_mylar_followup(session, tmp_path, namespace, base)
+            if not verified_link:
+                link = await session.scalar(
+                    select(IssueExternalIdentity).where(
+                        IssueExternalIdentity.issue_id == rows[-1].id
+                    )
+                )
+                link.verification_state = IdentityVerificationState.STALE
+                await session.commit()
             return [row.id for row in rows]
 
     job, group, file, native = _run_async_blocking(seed())
@@ -43,10 +65,27 @@ def test_missing_mylar_id_opens_the_verified_library_issue(
     expect(row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")).to_have_value("")
     label = "Metron" if namespace == "metron" else "GCD"
     with page.expect_popup() as opened:
-        row.get_by_role("link", name=f"Open {label} issue").click()
+        row.get_by_role(
+            "link", name=f"Open {label} issue" if verified_link else "Open library series"
+        ).click()
     issue_page = opened.value
-    expect(issue_page).to_have_url(f"{seeded_server}/issues/{native}")
-    expect(issue_page.get_by_test_id("issue-action-import")).to_be_visible()
+    if not verified_link:
+        issue_page.locator(f"#series-issue-number-link-{native}").click()
+    expect(issue_page).to_have_url(f"{seeded_server}/issues/{native}?import_source=copy")
+    issue_page.get_by_test_id("issue-action-import").click()
+    picker = issue_page.get_by_test_id("file-browser-modal")
+    for folder in source.parent.resolve().parts[1:]:
+        picker.get_by_test_id("file-browser-directory-entry").get_by_text(
+            folder, exact=True
+        ).click()
+    with issue_page.expect_response(f"**/issues/{native}/import-file/start") as started:
+        picker.get_by_test_id("file-browser-file-entry").get_by_text(
+            source.name, exact=True
+        ).click()
+    assert started.value.status == 202
+    expect(issue_page.get_by_test_id("issue-detail-status-row")).to_contain_text(
+        "Owned", timeout=15000
+    )
     issue_page.close()
     expect(row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")).to_have_value("")
     row.get_by_test_id(f"orphaned-recovery-skip-{file}").click()
@@ -56,6 +95,28 @@ def test_missing_mylar_id_opens_the_verified_library_issue(
     expect(page.get_by_test_id("import-follow-up-job-panel")).to_be_visible()
     expect(page.get_by_test_id(f"import-orphaned-recover-{group}")).to_have_count(0)
     assert source.read_bytes() == original
+
+    async def saved_copy():
+        async with get_session_factory()() as session:
+            issue = await session.get(Issue, native)
+            assert issue.status == IssueStatus.OWNED and issue.comicvine_id is None
+            sibling = await session.scalar(select(Issue.id).where(Issue.comicvine_id == base + 902))
+            assert (
+                await session.scalar(select(LibraryFile.id).where(LibraryFile.issue_id == sibling))
+                is None
+            )
+            return (
+                await session.scalars(
+                    select(LibraryFile.file_path).where(LibraryFile.issue_id == native)
+                )
+            ).one()
+
+    destination = Path(_run_async_blocking(saved_copy())).resolve(strict=True)
+    assert destination.is_relative_to((tmp_path / "library").resolve())
+    with ZipFile(source) as before, ZipFile(destination) as after:
+        assert [before.read(name) for name in ("page001.jpg", "page002.jpg")] == [
+            after.read(name) for name in ("page001.jpg", "page002.jpg")
+        ]
 
 
 def test_new_mylar_series_can_skip_conflicts_then_remaining_unidentified_file(
@@ -118,11 +179,11 @@ def test_changed_link_after_confirm_can_be_reviewed_and_skipped(
     dialog = page.get_by_test_id("import-orphaned-recovery-modal")
     disputed = dialog.get_by_test_id(f"orphaned-recovery-file-{file}")
     expect(disputed.get_by_role("link", name="Open recorded issue")).to_have_attribute(
-        "href", f"/issues/{recorded}"
+        "href", f"/issues/{recorded}?import_source=copy"
     )
     label = "Metron" if namespace == "metron" else "GCD"
     expect(disputed.get_by_role("link", name=f"Open {label} issue")).to_have_attribute(
-        "href", f"/issues/{native}"
+        "href", f"/issues/{native}?import_source=copy"
     )
     disputed.get_by_test_id(f"orphaned-recovery-skip-{file}").click()
     dialog.get_by_test_id("orphaned-recovery-save").click()

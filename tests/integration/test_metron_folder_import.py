@@ -84,11 +84,12 @@ def _archive(
     extra: str = "",
     primary: str = "Metron",
     extra_ids: str = "",
+    pages: tuple[bytes, bytes] = (b"page one", b"page two"),
 ) -> bytes:
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("page001.jpg", b"page one")
-        archive.writestr("page002.jpg", b"page two")
+        archive.writestr("page001.jpg", pages[0])
+        archive.writestr("page002.jpg", pages[1])
         archive.writestr(
             "MetronInfo.xml",
             (

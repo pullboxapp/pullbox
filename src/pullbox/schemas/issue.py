@@ -51,6 +51,9 @@ class ManualFileImportRequest(BaseModel):
     """Request body for manually importing a file for an issue."""
 
     file_path: str = Field(..., min_length=1, description="Absolute path to the comic file")
+    preserve_source: bool = Field(
+        False, description="Copy to a separate managed artifact; never move or link the source."
+    )
     move_to_library: bool | None = Field(
         None,
         description=(

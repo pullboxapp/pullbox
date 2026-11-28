@@ -1,5 +1,6 @@
 {% from "components/status_badge.html" import status_badge %}
 {% set reading = issue_reading_views.get(issue.id) %}
+{% set import_suffix = '?import_source=copy' if request.query_params.get('import_source') == 'copy' else '' %}
 
 <tr
   id="issue-{{ issue.id }}"
@@ -12,7 +13,8 @@
   <td class="series-domain-issue-num">
     <a
       id="series-issue-number-link-{{ issue.id }}"
-      href="/issues/{{ issue.id }}"
+      href="/issues/{{ issue.id }}{{ import_suffix }}"
+      :href="'/issues/{{ issue.id }}' + followUpIssueSuffix"
       hx-boost="false"
       data-testid="series-issue-link"
       class="transition-colors hover:text-pb-interactive"
@@ -23,7 +25,8 @@
   <td class="series-domain-issue-title-cell">
     <a
       id="series-issue-title-link-{{ issue.id }}"
-      href="/issues/{{ issue.id }}"
+      href="/issues/{{ issue.id }}{{ import_suffix }}"
+      :href="'/issues/{{ issue.id }}' + followUpIssueSuffix"
       hx-boost="false"
       data-testid="series-issue-link"
       class="series-domain-issue-title-link"

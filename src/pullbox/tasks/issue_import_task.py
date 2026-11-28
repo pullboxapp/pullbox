@@ -240,6 +240,7 @@ async def _run_issue_import(issue_id: int, request_payload: dict[str, Any]) -> N
             result = await execute_manual_issue_import(
                 session,
                 prepared,
+                preserve_source=request.preserve_source,
                 allow_resource_safety_exception=request.allow_resource_safety_exception,
                 metadata_approval=request.metadata_approval,
                 preparation_progress_callback=emit_stage_progress,

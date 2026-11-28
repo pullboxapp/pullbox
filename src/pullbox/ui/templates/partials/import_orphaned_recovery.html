@@ -200,11 +200,11 @@
                           <p class="mt-2 text-xs text-pb-text-dim">ComicInfo names {{ file.conflicting_comicinfo_series }}, not {{ display_title }}. The issue number alone is not a match. If this file belongs to the other series, open the correct issue and use Import File.</p>
                         {% endif %}
                         {% if file.recorded_issue_unavailable %}
-                          <p class="mt-2 text-xs text-pb-text-dim">The issue ID recorded by Mylar is not in this series catalog. Check the issue in your library. If its file is missing, use Import File on the issue page. Once you have the correct copy, skip this reference.</p>
+                          <p class="mt-2 text-xs text-pb-text-dim">The issue ID recorded by Mylar is not in this series catalog. Open the issue and check your copy. If it is missing, use Import File to copy the file without moving the original. Once you have the correct copy, skip this reference.</p>
                           {% for link in file.provider_issues %}
-                            <a class="btn-ghost btn-sm" href="/issues/{{ link.library_issue_id }}" target="_blank" rel="noopener noreferrer">Open {{ 'Metron' if link.provider == 'metron' else 'GCD' }} issue</a>
+                            <a class="btn-ghost btn-sm" href="/issues/{{ link.library_issue_id }}?import_source=copy" target="_blank" rel="noopener noreferrer">Open {{ 'Metron' if link.provider == 'metron' else 'GCD' }} issue</a>
                           {% else %}
-                            <a class="btn-ghost btn-sm" href="/series/{{ imported_series.series_id }}" target="_blank" rel="noopener noreferrer">Open library series</a>
+                            <a class="btn-ghost btn-sm" href="/series/{{ imported_series.series_id }}?import_source=copy" target="_blank" rel="noopener noreferrer">Open library series</a>
                           {% endfor %}
                         {% endif %}
                       </div>
@@ -229,12 +229,12 @@
                         </span>
                       {% elif mylar_conflicts_only %}
                         {% if file.recorded_issue_id %}
-                        <a class="btn-ghost btn-sm" href="/issues/{{ file.recorded_issue_id }}" target="_blank" rel="noopener noreferrer">Open recorded issue</a>
+                        <a class="btn-ghost btn-sm" href="/issues/{{ file.recorded_issue_id }}?import_source=copy" target="_blank" rel="noopener noreferrer">Open recorded issue</a>
                         {% else %}
-                        <a class="btn-ghost btn-sm" href="/series/{{ imported_series.series_id }}" target="_blank" rel="noopener noreferrer">Open series</a>
+                        <a class="btn-ghost btn-sm" href="/series/{{ imported_series.series_id }}?import_source=copy" target="_blank" rel="noopener noreferrer">Open series</a>
                         {% endif %}
                         {% for link in file.provider_issues %}
-                        <a class="btn-ghost btn-sm" href="/issues/{{ link.library_issue_id }}" target="_blank" rel="noopener noreferrer">Open {{ 'Metron' if link.provider == 'metron' else 'GCD' }} issue</a>
+                        <a class="btn-ghost btn-sm" href="/issues/{{ link.library_issue_id }}?import_source=copy" target="_blank" rel="noopener noreferrer">Open {{ 'Metron' if link.provider == 'metron' else 'GCD' }} issue</a>
                         {% endfor %}
                       {% elif native_recovery %}
                         <button type="button" class="btn-ghost btn-sm"

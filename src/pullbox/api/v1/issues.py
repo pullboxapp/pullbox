@@ -1292,6 +1292,7 @@ async def import_file_for_issue(
         result = await execute_manual_issue_import(
             session,
             prepared,
+            preserve_source=body.preserve_source,
             allow_resource_safety_exception=body.allow_resource_safety_exception,
             metadata_approval=body.metadata_approval,
         )

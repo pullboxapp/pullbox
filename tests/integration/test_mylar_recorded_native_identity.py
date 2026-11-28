@@ -27,6 +27,10 @@ from tests.integration.test_mylar_native_extras import seed_mylar_native_extra
 
 
 async def seed_ordinary_mylar_followup(db_session, tmp_path, namespace, base=0):
+    from io import BytesIO
+
+    from PIL import Image
+
     from pullbox.models.import_job import ImportSeriesStatus, ImportSourceType
     from pullbox.models.issue import Issue
     from tests.integration.test_metron_folder_import import _setup
@@ -41,6 +45,8 @@ async def seed_ordinary_mylar_followup(db_session, tmp_path, namespace, base=0):
         default_destination=False,
     )
     series.comicvine_id = base + 900
+    series.library_root_id = destination.id
+    series.path = str(Path(destination.path) / "Harbor Lights (2024)")
     db_session.add(Issue(series_id=series.id, comicvine_id=base + 902, issue_number=2))
     job = await _create_job_row(db_session)
     job.source_type = ImportSourceType.MYLAR3
@@ -55,7 +61,19 @@ async def seed_ordinary_mylar_followup(db_session, tmp_path, namespace, base=0):
     )
     group.files_no_match = 1
     path = tmp_path / "source" / "002.cbz"
-    _archive(path, primary=namespace, issue_id=str(base + 101), series_id=str(base + 21))
+
+    def page(color):
+        buffer = BytesIO()
+        Image.new("RGB", (32, 48), color).save(buffer, "JPEG")
+        return buffer.getvalue()
+
+    _archive(
+        path,
+        primary=namespace,
+        issue_id=str(base + 101),
+        series_id=str(base + 21),
+        pages=(page("red"), page("blue")),
+    )
     file = ImportedFile(
         import_job_id=job.id,
         import_series_id=group.id,

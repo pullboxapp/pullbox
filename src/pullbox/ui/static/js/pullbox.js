@@ -20086,6 +20086,7 @@ function issueDetailPage(config) {
           allow_resource_safety_exception: allowSafetyException,
         };
         if (approval) requestBody.metadata_approval = approval;
+        if (cfg.preserveImportSource) requestBody.preserve_source = true;
         var response = await fetch(cfg.importStartUrl, {
           method: "POST",
           headers: {
@@ -20181,6 +20182,7 @@ function seriesDetailPage(config) {
   var cfg = config || {};
 
   return {
+    followUpIssueSuffix: new URLSearchParams(window.location.search).get("import_source") === "copy" ? "?import_source=copy" : "",
     showDeleteModal: false,
     deleteFiles: false,
     deleteFolder: false,
