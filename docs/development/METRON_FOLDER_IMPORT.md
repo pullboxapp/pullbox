@@ -582,6 +582,15 @@ revision validation. If no GCD source is configured, the dialog directs the user
 to Metadata settings. Adding queues the same-job local recheck; neither action
 selects or imports files. Conflicting identities cannot be resolved by priority.
 
+The API path requires a token saved for the production GCD service in
+**Settings > Metadata**. A saved beta token does not qualify; when the API is
+unavailable for that reason, review uses GCD Local if it is configured. The
+offline API regression uses a tagged Badrock #2 CBZ and a two-issue catalog.
+Preview and Add read that catalog; the subsequent issue match, import and
+rollback make no further GCD requests. Rollback removes the managed copy and
+restores the prior issue status, not the explicitly added series. This test
+uses a simulated provider response, not a live account connection.
+
 Integration coverage exercises numeric and lettered issue numbers, absent
 Number with exact identity proof, conflicting and stale links, already-owned
 files, final placement revalidation, source preservation, and rollback. Browser

@@ -3,6 +3,7 @@
 import hashlib
 import os
 import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -13,37 +14,41 @@ from pullbox.core.events import EventBus
 from pullbox.models import Issue, Series
 from pullbox.models.import_job import ImportedFile, ImportedFileStatus, ImportedSeries
 from pullbox.models.library import LibraryFile, LibraryRoot
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.import_job import ConfirmImportRequest, ImportJobCreate
 from tests.api.test_gcd_local import activate, gcd_dump
-from tests.api.test_metadata_sources_api import csrf
+from tests.api.test_gcd_sign_in_api import production_headers
+from tests.api.test_metadata_sources_api import csrf, policy
 from tests.integration.test_metron_folder_import import _archive, _service
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 pytest_plugins = ["conftest_security"]
 
 
-async def review(session, tmp_path):
-    destination = tmp_path / "library"
-    destination.mkdir()
-    root = LibraryRoot(name="GCD test", path=str(destination), allow_managed_writes=True)
-    session.add(root)
-    await session.commit()
+async def review(session, tmp_path, *, root_id=None, series_id="2999", issue_id="11", number="13b"):
+    if root_id is None:
+        destination = tmp_path / "library"
+        destination.mkdir()
+        root = LibraryRoot(name="GCD test", path=str(destination), allow_managed_writes=True)
+        session.add(root)
+        await session.commit()
+        root_id = root.id
     source = tmp_path / "incoming"
     comic = source / "Unsorted" / "test.cbz"
-    original = _archive(comic, primary="GCD", series_id="2999", issue_id="11", number="13b")
+    original = _archive(comic, primary="GCD", series_id=series_id, issue_id=issue_id, number=number)
     service = _service()
     job = await service.create_job(
         session,
         ImportJobCreate(
-            source_type="filesystem", source_path=str(source), target_library_root_id=root.id
+            source_type="filesystem", source_path=str(source), target_library_root_id=root_id
         ),
     )
     await service.start_scan(session, job.id)
     file = (await session.scalars(select(ImportedFile))).one()
     assert file.status == ImportedFileStatus.NO_MATCH and not file.include_in_import
     await session.commit()
-    return service, job.id, file.import_series_id, file.id, root.id, comic, original
+    return service, job.id, file.import_series_id, file.id, root_id, comic, original
 
 
 @pytest.mark.parametrize(
@@ -54,6 +59,8 @@ async def review(session, tmp_path):
         ("api", "gcd_api_v2"),
         ("domain", "gcd_local"),
         ("api_unconfigured", "gcd_local"),
+        ("beta_only", "gcd_local"),
+        ("beta_without_local", None),
         ("disabled", None),
         ("unconfigured", None),
     ],
@@ -63,16 +70,23 @@ async def test_gcd_import_preview_selects_enabled_source_by_priority_without_fet
 ):
     from pullbox.api.deps import get_settings_dep
 
-    if mode != "unconfigured":
+    if mode not in {"unconfigured", "beta_without_local"}:
         assert (
             await activate(authenticated_client, gcd_dump(tmp_path / "gcd.db"))
         ).status_code == 200
-    settings = get_settings().model_copy(
-        update={"metadata_gcd_api_v2_enabled": mode in {"api", "domain", "api_unconfigured"}}
-    )
+    settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
     sec_app.dependency_overrides[get_settings_dep] = lambda: settings
+    if mode in {"api", "domain", "api_flagged"}:
+        saved = await authenticated_client.put(
+            "/api/v1/metadata/sources/gcd_api_v2/production",
+            json=policy(credential="synthetic-production-token", priority=1),
+            headers=production_headers(authenticated_client),
+        )
+        assert saved.status_code == 200 and saved.json()["credential_configured"]
+    if mode == "api_flagged":
+        settings = settings.model_copy(update={"metadata_gcd_api_v2_enabled": False})
     async with sec_db() as session:
-        if mode in {"api", "api_flagged", "domain", "api_unconfigured"}:
+        if mode in {"beta_only", "beta_without_local", "api_unconfigured"}:
             from pullbox.core.encryption import encrypt_secret
 
             session.add(
@@ -82,7 +96,7 @@ async def test_gcd_import_preview_selects_enabled_source_by_priority_without_fet
                     priority=1,
                     credential_secret=None
                     if mode == "api_unconfigured"
-                    else encrypt_secret("synthetic-token"),
+                    else encrypt_secret("synthetic-beta-token"),
                 )
             )
         local = await session.scalar(
@@ -164,23 +178,58 @@ async def test_gcd_import_preview_add_recheck_import_and_rollback(
     dump = gcd_dump(tmp_path / "gcd.db")
     digest = hashlib.sha256(dump.read_bytes()).hexdigest()
     assert (await activate(authenticated_client, dump)).status_code == 200
-    monkeypatch.setattr("pullbox.api.v1.series.get_event_bus", EventBus)
     async with sec_db() as session:
-        service, job_id, group_id, file_id, _, comic, original = await review(session, tmp_path)
+        job = await review(session, tmp_path)
+    await exercise_reviewed_import(
+        authenticated_client,
+        sec_db,
+        monkeypatch,
+        job,
+        source="gcd_local",
+        title="Swamp Thing",
+        expected_issue="11",
+        catalog_size=3,
+    )
+    assert hashlib.sha256(dump.read_bytes()).hexdigest() == digest
+
+
+async def exercise_reviewed_import(
+    authenticated_client,
+    sec_db,
+    monkeypatch,
+    job,
+    *,
+    source,
+    title,
+    expected_issue,
+    catalog_size,
+    calls=None,
+):
+    monkeypatch.setattr("pullbox.api.v1.series.get_event_bus", EventBus)
+    service, job_id, group_id, file_id, root_id, comic, original = job
     context = await authenticated_client.get(f"/import/{job_id}/series/{group_id}/identity-preview")
     assert context.status_code == 200, context.text
+    assert context.json()["source"] == source and context.json()["library_root_id"] == root_id
+    if calls is not None:
+        assert not calls, "Scanning and opening the review context must not contact GCD"
     body = {key: context.json()[key] for key in ("source", "external_id", "library_root_id")}
     preview = await authenticated_client.post(
         "/api/v1/metadata/series/preview", json=body, headers=csrf(authenticated_client)
     )
     assert preview.status_code == 200, preview.text
-    assert preview.json()["series"]["data"]["title"] == "Swamp Thing"
+    assert preview.json()["series"]["data"]["title"] == title
+    if calls is not None:
+        assert calls
+        calls.clear()
     body["source_revision"] = preview.json()["source_revision"]
     added = await authenticated_client.post(
         "/api/v1/series", json=body, headers=csrf(authenticated_client)
     )
     assert added.status_code == 201, added.text
     series_id = added.json()["id"]
+    if calls is not None:
+        assert calls, "Add must revalidate the selected catalog"
+        calls.clear()
     trigger = Mock()
     monkeypatch.setattr("pullbox.tasks.import_task.trigger_import_series_rematch", trigger)
     result = await authenticated_client.post(
@@ -194,14 +243,32 @@ async def test_gcd_import_preview_add_recheck_import_and_rollback(
         group = await session.get(ImportedSeries, group_id)
         assert file.status == ImportedFileStatus.MATCHED and not file.include_in_import
         assert group.series_id == series_id and file.match_method == "gcd_id"
+        issue = await session.get(Issue, file.matched_issue_id)
+        assert issue.series_id == series_id and issue.comicvine_id is None
+        identity = await session.scalar(
+            select(IssueExternalIdentity).where(
+                IssueExternalIdentity.issue_id == issue.id,
+                IssueExternalIdentity.identity_namespace == "gcd",
+            )
+        )
+        assert identity.external_id == expected_issue
+        before_status = issue.status
         await service.update_file_selection(session, job_id, file_id, include_in_import=True)
         await service.confirm_import(session, job_id, ConfirmImportRequest(series_ids=[group_id]))
         await service.run_import(session, job_id)
         await session.refresh(file)
         assert file.status == ImportedFileStatus.IMPORTED
+        placed = await session.get(LibraryFile, file.library_file_id)
+        assert placed.issue_id == issue.id
+        copy = Path(placed.file_path)
+        assert copy.is_relative_to(Path((await session.get(LibraryRoot, root_id)).path))
+        assert copy.is_file() and comic.read_bytes() == original
         assert await service.rollback_import(session, job_id)
         assert await session.get(Series, series_id) is not None
-        assert await session.scalar(select(func.count()).select_from(Issue)) == 3
+        assert await session.scalar(select(func.count()).select_from(Issue)) == catalog_size
         assert await session.scalar(select(LibraryFile.id)) is None
+        await session.refresh(issue)
+        assert issue.status == before_status and not copy.exists()
     assert comic.read_bytes() == original
-    assert hashlib.sha256(dump.read_bytes()).hexdigest() == digest
+    if calls is not None:
+        assert not calls, "Exact recheck, placement and rollback must not contact GCD"

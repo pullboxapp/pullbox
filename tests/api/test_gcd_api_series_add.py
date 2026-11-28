@@ -9,12 +9,15 @@ import pytest
 from sqlalchemy import func, select
 
 from pullbox.config import get_settings
+from pullbox.core.provider_cooldown import ProviderCooldown
 from pullbox.models import Issue, Series
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import LibraryRoot
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.providers.metadata.gcd_api_v2 import GcdApiV2Source
+from tests.api.test_gcd_import_preview import exercise_reviewed_import, review
 from tests.api.test_metadata_sources_api import csrf, policy
-from tests.unit.test_gcd_api_v2 import TOKEN, issue_row, series_row, source
+from tests.unit.test_gcd_api_v2 import TOKEN, issue_row, series_row
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 pytest_plugins = ["conftest_security"]
@@ -47,13 +50,21 @@ async def gcd_add_setup(authenticated_client, sec_app, sec_db, monkeypatch, tmp_
 
     def handle(request):
         calls.append(request)
+        assert request.url.host == "www.comics.org"
+        assert request.headers["authorization"] == f"Token {TOKEN}"
         if request.url.path == "/api/v2/series/50494/":
             return httpx.Response(200, json=series_row())
         assert request.url.path == "/api/v2/issues/"
         assert request.url.params["variant_of"] == "false"
         return httpx.Response(200, json={"count": len(records), "next": None, "results": records})
 
-    monkeypatch.setattr(sources, "GcdApiV2Source", lambda _: source(handle))
+    monkeypatch.setattr(
+        sources,
+        "GcdApiV2Source",
+        lambda credential: GcdApiV2Source(
+            credential, transport=httpx.MockTransport(handle), cooldown=ProviderCooldown()
+        ),
+    )
 
     async def no_legacy(_session):
         pytest.fail("GCD Add must not construct a ComicVine service")
@@ -148,3 +159,28 @@ async def test_wrong_gcd_parent_leaves_database_and_library_untouched(
     async with sec_db() as session:
         assert await session.scalar(select(func.count()).select_from(Series)) == 0
         assert await session.scalar(select(func.count()).select_from(Issue)) == 0
+
+
+async def test_production_gcd_folder_review_to_import_and_rollback(
+    authenticated_client, sec_db, gcd_add_setup, tmp_path, monkeypatch
+):
+    async with sec_db() as session:
+        job = await review(
+            session,
+            tmp_path,
+            root_id=gcd_add_setup["body"]["library_root_id"],
+            series_id="50494",
+            issue_id="765610",
+            number="2",
+        )
+    await exercise_reviewed_import(
+        authenticated_client,
+        sec_db,
+        monkeypatch,
+        job,
+        source="gcd_api_v2",
+        title="Badrock",
+        expected_issue="765610",
+        catalog_size=2,
+        calls=gcd_add_setup["calls"],
+    )
