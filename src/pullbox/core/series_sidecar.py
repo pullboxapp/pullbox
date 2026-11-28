@@ -101,6 +101,26 @@ def read_compiled_series_identity(payload: bytes) -> dict[str, Any]:
     }
 
 
+def series_sidecar_is_current(existing: bytes | None, rendered: bytes) -> bool:
+    """Compare after validated rendering, never for publication or replay authorization."""
+    if existing is None:
+        return False
+    old, new = json.loads(existing), json.loads(rendered)
+    if old == new:
+        return True
+    # Re-reading the same evidence updates the library's clock, not the file's facts.
+    # Source revision dates, release evidence, user fields and all other keys still count.
+    for doc in (old, new):
+        block = doc.get("pullbox")
+        if not isinstance(block, dict):
+            return False
+        if isinstance(block.get("updated_at"), str):
+            block["updated_at"] = ""
+        for origin in block["snapshot"].get("origins", []):
+            origin.pop("observed_at", None)
+    return bool(old == new)
+
+
 def render_series_sidecar(
     snapshot: MetadataSnapshot,
     aliases: tuple[str, ...],

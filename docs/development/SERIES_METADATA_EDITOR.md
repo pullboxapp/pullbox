@@ -55,6 +55,13 @@ saved snapshot. Unchanged sidecars are not rewritten. This does not change
 comic files, run during scheduled refresh or import, or grant file writes to
 API-key clients.
 
+Checking a provider again can advance the library's observation time without
+changing its metadata. That alone counts as **already current** and leaves the
+sidecar's bytes and modification time untouched. A changed value, verified ID,
+field source, provider-supplied revision date, or user override still counts as
+a change. An explicit editor save still publishes its reviewed provenance;
+recovery continues to check exact file contents, not this comparison.
+
 If a folder is skipped, **Review series.json folders** opens the existing
 read-only preview. It explains each folder's status, including files kept in
 place. After correcting a writable folder, use **Write series.json** in that

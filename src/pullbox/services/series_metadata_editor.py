@@ -259,6 +259,7 @@ def _render_targets(
                 updated_at=binding.updated_at,
                 edited_fields=edited_fields,
             )
+            # An explicit edit publishes the reviewed provenance, including observation times.
             unchanged = target.previous is not None and json.loads(target.previous) == json.loads(
                 content
             )

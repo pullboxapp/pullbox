@@ -20,7 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.metadata_identity import MetadataEntityKind
-from pullbox.core.series_sidecar import MAX_SIDECAR_BYTES, render_series_sidecar
+from pullbox.core.series_sidecar import (
+    MAX_SIDECAR_BYTES,
+    render_series_sidecar,
+    series_sidecar_is_current,
+)
 from pullbox.models import Issue, LibraryFile, LibraryRoot, Series
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import LibraryFileStorageMode
@@ -360,7 +364,7 @@ def _inspect(
                 updated_at=binding.updated_at,
                 edited_fields=edited_fields,
             )
-            unchanged = previous is not None and json.loads(previous) == json.loads(content)
+            unchanged = series_sidecar_is_current(previous, content)
             read = SeriesSidecarTargetRead(
                 directory=location.directory,
                 action="unchanged" if unchanged else "update" if previous is not None else "create",
