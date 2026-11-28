@@ -96,7 +96,7 @@ or a stale link does not produce an issue shortcut.
 | Cover prices | Up to 128 country and amount pairs | No native equivalent | Prices/Price and its country attribute | Add, reorder, correct, or remove entries. Country codes can repeat. Zero and decimal precision are preserved; the format has no currency field. |
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | Integer 0-1000000 | PageCount | PageCount | Editable, never changes physical pages |
-| Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | Editable; resource IDs/unsupported content block destructive changes |
+| Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
 | Age rating | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Editable even when both old values agree; a manual correction is saved with the issue |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Up to 128 distinct labels, one per line, maximum 255 characters each | Tags, comma-separated | Tags/Tag | Editable; retained labels keep their resource IDs, added labels have no ID |
@@ -108,6 +108,12 @@ or a stale link does not produce an issue shortcut.
 | Series title, sort title, publisher, summary, dates, type, archive format, status, count, volume, language, artwork | Series-wide catalog values | Existing series projection | Existing series projection | Read-only; no changes to siblings |
 | Issue imprint | Single-line name, up to 255 characters | Imprint | Publisher/Imprint | Editable for this issue only. A nonempty imprint requires a named publisher; retain its ID only for the same imprint. |
 | Embedded story arcs | Up to 128 unique arc names and optional positive positions | StoryArc and StoryArcNumber | Arcs/Arc/Name and Number | Edit names and positions together. Retained names keep their IDs. Does not create tracked arcs, change memberships, or reorder a reading list. |
+
+To add a creator to a book with identified Metron credits, keep the existing
+names and roles and add a new `Name | Role` line under **Creator credits**.
+Existing credit nodes keep their IDs; the new creator and role receive none.
+If multiple entries could represent the same person, keep the embedded credits
+unchanged. This does not change how automatic metadata writes handle credits.
 
 Choose **Cover prices** to correct or clear a malformed country or amount. The
 editor offers this repair only if the rest of the Metron document passes its

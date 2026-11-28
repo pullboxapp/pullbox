@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In **Edit metadata**, you can add a new creator without removing Metron IDs
+  from the credits already in the comic. Keep the existing names and roles
+  and add the new creator on a separate line.
+
 - **Add Series** shows representative cover thumbnails for visible GCD API
   results. A missing cover does not block preview or Add. GCD Local stays offline.
 

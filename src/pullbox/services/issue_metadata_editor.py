@@ -158,7 +158,8 @@ FIELD_HELP = {
     "page_count": "Catalog page count does not change the number of comic pages.",
     "imprint": "Changes this issue only. The series publisher stays the same. "
     "A renamed imprint does not inherit the previous imprint's ID.",
-    "credits": "One creator per line: Name | Role. Existing resource identifiers remain protected.",
+    "credits": "One creator per line: Name | Role. To add someone without changing existing "
+    "Metron IDs, keep the original names and roles and add a new line.",
 }
 
 

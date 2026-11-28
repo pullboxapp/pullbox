@@ -55,7 +55,8 @@ function issueEditorDraftState(fieldIdPrefix) {
         return (field.arc_draft && field.arc_draft.length ? field.arc_draft : [{ name: "", position: null }])
           .map(entry => this.arcRow(entry));
       }
-      if (!field.xml_conflict_key || (field.allowed_values && field.allowed_values.length) || field.current || field.overridden) return field.current || "";
+      const usesEmbeddedDraft = field.xml_conflict_key || field.key === "issue.credits";
+      if (!usesEmbeddedDraft || (field.allowed_values && field.allowed_values.length) || field.current || field.overridden) return field.current || "";
       var files = field.options.filter(option => option.source !== "library");
       return files.length && files.every(option => option.selectable !== false && option.value === files[0].value)
         ? files[0].value : "";

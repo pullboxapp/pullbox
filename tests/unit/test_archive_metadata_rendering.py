@@ -694,6 +694,39 @@ def test_unchanged_credit_resource_ids_survive_the_round_trip():
     assert ET.fromstring(result.metroninfo).find("Credits/Credit/Roles/Role").get("id") == "2"
 
 
+@pytest.mark.parametrize(
+    "reviewed,old_name,old_role,extra_credit",
+    [
+        (False, "Creator", "writer", ""),
+        (True, "Renamed", "writer", ""),
+        (True, "Creator", "penciller", ""),
+        (True, "Creator", "writer", '<Credit><Creator id="other">Creator</Creator></Credit>'),
+        (True, "Creator", "writer", '<Credit><Creator id="other">creator</Creator></Credit>'),
+    ],
+)
+def test_credit_addition_does_not_authorize_resource_changes(
+    reviewed, old_name, old_role, extra_credit
+):
+    series, issue = snapshots(
+        credits=(
+            {"name": old_name, "role": old_role},
+            {"name": "Translator", "role": "translator"},
+        )
+    )
+    issue = issue.model_copy(update={"origins": (origin("credits", user=True),)})
+    incoming = files(
+        mi=metron(
+            '<IDS><ID source="Comic Vine" primary="true">7</ID></IDS><Credits>'
+            '<Credit><Creator id="88">Creator</Creator><Roles>'
+            '<Role id="2">Writer</Role></Roles></Credit>' + extra_credit + "</Credits>"
+        )
+    )
+    with pytest.raises(ArchiveMetadataRenderError, match="resource_metadata_change"):
+        render_archive_metadata(
+            series, issue, incoming, reviewed_xml_fields=frozenset({"credits"} if reviewed else ())
+        )
+
+
 def test_old_schema_version_is_read_but_new_output_is_schema_11():
     incoming = files(mi=metron().replace("<MetronInfo>", '<MetronInfo version="1.0">'))
     result = render_archive_metadata(*snapshots(), incoming)

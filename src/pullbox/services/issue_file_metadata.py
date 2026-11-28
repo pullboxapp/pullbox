@@ -241,9 +241,11 @@ def file_metadata_error(exc: BaseException) -> str:
     if getattr(exc, "field", "") == "credits":
         if code == "resource_metadata_change":
             return (
-                "Updating creator credits would discard existing creator or role identifiers "
-                "or unsupported XML content. The file was left unchanged. Keep the existing "
-                "MetronInfo.xml credits or correct their resource metadata, then preview again."
+                "This edit to creator credits could remove or reassign a creator or role ID. "
+                "The file was left unchanged. To add someone, keep the existing MetronInfo.xml "
+                "names and roles "
+                "and add a new creator on a separate line. If the existing names are ambiguous, "
+                "keep the MetronInfo.xml credits unchanged. Then update the preview."
             )
         if code == "unsupported_content":
             return (

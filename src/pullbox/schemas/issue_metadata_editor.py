@@ -85,6 +85,7 @@ type EditableIssueField = Literal[
     "story_arcs",
 ]
 type EditorXmlField = Literal[
+    "credits",
     "web_links",
     "isbn",
     "upc",
@@ -225,11 +226,15 @@ class IssueMetadataEditorReview(BaseModel):
 
     @property
     def reviewed_xml_fields(self) -> frozenset[EditorXmlField]:
-        return frozenset(
+        fields = frozenset(
             field
             for field in EDITOR_XML_FIELDS
             if field in self.edits and self.edits[field].source != "reset"
         )
+        # Credits use the ordinary issue conflict row, not a separate XML conflict.
+        if (edit := self.edits.get("credits")) is not None and edit.source != "reset":
+            return fields | {"credits"}
+        return fields
 
 
 class IssueMetadataEditorApproval(IssueMetadataEditorReview):

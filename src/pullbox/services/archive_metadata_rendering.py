@@ -155,10 +155,10 @@ def render_archive_metadata(
     )
     _render_core(series, issue, ci, mi, keep_stories=keep_stories)
     _render_ids(series, issue, ci, mi, primary)
-    _render_credits(issue, archive, ci, mi)
     protected = {o.field for o in issue.origins if o.user_override}
     if not reviewed_xml_fields <= protected:
         raise ArchiveMetadataRenderError("invalid_choice")
+    _render_credits(issue, archive, ci, mi, reviewed="credits" in reviewed_xml_fields)
     if "web_links" in protected:
         try:
             links = DocumentLinks.read(ci, mi)
@@ -669,7 +669,12 @@ def _render_ids(
 
 
 def _render_credits(
-    issue: MetadataSnapshot, archive: ArchiveMetadataReconciliation, ci: ET.Element, mi: ET.Element
+    issue: MetadataSnapshot,
+    archive: ArchiveMetadataReconciliation,
+    ci: ET.Element,
+    mi: ET.Element,
+    *,
+    reviewed: bool,
 ) -> None:
     credits = issue.values.credits
     if credits is None:
@@ -686,13 +691,32 @@ def _render_credits(
         set_text(ci, tag, ", ".join(names))
     if not comicinfo_credits(credits):
         ET.SubElement(ci, "Writer")
-    if archive.metroninfo.issue.credits == credits:
+    previous = archive.metroninfo.issue.credits
+    if previous == credits:
         return
     existing = mi.find("Credits")
-    if existing is not None:
-        _assert_container_replaceable(existing, "credits")
-        mi.remove(existing)
-    parent = ET.SubElement(mi, "Credits")
+    if (
+        reviewed
+        and existing is not None
+        and previous
+        and any("id" in node.attrib for node in existing.iter())
+        and set(previous) < set(credits)
+    ):
+        # Append without assigning any old ID to a reconstructed creator or role.
+        # Canonical credits group identical names; don't rely on that grouping
+        # when the file has distinct entries that could refer to different people.
+        if len(previous) != len(existing.findall("Credit")) or len(
+            {credit.name.casefold() for credit in credits}
+        ) != len(credits):
+            raise ArchiveMetadataRenderError("resource_metadata_change", "credits")
+        retained = set(previous)
+        credits = tuple(credit for credit in credits if credit not in retained)
+        parent = existing
+    else:
+        if existing is not None:
+            _assert_container_replaceable(existing, "credits")
+            mi.remove(existing)
+        parent = ET.SubElement(mi, "Credits")
     for credit in credits:
         node = ET.SubElement(parent, "Credit")
         ET.SubElement(node, "Creator").text = credit.name

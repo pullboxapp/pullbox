@@ -24,6 +24,68 @@ pytest_plugins = ["conftest_security"]
 sec_db = _sec_db
 
 
+async def test_editor_adds_a_credit_beside_an_identified_creator(
+    authenticated_client, sec_db, tmp_path
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Writer>Original Writer</Writer>",
+            mi_extra='<Credits><Credit><Creator id="c-1">Original Writer</Creator>'
+            '<Roles><Role id="r-2">Writer</Role></Roles></Credit></Credits>',
+        )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        refused = await authenticated_client.post(
+            f"/api/v1/issues/{issue}/metadata-editor/preview",
+            json={"edits": {"credits": {"source": "custom", "value": "A Translator | Translator"}}},
+            headers=csrf(authenticated_client),
+        )
+        assert (
+            refused.status_code == 409 and "keep the existing MetronInfo.xml names" in refused.text
+        )
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        edits = {
+            "credits": {
+                "source": "custom",
+                "value": "Original Writer | Writer\nA Translator | Translator",
+            }
+        }
+        response = await authenticated_client.post(
+            f"/api/v1/issues/{issue}/metadata-editor/preview",
+            json={"edits": edits},
+            headers=csrf(authenticated_client),
+        )
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        assert response.status_code == 200, response.text
+        assert response.json()["ready"], response.text
+        assert await edit(sec_db, issue, edits) == "written"
+        with ZipFile(path) as archive:
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (ci.findtext("Writer"), ci.findtext("Translator")) == (
+            "Original Writer",
+            "A Translator",
+        )
+        assert [
+            (
+                c.findtext("Creator"),
+                c.find("Creator").attrib,
+                c.findtext("Roles/Role"),
+                c.find("Roles/Role").attrib,
+            )
+            for c in mi.findall("Credits/Credit")
+        ] == [
+            ("Original Writer", {"id": "c-1"}, "Writer", {"id": "r-2"}),
+            ("A Translator", {}, "Translator", {}),
+        ]
+
+
 async def test_editor_exposes_clean_empty_and_protected_fields_without_writing(
     authenticated_client, sec_db, tmp_path
 ):
