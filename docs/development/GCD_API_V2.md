@@ -104,9 +104,9 @@ source-order edits stay separate; resetting them does not undo that status.
 ## Deliberately Incomplete
 
 This milestone does not add GCD cover ingestion, conditional refresh,
-recent-issue discovery, or automatic identity matching. Authenticated series
-search and preview have been verified; live Add and repeat-Add still need a
-managed-root rehearsal with an operator.
+recent-issue discovery, or automatic identity matching. The live qualification
+below covers series search, preview, Add, and repeat-Add. It does not qualify
+Story Arc membership.
 No production automatic-writing default, import/recovery policy, reader state,
 or file-safety guarantee changes here. Cross-series cover variants are not
 implicitly reassigned; inconsistent catalog membership requires review.
@@ -183,7 +183,12 @@ Separately, on November 28, 2026, the 8585 lab recorded a successful connection
 check with its saved production token. A read-only search through the app's
 configured GCD API source returned Badrock (1995), series 50494. Its preview
 returned exactly issues #1 (765609) and #2 (765610), not extra entries for cover
-variants. This check did not submit Add or change any library files.
+variants. The lab then ran the application Add command twice against its
+dedicated managed test root with search-on-add off. The first created one
+unmonitored series and one folder; the second returned the same series. Both
+issues retained their GCD IDs and neither was marked owned. The separate 2026
+series, its issue and file records, and both original file hashes were
+unchanged. This exercised the Add command, not a click in a signed-in browser.
 
 For an explicitly feature-enabled development instance:
 

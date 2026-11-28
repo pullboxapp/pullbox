@@ -31,6 +31,16 @@ def test_gate_requires_mixed_folder_rollback_and_stale_conflict_recovery_on_both
                     )
 
 
+def test_gate_requires_gcd_add_and_exact_follow_up_on_both_majors():
+    from scripts.run_postgres_qualification import required_nodes
+
+    nodes = set(required_nodes())
+    module = "tests/integration/test_postgres_gcd_series.py::"
+    for major in (16, 18):
+        assert f"{module}test_gcd_add[{major}]" in nodes
+        assert f"{module}test_exact_follow_up[{major}]" in nodes
+
+
 @pytest.mark.parametrize(
     ("selection", "skip", "success"),
     [("", False, True), ("", True, False), ("-k one", False, False)],

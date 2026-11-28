@@ -1017,6 +1017,13 @@ recorded issue and skips one conflict at a time; the neighboring comic and all
 source files must remain unchanged. An import still waiting at Step 3 is a
 preflight blocker, not a resumable PostgreSQL test case.
 
+The required PostgreSQL 16 and 18 lane also exercises the Add and Follow-up
+HTTP routes against fresh migrated databases with simulated GCD responses.
+Repeat Add must reuse the same series; choosing that series in Follow-up must
+not select files. Recovering a specifically selected issue and rolling back the
+import must preserve the original bytes and the separately added series. These
+cases do not depend on live GCD credentials or change a deployed library.
+
 The same browser opens an owned issue before the rehearsal disconnects the
 test application's idle PostgreSQL sessions. Reloading must work without a new
 login or app restart, and the download must match the original comic bytes.

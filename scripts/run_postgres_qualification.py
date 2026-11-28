@@ -16,6 +16,8 @@ CASES = (
     "test_postgres_cutover::test_cutover_refuses_drift_then_releases_original_database",
     "test_postgres_native_restore::test_native_restore_preserves_new_writes_without_touching_offline_stage",
     "test_postgres_source_handoff::test_recheck_original_source_and_reviewed_target",
+    "test_postgres_gcd_series::test_gcd_add",
+    "test_postgres_gcd_series::test_exact_follow_up",
 )
 
 

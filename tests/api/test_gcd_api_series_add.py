@@ -32,9 +32,12 @@ async def gcd_add_setup(authenticated_client, sec_app, sec_db, monkeypatch, tmp_
     sec_app.dependency_overrides[get_settings_dep] = lambda: settings
     monkeypatch.setattr("pullbox.api.v1.series.get_settings", lambda: settings)
     monkeypatch.setattr("pullbox.services.metadata_series_refresh.get_settings", lambda: settings)
+    policies = await authenticated_client.get("/api/v1/metadata/sources")
+    assert policies.status_code == 200
+    current = next(row for row in policies.json() if row["source"] == "gcd_api_v2")
     saved = await authenticated_client.put(
         "/api/v1/metadata/sources/gcd_api_v2/production",
-        json=policy(credential=TOKEN),
+        json=policy(credential=TOKEN, revision=current["revision"]),
         headers={**csrf(authenticated_client), "X-GCD-Credential-Origin": "https://www.comics.org"},
     )
     assert saved.status_code == 200, saved.text
