@@ -59,7 +59,10 @@
                 </div>
               </div>
               <div class="add-series-result-actions">
-                <button type="button" class="btn-primary btn-sm" @click="selectDiscoveryResult(result, $el)" :disabled="findBusy || Boolean(result.identity_needs_review)">Select</button>
+                <a x-show="result.already_added && !releaseContext?.can_link && !result.identity_needs_review"
+                   :href="Number.isSafeInteger(result.library_series_id) && result.library_series_id > 0 ? '/series/' + result.library_series_id : null"
+                   class="btn-ghost btn-sm">View series</a>
+                <button type="button" x-show="!result.already_added || releaseContext?.can_link" class="btn-primary btn-sm" @click="selectDiscoveryResult(result, $el)" :disabled="findBusy || Boolean(result.identity_needs_review)">Select</button>
                 <span x-show="result.identity_needs_review" class="text-sm text-pb-text-sec">Review this series' identity in your library first.</span>
               </div>
             </div>

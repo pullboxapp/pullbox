@@ -54,6 +54,14 @@ class WhatsNewIssueSelection(WhatsNewSeriesSelection):
     issue_id: int = Field(gt=0, le=2**31 - 1, strict=True)
 
 
+class WhatsNewExistingLink(BaseModel):
+    """The existing series and monitoring action confirmed in Find & Add."""
+
+    model_config = ConfigDict(extra="forbid")
+    series_id: int = Field(gt=0, le=2**31 - 1, strict=True)
+    watch_id: int | None = Field(gt=0, le=2**31 - 1, strict=True)
+
+
 class WhatsNewTrackSelection(WhatsNewSeriesSelection):
     """Expected local owner protects the click against a subsequently retargeted release."""
 

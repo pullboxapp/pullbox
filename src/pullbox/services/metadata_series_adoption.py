@@ -25,7 +25,10 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_identity_events import IdentityEventEvidence, IdentityEventRequest
-from pullbox.core.metadata_identity_state import IdentityVerificationAction
+from pullbox.core.metadata_identity_state import (
+    IdentityVerificationAction,
+    IdentityVerificationState,
+)
 from pullbox.core.naming import classify_series_type
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
@@ -229,7 +232,11 @@ async def fetch_source_series_bundle(
 
 
 async def adopt_source_series_bundle(
-    session: AsyncSession, bundle: SourceSeriesBundle, *, monitored: bool = False
+    session: AsyncSession,
+    bundle: SourceSeriesBundle,
+    *,
+    monitored: bool = False,
+    expected_existing_series_id: int | None = None,
 ) -> SeriesAdoptionResult:
     """Persist a server-owned bundle, leaving transactions and side effects to the caller.
 
@@ -250,7 +257,13 @@ async def adopt_source_series_bundle(
                 raise SeriesAdoptionError(
                     "Metadata source settings changed. Preview the series again."
                 )
-            return await _adopt(session, bundle, numbers, monitored=monitored)
+            return await _adopt(
+                session,
+                bundle,
+                numbers,
+                monitored=monitored,
+                expected_existing_series_id=expected_existing_series_id,
+            )
     except CatalogCheckpointConflictError as exc:
         raise SeriesAdoptionError(
             "Catalog progress could not be saved safely. Preview the series again."
@@ -470,10 +483,35 @@ async def _adopt(
     numbers: list[tuple[float, str]],
     *,
     monitored: bool,
+    expected_existing_series_id: int | None,
 ) -> SeriesAdoptionResult:
     profile = bundle.series
     identities = _identities(profile, MetadataEntityKind.SERIES)
     series = await _series_owner(session, identities)
+    if expected_existing_series_id is not None:
+        message = "The library match changed. Close the preview and search again."
+        if series is None or series.id != expected_existing_series_id:
+            raise SeriesAdoptionError(message)
+        native = await session.scalar(
+            select(SeriesExternalIdentity)
+            .where(
+                SeriesExternalIdentity.series_id == series.id,
+                SeriesExternalIdentity.identity_namespace == profile.identity_namespace,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if native is not None:
+            if (
+                native.external_id != profile.external_id
+                or native.verification_state is not IdentityVerificationState.VERIFIED
+            ):
+                raise SeriesAdoptionError(message)
+        elif (
+            profile.identity_namespace is not IdentityNamespace.COMICVINE
+            or str(series.comicvine_id) != profile.external_id
+        ):
+            raise SeriesAdoptionError(message)
     created = series is None
     snapshot = None
     issue_snapshots: tuple[MetadataSnapshot, ...] = ()

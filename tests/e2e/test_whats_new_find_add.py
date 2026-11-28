@@ -21,7 +21,7 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture(scope="module")
-def upgraded_library():
+def upgraded_library(browser_name):
     def populate(db_path, root):
         nonlocal baseline
         folder, snapshot = seed_v130(db_path, root)
@@ -53,7 +53,7 @@ def release_page(authed_page, seeded_server, monkeypatch):
     get_settings.cache_clear()
 
 
-def install_responses(page):
+def install_responses(page, *, existing=False, active_watch_id=None, can_link=True):
     selection = {"cache_id": 1, "release_id": 260001, "fingerprint": "a" * 64}
     page.route(
         "**/api/v1/whats-new/resolve/**",
@@ -63,8 +63,9 @@ def install_responses(page):
                 "title": "Atlas Deluxe",
                 "publisher": "Zenith Press",
                 "year": 2026,
-                "can_link": True,
-                "locg_series_id": "960001",
+                "can_link": can_link,
+                "active_watch_id": active_watch_id,
+                "locg_series_id": "960001" if can_link else None,
                 "roots": [{"id": 1, "path": "/comics", "name": "Test"}],
             }
         ),
@@ -83,7 +84,8 @@ def install_responses(page):
                         "source_label": "Metron",
                         "issue_count": 12,
                         "cover_url": "",
-                        "already_added": False,
+                        "already_added": existing,
+                        "library_series_id": 27 if existing else None,
                     }
                 ],
                 "search_source_messages": [],
@@ -151,6 +153,30 @@ def test_sidebar_navigation_loads_inline_discovery_controller(release_page, seed
     expect(picker.get_by_role("button", name="Select", exact=True)).to_be_visible()
 
 
+@pytest.mark.parametrize("can_link", [True, False])
+def test_existing_watch_or_sparse_release_shows_the_actual_action(
+    release_page, seeded_server, can_link
+):
+    page = release_page
+    install_responses(
+        page, existing=True, active_watch_id=5 if can_link else None, can_link=can_link
+    )
+    page.goto(f"{seeded_server}/whats-new")
+    page.get_by_test_id("whats-new-find-add").first.click()
+    finder = page.get_by_test_id("whats-new-find-dialog")
+    if not can_link:
+        expect(finder.get_by_role("link", name="View series")).to_have_attribute(
+            "href", "/series/27"
+        )
+        expect(finder.get_by_role("button", name="Select", exact=True)).not_to_be_visible()
+        return
+    finder.get_by_role("button", name="Select", exact=True).click()
+    dialog = page.get_by_test_id("add-series-dialog")
+    expect(dialog.get_by_role("button", name="Link and track")).to_be_enabled()
+    expect(dialog.get_by_text("Complete this Watch", exact=False)).to_be_visible()
+    expect(dialog.get_by_text("Its monitoring setting", exact=False)).not_to_be_visible()
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("monitor", 320)])
 def test_find_dialog_focus_reflow_and_accessibility(
     release_page, seeded_server, theme, width, browser_name
@@ -178,21 +204,27 @@ def test_find_dialog_focus_reflow_and_accessibility(
     expect(trigger).to_be_focused()
 
 
-def test_real_local_find_preview_add_link_reload_and_paused_status(
-    release_page, seeded_server, monkeypatch, tmp_path, request, upgraded_library
-):
+@pytest.fixture
+def local_catalog(monkeypatch, tmp_path):
     from pullbox.api.v1 import series as series_api
     from pullbox.providers.metadata import sources
     from pullbox.services.catalog import reader as catalog_reader
     from pullbox.services.provider_artwork import ProviderArtworkClient
     from tests.unit.test_catalog_reader import installed_reader
 
-    reader = installed_reader(tmp_path)
+    reader = installed_reader(tmp_path, legacy_series=True)
     monkeypatch.setattr(catalog_reader, "get_catalog_reader", lambda: reader)
     monkeypatch.setattr(sources, "get_catalog_reader", lambda: reader)
     bus = AsyncMock()
     monkeypatch.setattr(series_api, "get_event_bus", lambda: bus)
     monkeypatch.setattr(ProviderArtworkClient, "download_cover", AsyncMock(return_value=False))
+    return bus
+
+
+def test_real_local_find_preview_add_link_reload_and_paused_status(
+    release_page, seeded_server, local_catalog, request, upgraded_library
+):
+    bus = local_catalog
     page = release_page
     db_path, folder, before_upgrade = upgraded_library[1]
     assert len(before_upgrade[0]) == 1
@@ -305,3 +337,50 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     expect(row).to_contain_text("Paused")
     assert page.request.get(policy_url).json() == policies.json()
     assert legacy_snapshot(db_path, folder) == before_upgrade
+
+
+def test_link_existing_upgraded_series_keeps_owned_file_and_pause(
+    release_page, seeded_server, local_catalog, upgraded_library, request
+):
+    db_path, folder, baseline = upgraded_library[1]
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("UPDATE library_roots SET is_default_managed_destination=1 WHERE id=1")
+        series_before = db.execute("SELECT id FROM series ORDER BY id").fetchall()
+
+    def restore_root():
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE library_roots SET is_default_managed_destination=0 WHERE id=1")
+
+    request.addfinalizer(restore_root)
+    page = release_page
+    page.goto(f"{seeded_server}/whats-new")
+    row = page.get_by_test_id("whats-new-release-row").filter(has_text="Budget Hero")
+    row.get_by_role("button", name="Find & Add").click()
+    finder = page.get_by_test_id("whats-new-find-dialog")
+    expect(finder.get_by_label("Series title")).to_have_value("Budget Hero")
+    finder.get_by_label("Series title").fill("Legacy Series")
+    finder.get_by_role("button", name="Search", exact=True).click()
+    result = finder.locator("article").filter(has_text="Legacy Series")
+    expect(result).to_contain_text("In Library")
+    result.get_by_role("button", name="Select", exact=True).click()
+    dialog = page.get_by_test_id("add-series-dialog")
+    link = dialog.get_by_role("button", name="Link release", exact=True)
+    expect(link).to_be_enabled()
+    expect(dialog.get_by_test_id("add-series-folder-preview")).not_to_be_visible()
+    expect(dialog.get_by_role("checkbox")).not_to_be_visible()
+    with page.expect_response(
+        lambda resp: resp.url.endswith("/api/v1/series") and resp.request.method == "POST"
+    ) as linked:
+        link.click()
+    assert linked.value.ok, linked.value.text()
+    assert linked.value.request.post_data_json["whats_new_existing_link"] == {
+        "series_id": 27,
+        "watch_id": None,
+    }
+    page.reload()
+    expect(row.get_by_test_id("whats-new-local-series")).to_have_attribute("href", "/series/27")
+    expect(row).to_contain_text("Paused")
+    assert legacy_snapshot(db_path, folder) == baseline
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute("SELECT id FROM series ORDER BY id").fetchall() == series_before
+    local_catalog.emit.assert_not_awaited()

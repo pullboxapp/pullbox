@@ -261,6 +261,7 @@ async def _release_context_response(
         "locg_series_id": context.locg_series_id,
         "roots": roots,
         "watch_destination_problem": destination_problem,
+        "active_watch_id": interest.id if interest and interest.state in ACTIVE_STATES else None,
         "watch_roots": watch_roots,
         "watch_default_id": default_id,
         "can_watch": can_offer_watch(

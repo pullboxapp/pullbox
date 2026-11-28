@@ -36,6 +36,7 @@ async def source_series_add_transaction(
     search_on_add: bool,
     event_bus: EventBus,
     before_adopt: Callable[[], Awaitable[None]] | None = None,
+    expected_existing_series_id: int | None = None,
 ) -> AsyncIterator[SeriesAdoptionResult]:
     """Own this add transaction, including response construction before commit.
 
@@ -50,7 +51,12 @@ async def source_series_add_transaction(
         async with session.begin():
             if before_adopt is not None:
                 await before_adopt()
-            result = await adopt_source_series_bundle(session, bundle, monitored=search_on_add)
+            result = await adopt_source_series_bundle(
+                session,
+                bundle,
+                monitored=search_on_add,
+                expected_existing_series_id=expected_existing_series_id,
+            )
             if result.created:
                 series = result.series
                 infer_series_type_from_issue_evidence(

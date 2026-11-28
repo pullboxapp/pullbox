@@ -10,10 +10,10 @@ from pullbox.services.catalog.reader import CatalogReader
 from tests.catalog_fixtures import build_snapshot
 
 
-def installed_reader(tmp_path):
+def installed_reader(tmp_path, *, legacy_series=False):
     root = tmp_path / "catalog"
     (root / "bases").mkdir(parents=True)
-    build_snapshot(root / "bases/20260913T050000Z.db")
+    build_snapshot(root / "bases/20260913T050000Z.db", legacy_series=legacy_series)
     (root / "active.json").write_text(
         json.dumps(
             {

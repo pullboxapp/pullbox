@@ -12,7 +12,7 @@ from pullbox.models.series import (
     SeriesType,
 )
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue
-from pullbox.schemas.whats_new import WhatsNewSeriesSelection
+from pullbox.schemas.whats_new import WhatsNewExistingLink, WhatsNewSeriesSelection
 
 
 class SeriesCreate(BaseModel):
@@ -33,9 +33,12 @@ class SeriesCreate(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def reject_mixed_source_identity(cls, value: object) -> object:
-        if isinstance(value, dict) and {"source", "external_id", "source_revision"}.intersection(
-            value
-        ):
+        if isinstance(value, dict) and {
+            "source",
+            "external_id",
+            "source_revision",
+            "whats_new_existing_link",
+        }.intersection(value):
             raise ValueError("Choose a source identity or a legacy ComicVine ID, not both.")
         return value
 
@@ -55,9 +58,16 @@ class SourceSeriesCreate(BaseModel):
     search_on_add: bool | None = None
     catalog_review_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     whats_new_selection: WhatsNewSeriesSelection | None = None
+    whats_new_existing_link: WhatsNewExistingLink | None = None
 
     @model_validator(mode="after")
     def canonical_identity(self) -> "SourceSeriesCreate":
+        if self.whats_new_existing_link is not None and (
+            self.whats_new_selection is None or self.create_series_json
+        ):
+            raise ValueError(
+                "Linking an existing series requires a release and cannot write files."
+            )
         if self.create_series_json and self.library_root_id is None:
             raise ValueError("Choose a managed library root to create series.json.")
         self.external_id = ExternalIdentityRef(

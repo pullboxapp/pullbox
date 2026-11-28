@@ -289,6 +289,53 @@ async def test_watch_explicit_find_add_promotes_and_always_monitors(
         assert series.monitored is True
 
 
+@pytest.mark.parametrize("change", ["appeared", "cancelled", "unchanged"])
+async def test_existing_release_link_requires_the_reviewed_watch(
+    authenticated_client, source_add_setup, future_release, sec_db, change
+):
+    client = authenticated_client
+    async with sec_db.begin() as session:
+        (await session.get(SystemConfig, "search_on_add_default")).value = "false"
+    original = await client.post(
+        "/api/v1/series", json=source_add_setup["body"], headers=csrf(client)
+    )
+    assert original.status_code == 201 and not original.json()["monitored"]
+    owner = original.json()["id"]
+    saved = await watch(client, future_release)
+    assert saved.status_code == 200
+    watch_id = saved.json()["id"]
+    lookup = await client.get(f"/api/v1/whats-new/resolve/{future_release}/1514020")
+    assert lookup.json()["active_watch_id"] == watch_id
+    if change == "cancelled":
+        cancelled = await client.post(
+            f"/api/v1/whats-new/watch/{watch_id}/cancel", headers=csrf(client)
+        )
+        assert cancelled.status_code == 200
+    body = {
+        **source_add_setup["body"],
+        "whats_new_selection": lookup.json()["selection"],
+        "whats_new_existing_link": {
+            "series_id": owner,
+            "watch_id": None if change == "appeared" else watch_id,
+        },
+    }
+    response = await client.post("/api/v1/series", json=body, headers=csrf(client))
+    if change == "unchanged":
+        assert response.status_code == 201 and response.json()["monitored"] is True, response.text
+        assert (
+            await client.post("/api/v1/series", json=body, headers=csrf(client))
+        ).status_code == 201
+    else:
+        assert response.status_code == 409 and "Watch changed" in response.text
+        async with sec_db() as session:
+            assert not (await session.get(Series, owner)).monitored
+            assert not await session.scalar(
+                select(SeriesExternalIdentity).where(
+                    SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG
+                )
+            )
+
+
 @pytest.mark.parametrize("reason", ["sparse", "past", "root", "owner", "stale"])
 async def test_watch_refuses_unsafe_or_unavailable_context(
     authenticated_client, source_add_setup, future_release, sec_db, reason

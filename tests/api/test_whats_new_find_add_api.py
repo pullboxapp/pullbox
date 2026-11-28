@@ -102,6 +102,103 @@ async def test_stale_release_selection_creates_no_series_or_folder(
     assert not list(source_add_setup["root"].iterdir())
 
 
+@pytest.mark.parametrize("other_owner", [False, True])
+async def test_link_only_never_creates_or_substitutes_a_series(
+    authenticated_client, source_add_setup, release_cache, sec_db, other_owner
+):
+    fixture = source_add_setup
+    if other_owner:
+        added = await authenticated_client.post(
+            "/api/v1/series", json=fixture["body"], headers=csrf(authenticated_client)
+        )
+        assert added.status_code == 201
+    directories = list(fixture["root"].iterdir())
+    events = len(fixture["events"])
+    selected = await context(authenticated_client, release_cache)
+    result = await authenticated_client.post(
+        "/api/v1/series",
+        json={
+            **fixture["body"],
+            "whats_new_selection": selected,
+            "whats_new_existing_link": {"series_id": 77, "watch_id": None},
+        },
+        headers=csrf(authenticated_client),
+    )
+    assert result.status_code == 409 and "library match changed" in result.text
+    async with sec_db() as session:
+        assert await session.scalar(select(func.count()).select_from(Series)) == int(other_owner)
+        assert not await session.scalar(
+            select(SeriesExternalIdentity).where(
+                SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG
+            )
+        )
+    assert list(fixture["root"].iterdir()) == directories
+    assert len(fixture["events"]) == events
+
+
+@pytest.mark.parametrize("invalid", ["no-release", "sidecar", "legacy-request", "no-watch-intent"])
+async def test_existing_link_cannot_be_treated_as_an_ordinary_add(
+    authenticated_client, source_add_setup, release_cache, invalid
+):
+    body = {
+        **source_add_setup["body"],
+        "whats_new_selection": await context(authenticated_client, release_cache),
+        "whats_new_existing_link": {"series_id": 77, "watch_id": None},
+    }
+    if invalid == "no-release":
+        del body["whats_new_selection"]
+    elif invalid == "sidecar":
+        body["create_series_json"] = True
+    elif invalid == "legacy-request":
+        body = {"comicvine_id": 22, "whats_new_existing_link": body["whats_new_existing_link"]}
+    else:
+        del body["whats_new_existing_link"]["watch_id"]
+    response = await authenticated_client.post(
+        "/api/v1/series", json=body, headers=csrf(authenticated_client)
+    )
+    assert response.status_code == 422
+    assert not source_add_setup["events"] and not source_add_setup["calls"]
+
+
+@pytest.mark.parametrize("state", ["stale", "crosswalk-only"])
+async def test_link_rechecks_the_selected_native_identity(
+    authenticated_client, source_add_setup, release_cache, sec_db, state
+):
+    async with sec_db.begin() as session:
+        owner = Series(title="Paused", sort_title="Paused", comicvine_id=123, monitored=False)
+        session.add(owner)
+        await session.flush()
+        series_id = owner.id
+        if state == "stale":
+            session.add(
+                SeriesExternalIdentity(
+                    series_id=series_id,
+                    identity_namespace=IdentityNamespace.METRON,
+                    external_id="8",
+                    verification_state=IdentityVerificationState.STALE,
+                    evidence_kind="user_selection",
+                )
+            )
+    source_add_setup["profile"]["cv_id"] = 123
+    body = {
+        **source_add_setup["body"],
+        "whats_new_selection": await context(authenticated_client, release_cache),
+        "whats_new_existing_link": {"series_id": series_id, "watch_id": None},
+    }
+    response = await authenticated_client.post(
+        "/api/v1/series", json=body, headers=csrf(authenticated_client)
+    )
+    assert response.status_code == 409 and "library match changed" in response.text
+    assert not source_add_setup["events"] and not list(source_add_setup["root"].iterdir())
+    async with sec_db() as session:
+        assert not (await session.get(Series, series_id)).monitored
+        assert not await session.scalar(
+            select(SeriesExternalIdentity).where(
+                SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG
+            )
+        )
+
+
 async def test_existing_locg_owner_is_not_reassigned_by_find_add(
     authenticated_client, source_add_setup, release_cache, sec_db
 ):

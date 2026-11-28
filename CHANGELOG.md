@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If **Find & Add** has no writable default library, open **Review library
   roots**, set or restore your default, then choose **Recheck library** to
   continue with the same release. Pullbox does not pick another folder for you.
+  Selecting an **In Library** result now offers **Link release**, not another
+  Add or a new folder. A paused series stays paused. For an active Watch,
+  **Link and track** explicitly completes the Watch and enables monitoring.
+  If the selected library match or Watch changes, reopen the search to review it.
 
 - A [fresh PostgreSQL installation guide](docs/postgresql-fresh-install.md)
   and standalone Docker Compose example keep new libraries separate from

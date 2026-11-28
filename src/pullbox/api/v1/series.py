@@ -414,7 +414,9 @@ async def add_series(
                 raise HTTPException(404, "Release discovery actions are not enabled.")
             await require_interactive_auth(request, _user)
             try:
-                await validate_release_selection(session, body.whats_new_selection)
+                selected = await validate_release_selection(session, body.whats_new_selection)
+                if body.whats_new_existing_link is not None and selected.locg_series_id is None:
+                    raise WhatsNewSelectionError("This release has no stable series ID to link.")
             except WhatsNewSelectionError as exc:
                 raise HTTPException(409, str(exc)) from exc
         gcd_enabled = get_settings().metadata_gcd_api_v2_enabled
@@ -441,10 +443,17 @@ async def add_series(
                 library_root_id=body.library_root_id,
                 search_on_add=search_on_add,
                 event_bus=get_event_bus(),
+                expected_existing_series_id=body.whats_new_existing_link.series_id
+                if body.whats_new_existing_link
+                else None,
             ) as result:
                 if body.whats_new_selection is not None:
                     await link_confirmed_release(
-                        session, body.whats_new_selection, result.series.id, actor_user_id
+                        session,
+                        body.whats_new_selection,
+                        result.series.id,
+                        actor_user_id,
+                        reviewed_link=body.whats_new_existing_link,
                     )
                 record = await _load_series_response(session, result.series.id)
             if body.create_series_json:

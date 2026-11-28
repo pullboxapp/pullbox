@@ -365,6 +365,10 @@ function whatsNewFindAdd() {
 
     selectDiscoveryResult(result, trigger) {
       if (this.findBusy || this.adding || !this.releaseContext || result.identity_needs_review) return;
+      if (result.already_added && (!this.releaseContext.can_link ||
+          !Number.isSafeInteger(result.library_series_id) || result.library_series_id <= 0)) return;
+      this.existingReleaseSeriesId = result.already_added ? result.library_series_id : null;
+      this.createSeriesJson = false;
       this.findOpen = false;
       this.selectedSource = result.source;
       this.selectedExternalId = String(result.external_id);

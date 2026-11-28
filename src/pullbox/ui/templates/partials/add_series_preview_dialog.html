@@ -65,8 +65,9 @@
           <span>Loading preview...</span>
         </div>
         <section x-show="catalogReview" x-cloak class="space-y-3" aria-label="Catalog review">
-          <p class="text-sm font-medium" role="status" x-text="catalogReview ? catalogReview.supported_count + ' issues will be added; ' + catalogReview.excluded.length + ' left out.' : ''"></p>
-          <p class="text-sm text-pb-text-sec">Pullbox cannot represent these issue numbers yet. Adding the supported issues keeps this list on Series Details. No files are changed and no printings are merged.</p>
+          <p x-show="!existingReleaseSeriesId" class="text-sm font-medium" role="status" x-text="catalogReview ? catalogReview.supported_count + ' issues will be added; ' + catalogReview.excluded.length + ' left out.' : ''"></p>
+          <p x-show="!existingReleaseSeriesId" class="text-sm text-pb-text-sec">Pullbox cannot represent these issue numbers yet. Adding the supported issues keeps this list on Series Details. No files are changed and no printings are merged.</p>
+          <p x-show="existingReleaseSeriesId" class="text-sm text-pb-text-sec">These provider issue numbers are unsupported. Linking does not update your issue catalog.</p>
           <ul class="space-y-2 text-sm">
             <template x-for="entry in (catalogReview?.excluded || []).slice(reviewPage * 10, (reviewPage + 1) * 10)" :key="entry.external_id">
               <li class="flex items-center justify-between gap-3">
@@ -83,7 +84,9 @@
           <p x-show="catalogReview && !catalogReview.supported_count" class="text-sm text-pb-text-sec">No supported issues can be added. Cancel and try another provider.</p>
         </section>
 
-        <section class="space-y-3">
+        <p x-show="existingReleaseSeriesId && !linkingWatch()" x-cloak class="text-sm text-pb-text-sec">Link this release to the series already in your library. Its monitoring setting, issues, and files stay unchanged.</p>
+        <p x-show="linkingWatch()" x-cloak class="text-sm text-pb-text-sec">Complete this Watch and monitor the existing series. Owned issues, manual skips, and files stay unchanged.</p>
+        <section x-show="!existingReleaseSeriesId" class="space-y-3">
           <p class="add-series-modal-section-label">Library settings</p>
 
           <div class="add-series-modal-row">
@@ -100,7 +103,7 @@
 
         </section>
 
-        <section class="space-y-3">
+        <section x-show="!existingReleaseSeriesId" class="space-y-3">
           <p class="add-series-modal-section-label">Folder preview</p>
           <div
             data-testid="add-series-folder-preview"
@@ -138,13 +141,13 @@
             :disabled="adding || !previewReady || !libraryRootId || (catalogReview && !catalogReview.supported_count)"
             class="btn-primary gap-2"
           >
-            <span x-show="!adding" x-text="catalogReview ? 'Add ' + catalogReview.supported_count + ' supported issues' : 'Add series'">Add series</span>
+            <span x-show="!adding" x-text="linkingWatch() ? 'Link and track' : existingReleaseSeriesId ? 'Link release' : (catalogReview ? 'Add ' + catalogReview.supported_count + ' supported issues' : 'Add series')">Add series</span>
             <span x-show="adding" class="flex items-center gap-2">
               <svg class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
               </svg>
-              Adding...
+              <span x-text="existingReleaseSeriesId ? 'Linking...' : 'Adding...'">Adding...</span>
             </span>
           </button>
         </div>

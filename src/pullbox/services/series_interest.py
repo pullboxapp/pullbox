@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from pullbox.schemas.whats_new import WhatsNewWatchRequest
+    from pullbox.schemas.whats_new import WhatsNewExistingLink, WhatsNewWatchRequest
 
 ACTIVE_STATES = (SeriesInterestState.WATCHING, SeriesInterestState.NEEDS_CONFIRMATION)
 
@@ -298,9 +298,27 @@ async def reconcile_tracked_watches(
 
 
 async def promote_confirmed_watch(
-    session: AsyncSession, identity: str, series_id: int, actor: int
+    session: AsyncSession,
+    identity: str,
+    series_id: int,
+    actor: int,
+    *,
+    reviewed_link: WhatsNewExistingLink | None = None,
 ) -> None:
     interest = await find_watch(session, identity)
+    if reviewed_link is not None:
+        active_id = interest.id if interest and interest.state in ACTIVE_STATES else None
+        if (
+            interest
+            and interest.id == reviewed_link.watch_id
+            and (
+                interest.state is SeriesInterestState.PROMOTED
+                and interest.resolved_series_id == series_id
+            )
+        ):
+            return
+        if reviewed_link.watch_id != active_id:
+            raise WhatsNewSelectionError("The Watch changed. Close the preview and search again.")
     if interest is None or interest.state not in ACTIVE_STATES:
         return
     roots = await available_add_series_roots(session, require_default=False)

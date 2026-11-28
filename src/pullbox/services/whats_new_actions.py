@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.schemas.whats_new import WhatsNewExistingLink
+
 
 class WhatsNewSelectionError(ValueError):
     """The saved release cannot authorize this selection."""
@@ -304,6 +306,8 @@ async def link_confirmed_release(
     selection: WhatsNewSeriesSelection,
     series_id: int,
     actor_user_id: int,
+    *,
+    reviewed_link: WhatsNewExistingLink | None = None,
 ) -> None:
     """Called inside the normal Add transaction, after the user's explicit choice."""
     context = await validate_release_selection(session, selection)
@@ -358,7 +362,9 @@ async def link_confirmed_release(
         )
     from pullbox.services.series_interest import promote_confirmed_watch
 
-    await promote_confirmed_watch(session, context.locg_series_id, series_id, actor_user_id)
+    await promote_confirmed_watch(
+        session, context.locg_series_id, series_id, actor_user_id, reviewed_link=reviewed_link
+    )
 
 
 async def local_release_series(

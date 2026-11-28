@@ -28,18 +28,21 @@ async def source_add_setup(authenticated_client, sec_db, monkeypatch, tmp_path):
     from pullbox.api.v1 import series as routes
     from pullbox.providers.metadata import sources
 
+    policies = await authenticated_client.get("/api/v1/metadata/sources")
+    assert policies.status_code == 200
+    current = next(row for row in policies.json() if row["source"] == "metron_api")
     saved = await authenticated_client.put(
         "/api/v1/metadata/sources/metron_api",
-        json=policy(credential="synthetic-token"),
+        json=policy(revision=current["revision"], credential="synthetic-token"),
         headers=csrf(authenticated_client),
     )
-    assert saved.status_code == 200
+    assert saved.status_code == 200, saved.text
     root_path = tmp_path / "managed"
     root_path.mkdir()
     async with sec_db.begin() as session:
         root = LibraryRoot(name="Test", path=str(root_path), allow_managed_writes=True)
         session.add(root)
-        session.add(SystemConfig(key="search_on_add_default", value="true"))
+        await session.merge(SystemConfig(key="search_on_add_default", value="true"))
         await session.flush()
         root_id = root.id
     calls = []
@@ -101,7 +104,7 @@ async def source_add_setup(authenticated_client, sec_db, monkeypatch, tmp_path):
         "body": {
             "source": "metron_api",
             "external_id": "8",
-            "source_revision": 1,
+            "source_revision": saved.json()["revision"],
             "library_root_id": root_id,
         },
         "calls": calls,

@@ -110,6 +110,8 @@ function addSeries(config = {}) {
     rootPaths: config.rootPaths || {},
     rootLabel: config.rootLabel || '',
     afterSeriesAdded: null,
+    existingReleaseSeriesId: null,
+    linkingWatch() { return Boolean(this.existingReleaseSeriesId && this.releaseContext?.active_watch_id); },
 
     sourceLabel() {
       return {
@@ -145,6 +147,7 @@ function addSeries(config = {}) {
       if (!this.showModal || this.adding) return;
       const refreshAfterReview = !!this.sidecarReviewId;
       this.showModal = false;
+      this.existingReleaseSeriesId = null;
       this.createSeriesJson = false;
       this.sidecarReviewId = null;
       this.previewSequence++;
@@ -277,6 +280,9 @@ function addSeries(config = {}) {
       if (this.catalogReview) body.catalog_review_token = this.catalogReview.token;
       if (this.createSeriesJson) body.create_series_json = true;
       if (this.releaseContext?.selection) body.whats_new_selection = this.releaseContext.selection;
+      if (this.existingReleaseSeriesId) body.whats_new_existing_link = {
+        series_id: this.existingReleaseSeriesId, watch_id: this.releaseContext.active_watch_id ?? null,
+      };
 
       fetch('/api/v1/series', {
         method: 'POST',
@@ -304,7 +310,10 @@ function addSeries(config = {}) {
             this.closeModal();
             const suffix = sidecar === 'created' ? ' Created series.json.' :
               sidecar === 'existing' ? ' No new folder or series.json was created.' : '';
-            if (typeof showToast === 'function') showToast({ message: '"' + (data.title || this.selectedTitle) + '" is in your library.' + suffix, level: 'success' });
+            const message = body.whats_new_existing_link
+              ? 'Release linked to "' + data.title + '".'
+              : '"' + (data.title || this.selectedTitle) + '" is in your library.' + suffix;
+            if (typeof showToast === 'function') showToast({ message, level: 'success' });
             this.refreshAddResults();
           }
         })
