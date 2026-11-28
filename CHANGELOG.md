@@ -249,6 +249,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When **Import File** checks paired metadata and a file's provider ID differs
+  from the selected issue or series, it now shows both IDs. **Choose another
+  file** reopens the same folder. The rejected file is not imported or changed.
 - Import Follow-up distinguishes lettered issues in the recovery picker. For
   example, X-O Manowar #50-O and #50-X appear as separate choices. A file
   labeled simply #50 is not suggested as either variant. **Retry failed**

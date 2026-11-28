@@ -140,6 +140,7 @@ async def test_manual_import_metadata_preview_and_approval(
         )
         assert response.status_code == 200, response.text
         assert not response.json()["ready"]
+        assert "X-Pullbox-Import-Recovery" not in response.headers
         choices = {item["key"]: "library" for item in response.json()["conflicts"]}
         response = await client.post(
             endpoint + "/metadata-preview", json={"file_path": str(source), "choices": choices}
@@ -179,6 +180,7 @@ async def test_manual_metadata_preview_reports_unreadable_archive(
         )
         assert response.status_code == 409, response.text
         assert "cannot be read" in response.json()["detail"]
+        assert "X-Pullbox-Import-Recovery" not in response.headers
         assert source.read_bytes() == b"broken zip"
     finally:
         get_settings.cache_clear()

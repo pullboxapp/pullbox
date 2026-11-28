@@ -98,7 +98,7 @@ async def test_manual_review_requires_choices_then_imports_paired_copy(identity_
     assert source.read_bytes() == original
 
 
-@pytest.mark.parametrize("change", ["file", "metadata", "choices", "unresolved"])
+@pytest.mark.parametrize("change", ["file", "file_identity", "metadata", "choices", "unresolved"])
 async def test_manual_review_rejects_stale_or_incomplete_approval(
     identity_probe_db, tmp_path, change
 ):
@@ -112,6 +112,14 @@ async def test_manual_review_rejects_stale_or_incomplete_approval(
     if change == "file":
         with ZipFile(source, "a") as archive:
             archive.writestr("new-page.jpg", b"new")
+    elif change == "file_identity":
+        with ZipFile(source, "w") as archive:
+            archive.writestr("001.jpg", b"first page")
+            archive.writestr("002.jpg", b"second page")
+            archive.writestr(
+                "ComicInfo.xml",
+                "<ComicInfo><Number>50-X</Number><Notes>[CVDB124]</Notes></ComicInfo>",
+            )
     elif change == "metadata":
         async with factory.begin() as session:
             (await session.get(Issue, issue_id)).page_count = 49

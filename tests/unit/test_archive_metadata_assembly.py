@@ -13,7 +13,11 @@ from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import MetadataDomain, ProviderIssueRead
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
-from pullbox.services.metadata_assembly import MetadataAssemblyError, assemble_metadata
+from pullbox.services.metadata_assembly import (
+    EmbeddedIdentityMismatchError,
+    MetadataAssemblyError,
+    assemble_metadata,
+)
 from tests.unit.test_metadata_discovery import runtime
 
 NOW = datetime(2026, 9, 28, 12, tzinfo=UTC)
@@ -226,13 +230,22 @@ def test_field_scope_does_not_erase_archive_or_local_provenance():
     assert result.values.title is None and result.values.description == "Summary"
 
 
-@pytest.mark.parametrize("notes", ["[cv_issue_id:9]", "[cv_vol_id:99]"])
-def test_archive_exact_conflict_stops_all_fields_even_if_outside_requested_scope(notes):
-    with pytest.raises(MetadataAssemblyError, match="identit"):
+@pytest.mark.parametrize(
+    ("notes", "saved", "embedded_id"),
+    [("[cv_issue_id:9]", CV, "9"), ("[cv_vol_id:99]", PARENT, "99")],
+)
+def test_archive_exact_conflict_stops_all_fields_even_if_outside_requested_scope(
+    notes, saved, embedded_id
+):
+    with pytest.raises(EmbeddedIdentityMismatchError, match="identit") as refusal:
         assemble(
             embedded(f"<Notes>{notes}</Notes><Summary>Should not apply</Summary>"),
             fields=frozenset({"description"}),
         )
+    assert refusal.value.verified == saved
+    assert refusal.value.embedded == ExternalIdentityRef(
+        saved.namespace, saved.entity_kind, embedded_id
+    )
 
 
 def test_xml_internal_identity_conflict_cannot_be_hidden_by_empty_fields():
@@ -240,8 +253,9 @@ def test_xml_internal_identity_conflict_cannot_be_hidden_by_empty_fields():
         "<Notes>[cv_issue_id:7]</Notes>", '<IDS><ID source="Comic Vine">9</ID></IDS>'
     )
     assert archive.identity_conflicts
-    with pytest.raises(MetadataAssemblyError, match="identit"):
+    with pytest.raises(MetadataAssemblyError, match="identit") as refusal:
         assemble(archive, fields=frozenset())
+    assert not isinstance(refusal.value, EmbeddedIdentityMismatchError)
 
 
 def test_foreign_archive_ids_are_observed_not_attached_and_survive_refresh():
@@ -258,6 +272,9 @@ def test_prior_observed_identity_cannot_disappear_or_be_contradicted_on_refresh(
     conflicting = ExternalIdentityRef(Namespace.METRON, Kind.ISSUE, "99")
     with pytest.raises(MetadataAssemblyError, match="identit"):
         assemble(previous=prior, candidates=[candidate(cross_identities=[conflicting])])
+    with pytest.raises(MetadataAssemblyError, match="identit") as refusal:
+        assemble(embedded(mi='<IDS><ID source="Metron">99</ID></IDS>'), previous=prior)
+    assert not isinstance(refusal.value, EmbeddedIdentityMismatchError)
 
 
 @pytest.mark.parametrize("number", ["50-o", "50x", "50", "51-x"])

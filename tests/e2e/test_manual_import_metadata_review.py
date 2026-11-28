@@ -16,8 +16,8 @@ def enable_manual_metadata(seeded_server, monkeypatch):
     from pullbox.models.config import SystemConfig
 
     # A second in-process server would replace the shared database engine.
-    settings = get_settings().model_copy(update={"metadata_paired_import_writer_enabled": True})
-    monkeypatch.setattr("pullbox.ui.series_detail_routes.get_settings", lambda: settings)
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "true")
+    get_settings.cache_clear()
 
     async def configure(value):
         async with get_session_factory().begin() as session:
@@ -38,6 +38,118 @@ def enable_manual_metadata(seeded_server, monkeypatch):
         yield
     finally:
         _run_async_blocking(configure(previous))
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(("namespace", "kind"), [("gcd", "issue"), ("metron", "series")])
+def test_linked_issue_wrong_file_can_choose_a_correct_copy(
+    authed_page, seeded_server, tmp_path, browser_name, namespace, kind
+):
+    from pathlib import Path
+    from zipfile import ZipFile
+
+    from sqlalchemy import select
+
+    from pullbox.database import get_session_factory
+    from pullbox.models.library import LibraryFile
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from tests.integration.test_metron_folder_import import _archive
+    from tests.integration.test_mylar_recorded_native_identity import seed_ordinary_mylar_followup
+
+    base = 93400000 + 1000 * (namespace == "gcd") + 10000 * (browser_name == "firefox")
+
+    async def seed():
+        async with get_session_factory()() as session:
+            job, group, file, issue = await seed_ordinary_mylar_followup(
+                session, tmp_path, namespace, base
+            )
+            session.add(
+                SeriesExternalIdentity(
+                    series_id=issue.series_id,
+                    identity_namespace="comicvine",
+                    external_id=str(base + 900),
+                    verification_state="verified",
+                    evidence_kind="provider_result",
+                )
+            )
+            await session.commit()
+            return job.id, group.id, file.id, issue.id
+
+    job, group, file, issue = _run_async_blocking(seed())
+    correct = tmp_path / "source" / "002.cbz"
+    original = correct.read_bytes()
+    wrong = correct.with_name("other.cbz")
+    provider = "GCD" if namespace == "gcd" else "Metron"
+    wrong_id = base + 999
+    expected_id = base + (101 if kind == "issue" else 21)
+    with ZipFile(correct) as z:
+        pages = tuple(z.read(name) for name in ("page001.jpg", "page002.jpg"))
+    rejected = _archive(
+        wrong,
+        primary=provider,
+        issue_id=str(wrong_id if kind == "issue" else base + 101),
+        series_id=str(wrong_id if kind == "series" else base + 21),
+        pages=pages,
+    )
+    page = authed_page
+    page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job}")
+    page.get_by_test_id(f"import-orphaned-recover-{group}").click()
+    row = page.get_by_test_id(f"orphaned-recovery-file-{file}")
+    with page.expect_popup() as opened:
+        row.get_by_role("link", name=f"Open {provider} issue").click()
+    detail = opened.value
+    starts = []
+    detail.on(
+        "request",
+        lambda req: starts.append(req.url) if req.url.endswith("/import-file/start") else None,
+    )
+    detail.get_by_test_id("issue-action-import").click()
+    picker = detail.get_by_test_id("file-browser-modal")
+    for folder in correct.parent.resolve().parts[1:]:
+        picker.get_by_test_id("file-browser-directory-entry").get_by_text(
+            folder, exact=True
+        ).click()
+    with detail.expect_response(f"**/issues/{issue}/import-file/metadata-preview") as refused:
+        picker.get_by_test_id("file-browser-file-entry").get_by_text(wrong.name, exact=True).click()
+    assert refused.value.status == 409
+    message = refused.value.json()["detail"]
+    assert f"{provider} {kind} ID {wrong_id}" in message and str(expected_id) in message
+    dialog = detail.get_by_test_id("issue-import-modal")
+    expect(dialog.get_by_text(message, exact=True)).to_be_visible()
+    expect(dialog.get_by_role("alert")).to_contain_text(message)
+    expect(dialog.get_by_role("progressbar")).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Allow once and retry import")).to_have_count(0)
+    assert_no_axe_violations(
+        detail,
+        name=f"manual-import-wrong-{namespace}-{kind}",
+        include=['[data-testid="issue-import-modal"]'],
+    )
+    assert not starts and wrong.read_bytes() == rejected
+    dialog.get_by_role("button", name="Choose another file").click()
+    expect(dialog).to_be_hidden()
+    with detail.expect_response(f"**/issues/{issue}/import-file/start") as started:
+        picker.get_by_test_id("file-browser-file-entry").get_by_text(
+            correct.name, exact=True
+        ).click()
+    assert started.value.status == 202 and len(starts) == 1
+    expect(detail.get_by_test_id("issue-detail-status-row")).to_contain_text("Owned", timeout=15000)
+    detail.close()
+    expect(row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")).to_have_value("")
+
+    async def registered():
+        async with get_session_factory()() as session:
+            return (
+                await session.scalars(
+                    select(LibraryFile.file_path).where(LibraryFile.issue_id == issue)
+                )
+            ).one()
+
+    dest = Path(_run_async_blocking(registered())).resolve(strict=True)
+    assert dest.is_relative_to((tmp_path / "library").resolve())
+    with ZipFile(dest) as z:
+        assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(z.namelist())
+        assert tuple(z.read(name) for name in ("page001.jpg", "page002.jpg")) == pages
+    assert correct.read_bytes() == original and wrong.read_bytes() == rejected
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("tron", 1280)])

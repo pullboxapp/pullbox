@@ -89,17 +89,17 @@
         <div x-show="importState !== 'metadata_review'" class="space-y-3 rounded-xl border border-pb-border bg-pb-card/85 px-4 py-4 shadow-sm">
           <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div class="min-w-0 space-y-1.5">
-              <p class="text-[11px] font-semibold uppercase tracking-[0.14em] text-pb-brand">Import progress</p>
+              <p class="text-[11px] font-semibold uppercase tracking-[0.14em] text-pb-brand" x-text="importCanChooseAnotherFile ? 'File not imported' : 'Import progress'">Import progress</p>
               <p class="text-base font-semibold text-pb-text" x-text="importMessage || 'Preparing import…'">Preparing import…</p>
               <p class="truncate text-sm text-pb-text-sec" x-text="importCurrentFileName || 'Preparing selected file…'"></p>
             </div>
-            <div class="flex shrink-0 items-center gap-2 lg:flex-col lg:items-end">
+            <div x-show="!importCanChooseAnotherFile" class="flex shrink-0 items-center gap-2 lg:flex-col lg:items-end">
               <span class="pill pill-info">File 1 of 1</span>
               <p class="text-xs font-medium text-pb-text-dim" x-text="importCurrentFileStageLabel()"></p>
             </div>
           </div>
 
-          <div class="app-progress" data-testid="issue-import-progress-bar">
+          <div x-show="!importCanChooseAnotherFile" class="app-progress" data-testid="issue-import-progress-bar">
             <div class="app-progress-track">
               <div
                 class="app-progress-fill app-progress-fill--interactive transition-all duration-300"
@@ -119,7 +119,7 @@
             ></span>
           </div>
 
-          <div class="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
+          <div x-show="!importCanChooseAnotherFile" class="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
             <p class="font-medium text-pb-text" x-text="importCurrentFileStageLabel()"></p>
             <p class="text-pb-text-dim" x-text="importCurrentFileDetailText() || importDetailFallbackText()"></p>
           </div>
@@ -127,7 +127,8 @@
           <p
             x-cloak
             x-show="(importState === 'failed' || importState === 'safety_blocked') && importErrorMessage"
-            class="text-xs font-medium text-pb-danger"
+            :role="importCanChooseAnotherFile ? 'alert' : null"
+            class="break-words text-xs font-medium text-pb-danger"
             x-text="importErrorMessage"
           ></p>
         </div>
@@ -157,6 +158,8 @@
         <span x-show="cancellingImport">Cancelling…</span>
       </button>
       <button type="button" class="btn-ghost btn-sm" x-show="importState === 'metadata_review' && importFields" x-cloak :disabled="importing" @click="submitImport(false, 'update')">Update preview</button>
+      <button type="button" class="btn-primary btn-sm" x-show="importState === 'failed' && importCanChooseAnotherFile"
+              x-cloak :disabled="importing" @click="closeImportModal(); $nextTick(() => openImportFileBrowser())">Choose another file</button>
       <button type="button" class="btn-primary btn-sm" x-show="importState === 'metadata_review'" x-cloak :disabled="!canImportReviewedMetadata()" @click="submitImport(true)">Import reviewed file</button>
     </div>
   </div>

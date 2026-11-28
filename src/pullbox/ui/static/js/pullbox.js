@@ -19609,6 +19609,7 @@ function issueDetailPage(config) {
     importMetadataChoices: {},
     importFields: null,
     importPreviewController: null,
+    importCanChooseAnotherFile: false,
     importModalOpen: false,
     importPollTimer: null,
     importState: "idle",
@@ -20000,6 +20001,7 @@ function issueDetailPage(config) {
     submitImport: async function (approveMetadata, editorAction) {
       if (!this.form.file_path || this.importing) return;
 
+      this.importCanChooseAnotherFile = false;
       this.importing = true;
       this.importModalOpen = true;
       var allowSafetyException = Boolean(this.importAllowSafetyException);
@@ -20032,7 +20034,11 @@ function issueDetailPage(config) {
             body: JSON.stringify(body),
           });
           var preview = await previewResponse.json();
-          if (!previewResponse.ok) throw new Error(_extractApiErrorMessage(previewResponse, preview, "Unable to review file metadata."));
+          if (!previewResponse.ok) {
+            this.importCanChooseAnotherFile = previewResponse.status === 409 &&
+              previewResponse.headers.get("X-Pullbox-Import-Recovery") === "choose-file";
+            throw new Error(_extractApiErrorMessage(previewResponse, preview, "Unable to review file metadata."));
+          }
           if (!preview && (last || edits)) throw new Error("Paired import settings changed. Close this review and select the file again.");
           var changed = preview && last && editorAction !== "open" && preview.context_key !== last.context_key;
           this.importMetadataPreview = preview;
@@ -20118,16 +20124,16 @@ function issueDetailPage(config) {
           this.importModalOpen = false;
           return;
         }
-        if (this.importFields && this.importMetadataPreview && this.importState !== "running") {
+        if (!this.importCanChooseAnotherFile && this.importFields && this.importMetadataPreview && this.importState !== "running") {
           this.importState = "metadata_review"; this.importMessage = error.message || "Update the metadata preview again.";
           this.importFields.choicesDirty = true;
           return;
         }
         this.importState = "failed";
-        this.importMessage = "Import failed.";
+        this.importMessage = this.importCanChooseAnotherFile ? "File does not match." : "Import failed.";
         this.importErrorMessage =
           error.message || "An error occurred during import";
-        this.dispatchToast(this.importErrorMessage, "error");
+        if (!this.importCanChooseAnotherFile) this.dispatchToast(this.importErrorMessage, "error");
       } finally {
         this.importPreviewController = null;
       }

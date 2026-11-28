@@ -1221,6 +1221,7 @@ async def preview_import_file_metadata(
     """Review the selected source without registering it or modifying either file."""
     from pullbox.config import get_settings
     from pullbox.services.issue_file_metadata import file_metadata_error
+    from pullbox.services.metadata_assembly import EmbeddedIdentityMismatchError
 
     try:
         prepared = await prepare_manual_issue_import(
@@ -1262,6 +1263,18 @@ async def preview_import_file_metadata(
         )
     except ManualIssueImportError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except EmbeddedIdentityMismatchError as exc:
+        ref = exc.embedded
+        label = {"gcd": "GCD", "metron": "Metron", "comicvine": "ComicVine", "locg": "LOCG"}[
+            ref.namespace
+        ]
+        raise HTTPException(
+            409,
+            f"This file has {label} {ref.entity_kind.value} ID {ref.external_id}; "
+            f"the selected {ref.entity_kind.value} has verified ID {exc.verified.external_id}. "
+            "Choose another file, or open the issue this file belongs to. No file was changed.",
+            headers={"X-Pullbox-Import-Recovery": "choose-file"},
+        ) from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=file_metadata_error(exc)) from exc
 
