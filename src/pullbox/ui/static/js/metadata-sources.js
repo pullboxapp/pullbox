@@ -101,7 +101,8 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
         this.base = clone(response.data.find(item => item.source === 'gcd_api_v2'));
         this.enabled = this.base.enabled;
         this.token = ''; this.clearToken = false; this.clearSignIn(); this.conflict = false;
-        this.error = ''; this.message = '';
+        this.error = ''; this.message = 'Saved GCD API settings loaded.';
+        window.dispatchEvent(new CustomEvent('metadata-source-health-loaded', {detail: response.data}));
       } catch (_) {
         if (this.alive) this.error = 'Could not load GCD API settings. Your draft is kept; retry.';
       } finally { this.busy = false; }
@@ -320,6 +321,9 @@ function metadataSourceSettings(seed, csrf) {
     accept(data) {
       this.sources = clone(data);
       this.savedSources = clone(data);
+      this.restoreOrder(data);
+    },
+    restoreOrder(data) {
       this.order = data.map(item => item.source);
       this.domainOrders = {};
       for (const domain of Object.keys(this.domains)) {
@@ -366,7 +370,7 @@ function metadataSourceSettings(seed, csrf) {
     },
     reset() {
       if (this.busy) return;
-      this.accept(this.savedSources);
+      this.restoreOrder(this.savedSources);
       this.message = ''; this.error = ''; this.conflict = false;
     },
     async request(url, options = {}) {
@@ -484,16 +488,19 @@ function metadataSourceSettings(seed, csrf) {
       } finally { this.retryLoading = false; }
     },
     canTest(item) { return item.enabled && item.capabilities.length > 0 && !item.availability; },
+    applyHealth(rows) {
+      this.sources = rows.map(item => {
+        const current = this.sources.find(row => row.source === item.source);
+        return current && current.revision > item.revision ? current : item;
+      });
+    },
     async refreshHealth() {
       if (this.busy) { this.healthRefreshPending = true; return; }
       this.refreshing = true;
       try {
         const response = await this.request('/api/v1/metadata/sources');
         if (!response.ok) throw new Error('load');
-        if (this.alive) this.sources = response.data.map(item => {
-          const current = this.sources.find(row => row.source === item.source);
-          return current && current.revision > item.revision ? current : item;
-        });
+        if (this.alive) this.applyHealth(response.data);
       } catch (_) {
         if (this.alive) this.healthMessage = 'Could not refresh source status. Reload Metadata settings to check the saved configuration.';
       } finally { this.refreshing = false; this.flushHealthRefresh(); }

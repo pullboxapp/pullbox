@@ -279,6 +279,74 @@ def test_gcd_manual_token_save_to_first_connection_check(
     assert TOKEN not in page.content()
 
 
+@pytest.mark.parametrize("action", ["enable", "disable", "sign-in"])
+def test_gcd_lost_response_reloads_saved_access_without_replaying_it(
+    gcd_page, sign_in_wire, action
+):
+    page = gcd_page
+    card = page.get_by_test_id("gcd-api-access")
+    enabled = card.get_by_label("Enable GCD API v2", exact=True)
+    token = card.get_by_label("GCD API token", exact=True)
+    submit = card.get_by_role("button", name="Save GCD API settings", exact=True)
+    health = page.get_by_test_id("metadata-source-health")
+    check = health.get_by_role("button", name="Test GCD API v2", exact=True)
+    row = health.get_by_text("GCD API v2", exact=True).locator("..")
+    order = page.get_by_test_id("metadata-order-global")
+    if action == "disable":
+        enabled.check()
+        token.fill(TOKEN)
+        save(page)
+        expect(check).to_be_enabled()
+    else:
+        expect(check).to_be_disabled()
+    original_order = order.locator("[data-source-label]").all_text_contents()
+    order.locator('[data-order-direction="down"]').first.click()
+    draft = order.locator("[data-source-label]").all_text_contents()
+    writes, probes = [], []
+
+    def lose_reply(route):
+        response = route.fetch()
+        assert response.ok
+        writes.append(route.request.method)
+        route.abort()
+
+    endpoint = "**/gcd_api_v2/production"
+    page.route(endpoint + ("/sign-in" if action == "sign-in" else ""), lose_reply)
+    page.on("request", lambda req: probes.append(req.url) if req.url.endswith("/test") else None)
+    if action == "sign-in":
+        fill_sign_in(card)
+        card.get_by_role("button", name="Sign in and enable GCD").click()
+    else:
+        enabled.set_checked(action == "enable")
+        if action == "enable":
+            token.fill(TOKEN)
+        submit.click()
+    expect(card.get_by_role("alert")).to_contain_text("Load saved")
+    card.get_by_role("button", name="Load saved GCD API settings").click()
+    expect(card.get_by_text("A token is saved.", exact=True)).to_be_visible()
+    expect(card.get_by_role("alert")).to_be_hidden()
+    expect(token).to_have_value("")
+    expect(
+        row.get_by_text(
+            {"enable": "Not checked yet", "disable": "Disabled", "sign-in": "Ready"}[action],
+            exact=True,
+        )
+    ).to_be_visible(timeout=2500)
+    expect(check).to_be_enabled(enabled=action != "disable")
+    expect(order.locator("[data-source-label]")).to_have_text(draft)
+    assert writes == ["POST" if action == "sign-in" else "PUT"] and not probes
+    page.get_by_test_id("metadata-source-priority").get_by_role(
+        "button", name="Reset", exact=True
+    ).click()
+    expect(order.locator("[data-source-label]")).to_have_text(original_order)
+    expect(check).to_be_enabled(enabled=action != "disable", timeout=2500)
+    if action == "enable":
+        check.click()
+        expect(health.get_by_role("status")).to_contain_text("GCD API v2: Ready.")
+        assert len(probes) == 1
+    assert TOKEN not in page.content()
+
+
 def test_gcd_priority_and_token_drafts_do_not_overwrite_each_other(gcd_page):
     page = gcd_page
     card = page.get_by_test_id("gcd-api-access")

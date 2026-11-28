@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not reused. GCD Local and existing library matches are unchanged.
   The access card marks unsaved edits, and a confirmed save updates **Test
   connection** even if refreshing the status list fails.
+  If the save confirmation is lost, **Load saved GCD API settings** restores
+  the connection controls without making you submit your token again.
   If GCD finds a Story Arc but cannot return its issue list, choose **Preview
   with GCD Local** to check the same arc in your local dump. Nothing is added
   until you review the issues and choose **Add Story Arc**.

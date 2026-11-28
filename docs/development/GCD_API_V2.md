@@ -97,7 +97,9 @@ revision-checked policy save. Failure preserves the saved token, enabled state,
 and source priorities. A concurrent settings edit is not overwritten. Sign-in
 cannot silently discard a pending direct-token draft, and a successful save
 preserves a pending source-order draft. If the response is lost, **Load saved
-GCD API settings** confirms the persisted state before retrying.
+GCD API settings** reads back the saved state for both the form and **Test
+connection** without repeating the save, sign-in, or connection check. Pending
+source-order edits stay separate; resetting them does not undo that status.
 
 ## Deliberately Incomplete
 
