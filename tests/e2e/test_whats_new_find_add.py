@@ -4,44 +4,21 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 from playwright.sync_api import expect
 
 from pullbox.config import get_settings
-from pullbox.services.whats_new_data_client import PullboxDataClientError, WhatsNewDataClient
 from tests.e2e.accessibility import assert_no_axe_violations
-from tests.e2e.conftest import _run_async_blocking, _running_live_server, _seed_usage_stats_choice
+from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_source_series_add import preview
 from tests.e2e.test_whats_new_page import _seed_whats_new_current_week
-from tests.e2e.whats_new_upgrade import legacy_snapshot, seed_v130
+from tests.e2e.whats_new_upgrade import legacy_snapshot
+from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
+from tests.e2e.whats_new_upgrade import upgraded_library as upgraded_library
 
 pytestmark = pytest.mark.e2e
-
-
-@pytest.fixture(scope="module")
-def upgraded_library(browser_name):
-    def populate(db_path, root):
-        nonlocal baseline
-        folder, snapshot = seed_v130(db_path, root)
-        baseline = db_path, folder, snapshot
-
-    baseline = None
-    with (
-        patch.object(
-            WhatsNewDataClient, "_get_json", side_effect=PullboxDataClientError("Offline fixture")
-        ),
-        _running_live_server(before_migration=populate) as url,
-    ):
-        assert baseline is not None
-        _run_async_blocking(_seed_usage_stats_choice())
-        yield url, baseline
-
-
-@pytest.fixture(scope="module")
-def seeded_server(upgraded_library):
-    return upgraded_library[0]
 
 
 @pytest.fixture

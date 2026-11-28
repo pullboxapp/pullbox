@@ -119,6 +119,14 @@ function metadataEntityLinks(kind, localId) {
         if (this.providerPage !== providerPage) {
           var data = await this.request(endpoint + "/candidates", { source: this.source, page: providerPage });
           if (this.disposed || generation !== this.generation) return;
+          if (data.status === "unconfigured") {
+            var selected = this.sources.find(item => item.source === this.source);
+            var others = this.sources.filter(item => item.source !== this.source);
+            var action = others.length === 1 ? "Select " + others[0].label + " under Provider, then browse again."
+              : others.length ? "Select another linked provider, then browse again."
+              : "Configure it in Metadata settings, then browse again.";
+            throw new Error((selected ? selected.label : "This provider") + " is not configured. " + action);
+          }
           if (data.status !== "ok" && data.status !== "empty") throw new Error("This provider could not load the issue list. Check Metadata settings or try again later.");
           this.providerRows = data.data ? data.data.results : [];
           this.nextProviderPage = data.data ? data.data.next_page : null;

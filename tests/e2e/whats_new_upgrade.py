@@ -1,13 +1,22 @@
-"""A populated v1.3.0 SQLite library for the What's New browser rehearsal."""
+"""A populated v1.3.0 SQLite library for upgrade browser rehearsals."""
 
 import sqlite3
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
+import pytest
+
 from pullbox.services.auth_service import AuthService
-from tests.e2e.conftest import _TEST_COVER_PNG
+from pullbox.services.whats_new_data_client import PullboxDataClientError, WhatsNewDataClient
+from tests.e2e.conftest import (
+    _TEST_COVER_PNG,
+    _run_async_blocking,
+    _running_live_server,
+    _seed_usage_stats_choice,
+)
 from tests.integration.test_database_migration_target import _migrate
 
 
@@ -65,3 +74,27 @@ def seed_v130(db_path: Path, library_root: Path):
             (archive.name, str(archive), archive.stat().st_size),
         )
     return folder, legacy_snapshot(db_path, folder)
+
+
+@pytest.fixture(scope="module")
+def upgraded_library(browser_name):
+    def populate(db_path, root):
+        nonlocal baseline
+        folder, snapshot = seed_v130(db_path, root)
+        baseline = db_path, folder, snapshot
+
+    baseline = None
+    with (
+        patch.object(
+            WhatsNewDataClient, "_get_json", side_effect=PullboxDataClientError("Offline fixture")
+        ),
+        _running_live_server(before_migration=populate) as url,
+    ):
+        assert baseline is not None
+        _run_async_blocking(_seed_usage_stats_choice())
+        yield url, baseline
+
+
+@pytest.fixture(scope="module")
+def seeded_server(upgraded_library):
+    return upgraded_library[0]

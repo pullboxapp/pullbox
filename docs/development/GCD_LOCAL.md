@@ -61,6 +61,15 @@ refresh, local edits/clears, and reconciled offline-validated paired XML.
 Integration cases run against SQLite and the dedicated disposable PostgreSQL
 database. CI uses deterministic dump-shaped fixtures, not live GCD requests.
 
+On a populated v1.3 SQLite upgrade, linking GCD to a series does not claim
+an owned issue on the strength of its number. If refresh asks for a verified
+issue, open a known issue, select **Link provider**, choose **GCD Local**,
+and confirm the matching issue before refreshing the series again.
+`tests/e2e/test_upgraded_library_linked_catalog.py` exercises this in a browser,
+including a repeat refresh: a paused series stays paused, new issues are skipped,
+and the existing owned comic, custom sidecar, and library-only correction survive
+with automatic sidecar writing off.
+
 ## Story Arcs
 
 The existing Add Story Arc source selector now supports GCD Local discovery,
