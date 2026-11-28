@@ -16,7 +16,14 @@
         {% if code in ['reference_only', 'root_not_managed', 'readonly_source', 'source_unavailable'] %}
           Check library-root access and write permissions. Files kept in place remain protected; don't enable managed writes on a shared library unless you intend Pullbox to modify it.
         {% elif code == 'paired_xml_review_required' %}
-          The comic was imported without changing its embedded metadata. Pullbox couldn't safely update ComicInfo.xml on its own and keep it consistent with MetronInfo.xml. Open the issue to review both documents. Saving a file metadata edit clears this follow-up.
+          The comic was imported without changing its embedded metadata. Pullbox couldn't safely update ComicInfo.xml on its own and keep it consistent with MetronInfo.xml.
+          {% set counts = details.get('page_counts') %}
+          {% if counts and counts.proposed_comicinfo is integer and counts.existing_metroninfo is integer %}
+            Page count at last comparison: ComicInfo.xml would record {{ counts.proposed_comicinfo }}; MetronInfo.xml recorded {{ counts.existing_metroninfo }}. Open the issue and review <strong>Catalog page count</strong> in <strong>Edit metadata</strong>.
+          {% else %}
+            Open the issue to review both documents.
+          {% endif %}
+          Saving a file metadata edit clears this follow-up.
         {% elif code in ['metadata_conflict', 'metadata_requires_review', 'identity_requires_review', 'parent_identity_missing'] %}
           The saved identities or embedded metadata need review. Open the issue and check its match and archive metadata before retrying. Retry does not override conflicting metadata.
         {% elif code in ['source_changed', 'issue_changed', 'binding_changed', 'import_owner_changed'] %}

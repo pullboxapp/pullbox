@@ -53,7 +53,7 @@ def test_conflict_at_write_time_preserves_archive(tmp_path, documents, materiali
         for name, xml in documents:
             archive.writestr(name, xml)
     before = source.read_bytes()
-    with pytest.raises(ImportPairReviewError, match="paired_xml_review_required"):
+    with pytest.raises(ImportPairReviewError, match="paired_xml_review_required") as error:
         if materialize:
             materialize_cbz_with_comicinfo(
                 source,
@@ -64,5 +64,9 @@ def test_conflict_at_write_time_preserves_archive(tmp_path, documents, materiali
             )
         else:
             embed_comicinfo_in_cbz(source, {"PageCount": 1}, pair_renderer=render_open_import_pair)
+    expected = {"requires_paired_writer": True}
+    if documents == [("ComicInfo.xml", CI), ("tags/METRONINFO.XML", MI)]:
+        expected["page_counts"] = {"proposed_comicinfo": 1, "existing_metroninfo": 12}
+    assert error.value.diagnostics() == expected
     assert source.read_bytes() == before
     assert list(tmp_path.iterdir()) == [source]

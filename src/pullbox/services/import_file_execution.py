@@ -1262,7 +1262,7 @@ async def process_import_series_files(
                 continue
 
             comicinfo_payload: dict[str, Any] | None = None
-            metadata_review: str | None = None
+            metadata_review: dict[str, object] | None = None
             with session.no_autoflush:
                 try:
                     prepared = await prepare_file(
@@ -1361,7 +1361,7 @@ async def process_import_series_files(
                             )
                         except ImportPairReviewError as exc:
                             effective_embedded_comicinfo = False
-                            metadata_review = str(exc)
+                            metadata_review = {"error": exc.code, **exc.diagnostics()}
                         else:
                             comicinfo_payload_cache[comicinfo_payload_cache_key] = comicinfo_payload
 
@@ -1491,8 +1491,7 @@ async def process_import_series_files(
                     **(
                         {
                             "status": "failed",
-                            "error": metadata_review,
-                            "requires_paired_writer": True,
+                            **metadata_review,
                         }
                         if metadata_review
                         else {

@@ -260,6 +260,9 @@ async def _run_import_comicinfo_enrichment_while_fenced(
                 imported_file_id=imported_file_id,
                 error=str(exc),
                 log_event=log_event,
+                review_details=exc.diagnostics()
+                if isinstance(exc, ImportPairReviewError)
+                else None,
             )
 
 
@@ -672,6 +675,7 @@ async def _mark_pending_file_failed(
     imported_file_id: int,
     error: str,
     log_event: ImportComicInfoLogEvent,
+    review_details: dict[str, object] | None = None,
 ) -> bool:
     """Record a non-transient failure without letting a lock abort the queue."""
     for attempt in range(1, SQLITE_LOCK_RETRY_ATTEMPTS + 1):
@@ -704,9 +708,12 @@ async def _mark_pending_file_failed(
                     error=error,
                     failed_at=datetime.now(UTC).isoformat(),
                     **(
-                        {"requires_paired_writer": True}
-                        if error == ImportPairReviewError.code
-                        else {}
+                        review_details
+                        or (
+                            {"requires_paired_writer": True}
+                            if error == ImportPairReviewError.code
+                            else {}
+                        )
                     ),
                 )
                 await log_event(

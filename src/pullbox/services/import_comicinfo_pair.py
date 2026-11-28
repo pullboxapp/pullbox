@@ -14,8 +14,19 @@ from pullbox.utilities.comicinfo import merged_comicinfo_xml_from_existing
 class ImportPairReviewError(ValueError):
     code = "paired_xml_review_required"
 
-    def __init__(self) -> None:
+    def __init__(self, *, page_counts: tuple[int, int] | None = None) -> None:
         super().__init__(self.code)
+        self.page_counts = page_counts
+
+    def diagnostics(self) -> dict[str, object]:
+        details: dict[str, object] = {"requires_paired_writer": True}
+        if self.page_counts is not None:
+            proposed, existing = self.page_counts
+            details["page_counts"] = {
+                "proposed_comicinfo": proposed,
+                "existing_metroninfo": existing,
+            }
+        return details
 
 
 def inspect_import_metadata(path: Path) -> tuple[int | None, ArchiveMetadataFiles | None]:
@@ -80,6 +91,16 @@ def check_import_pair(
         or result.identity_conflicts
         or any(item.code != "unmapped_content" for item in result.diagnostics)
     ):
+        for difference in result.differences:
+            if (
+                difference.entity == "issue"
+                and difference.field == "page_count"
+                and type(difference.comicinfo) is int
+                and type(difference.metroninfo) is int
+            ):
+                raise ImportPairReviewError(
+                    page_counts=(difference.comicinfo, difference.metroninfo)
+                )
         raise ImportPairReviewError
     return rendered
 
