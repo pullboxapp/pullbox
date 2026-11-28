@@ -131,6 +131,10 @@
             class="break-words text-xs font-medium text-pb-danger"
             x-text="importErrorMessage"
           ></p>
+          <template x-if="importState === 'failed' && importCanChooseAnotherFile && importLinkedIssueId">
+            <a class="btn-ghost btn-sm" :href="'/issues/' + importLinkedIssueId + '?import_source=copy'"
+               target="_blank" rel="noopener noreferrer">View issue linked to this ID<span class="sr-only"> (opens in a new tab)</span></a>
+          </template>
         </div>
       </div>
     </div>

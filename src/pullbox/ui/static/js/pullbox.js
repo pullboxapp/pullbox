@@ -19610,6 +19610,7 @@ function issueDetailPage(config) {
     importFields: null,
     importPreviewController: null,
     importCanChooseAnotherFile: false,
+    importLinkedIssueId: "",
     importModalOpen: false,
     importPollTimer: null,
     importState: "idle",
@@ -20002,6 +20003,7 @@ function issueDetailPage(config) {
       if (!this.form.file_path || this.importing) return;
 
       this.importCanChooseAnotherFile = false;
+      this.importLinkedIssueId = "";
       this.importing = true;
       this.importModalOpen = true;
       var allowSafetyException = Boolean(this.importAllowSafetyException);
@@ -20037,6 +20039,10 @@ function issueDetailPage(config) {
           if (!previewResponse.ok) {
             this.importCanChooseAnotherFile = previewResponse.status === 409 &&
               previewResponse.headers.get("X-Pullbox-Import-Recovery") === "choose-file";
+            var linkedId = previewResponse.headers.get("X-Pullbox-Linked-Issue-Id") || "";
+            if (this.importCanChooseAnotherFile && /^[1-9][0-9]{0,18}$/.test(linkedId) && linkedId !== String(cfg.issueId)) {
+              this.importLinkedIssueId = linkedId;
+            }
             throw new Error(_extractApiErrorMessage(previewResponse, preview, "Unable to review file metadata."));
           }
           if (!preview && (last || edits)) throw new Error("Paired import settings changed. Close this review and select the file again.");

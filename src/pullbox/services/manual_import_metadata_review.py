@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field, TypeAdapter
+from sqlalchemy import String, cast, or_, select
 
 from pullbox.core.archive import ArchiveError
 from pullbox.core.archive_metadata import (
@@ -23,6 +24,10 @@ from pullbox.core.library_file_ownership import (
     build_file_identity_signature,
     build_managed_placement_signature,
 )
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models.issue import Issue
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.schemas.issue_file_metadata import (  # noqa: TC001 - Pydantic field
     FileMetadataChange,
     FileMetadataConflict,
@@ -41,6 +46,8 @@ from pullbox.services.archive_metadata_rendering import (
 )
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from pullbox.core.metadata_identity import ExternalIdentityRef
     from pullbox.schemas.issue_file_metadata import FileMetadataChoices
     from pullbox.schemas.issue_metadata_editor import (
@@ -50,6 +57,32 @@ if TYPE_CHECKING:
     from pullbox.schemas.metadata_snapshot import MetadataSnapshot
     from pullbox.services.archive_metadata_rendering import RenderedArchiveMetadata
     from pullbox.services.manual_paired_metadata import ManualMetadataPlan
+
+
+async def other_verified_issue_id(
+    session: AsyncSession, embedded: ExternalIdentityRef, selected_id: int
+) -> int | None:
+    """Navigation evidence only; a series claim cannot identify an issue."""
+    if embedded.entity_kind is not MetadataEntityKind.ISSUE:
+        return None
+    owner = (
+        select(Issue.id)
+        .join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
+        .where(
+            Issue.id != selected_id,
+            IssueExternalIdentity.identity_namespace == embedded.namespace,
+            IssueExternalIdentity.external_id == embedded.external_id,
+            IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+        )
+    )
+    if embedded.namespace is IdentityNamespace.COMICVINE:
+        owner = owner.where(
+            or_(
+                Issue.comicvine_id.is_(None),
+                cast(Issue.comicvine_id, String) == embedded.external_id,
+            )
+        )
+    return (await session.scalars(owner)).one_or_none()
 
 
 class ManualImportMetadataPreview(BaseModel):

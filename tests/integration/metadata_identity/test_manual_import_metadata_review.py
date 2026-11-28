@@ -51,6 +51,49 @@ async def gargoyle_case(factory, tmp_path, *, embedded_title="Canonical series")
     return issue_id, source
 
 
+async def test_issue_shortcut_checks_current_ownership_and_comicvine_compatibility(
+    identity_probe_db, tmp_path
+):
+    from pullbox.core.metadata_identity import (
+        ExternalIdentityRef,
+        IdentityNamespace,
+        MetadataEntityKind,
+    )
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from pullbox.services.manual_import_metadata_review import other_verified_issue_id
+
+    _, factory, _ = identity_probe_db
+    selected, _ = await gargoyle_case(factory, tmp_path)
+    ref = ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.ISSUE, "124")
+    async with factory.begin() as session:
+        target = Issue(
+            series_id=(await session.get(Issue, selected)).series_id,
+            comicvine_id=125,
+            issue_number=51,
+        )
+        session.add(target)
+        await session.flush()
+        target_id = target.id
+        claim = IssueExternalIdentity(
+            issue_id=target_id,
+            identity_namespace=ref.namespace,
+            external_id=ref.external_id,
+            verification_state="verified",
+            evidence_kind="provider_result",
+        )
+        session.add(claim)
+        await session.flush()
+        assert await other_verified_issue_id(session, ref, selected) is None
+        target.comicvine_id = 124
+        await session.flush()
+        assert await other_verified_issue_id(session, ref, selected) == target_id
+        assert await other_verified_issue_id(session, ref, target_id) is None
+        await session.delete(claim)
+    async with factory() as session:
+        # The legacy ID alone must not stand in for the removed verified link.
+        assert await other_verified_issue_id(session, ref, selected) is None
+
+
 async def test_manual_review_requires_choices_then_imports_paired_copy(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     issue_id, source = await gargoyle_case(factory, tmp_path)

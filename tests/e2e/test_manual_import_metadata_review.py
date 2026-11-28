@@ -51,8 +51,9 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
     from sqlalchemy import select
 
     from pullbox.database import get_session_factory
+    from pullbox.models.issue import Issue
     from pullbox.models.library import LibraryFile
-    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
     from tests.integration.test_metron_folder_import import _archive
     from tests.integration.test_mylar_recorded_native_identity import seed_ordinary_mylar_followup
 
@@ -72,10 +73,22 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
                     evidence_kind="provider_result",
                 )
             )
+            other = Issue(series_id=issue.series_id, issue_number=4)
+            session.add(other)
+            await session.flush()
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=other.id,
+                    identity_namespace=namespace,
+                    external_id=str(base + 999),
+                    verification_state="verified",
+                    evidence_kind="provider_result",
+                )
+            )
             await session.commit()
-            return job.id, group.id, file.id, issue.id
+            return job.id, group.id, file.id, issue.id, other.id
 
-    job, group, file, issue = _run_async_blocking(seed())
+    job, group, file, issue, other = _run_async_blocking(seed())
     correct = tmp_path / "source" / "002.cbz"
     original = correct.read_bytes()
     wrong = correct.with_name("other.cbz")
@@ -119,6 +132,20 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
     expect(dialog.get_by_role("alert")).to_contain_text(message)
     expect(dialog.get_by_role("progressbar")).to_have_count(0)
     expect(dialog.get_by_role("button", name="Allow once and retry import")).to_have_count(0)
+    destination = dialog.get_by_role("link", name="View issue linked to this ID")
+    if kind == "issue":
+        expect(destination).to_have_attribute("href", f"/issues/{other}?import_source=copy")
+        with detail.expect_popup() as tab:
+            destination.click()
+        alternative = tab.value
+        expect(alternative).to_have_url(f"{seeded_server}/issues/{other}?import_source=copy")
+        expect(alternative.get_by_test_id("issue-action-import")).to_be_visible()
+        expect(alternative.get_by_test_id("file-browser-modal")).to_be_hidden()
+        alternative.close()
+        expect(dialog).to_be_visible()
+    else:
+        # A series ID is not an issue ID even when the numeric IDs coincide.
+        expect(destination).to_have_count(0)
     assert_no_axe_violations(
         detail,
         name=f"manual-import-wrong-{namespace}-{kind}",

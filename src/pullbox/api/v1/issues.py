@@ -76,6 +76,7 @@ from pullbox.services.issue_import_service import (
 from pullbox.services.issue_service import IssueService
 from pullbox.services.manual_import_metadata_review import (
     ManualSourcePreview,
+    other_verified_issue_id,
     preview_manual_source_metadata,
 )
 from pullbox.services.manual_paired_metadata import read_manual_metadata_plan
@@ -1268,12 +1269,18 @@ async def preview_import_file_metadata(
         label = {"gcd": "GCD", "metron": "Metron", "comicvine": "ComicVine", "locg": "LOCG"}[
             ref.namespace
         ]
+        headers = {"X-Pullbox-Import-Recovery": "choose-file"}
+        linked_id = await other_verified_issue_id(session, ref, issue_id)
+        action = "Choose another file for this issue."
+        if linked_id is not None:
+            headers["X-Pullbox-Linked-Issue-Id"] = str(linked_id)
+            action = "View the library issue linked to this ID, or choose another file."
         raise HTTPException(
             409,
             f"This file has {label} {ref.entity_kind.value} ID {ref.external_id}; "
             f"the selected {ref.entity_kind.value} has verified ID {exc.verified.external_id}. "
-            "Choose another file, or open the issue this file belongs to. No file was changed.",
-            headers={"X-Pullbox-Import-Recovery": "choose-file"},
+            f"{action} No file was changed.",
+            headers=headers,
         ) from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=file_metadata_error(exc)) from exc

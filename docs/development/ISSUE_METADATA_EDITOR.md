@@ -61,6 +61,13 @@ Declining it keeps the review open. A changed source, binding, or reviewed
 replacement invalidates approval. Pullbox checks the replacement's content digest
 before moving it aside. The selected source file is never the replacement target.
 
+If the file identifies a different issue, the mismatch still blocks import. When
+that exact provider issue ID has another verified library owner, **View issue
+linked to this ID** opens its details in a new tab. It does not pass a file path,
+start an import, or resolve Follow-up. From that tab, **Import File** requires a
+fresh file selection and preserves the source. A series ID, an unknown issue ID,
+or a stale link does not produce an issue shortcut.
+
 ## Current Field Inventory
 
 | Field | Type / validation | ComicInfo | MetronInfo | Behavior |

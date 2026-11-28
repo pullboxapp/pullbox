@@ -163,6 +163,70 @@ async def test_manual_import_metadata_preview_and_approval(
         get_settings.cache_clear()
 
 
+@pytest.mark.parametrize(
+    ("namespace", "state", "linked"),
+    [
+        ("metron", "verified", True),
+        ("gcd", "verified", False),
+        ("metron", None, False),
+        ("metron", "stale", False),
+        ("metron", "conflicted", False),
+    ],
+)
+async def test_preview_only_links_a_verified_owner_of_the_embedded_issue(
+    client, _db_factory, tmp_path, monkeypatch, namespace, state, linked
+):
+    from zipfile import ZipFile
+
+    from sqlalchemy import select
+
+    from pullbox.config import get_settings
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from tests.integration.metadata_identity.test_manual_import_metadata_review import gargoyle_case
+
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        selected, source = await gargoyle_case(_db_factory, tmp_path)
+        async with _db_factory.begin() as session:
+            series_id = await session.scalar(select(Issue.series_id).where(Issue.id == selected))
+            owner = Issue(series_id=series_id, issue_number=51)
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+            if state:
+                session.add(
+                    IssueExternalIdentity(
+                        issue_id=owner_id,
+                        identity_namespace=namespace,
+                        external_id="43",
+                        verification_state=state,
+                        evidence_kind="provider_result",
+                    )
+                )
+        with ZipFile(source, "w") as archive:
+            archive.writestr("page.jpg", b"page")
+            archive.writestr(
+                "MetronInfo.xml",
+                '<MetronInfo><IDS><ID source="Metron" primary="true">43</ID></IDS></MetronInfo>',
+            )
+        before = source.read_bytes()
+        response = await client.post(
+            f"/api/v1/issues/{selected}/import-file/metadata-preview",
+            json={"file_path": str(source)},
+        )
+        assert response.status_code == 409 and "Metron issue ID 43" in response.json()["detail"]
+        assert response.headers["X-Pullbox-Import-Recovery"] == "choose-file"
+        assert response.headers.get("X-Pullbox-Linked-Issue-Id") == (
+            str(owner_id) if linked else None
+        )
+        assert source.read_bytes() == before
+        async with _db_factory() as session:
+            assert await session.scalar(select(LibraryFile.id)) is None
+    finally:
+        get_settings.cache_clear()
+
+
 async def test_manual_metadata_preview_reports_unreadable_archive(
     client, _db_factory, tmp_path, monkeypatch
 ):
