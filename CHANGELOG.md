@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Add Series** shows representative cover thumbnails for visible GCD API
+  results. A missing cover does not block preview or Add. GCD Local stays offline.
+
 - In **Import Follow-up > Find series**, files tagged with an exact Metron or
   GCD series ID now show their verified library series instead of unrelated
   title matches. If it's missing, preview and add that exact series without

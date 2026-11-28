@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from pullbox import __version__
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
 from pullbox.providers.metadata import gcd_api_normalization as normalize
+from pullbox.providers.metadata.gcd_thumbnail import cover_ticket
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
     MetadataPage,
@@ -318,6 +319,25 @@ class GcdApiV2Source:
             return MetadataFetch(status=SourceStatus.OK, data=row)
         except (ValueError, TypeError, ArithmeticError):
             raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE) from None
+
+    async def representative_cover(self, external_id: str) -> MetadataFetch[SecretStr]:
+        identifier = normalize.external_id(external_id)
+        params = {"series": identifier, "variant_of": "false", "page_size": "1", "page": "1"}
+        status, payload = await self._get("issues/", params)
+        if status is not SourceStatus.OK:
+            return MetadataFetch(status=status)
+        rows, _, _ = _envelope(payload, "issues/", params)
+        if rows:
+            raw = normalize.object_row(rows[0])
+            if (
+                "variant_of" in raw
+                and raw["variant_of"] is None
+                and normalize.issue(raw).series_external_id == identifier
+            ):
+                ticket = cover_ticket(raw.get("cover_url"))
+                if ticket is not None:
+                    return MetadataFetch(status=SourceStatus.OK, data=ticket)
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
 
     async def series(
         self, external_id: str, *, validator: str | None = None

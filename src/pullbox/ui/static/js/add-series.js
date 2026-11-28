@@ -13,7 +13,7 @@ function safeSeriesCoverUrl(value) {
   } catch (_) { return ''; }
 }
 
-function metronSeriesCover(config = {}) {
+function metadataSeriesCover(config = {}) {
   return {
     coverUrl: '', coverLoaded: false, coverState: 'pending',
     coverDisposed: false, coverController: null, coverObserver: null,
@@ -38,6 +38,23 @@ function metronSeriesCover(config = {}) {
       const timeout = setTimeout(() => controller.abort(), 15000);
       this.coverState = 'loading';
       try {
+        if (this.$el.dataset.coverSource === 'gcd_api_v2') {
+          const { coverSeriesId: id, coverSourceRevision: revision } = this.$el.dataset;
+          if (!/^[1-9][0-9]{0,17}$/.test(id) || !/^[0-9]{1,18}$/.test(revision)) return;
+          const img = this.$el.querySelector('[data-metadata-series-cover]');
+          if (!img) return;
+          // Keep one visible-row lookup in flight. The image never receives the GCD ticket.
+          const loaded = await new Promise(resolve => {
+            const signal = controller.signal;
+            signal.addEventListener('abort', () => resolve(false), { once: true });
+            img.addEventListener('load', () => resolve(true), { once: true, signal });
+            img.addEventListener('error', () => resolve(false), { once: true, signal });
+            this.coverUrl = `/api/v1/metadata/gcd/series/${id}/thumbnail?revision=${revision}`;
+          });
+          controller.abort();
+          if (!loaded) this.coverUrl = '';
+          return;
+        }
         const response = await fetch('/api/v1/metadata/series/issues', {
           method: 'POST', signal: controller.signal,
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },

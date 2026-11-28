@@ -1,10 +1,10 @@
 """Metadata source configuration, discovery and explicit connection checks."""
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from pydantic import ValidationError
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser, Settings
@@ -13,6 +13,7 @@ from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.library import LibraryRoot
 from pullbox.providers.metadata.gcd_api_v2 import GCD_API_ORIGIN
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.providers.metadata.gcd_thumbnail import ThumbnailCache, fetch_thumbnail
 from pullbox.schemas.metadata_sources import (
     DeferredMetadataRead,
     GcdSignInRequest,
@@ -41,6 +42,7 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.gcd_local_activation import activate_snapshot, validate_for_request
 from pullbox.services.gcd_sign_in import sign_in_gcd
+from pullbox.services.metadata_account_admission import account_key
 from pullbox.services.metadata_arc_preview import preview_source_arc
 from pullbox.services.metadata_discovery import (
     MetadataSourceError,
@@ -51,6 +53,7 @@ from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_series_adoption import SeriesAdoptionError
 from pullbox.services.metadata_series_artwork import representative_series_cover
 from pullbox.services.metadata_series_preview import preview_series_folder, preview_source_series
+from pullbox.services.metadata_source_reads import read_gcd_cover
 from pullbox.services.metadata_source_status import deferred_work, source_status
 from pullbox.services.metadata_sources import (
     SourceConfigurationConflictError,
@@ -177,6 +180,57 @@ async def preview_series(
                     409, "Check this library root's naming settings, then retry the preview."
                 ) from exc
     return result
+
+
+@router.get(
+    "/gcd/series/{external_id}/thumbnail",
+    response_class=Response,
+    responses={200: {"content": {"image/jpeg": {}}}},
+)
+async def gcd_search_thumbnail(
+    external_id: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,17}$")],
+    revision: Annotated[int, Query(ge=0, lt=2**63)],
+    request: Request,
+    session: DbSession,
+    _user: AuthenticatedUser,
+    settings: Settings,
+) -> Response:
+    if not settings.metadata_gcd_api_v2_enabled:
+        raise HTTPException(404, "GCD thumbnail unavailable.")
+    source = MetadataSource.GCD_API_V2
+    runtime = await load_source_runtime(session, gcd_api_enabled=True)
+    selected = next(item for item in runtime if item.policy.source is source)
+    if selected.policy.revision != revision:
+        raise HTTPException(409, "GCD settings changed. Search again.")
+    if (
+        not selected.policy.enabled
+        or selected.unavailable is not None
+        or selected.credential is None
+    ):
+        raise HTTPException(404, "GCD thumbnail unavailable.")
+    await session.rollback()
+
+    async def load() -> bytes | None:
+        result = await read_gcd_cover(
+            MetadataSourceRegistry(runtime, gcd_api_enabled=True), external_id
+        )
+        return (
+            await fetch_thumbnail(result.data)
+            if result.status is SourceStatus.OK and result.data
+            else None
+        )
+
+    if not hasattr(request.app.state, "gcd_search_thumbnails"):
+        request.app.state.gcd_search_thumbnails = ThumbnailCache()
+    pixels = await request.app.state.gcd_search_thumbnails.get(
+        (account_key(selected), revision, external_id), load
+    )
+    if pixels is None:
+        raise HTTPException(404, "GCD thumbnail unavailable.")
+    await _require_source_revision(session, source, revision)
+    return Response(
+        content=pixels, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.post("/series/issues", response_model=SeriesIssuePageRead)

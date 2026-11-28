@@ -26,6 +26,8 @@ from pullbox.services.metadata_discovery import MetadataSourceError
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from pydantic import SecretStr
+
     from pullbox.services.metadata_discovery import MetadataSourceAdapter, MetadataSourceRegistry
 
 logger = structlog.get_logger(__name__)
@@ -386,6 +388,29 @@ async def read_recent_issues(
 
     # A checkpoint-specific slice must not reuse a full-catalog page cache entry.
     return await _read(registry, source, SourceCapability.RECENT_ISSUES, operation, validate, None)
+
+
+async def read_gcd_cover(
+    registry: MetadataSourceRegistry, external_id: str
+) -> MetadataFetch[SecretStr]:
+    from pullbox.providers.metadata.gcd_api_v2 import GcdApiV2Source
+
+    async def operation(
+        adapter: MetadataSourceAdapter, _validator: str | None
+    ) -> MetadataFetch[SecretStr]:
+        if not isinstance(adapter, GcdApiV2Source):
+            raise MetadataSourceError(SourceStatus.UNSUPPORTED)
+        return await adapter.representative_cover(external_id)
+
+    # Share account admission and cooldowns, but never enter the durable metadata cache.
+    return await _read(
+        registry,
+        MetadataSource.GCD_API_V2,
+        SourceCapability.ISSUE_LIST,
+        operation,
+        lambda _: None,
+        None,
+    )
 
 
 async def read_issues(

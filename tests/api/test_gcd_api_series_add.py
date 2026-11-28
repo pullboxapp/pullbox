@@ -86,6 +86,92 @@ async def gcd_add_setup(authenticated_client, sec_app, sec_db, monkeypatch, tmp_
     }
 
 
+async def test_search_thumbnail_is_private_revision_scoped_and_not_a_catalog_value(
+    authenticated_client, sec_app, gcd_add_setup, monkeypatch, caplog
+):
+    import io
+
+    from PIL import Image
+
+    from pullbox.api.deps import get_settings_dep
+
+    fixture = gcd_add_setup
+    ticket = "https://files1.comics.org/img/gcd/covers_by_id/753/w400/753511.jpg?verify=123-example"
+    fixture["records"][:] = [{**issue_row(), "cover_url": ticket, "variant_of": None}]
+    upstream, image = [], io.BytesIO()
+    Image.new("RGB", (400, 600), "blue").save(image, format="JPEG", comment=b"not for the browser")
+
+    def cdn(request):
+        upstream.append(request)
+        return httpx.Response(
+            200, headers={"Content-Type": "image/jpeg"}, stream=httpx.ByteStream(image.getvalue())
+        )
+
+    monkeypatch.setattr(
+        "pullbox.providers.metadata.gcd_thumbnail.cover_transport",
+        lambda: httpx.MockTransport(cdn),
+    )
+    revision = fixture["body"]["source_revision"]
+    path = "/api/v1/metadata/gcd/series/50494/thumbnail"
+    assert (
+        await authenticated_client.get(path, params={"revision": revision + 1})
+    ).status_code == 409
+    assert not fixture["calls"] and not upstream
+    caplog.set_level("INFO", logger="httpx")
+    for _ in range(2):
+        response = await authenticated_client.get(path, params={"revision": revision})
+        assert response.status_code == 200 and response.headers["content-type"] == "image/jpeg"
+        assert b"verify=" not in response.content and b"not for the browser" not in response.content
+        with Image.open(io.BytesIO(response.content)) as thumb:
+            assert thumb.size == (160, 240)
+    assert len(fixture["calls"]) == len(upstream) == 1
+    assert dict(fixture["calls"][0].url.params) == {
+        "series": "50494",
+        "page_size": "1",
+        "page": "1",
+        "variant_of": "false",
+    }
+    assert str(upstream[0].url) == ticket
+    assert "authorization" not in upstream[0].headers and "cookie" not in upstream[0].headers
+    assert "123-example" not in caplog.text
+    sec_app.dependency_overrides[get_settings_dep] = lambda: get_settings().model_copy(
+        update={"metadata_gcd_api_v2_enabled": False}
+    )
+    assert (await authenticated_client.get(path, params={"revision": revision})).status_code == 404
+    assert len(fixture["calls"]) == len(upstream) == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"series": {"id": 111}},
+        {"variant_of": 42},
+        {"cover_url": None},
+        {"cover_url": "https://example.test/not-gcd.jpeg"},
+    ],
+)
+async def test_thumbnail_never_fetches_unrelated_or_missing_artwork(
+    authenticated_client, gcd_add_setup, monkeypatch, fields
+):
+    row = {
+        **issue_row(),
+        "variant_of": None,
+        "cover_url": "https://files1.comics.org/img/gcd/covers_by_id/1/w400/1.jpg?verify=123",
+        **fields,
+    }
+    gcd_add_setup["records"][:] = [row]
+    monkeypatch.setattr(
+        "pullbox.providers.metadata.gcd_thumbnail.cover_transport",
+        lambda: pytest.fail("No eligible cover"),
+    )
+    response = await authenticated_client.get(
+        "/api/v1/metadata/gcd/series/50494/thumbnail",
+        params={"revision": gcd_add_setup["body"]["source_revision"]},
+    )
+    assert response.status_code == 404
+    assert len(gcd_add_setup["calls"]) == 1
+
+
 async def test_real_gcd_shape_previews_and_adds_two_canonical_issues(
     authenticated_client,
     sec_db,

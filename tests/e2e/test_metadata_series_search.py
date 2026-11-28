@@ -18,10 +18,16 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def metron_search(monkeypatch):
+def metron_search(monkeypatch, request):
     from pullbox.providers.metadata import sources
     from pullbox.ui import series_routes
 
+    source = getattr(request, "param", Source.METRON_API)
+    if source is Source.GCD_API_V2:
+        settings = series_routes.get_settings().model_copy(
+            update={"metadata_gcd_api_v2_enabled": True}
+        )
+        monkeypatch.setattr(series_routes, "get_settings", lambda: settings)
     calls = []
 
     class Adapter:
@@ -29,14 +35,14 @@ def metron_search(monkeypatch):
             calls.append((query.query, offset, query.search_mode))
             rows = [
                 ProviderSeriesRead(
-                    source=Source.METRON_API,
-                    identity_namespace=Source.METRON_API.identity_namespace,
+                    source=source,
+                    identity_namespace=source.identity_namespace,
                     external_id=str(index),
                     title=f"Search example {index:02}",
                     year_start=2024,
                     publisher="Test publisher",
                     issue_count=12,
-                    resource_url=f"https://metron.cloud/series/{index}/",
+                    resource_url=None,
                 )
                 for index in range(1, 46)
             ]
@@ -49,7 +55,7 @@ def metron_search(monkeypatch):
             pass
 
     registrations = sources.metadata_sources()
-    registrations[Source.METRON_API] = SourceRegistration(
+    registrations[source] = SourceRegistration(
         frozenset({SourceCapability.SERIES_SEARCH}), lambda runtime: Adapter()
     )
     monkeypatch.setattr(sources, "metadata_sources", lambda: registrations)
@@ -58,14 +64,48 @@ def metron_search(monkeypatch):
         "load_source_runtime",
         AsyncMock(
             return_value=[
-                SourceRuntime(
-                    default_policy(Source.METRON_API).model_copy(update={"enabled": True})
-                ),
+                SourceRuntime(default_policy(source).model_copy(update={"enabled": True})),
                 SourceRuntime(default_policy(Source.COMICVINE_API)),
             ]
         ),
     )
     return calls
+
+
+@pytest.mark.parametrize("metron_search", [Source.GCD_API_V2, Source.GCD_LOCAL], indirect=True)
+def test_gcd_result_artwork_is_local_and_optional(
+    authed_page, seeded_server, metron_search, request
+):
+    source = request.node.callspec.params["metron_search"]
+    page = authed_page
+    pixel = io.BytesIO()
+    Image.new("RGB", (2, 3)).save(pixel, format="JPEG")
+    paths = []
+
+    def thumbnail(route):
+        paths.append(route.request.url)
+        if "/1/thumbnail?" in route.request.url:
+            route.fulfill(content_type="image/jpeg", body=pixel.getvalue())
+        else:
+            route.fulfill(status=404)
+
+    page.route("**/api/v1/metadata/gcd/series/*/thumbnail?*", thumbnail)
+    page.goto(
+        f"{seeded_server}/series/add?q=Artwork+{source.value}&source={source.value}&sort=title"
+    )
+    cards = page.get_by_test_id("add-series-result-card")
+    expect(cards).to_have_count(20)
+    if source is Source.GCD_LOCAL:
+        expect(cards.first.locator(".add-series-result-cover-empty")).to_be_visible()
+        expect(cards.locator("[data-metadata-series-cover]")).to_have_count(0)
+        assert not paths
+        return
+    expect(cards.first.locator("[data-metadata-series-cover]")).to_be_visible()
+    expect(cards.nth(1).locator("[data-cover-state]")).to_have_attribute(
+        "data-cover-state", "unavailable"
+    )
+    expect(cards.nth(1).get_by_role("button", name="Add", exact=True)).to_be_enabled()
+    assert 0 < len(paths) < 20 and all(path.startswith(seeded_server) for path in paths)
 
 
 def test_source_switch_does_not_name_the_previous_provider_while_loading(

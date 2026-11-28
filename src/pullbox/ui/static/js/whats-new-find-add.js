@@ -1,5 +1,5 @@
 function discoverySeriesCover(result, revision) {
-  const cover = metronSeriesCover({ externalId: result.external_id, sourceRevision: revision });
+  const cover = metadataSeriesCover({ externalId: result.external_id, sourceRevision: revision });
   return {
     ...cover,
     init() {

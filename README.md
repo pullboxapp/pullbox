@@ -259,7 +259,9 @@ In **Settings > Metadata > GCD API v2 access**, choose **Sign in with GCD
 instead**, or select **Enable GCD API v2**, enter your production token, and
 choose **Save GCD API settings**. With a manually entered token, use **Test
 connection** in the **Metadata sources** list. Signing in already tests the
-token; Pullbox does not save your GCD password. GCD Local remains independent.
+token; Pullbox does not save your GCD password. Visible GCD API results in
+**Add Series** show a representative issue cover when available. No extra flag
+is needed. GCD Local remains offline and does not request these thumbnails.
 
 To try **What's New > Find & Add** and **Watch**, set just
 `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=true` in your Compose `.env`.

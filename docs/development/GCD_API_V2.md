@@ -105,15 +105,25 @@ GCD API settings** reads back the saved state for both the form and **Test
 connection** without repeating the save, sign-in, or connection check. Pending
 source-order edits stay separate; resetting them does not undo that status.
 
+## Add Series Thumbnails
+
+Only visible GCD API result cards request artwork. The authenticated Pullbox
+route checks the source revision and looks up one non-variant issue belonging
+to that series. It uses the signed cover URL server-side without sending the
+API token to the image host or following redirects. The client receives a
+resized JPEG, never the signed URL. Only thumbnail bytes are cached briefly in
+memory. Missing artwork leaves the placeholder; it does not affect preview,
+Add, the library, or GCD Local.
+
 ## Deliberately Incomplete
 
-This milestone does not add GCD cover ingestion, conditional refresh,
+This milestone does not add persistent GCD cover ingestion, conditional refresh,
 recent-issue discovery, or automatic identity matching. The authenticated
 qualification below covers series search, preview, Add, repeat Add, a multi-page
 issue catalog, and series refresh. It does not qualify Story Arc membership.
 Production issue detail for Badrock #2 (765610) included a signed cover URL
-and two issue-level editing credits. Neither is used as series artwork or a
-complete creator list. Series detail for Invincible (17010) had no cover URL.
+and two issue-level editing credits. Neither is stored as canonical series
+artwork or a complete creator list. Series detail for Invincible (17010) had no cover URL.
 No production automatic-writing default, import/recovery policy, reader state,
 or file-safety guarantee changes here. Cross-series cover variants are not
 implicitly reassigned; inconsistent catalog membership requires review.

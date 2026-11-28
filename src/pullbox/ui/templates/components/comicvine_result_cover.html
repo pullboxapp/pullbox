@@ -1,8 +1,9 @@
-{% macro comicvine_result_cover(cover_url, title, href=none, link_testid=none, metron_id=none, source_revision=none) -%}
+{% macro comicvine_result_cover(cover_url, title, href=none, link_testid=none, series_id=none, source=none, source_revision=none) -%}
   <div class="add-series-result-cover"
-    {% if metron_id and source_revision is not none %}
-      x-data="metronSeriesCover()"
-      data-cover-series-id="{{ metron_id }}"
+    {% if series_id and source_revision is not none %}
+      x-data="metadataSeriesCover()"
+      data-cover-series-id="{{ series_id }}"
+      data-cover-source="{{ source }}"
       data-cover-source-revision="{{ source_revision }}"
       :data-cover-state="coverState"
     {% endif %}
@@ -14,7 +15,7 @@
         class="block h-full w-full transition-opacity hover:opacity-95"
       >
     {% endif %}
-    {% if metron_id and source_revision is not none %}
+    {% if series_id and source_revision is not none %}
       <img :src="coverUrl || null" alt="{{ title }}" class="h-full w-full object-cover"
         data-metadata-series-cover x-show="coverLoaded" x-cloak
         @load="coverLoaded = true; coverState = 'ready'"
