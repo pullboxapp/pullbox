@@ -152,8 +152,10 @@ documents neither an arc filter nor a batch ID lookup.
 
 When exact arc detail succeeds but the first membership page returns 404,
 Add Story Arc offers a separate preview of the same GCD ID from an enabled
-local dump, or a link to set up GCD Local in Metadata settings. The API preview
-never reads the dump automatically. A local preview must pass its own membership
+local dump, or a link to set up GCD Local in Metadata settings. After validating
+the dump, choose **Return to Story Arc preview** to review that same arc using
+GCD Local. Saving settings does not open the preview or add the arc. The API
+preview never reads the dump automatically. A local preview must pass its own membership
 checks and is saved only on explicit Add. Refresh stays on the arc's saved source.
 An absent arc, a missing later page, rate limiting, and other failures do not
 offer this action.

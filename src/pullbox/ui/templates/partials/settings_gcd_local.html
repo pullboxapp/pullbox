@@ -24,6 +24,10 @@
       </div>
       <p role="alert" class="text-sm text-pb-danger" x-show="gcdError" x-text="gcdError" x-cloak></p>
       <p role="status" class="text-sm text-pb-success" x-show="gcdMessage" x-text="gcdMessage" x-cloak></p>
+      {% if gcd_setup_arc_id %}
+        <a class="btn-ghost" href="/story-arcs/catalog/gcd_local/{{ gcd_setup_arc_id }}"
+           x-show="!gcdBusy && !gcdError && gcdBase?.enabled && gcdPath.trim() === gcdBase.settings.database_path" x-cloak>Return to Story Arc preview</a>
+      {% endif %}
     </div>
     {% call settings_footer(align="end") %}
       <div class="settings-footer-actions ml-auto justify-end">

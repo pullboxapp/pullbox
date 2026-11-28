@@ -76,7 +76,7 @@
   {% if source_key|default("") == "gcd_api_v2" %}
   <div x-cloak x-show="gcdMemberRecovery" class="flex flex-wrap items-center gap-3">
     <a x-show="gcdMemberRecovery === 'local'" href="/story-arcs/catalog/gcd_local/{{ provider_id }}" class="btn-ghost">Preview with GCD Local</a>
-    <a x-show="gcdMemberRecovery === 'settings'" href="/settings?tab=metadata#gcd-local-path" class="btn-ghost">Set up GCD Local</a>
+    <a x-show="gcdMemberRecovery === 'settings'" href="/settings?tab=metadata&amp;gcd_arc={{ provider_id }}#gcd-local-path" class="btn-ghost">Set up GCD Local</a>
     <span class="text-sm text-pb-text-sec">A local preview uses your GCD database instead of the API. You can review its issues before adding the arc.</span>
   </div>
   {% endif %}

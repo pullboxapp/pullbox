@@ -110,7 +110,6 @@ def test_unavailable_member_endpoint_prevents_add_and_retry_recovers(
     expect(surface).to_have_attribute("data-preview-ready", "false")
     settings = page.get_by_role("link", name="Set up GCD Local")
     expect(settings).to_be_visible()
-    expect(settings).to_have_attribute("href", "/settings?tab=metadata#gcd-local-path")
     writes = []
     page.on(
         "request", lambda request: writes.append(request.url) if request.method == "POST" else None
@@ -135,16 +134,34 @@ def test_unavailable_member_endpoint_prevents_add_and_retry_recovers(
     ).to_have_count(2)
     settings.click()
     card = page.get_by_test_id("gcd-local-access")
-    card.get_by_label("GCD SQLite database").fill(str(arc_dump(tmp_path / "gcd.db")))
+    resume = card.get_by_role("link", name="Return to Story Arc preview")
+    path = card.get_by_label("GCD SQLite database")
+    expect(resume).to_be_hidden()
+    path.fill(str(tmp_path / "missing.db"))
+    card.get_by_role("button", name="Validate and enable GCD").click()
+    expect(card.get_by_role("alert")).to_be_visible()
+    expect(resume).to_be_hidden()
+    path.fill(str(arc_dump(tmp_path / "gcd.db")))
     with page.expect_response("**/sources/gcd_local") as configured:
         card.get_by_role("button", name="Validate and enable GCD").click()
     assert configured.value.ok
     try:
-        page.goto(f"{seeded_server}/story-arcs/catalog/gcd_api_v2/4")
-        page.get_by_role("link", name="Preview with GCD Local").click()
+        expect(resume).to_be_visible()
+        expect(resume).to_have_attribute("href", "/story-arcs/catalog/gcd_local/4")
+        path.fill(str(tmp_path / "another.db"))
+        expect(resume).to_be_hidden()
+        page.reload()
+        expect(resume).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 800})
+        assert_no_axe_violations(
+            page, name="gcd-local-arc-return", include=['[data-testid="gcd-local-access"]']
+        )
+        api_calls = list(gcd_arc_wire["calls"])
+        resume.press("Enter")
         page.wait_for_url("**/story-arcs/catalog/gcd_local/4")
         expect(surface).to_have_attribute("data-preview-ready", "true")
         expect(surface.locator("[data-provider-issue-id]")).to_have_count(3)
+        assert gcd_arc_wire["calls"] == api_calls
         assert not writes
     finally:
         page.goto(f"{seeded_server}/settings?tab=metadata")

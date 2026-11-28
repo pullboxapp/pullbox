@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 
 from fastapi import APIRouter, Query, Request
@@ -479,6 +480,10 @@ async def _load_settings_response_context(
     tab = _normalize_settings_tab(tab)
     tab_data = await load_settings_tab(request, session, tab)
     extra: dict[str, object] = dict(tab_data)
+    if tab == "metadata":
+        arc_id = request.query_params.get("gcd_arc", "")
+        if re.fullmatch(r"[1-9][0-9]{0,254}", arc_id):
+            extra["gcd_setup_arc_id"] = arc_id
     if tab == "ui":
         from pullbox.core.display_time import load_display_settings
 
