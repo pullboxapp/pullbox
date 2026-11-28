@@ -14,16 +14,16 @@ on 2026-11-28 listed token authentication, series, issues, and Story Arc list/de
 An authenticated, opt-in production connection is a v2.0 release requirement.
 The adapter was checked with anonymous public reads: series search and detail
 for Badrock (1995), its two canonical issues (also paged one at a time), and
-exact issue 765610. The observed records passed preview, Add, repeat Add and
-refresh in a disposable library. This is not evidence of a successful
-real-account sign-in.
+exact issue 765610. Those anonymous checks are separate from the authenticated
+lab qualification recorded under Verification And Manual Test.
 
 - [x] Switch the fixed API base, token exchange and same-origin pagination
   checks together. Require explicit authorization for production credentials;
   don't silently send a saved beta token to the new origin.
-- [ ] Qualify Settings connection test, series search/add, paginated issue
-  retrieval and refresh in isolation. Verify that disabling the source makes
-  no requests and that auth and rate-limit failures are actionable.
+- [x] Qualify the saved-token Settings connection test, series search/Add,
+  paginated issue retrieval, and series refresh with a real GCD account in
+  isolation. Exercise disabled-source, auth and rate-limit behavior separately
+  in offline tests rather than deliberately exhausting the real account.
 - [ ] Qualify Story Arc membership separately. The published schema did not list
   `story-arcs/{id}/issues/` or a Story Arc filter on the issues list. Confirm
   whether the arc detail's `stories[].issue` references can supply complete
@@ -104,9 +104,9 @@ source-order edits stay separate; resetting them does not undo that status.
 ## Deliberately Incomplete
 
 This milestone does not add GCD cover ingestion, conditional refresh,
-recent-issue discovery, or automatic identity matching. The live qualification
-below covers series search, preview, Add, and repeat-Add. It does not qualify
-Story Arc membership.
+recent-issue discovery, or automatic identity matching. The authenticated
+qualification below covers series search, preview, Add, repeat Add, a multi-page
+issue catalog, and series refresh. It does not qualify Story Arc membership.
 No production automatic-writing default, import/recovery policy, reader state,
 or file-safety guarantee changes here. Cross-series cover variants are not
 implicitly reassigned; inconsistent catalog membership requires review.
@@ -189,6 +189,18 @@ unmonitored series and one folder; the second returned the same series. Both
 issues retained their GCD IDs and neither was marked owned. The separate 2026
 series, its issue and file records, and both original file hashes were
 unchanged. This exercised the Add command, not a click in a signed-in browser.
+
+An authenticated read of the Invincible (2003) catalog for GCD series 17010
+returned 100 canonical issues on page one and 45 on page two. All 145 issue
+IDs were unique, each had the requested parent, and the second page had no
+continuation. The series was not added to the lab.
+
+For refresh, an isolated in-memory library started with Badrock (1995) and
+only its verified first issue. GCD API v2 was its only enabled source. The
+application refresh command retrieved the live catalog, kept the first issue's
+local ID, and registered the missing second issue. A repeat refresh kept the
+same two local and external issue IDs and added nothing. No comic files were
+created; the 8585 library database was opened read-only for this check.
 
 For an explicitly feature-enabled development instance:
 
