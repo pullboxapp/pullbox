@@ -482,8 +482,18 @@ async def _load_settings_response_context(
     extra: dict[str, object] = dict(tab_data)
     if tab == "metadata":
         arc_id = request.query_params.get("gcd_arc", "")
-        if re.fullmatch(r"[1-9][0-9]{0,254}", arc_id):
-            extra["gcd_setup_arc_id"] = arc_id
+        check = request.query_params.get("gcd_arc_check", "")
+        if not check and re.fullmatch(r"[1-9][0-9]{0,254}", arc_id):
+            extra["gcd_return_url"] = f"/story-arcs/catalog/gcd_local/{arc_id}"
+            extra["gcd_return_label"] = "Return to Story Arc preview"
+        elif not arc_id and (
+            pair := re.fullmatch(r"([1-9][0-9]{0,18})\.([1-9][0-9]{0,18})", check)
+        ):
+            local_id, revision = map(int, pair.groups())
+            if max(local_id, revision) < 2**63:
+                extra["gcd_return_url"] = f"/story-arcs/{local_id}/catalog-refresh"
+                extra["gcd_return_label"] = "Return to update check"
+                extra["gcd_rejected_revision"] = revision
     if tab == "ui":
         from pullbox.core.display_time import load_display_settings
 

@@ -31,8 +31,7 @@ def live_server(browser_name):
         yield url
 
 
-def configure_dump(page, server, path):
-    page.goto(f"{server}/settings?tab=metadata")
+def validate_dump(page, path):
     card = page.get_by_test_id("gcd-local-access")
     card.get_by_label("GCD SQLite database").fill(str(path))
     with page.expect_response("**/sources/gcd_local") as saved:
@@ -71,7 +70,8 @@ def test_local_fallback_add_and_refresh_preserve_review(
     before = [hashlib.sha256(path.read_bytes()).digest() for path in (first, second)]
     page = gcd_page
     enable(page)
-    configure_dump(page, seeded_server, first)
+    page.goto(f"{seeded_server}/settings?tab=metadata")
+    validate_dump(page, first)
     gcd_arc_wire["failure"] = True
     page.goto(f"{seeded_server}/story-arcs/add?q=Civil+War&source=gcd_api_v2")
     page.get_by_role("link", name="Preview members of Civil War", exact=True).click()
@@ -99,9 +99,23 @@ def test_local_fallback_add_and_refresh_preserve_review(
         ("11", True),
     ]
 
-    configure_dump(page, seeded_server, second)
+    restored = tmp_path / "restored.db"
+    restored.write_bytes(first.read_bytes())
+    restored.replace(first)
     page.goto(arc_url)
     page.get_by_test_id("story-arc-action-provider-review").click()
+    alert = page.get_by_role("alert").filter(has_text="Couldn't finish the update check")
+    expect(alert).to_contain_text("Validate and enable GCD")
+    expect(page.get_by_role("button", name="Save reviewed changes")).to_have_count(0)
+    assert _run_async_blocking(saved_arc(arc_id)) == (source, initial)
+    alert.get_by_role("link", name="Review GCD Local settings").click()
+    resume = page.get_by_role("link", name="Return to update check")
+    expect(resume).to_be_hidden()
+    validate_dump(page, second)
+    expect(resume).to_be_visible()
+    page.reload()
+    expect(resume).to_have_attribute("href", f"/story-arcs/{arc_id}/catalog-refresh")
+    resume.press("Enter")
     expect(page.get_by_test_id("story-arc-update-hero")).to_contain_text("Compare GCD local")
     expect(page.get_by_test_id("story-arc-update-additions")).to_contain_text("50-x")
     removed = page.get_by_test_id("story-arc-update-removals")

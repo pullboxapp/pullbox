@@ -17,9 +17,9 @@ from pullbox.schemas.metadata_arc_catalog import (
     ArcCatalogRefresh,
     ArcCatalogSelection,
 )
-from pullbox.schemas.metadata_sources import StoryArcPreviewQuery
+from pullbox.schemas.metadata_sources import SourceStatus, StoryArcPreviewQuery
 from pullbox.services.cover_url_service import build_story_arc_cover_url
-from pullbox.services.metadata_arc_catalog import GcdArcMemberListMissingError
+from pullbox.services.metadata_arc_catalog import GcdArcMemberListMissingError, StoryArcSourceError
 from pullbox.services.metadata_arc_commands import (
     ArcCommandResult,
     catalog_writer,
@@ -216,6 +216,7 @@ async def source_refresh_preview(
     catalog = arc.diagnostics.get("provider_catalog", {})
     root = catalog.get("canonical_library_root_id") if isinstance(catalog, dict) else None
     preview = changes = None
+    revalidate_gcd = False
     message = command_message(code=error) if error else ""
     revision = 0
     try:
@@ -228,6 +229,16 @@ async def source_refresh_preview(
     except (StoryArcServiceError, ValidationError) as exc:
         await session.rollback()
         preview, changes, message = None, None, command_message(exc)
+        revalidate_gcd = (
+            selection.source is MetadataSource.GCD_LOCAL
+            and isinstance(exc, StoryArcSourceError)
+            and exc.source_status is SourceStatus.INVALID_CONFIG
+        )
+        if revalidate_gcd:
+            message = (
+                "Check the mounted GCD database path in Metadata settings, then choose "
+                "Validate and enable GCD. Your reading order and files haven't changed."
+            )
     roots, truncated = await load_story_arc_placement_roots(session, selected_root_id=None)
     return _render(
         request,
@@ -239,6 +250,7 @@ async def source_refresh_preview(
         arc_comicvine_url=resource_url,
         source_label=SOURCE_LABELS[selection.source],
         source_revision=revision,
+        revalidate_gcd=revalidate_gcd,
         preview=preview,
         changes=changes,
         error_message=message,

@@ -24,9 +24,9 @@
       </div>
       <p role="alert" class="text-sm text-pb-danger" x-show="gcdError" x-text="gcdError" x-cloak></p>
       <p role="status" class="text-sm text-pb-success" x-show="gcdMessage" x-text="gcdMessage" x-cloak></p>
-      {% if gcd_setup_arc_id %}
-        <a class="btn-ghost" href="/story-arcs/catalog/gcd_local/{{ gcd_setup_arc_id }}"
-           x-show="!gcdBusy && !gcdError && gcdBase?.enabled && gcdPath.trim() === gcdBase.settings.database_path" x-cloak>Return to Story Arc preview</a>
+      {% if gcd_return_url %}
+        <a class="btn-ghost" href="{{ gcd_return_url }}"
+           x-show="!gcdBusy && !gcdError && gcdBase?.enabled && gcdPath.trim() === gcdBase.settings.database_path{% if gcd_rejected_revision is defined %} && gcdBase.revision > {{ gcd_rejected_revision }}{% endif %}" x-cloak>{{ gcd_return_label }}</a>
       {% endif %}
     </div>
     {% call settings_footer(align="end") %}

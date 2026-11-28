@@ -673,6 +673,14 @@ read-only, use **Copy**: migration preserves your existing transfer setting,
 and **Move** requires permission to remove the source. Check that the issue
 is owned, the imported pages are readable, and the source copy is intact.
 
+If you use GCD Local, mount the external GCD dump separately from your
+application database. Open a saved Story Arc and choose **Check for updates**.
+Its source, reading order and skipped issues should match your SQLite library.
+If you restored a copy of the dump, even identical bytes can have a new file
+identity. Choose **Review GCD Local settings**, check the mounted path, then
+**Validate and enable GCD** and **Return to update check**. You do not need to
+re-add the arc. Reviewing the comparison does not save changes or rewrite comics.
+
 In **Import Follow-up**, preview **Recheck deferred files** for a completed
 import. A record proven to match an already registered file should not create
 a second copy. A file without sufficient evidence should remain in Follow-up.

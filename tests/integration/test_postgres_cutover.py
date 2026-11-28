@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+import shutil
 import sqlite3
 import time
 from contextlib import closing
@@ -9,8 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.integration import postgres_reviewed_arc as reviewed_arc
 from tests.integration import test_postgres_stage_review as review
 from tests.integration import test_postgres_transfer_stage as stages
+from tests.unit.test_gcd_local_arcs import arc_dump
 
 server = stages.server
 backup = stages.backup
@@ -21,11 +24,18 @@ async def test_cutover_refuses_drift_then_releases_original_database(
     server, populated, tmp_path, monkeypatch
 ):
     monkeypatch.syspath_prepend(str(stages.ROOT / "scripts"))
+    from pullbox.schemas.metadata_sources import SourceStatus
     from pullbox.services import migration_cutover as cutover
+    from pullbox.services.metadata_arc_catalog import StoryArcSourceError
     from pullbox.services.migration_first_start import BindingError, check_binding
     from scripts import stage_postgres_transfer as staging
 
     db, url, sql = stages.target(server)
+    dump = arc_dump(tmp_path / "gcd.db")
+    dump_hash = hashlib.sha256(dump.read_bytes()).digest()
+    library = tmp_path / "comics"
+    library.mkdir()
+    arc_id, members = await reviewed_arc.add_in_sqlite(populated, dump, library)
     secret = secrets.token_hex(32)
     token = tmp_path / "token"
     token.write_text(secret)
@@ -124,6 +134,18 @@ async def test_cutover_refuses_drift_then_releases_original_database(
     assert len(checks) == 1 and stages.state(sql, db).startswith("true:")
     stages.targets._migrate(url, "upgrade", "head")
     assert sql(db, "SELECT nextval(pg_get_serial_sequence('story_arcs','id'))") == "877"
+    await reviewed_arc.check_after_cutover(url, arc_id, members)
+    restored_dump = tmp_path / "restored-gcd.db"
+    shutil.copy2(dump, restored_dump)
+    restored_dump.replace(dump)
+    with pytest.raises(StoryArcSourceError) as changed_dump:
+        await reviewed_arc.check_after_cutover(url, arc_id, members)
+    assert changed_dump.value.source_status is SourceStatus.INVALID_CONFIG
+    await reviewed_arc.validate_dump(url, dump)
+    await reviewed_arc.check_after_cutover(url, arc_id, members)
+    assert hashlib.sha256(populated.read_bytes()).hexdigest() == digest
+    assert hashlib.sha256(dump.read_bytes()).digest() == dump_hash
+    assert not list(library.iterdir())
     assert sql(
         db, "UPDATE series SET title='after migration' WHERE id=71 RETURNING title"
     ).startswith("after migration")

@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Check for updates** continues to use that local dump for membership.
   If a provider no longer lists an issue, the comparison shows its saved
   series and issue number when available. It stays in your reading order.
+  If a restored GCD dump needs validation, the update check now links to
+  its settings and back to the same saved arc.
 
 - In **What's New**, use **Add Series** directly from a published release
   with a confirmed provider ID and a default managed library. It uses your
