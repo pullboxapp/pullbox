@@ -34,7 +34,10 @@ With the flag enabled, Metadata settings offers a masked GCD API token field,
 explicit enable/disable, token removal, and revision-checked saves. Credentials
 use a production-only encrypted system setting saved with the source policy.
 Beta builds cannot read it as their provider token. Saving does not make a remote
-connection check; the operator can test the saved configuration separately.
+connection check. The form marks unsaved edits; a successful save updates
+the source row from the confirmed policy revision. Choose **Test connection**
+under **Metadata sources** to check the saved token. Enabling without a test is
+**Not checked yet**, not **Ready**. Disabling keeps the token but disables Test.
 The optional **Sign in with GCD instead** disclosure exchanges a username and
 password once, tests the returned token, and enables the source only after that
 check succeeds. Only the encrypted token is saved, not the username or password.

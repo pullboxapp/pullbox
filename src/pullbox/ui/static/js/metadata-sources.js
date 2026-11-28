@@ -138,7 +138,9 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
         if (!response.ok) throw new Error('save');
         this.base = clone(response.data); this.enabled = this.base.enabled;
         this.token = ''; this.clearToken = false; this.conflict = false;
-        this.message = 'GCD API settings saved. Connection checks use this saved configuration.';
+        this.message = this.enabled
+          ? 'GCD API settings saved. In Metadata sources, select Test connection for GCD API v2.'
+          : 'GCD API settings saved. GCD is disabled.';
         window.dispatchEvent(new CustomEvent('metadata-credentials-updated', {
           detail: {source: 'gcd_api_v2', previousRevision: base.revision, policy: response.data},
         }));
@@ -300,6 +302,11 @@ function metadataSourceSettings(seed, csrf) {
       if (detail?.policy && detail.policy.source === detail.source) {
         const current = this.sources.find(item => item.source === detail.source);
         const descriptor = {...current, ...detail.policy};
+        if (current && detail.policy.revision > current.revision && Object.hasOwn(detail.policy, 'availability')) {
+          // The save confirms access for this revision, not the old credential's account health.
+          descriptor.account = null;
+          this.sources = this.sources.map(item => item.source === detail.source ? descriptor : item);
+        }
         // A same-page save may advance its own baseline, not an unseen external edit.
         this.savedSources = this.savedSources.map(item =>
           item.source === detail.source && item.revision === detail.previousRevision
@@ -483,7 +490,10 @@ function metadataSourceSettings(seed, csrf) {
       try {
         const response = await this.request('/api/v1/metadata/sources');
         if (!response.ok) throw new Error('load');
-        if (this.alive) this.sources = response.data;
+        if (this.alive) this.sources = response.data.map(item => {
+          const current = this.sources.find(row => row.source === item.source);
+          return current && current.revision > item.revision ? current : item;
+        });
       } catch (_) {
         if (this.alive) this.healthMessage = 'Could not refresh source status. Reload Metadata settings to check the saved configuration.';
       } finally { this.refreshing = false; this.flushHealthRefresh(); }

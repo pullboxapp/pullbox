@@ -378,9 +378,12 @@ class DeferredMetadataRead(BaseModel):
     retry_at: datetime | None
 
 
-class SourceDescriptor(SourcePolicyRead):
+class SourceAccessRead(SourcePolicyRead):
     capabilities: list[SourceCapability]
     availability: SourceStatus | None = None
+
+
+class SourceDescriptor(SourceAccessRead):
     account: SourceAccountRead | None = None
     deferred_series: int = 0
     deferred_work: int = 0

@@ -25,6 +25,7 @@ from pullbox.schemas.metadata_sources import (
     SeriesIssuePageQuery,
     SeriesIssuePageRead,
     SeriesPreviewRead,
+    SourceAccessRead,
     SourceDescriptor,
     SourcePolicyRead,
     SourcePolicyWrite,
@@ -41,7 +42,11 @@ from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.gcd_local_activation import activate_snapshot, validate_for_request
 from pullbox.services.gcd_sign_in import sign_in_gcd
 from pullbox.services.metadata_arc_preview import preview_source_arc
-from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
+from pullbox.services.metadata_discovery import (
+    MetadataSourceError,
+    MetadataSourceRegistry,
+    describe_source_policies,
+)
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_series_adoption import SeriesAdoptionError
 from pullbox.services.metadata_series_artwork import representative_series_cover
@@ -249,7 +254,7 @@ def _require_gcd_production_origin(request: Request) -> None:
 
 @router.post(
     "/sources/gcd_api_v2/production/sign-in",
-    response_model=SourcePolicyRead,
+    response_model=SourceAccessRead,
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -266,7 +271,7 @@ async def gcd_sign_in(
     session: DbSession,
     user: InteractiveOperatorUser,
     settings: Settings,
-) -> SourcePolicyRead:
+) -> SourceAccessRead:
     user_id = user.id
     if not settings.metadata_gcd_api_v2_enabled:
         raise HTTPException(400, "GCD API v2 is disabled by the release feature flag.")
@@ -318,19 +323,24 @@ async def gcd_sign_in(
     finally:
         body.clear_credentials()
     logger.info("gcd_sign_in_complete", user_id=user_id, revision=result.revision)
-    return result
+    return describe_source_policies([result], gcd_api_enabled=True)[0]
 
 
-@router.put("/sources/gcd_api_v2/production", response_model=SourcePolicyRead)
+@router.put("/sources/gcd_api_v2/production", response_model=SourceAccessRead)
 async def save_gcd_production_source(
     body: SourcePolicyWrite,
     request: Request,
     session: DbSession,
     user: InteractiveOperatorUser,
     settings: Settings,
-) -> SourcePolicyRead:
+) -> SourceAccessRead:
     _require_gcd_production_origin(request)
-    return await _save_source(MetadataSource.GCD_API_V2, body, request, session, user.id, settings)
+    result = await _save_source(
+        MetadataSource.GCD_API_V2, body, request, session, user.id, settings
+    )
+    return describe_source_policies([result], gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)[
+        0
+    ]
 
 
 @router.put("/sources/{source}", response_model=SourcePolicyRead)

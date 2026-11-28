@@ -26,7 +26,9 @@
       <p class="text-sm text-pb-text-sec">Search checks up to 100 series candidates. Use a specific title and year to narrow the results. This source does not supply covers.</p>
       <p class="text-sm text-pb-text-sec">Metadata from the <a class="text-pb-interactive underline" href="https://www.comics.org/" target="_blank" rel="noopener noreferrer">Grand Comics Database</a> is licensed separately from Pullbox.</p>
       <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error" x-cloak></p>
-      <p role="status" class="text-sm text-pb-success" x-show="message" x-text="message" x-cloak></p>
+      <p role="status" class="text-sm" :class="dirty ? 'text-pb-text-sec' : 'text-pb-success'"
+         x-show="!busy && !error && (dirty || message)" x-cloak
+         x-text="dirty ? 'Unsaved changes. Select Save GCD API settings to apply them.' : message"></p>
     </div>
     {% call settings_footer(align="end") %}
       <div class="settings-footer-actions ml-auto justify-end">

@@ -111,6 +111,7 @@ async def test_upgrade_requires_explicit_production_token(authenticated_client, 
         headers=production_headers(authenticated_client),
     )
     assert saved.status_code == 200 and saved.json()["credential_configured"]
+    assert saved.json()["availability"] is None and saved.json()["capabilities"]
     assert not wire["calls"]
     probe = await authenticated_client.post(url + "/test", headers=headers)
     assert probe.json()["outcome"]["status"] == "ok" and len(wire["calls"]) == 1
@@ -149,6 +150,7 @@ async def test_sign_in_checks_then_saves_only_encrypted_token(
     saved = result.json()
     assert saved["enabled"] and saved["credential_configured"] and saved["revision"] == 1
     assert saved["last_status"] == "ok" and saved["last_success_at"]
+    assert saved["availability"] is None and saved["capabilities"]
     assert [request.method for request in wire["calls"]] == ["POST", "GET"]
     async with sec_db() as session:
         row = await session.scalar(

@@ -233,6 +233,52 @@ def test_gcd_token_save_preserve_disable_and_explicit_clear(gcd_page):
     assert not any(url.endswith("/test") or "comics.org" in url for url in requests)
 
 
+@pytest.mark.parametrize("refresh_result", ["fresh", "failed", "stale"])
+def test_gcd_manual_token_save_to_first_connection_check(
+    gcd_page, seeded_server, sign_in_wire, refresh_result
+):
+    page = gcd_page
+    settings = SettingsPage(page, seeded_server)
+    settings.goto("general")
+    settings.switch_tab("metadata")
+    health = page.get_by_test_id("metadata-source-health")
+    check = health.get_by_role("button", name="Test GCD API v2", exact=True)
+    expect(check).to_be_disabled()
+    card = page.get_by_test_id("gcd-api-access")
+    card.get_by_label("Enable GCD API v2", exact=True).check()
+    card.get_by_label("GCD API token", exact=True).fill(TOKEN)
+    probes = []
+    page.on("request", lambda req: probes.append(req.url) if req.url.endswith("/test") else None)
+    expect(card.get_by_role("status")).to_contain_text("Unsaved changes")
+    if refresh_result == "failed":
+        page.route("**/api/v1/metadata/sources", lambda route: route.fulfill(status=503), times=1)
+    elif refresh_result == "stale":
+        before = page.request.get(f"{seeded_server}/api/v1/metadata/sources").json()
+        page.route("**/api/v1/metadata/sources", lambda route: route.fulfill(json=before), times=1)
+    assert save(page).json()["enabled"]
+    expect(card.get_by_text("A token is saved.", exact=True)).to_be_visible()
+    expect(check).to_be_enabled(timeout=2500)
+    row = health.get_by_text("GCD API v2", exact=True).locator("..")
+    expect(row.get_by_text("Not checked yet", exact=True)).to_be_visible()
+    assert not probes
+    with page.expect_response("**/sources/gcd_api_v2/test") as response:
+        check.click()
+    assert response.value.ok
+    assert response.value.json()["outcome"]["status"] == "ok"
+    expect(health.get_by_role("status")).to_contain_text("GCD API v2: Ready.")
+    page.reload()
+    expect(check).to_be_enabled()
+    expect(card.get_by_label("Enable GCD API v2", exact=True)).to_be_checked()
+    card.get_by_label("Enable GCD API v2", exact=True).uncheck()
+    page.route("**/api/v1/metadata/sources", lambda route: route.fulfill(status=503), times=1)
+    assert save(page).json()["availability"] == "disabled"
+    expect(row.get_by_text("Disabled", exact=True)).to_be_visible()
+    expect(check).to_be_disabled()
+    expect(card.get_by_text("A token is saved.", exact=True)).to_be_visible()
+    assert len(probes) == 1
+    assert TOKEN not in page.content()
+
+
 def test_gcd_priority_and_token_drafts_do_not_overwrite_each_other(gcd_page):
     page = gcd_page
     card = page.get_by_test_id("gcd-api-access")
