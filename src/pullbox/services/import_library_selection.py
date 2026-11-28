@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, update
@@ -145,6 +146,65 @@ async def library_series_page(
         ).all()
     )
     return values, page, pages
+
+
+@dataclass(frozen=True)
+class NativeFollowUpTarget:
+    owner: Series | None = None
+    review_series_id: int | None = None
+    preview: tuple[IdentityNamespace, str] | None = None
+
+
+async def native_follow_up_target(
+    session: AsyncSession, parent: ImportedSeries
+) -> NativeFollowUpTarget:
+    from pullbox.services.import_metron_matching import (
+        import_identity_namespace,
+        verified_native_import_series,
+    )
+
+    evidence = parent.diagnostics.get("metron_import")
+    if not isinstance(evidence, dict) or evidence.get("sidecar_problems"):
+        return NativeFollowUpTarget()
+    refs = evidence.get("identities")
+    if (
+        not isinstance(refs, list)
+        or not refs
+        or not all(
+            isinstance(ref, dict)
+            and isinstance(ref.get("namespace"), str)
+            and isinstance(ref.get("id"), str)
+            for ref in refs
+        )
+    ):
+        return NativeFollowUpTarget()
+    owner = await verified_native_import_series(session, parent)
+    if owner is not None:
+        return NativeFollowUpTarget(owner=owner)
+    namespace = import_identity_namespace(evidence)
+    ids = {ref["id"] for ref in refs if ref["namespace"] == namespace}
+    if namespace is None or len(ids) != 1:
+        return NativeFollowUpTarget()
+    identifier = ids.pop()
+    if not (
+        1 <= len(identifier) <= 255
+        and identifier.isascii()
+        and identifier.isdecimal()
+        and not identifier.startswith("0")
+    ):
+        return NativeFollowUpTarget()
+    linked = await session.scalar(
+        select(SeriesExternalIdentity.series_id).where(
+            SeriesExternalIdentity.identity_namespace == namespace,
+            SeriesExternalIdentity.external_id == identifier,
+        )
+    )
+    if linked is not None:
+        return NativeFollowUpTarget(review_series_id=linked)
+    # Adding one catalog cannot resolve competing or unverified cross-provider claims.
+    if parent.cv_id is not None or any(ref["namespace"] != namespace for ref in refs):
+        return NativeFollowUpTarget()
+    return NativeFollowUpTarget(preview=(namespace, identifier))
 
 
 async def choose_library_series(

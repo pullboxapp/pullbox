@@ -202,6 +202,19 @@ chooser used in Step 3. Select an existing verified Metron/GCD series, or use
 only on explicit search/preview/add, not when opening the library chooser.
 Adding a series remains independent of import rollback.
 
+For a group with saved native series IDs, **Find series** checks those IDs
+instead of searching titles. It offers only their verified library series.
+If a single native ID has no owner, **Preview Metron series** or **Preview GCD
+series** opens the normal Add dialog for that exact ID. GCD uses the same
+configured source priority as Step 3. Opening Find series does not call a
+provider; preview and Add are explicit. After Add, **Choose added series**
+rechecks ownership before **Use series** opens issue recovery.
+
+A stale link leads to the existing series for review. Conflicting IDs never
+offer an unrelated series or a new Add. This also applies to separately staged
+native Mylar extras, not to recorded Mylar issues. Untagged groups keep the
+library and provider title searches.
+
 Selecting the series opens its existing recovery dialog without reloading the
 page. Choose each issue explicitly, or skip it, then **Save recovery choices**.
 Selection alone does not match, select, import, or modify any comic. The group
@@ -728,10 +741,10 @@ records do not reopen after their remaining decisions are completed. Existing
 ComicVine/Mylar recovery and Step 3 selection continue through their existing
 paths. Import settings, source preservation, and rollback still apply.
 
-This does not yet add a native series-selection workflow to completed-import
-groups that have no identified library series. Those groups must not be coerced
-into a ComicVine match. Broader provider-aware Mylar matching, PostgreSQL
-qualification, and combined v2 release qualification remain separate work.
+For groups that still need a series, use the **Completed-Import Follow-up**
+workflow above before choosing issues. Native groups are not coerced into a
+ComicVine match. PostgreSQL and combined release qualification are separate
+from these browser and import checks.
 
 Regression-first coverage includes signed choices, user mismatch, stale links,
 changed source bytes, locked files, duplicate decisions, all-skip, owned copies,

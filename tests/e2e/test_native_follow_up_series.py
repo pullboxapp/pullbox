@@ -1,5 +1,6 @@
 """Find a missing native series in Follow-up without restarting the import."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -12,13 +13,103 @@ from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
-from tests.e2e.test_metron_import_review import _add_verified_series
+from tests.e2e.test_metron_import_review import (
+    _add_verified_series,
+    _seed_review,
+    browser_identity_offset,
+)
 from tests.e2e.test_native_orphan_recovery import _assert_saved
 from tests.e2e.test_source_series_add import preview
 from tests.ui.test_import_library_search import discovery
 from tests.ui.test_native_follow_up_series import completed_group
 
 pytestmark = pytest.mark.e2e
+
+
+@pytest.mark.parametrize("namespace", ["metron", "gcd"])
+def test_tagged_follow_up_preview_cancel_add_and_choose(
+    authed_page, seeded_server, tmp_path, monkeypatch, namespace, browser_name
+):
+    from pullbox.database import get_session_factory
+    from pullbox.models.import_job import ImportJob, ImportJobStatus
+
+    source = MetadataSource.METRON_API if namespace == "metron" else MetadataSource.GCD_LOCAL
+    identifier = str(274_000_000 + browser_identity_offset(browser_name) + int(namespace == "gcd"))
+    job_id, parent_id, root_id = _run_async_blocking(_seed_review(tmp_path, identifier, namespace))
+
+    async def finish_job():
+        async with get_session_factory()() as session:
+            job = await session.get(ImportJob, job_id)
+            job.status = ImportJobStatus.COMPLETED
+            job.import_completed_at = datetime.now(UTC)
+            file_id = await session.scalar(
+                select(ImportedFile.id).where(ImportedFile.import_job_id == job_id)
+            )
+            await session.commit()
+            return file_id
+
+    file_id = _run_async_blocking(finish_job())
+    comic = tmp_path / "source" / "Unsorted" / "test.cbz"
+    original = comic.read_bytes()
+    if namespace == "gcd":
+        from pullbox.services.metadata_sources import SourceRuntime, default_policy
+
+        async def local_source(_session, **_kwargs):
+            return [SourceRuntime(default_policy(source).model_copy(update={"enabled": True}))]
+
+        monkeypatch.setattr("pullbox.services.metadata_sources.load_source_runtime", local_source)
+
+    page = authed_page
+    previews, adds = [], []
+
+    def preview_catalog(route):
+        previews.append(route.request.post_data_json)
+        route.fulfill(json=preview(source.value, identifier))
+
+    def add_catalog(route):
+        assert route.request.headers.get("x-csrf-token")
+        adds.append(route.request.post_data_json)
+        owner = _run_async_blocking(_add_verified_series(identifier, namespace))
+        route.fulfill(status=201, json={"id": owner, "title": "Harbor Lights"})
+
+    page.route("**/api/v1/metadata/series/preview", preview_catalog)
+    page.route("**/api/v1/series", add_catalog)
+    page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job_id}")
+    page.get_by_test_id(f"import-orphaned-search-{parent_id}").click()
+    chooser = page.get_by_test_id("import-library-series-choices")
+    trigger = chooser.get_by_role(
+        "button", name="Preview GCD series" if namespace == "gcd" else "Preview Metron series"
+    )
+    expect(trigger).to_be_visible()
+    expect(chooser.get_by_role("searchbox")).to_have_count(0)
+    assert not previews and not adds
+    trigger.click()
+    dialog = chooser.get_by_test_id("add-series-dialog")
+    expect(dialog.get_by_role("button", name="Add series", exact=True)).to_be_enabled()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(trigger).to_be_focused()
+    _run_async_blocking(_assert_no_issue_choice(parent_id, file_id, None))
+    trigger.click()
+    dialog.get_by_role("button", name="Add series", exact=True).click()
+    choose_added = chooser.get_by_role("button", name="Choose added series")
+    expect(choose_added).to_be_focused()
+    expected = {"source": source.value, "external_id": identifier, "library_root_id": root_id}
+    assert previews == [expected, expected]
+    assert adds == [{**expected, "source_revision": 7}]
+    _run_async_blocking(_assert_no_issue_choice(parent_id, file_id, None))
+    choose_added.click()
+    use = chooser.get_by_role("button", name="Use series", exact=True)
+    expect(use).to_have_count(1)
+    assert_no_axe_violations(
+        page,
+        name=f"exact-follow-up-{namespace}",
+        include=['[data-testid="import-library-series-choices"]'],
+    )
+    owner_id = int(chooser.locator('input[name="library_series_id"]').input_value())
+    use.click()
+    expect(page.get_by_test_id("import-orphaned-recovery-modal")).to_be_visible()
+    _run_async_blocking(_assert_no_issue_choice(parent_id, file_id, owner_id))
+    assert comic.read_bytes() == original
 
 
 async def _seed(root, namespace, theme, browser_name, add_missing):

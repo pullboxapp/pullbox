@@ -184,3 +184,106 @@ async def test_production_gcd_folder_review_to_import_and_rollback(
         catalog_size=2,
         calls=gcd_add_setup["calls"],
     )
+
+
+async def test_exact_gcd_follow_up_add_recover_and_rollback(
+    authenticated_client, sec_db, gcd_add_setup, tmp_path, monkeypatch
+):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from pullbox.core.events import EventBus
+    from pullbox.models.import_job import ImportedFile, ImportJob, ImportJobStatus
+    from pullbox.models.library import LibraryFile
+    from tests.ui.test_import_review_file_routes import token
+
+    client = authenticated_client
+    headers = csrf(client)
+    fixture = gcd_add_setup
+    async with sec_db() as session:
+        service, job_id, group_id, file_id, root, comic, original = await review(
+            session,
+            tmp_path,
+            root_id=fixture["body"]["library_root_id"],
+            series_id="50494",
+            issue_id="765610",
+            number="2",
+        )
+        job = await session.get(ImportJob, job_id)
+        job.status = ImportJobStatus.COMPLETED
+        job.import_completed_at = datetime.now(UTC)
+        await session.commit()
+    monkeypatch.setattr("pullbox.api.v1.series.get_event_bus", EventBus)
+    monkeypatch.setattr(
+        "pullbox.composition.services.build_import_service", AsyncMock(return_value=service)
+    )
+    base = f"/import/{job_id}/series/{group_id}"
+    choose_url = base + "/review-library?follow_up=true"
+    chooser = await client.get(choose_url)
+    assert chooser.status_code == 200 and "Preview GCD series" in chooser.text
+    ctx = await client.get(base + "/identity-preview?follow_up=true")
+    assert ctx.status_code == 200, ctx.text
+    body = {key: ctx.json()[key] for key in ("source", "external_id", "library_root_id")}
+    assert body == {"source": "gcd_api_v2", "external_id": "50494", "library_root_id": root}
+    assert not fixture["calls"]
+    preview = await client.post("/api/v1/metadata/series/preview", json=body, headers=headers)
+    assert preview.status_code == 200 and preview.json()["series"]["data"]["title"] == "Badrock"
+    added = await client.post(
+        "/api/v1/series",
+        json={**body, "source_revision": preview.json()["source_revision"]},
+        headers=headers,
+    )
+    assert added.status_code == 201, added.text
+    series_id = added.json()["id"]
+    fixture["calls"].clear()
+    owner = await client.get(choose_url + f"&library_series_id={series_id}")
+    assert owner.status_code == 200 and "Use series" in owner.text
+    selected = await client.post(
+        choose_url,
+        data={"token": token(owner.text), "library_series_id": series_id},
+        headers=headers,
+    )
+    assert selected.status_code == 200, selected.text
+    async with sec_db() as session:
+        file = await session.get(ImportedFile, file_id)
+        assert file.matched_issue_id is None and not file.include_in_import
+        assert await session.scalar(select(LibraryFile.id)) is None
+        issue_id = await session.scalar(
+            select(IssueExternalIdentity.issue_id).where(
+                IssueExternalIdentity.identity_namespace == "gcd",
+                IssueExternalIdentity.external_id == "765610",
+            )
+        )
+        before_status = (await session.get(Issue, issue_id)).status
+    choices = await client.get(f"/import/{job_id}/files/{file_id}/assign-native?follow_up=true&q=2")
+    assert choices.status_code == 200, choices.text
+    recovered = await client.post(
+        f"/api/v1/import/orphaned/{group_id}/recover",
+        headers=headers,
+        json={
+            "decisions": [
+                {
+                    "imported_file_id": file_id,
+                    "action": "assign",
+                    "library_issue_id": issue_id,
+                    "review_token": token(choices.text),
+                }
+            ]
+        },
+    )
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["imported_count"] == 1 and recovered.json()["files_remaining"] == 0
+    async with sec_db() as session:
+        placed = (await session.scalars(select(LibraryFile))).one()
+        managed = Path(placed.file_path)
+        assert (
+            placed.issue_id == issue_id
+            and managed.is_relative_to(fixture["root"])
+            and managed.is_file()
+        )
+        assert comic.read_bytes() == original
+        assert await service.rollback_import(session, job_id)
+        assert not managed.exists() and await session.scalar(select(LibraryFile.id)) is None
+        assert await session.get(Series, series_id) is not None
+        assert (await session.get(Issue, issue_id)).status == before_status
+    assert comic.read_bytes() == original and not fixture["calls"]

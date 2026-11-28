@@ -8,6 +8,7 @@ from starlette.responses import Response
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
 from pullbox.composition.services import build_metadata_service
+from pullbox.models.import_job import ImportedSeries, ImportJob
 from pullbox.services.import_review_file_assignment import (
     assign_review_file,
     load_review_file,
@@ -30,6 +31,7 @@ async def metron_preview_context(
     user: InteractiveOperatorUser,
     session: DbSession,
     settings: Settings,
+    follow_up: bool = False,
 ) -> Response:
     from fastapi import HTTPException
 
@@ -42,9 +44,25 @@ async def metron_preview_context(
     from pullbox.services.metadata_sources import load_source_runtime
 
     try:
-        job, item, namespace, external_id = await native_series_preview_identity(
-            session, job_id, series_id
-        )
+        if follow_up:
+            from pullbox.services.import_library_selection import (
+                library_selection_context,
+                native_follow_up_target,
+            )
+
+            job, item, _ = await library_selection_context(
+                session, job_id, series_id, user.id, follow_up=True
+            )
+            target = await native_follow_up_target(session, item)
+            if target.preview is None:
+                raise ValidationError(
+                    "This exact series is not available to add. Reopen Find series."
+                )
+            namespace, external_id = target.preview
+        else:
+            job, item, namespace, external_id = await native_series_preview_identity(
+                session, job_id, series_id
+            )
     except ValidationError as exc:
         raise HTTPException(status_code=409, detail=exc.message) from exc
     source = MetadataSource.METRON_API
@@ -161,6 +179,41 @@ async def view_series_files(
     )
 
 
+async def _exact_follow_up_choices(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    job: ImportJob,
+    parent: ImportedSeries,
+    scope: dict[str, object],
+    library_series_id: int | None = None,
+) -> Response:
+    from fastapi import HTTPException
+
+    from pullbox.services.import_library_selection import (
+        library_series_identity,
+        native_follow_up_target,
+    )
+    from pullbox.ui.import_routes import _ctx, _templates
+
+    target = await native_follow_up_target(session, parent)
+    signed = None
+    owner = target.owner
+    if library_series_id is not None and (owner is None or owner.id != library_series_id):
+        raise HTTPException(409, "The added series does not match this group. Reopen Find series.")
+    if owner is not None:
+        identity = await library_series_identity(session, owner)
+        signed = await sign_review_scope(
+            session, {**scope, "target": identity, "title": owner.title, "year": owner.year_start}
+        )
+    return _templates().TemplateResponse(
+        request,
+        "partials/import_exact_follow_up_series.html",
+        _ctx(request, user, job=job, series=parent, target=target, signed=signed),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/import/{job_id}/series/{series_id}/review-library", include_in_schema=False)
 async def preview_library_series(
     job_id: int,
@@ -183,6 +236,10 @@ async def preview_library_series(
     job, parent, scope = await library_selection_context(
         session, job_id, series_id, user.id, follow_up=follow_up
     )
+    if follow_up and parent.diagnostics.get("metron_import"):
+        return await _exact_follow_up_choices(
+            request, user, session, job, parent, scope, library_series_id
+        )
     series, page, pages = await library_series_page(session, q, page, series_id=library_series_id)
     choices = []
     for item in series:
@@ -257,7 +314,11 @@ async def search_library_series(
     from pullbox.ui.series_routes import _request_search_cache, load_add_series_search_context
 
     actor_id = user.id
-    await library_selection_context(session, job_id, series_id, actor_id, follow_up=follow_up)
+    job, parent, scope = await library_selection_context(
+        session, job_id, series_id, actor_id, follow_up=follow_up
+    )
+    if follow_up and parent.diagnostics.get("metron_import"):
+        return await _exact_follow_up_choices(request, user, session, job, parent, scope)
     search = await load_add_series_search_context(
         session,
         q,
@@ -275,6 +336,8 @@ async def search_library_series(
     job, parent, scope = await library_selection_context(
         session, job_id, series_id, actor_id, follow_up=follow_up
     )
+    if follow_up and parent.diagnostics.get("metron_import"):
+        return await _exact_follow_up_choices(request, user, session, job, parent, scope)
     await session.refresh(user)
     rows = search["search_results"]
     if isinstance(rows, list):

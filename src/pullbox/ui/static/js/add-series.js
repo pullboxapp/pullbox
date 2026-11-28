@@ -339,7 +339,7 @@ function importMetronSeries(config) {
       this.previewFailed = false;
       this.addError = '';
       try {
-        const response = await fetch(`/import/${this.importJobId}/series/${this.importSeriesId}/identity-preview`, { signal: controller.signal });
+        const response = await fetch(`/import/${this.importJobId}/series/${this.importSeriesId}/identity-preview${config.followUp ? '?follow_up=true' : ''}`, { signal: controller.signal });
         const data = await response.json();
         if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
         if (!response.ok) throw new Error(data.detail || data.error?.message || 'This import changed. Close the preview and review it again.');
@@ -370,7 +370,7 @@ function importMetronSeries(config) {
 
 function importLibrarySeriesSearch(config) {
   const review = importReviewSeriesChoiceData(config);
-  const shared = addSeries(config);
+  const shared = config.exactFollowUp ? importMetronSeries(config) : addSeries(config);
   return {
     ...review,
     ...shared,

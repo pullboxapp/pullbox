@@ -211,14 +211,6 @@ async def test_follow_up_cannot_override_known_native_series_evidence(
             session, tmp_path, IdentityNamespace.GCD
         )
         parent.series_id = None
-        if not matches:
-            parent.diagnostics = {
-                **parent.diagnostics,
-                "metron_import": {
-                    **parent.diagnostics["metron_import"],
-                    "identities": [{"namespace": "gcd", "id": "99999"}],
-                },
-            }
         await session.commit()
         original = comic.read_bytes()
         job_id, parent_id, series_id, file_id = job.id, parent.id, series.id, file.id
@@ -226,9 +218,25 @@ async def test_follow_up_cannot_override_known_native_series_evidence(
     preview = await authenticated_client.get(url)
     assert preview.status_code == 200, preview.text
     assert "Search ComicVine" not in preview.text
+    signed = token(preview.text)
+    if not matches:
+        async with sec_db() as session:
+            parent = await session.get(ImportedSeries, parent_id)
+            parent.diagnostics = {
+                **parent.diagnostics,
+                "metron_import": {
+                    **parent.diagnostics["metron_import"],
+                    "identities": [{"namespace": "gcd", "id": "99999"}],
+                },
+            }
+            await session.commit()
+        missing = await authenticated_client.get(url)
+        assert missing.status_code == 200
+        assert 'name="library_series_id"' not in missing.text
+        assert "Preview GCD series" in missing.text and "99999" in missing.text
     result = await authenticated_client.post(
         url,
-        data={"token": token(preview.text), "library_series_id": series_id},
+        data={"token": signed, "library_series_id": series_id},
         headers=csrf(authenticated_client),
     )
     assert result.status_code == (200 if matches else 422), result.text
@@ -238,6 +246,90 @@ async def test_follow_up_cannot_override_known_native_series_evidence(
         assert parent.series_id == (series_id if matches else None)
         assert file.matched_issue_id is None and not file.include_in_import
         assert not (await session.scalars(select(LibraryFile))).all()
+    assert comic.read_bytes() == original
+
+
+@pytest.mark.parametrize("mode", ["owner", "missing", "stale", "conflicting"])
+async def test_tagged_follow_up_uses_saved_identity_without_search(
+    authenticated_client, sec_db, tmp_path, monkeypatch, mode
+):
+    from pullbox.core.metadata_identity import IdentityNamespace
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from tests.integration.test_native_orphan_recovery import _follow_up
+
+    search = AsyncMock(side_effect=AssertionError("Tagged follow-up must not search by title"))
+    monkeypatch.setattr("pullbox.ui.series_routes.search_snapshot", search)
+    async with sec_db() as session:
+        _, job, parent, file, series, _, comic = await _follow_up(
+            session, tmp_path, IdentityNamespace.METRON
+        )
+        parent.series_id = None
+        refs = [{"namespace": "metron", "id": "999" if mode == "missing" else "21"}]
+        if mode == "conflicting":
+            refs.append({"namespace": "metron", "id": "999"})
+        if mode == "stale":
+            (
+                await session.scalars(select(SeriesExternalIdentity))
+            ).one().verification_state = "stale"
+        parent.diagnostics = {**parent.diagnostics, "metron_import": {"identities": refs}}
+        await session.commit()
+        base = f"/import/{job.id}/series/{parent.id}"
+        original, file_id, owner_id = comic.read_bytes(), file.id, series.id
+    for route in ("review-library", "review-library-search"):
+        response = await authenticated_client.get(f"{base}/{route}?follow_up=true&q=Other")
+        assert response.status_code == 200, response.text
+        assert "Search Metron / GCD" not in response.text
+        assert ('name="library_series_id"' in response.text) is (mode == "owner")
+        assert ("Preview Metron series" in response.text) is (mode == "missing")
+        if mode == "stale":
+            assert f'href="/series/{owner_id}"' in response.text
+        if mode == "conflicting":
+            assert "Check the series IDs" in response.text
+    context = await authenticated_client.get(f"{base}/identity-preview?follow_up=true")
+    if mode == "missing":
+        assert context.status_code == 200 and context.json()["external_id"] == "999"
+        assert context.json()["source"] == "metron_api"
+    else:
+        assert context.status_code == 409
+    search.assert_not_awaited()
+    async with sec_db() as session:
+        file = await session.get(ImportedFile, file_id)
+        assert file.matched_issue_id is None and not file.include_in_import
+        assert await session.scalar(select(LibraryFile.id)) is None
+    assert comic.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "changed", ["archived", "rolled_back", "active", "recorded_mylar", "file_decided"]
+)
+async def test_exact_follow_up_preview_rechecks_job_and_file_state(
+    authenticated_client, sec_db, tmp_path, changed
+):
+    from pullbox.models.import_job import ImportSourceType
+    from tests.api.test_gcd_import_preview import review
+
+    async with sec_db() as session:
+        _, job_id, parent_id, file_id, _, comic, original = await review(session, tmp_path)
+        job = await session.get(ImportJob, job_id)
+        job.status = ImportJobStatus.COMPLETED
+        job.import_completed_at = datetime.now(UTC)
+        if changed == "archived":
+            job.archived_at = datetime.now(UTC)
+        elif changed == "rolled_back":
+            job.status = ImportJobStatus.ROLLED_BACK
+        elif changed == "active":
+            job.status = ImportJobStatus.REVIEW
+        elif changed == "recorded_mylar":
+            job.source_type = ImportSourceType.MYLAR3
+        else:
+            (await session.get(ImportedFile, file_id)).status = ImportedFileStatus.MATCHED
+        await session.commit()
+    response = await authenticated_client.get(
+        f"/import/{job_id}/series/{parent_id}/identity-preview?follow_up=true"
+    )
+    assert response.status_code == 409 and "source" not in response.json()
+    async with sec_db() as session:
+        assert await session.scalar(select(LibraryFile.id)) is None
     assert comic.read_bytes() == original
 
 
