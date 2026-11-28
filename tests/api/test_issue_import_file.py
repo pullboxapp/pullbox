@@ -123,9 +123,15 @@ async def client(
 # ── Helpers ────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("container", ["cbz", "zip_named_cbr", "tar_named_cbz"])
 async def test_manual_import_metadata_preview_and_approval(
-    client, _db_factory, tmp_path, monkeypatch
+    client, _db_factory, tmp_path, monkeypatch, container
 ):
+    import tarfile
+    from io import BytesIO
+    from pathlib import Path
+    from zipfile import ZipFile
+
     from pullbox.config import get_settings
     from tests.integration.metadata_identity.test_manual_import_metadata_review import gargoyle_case
 
@@ -133,6 +139,16 @@ async def test_manual_import_metadata_preview_and_approval(
     get_settings.cache_clear()
     try:
         issue_id, source = await gargoyle_case(_db_factory, tmp_path)
+        if container == "zip_named_cbr":
+            source = source.rename(source.with_suffix(".cbr"))
+        elif container == "tar_named_cbz":
+            with ZipFile(source) as z:
+                members = [(name, z.read(name)) for name in z.namelist()]
+            with tarfile.open(source, "w") as tar:
+                for name, data in members:
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    tar.addfile(member, BytesIO(data))
         original = source.read_bytes()
         endpoint = f"/api/v1/issues/{issue_id}/import-file"
         response = await client.post(
@@ -158,6 +174,13 @@ async def test_manual_import_metadata_preview_and_approval(
             },
         )
         assert response.status_code == 201, response.text
+        destination = Path(response.json()["file_path"])
+        assert destination != source and destination.suffix == ".cbz"
+        with ZipFile(destination) as managed:
+            assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(managed.namelist())
+            assert [managed.read(f"page-{p:03}.jpg") for p in range(54)] == [
+                f"page {p}".encode() for p in range(54)
+            ]
         assert source.read_bytes() == original
     finally:
         get_settings.cache_clear()
@@ -336,8 +359,9 @@ async def test_manual_import_checks_identity_independently_of_writing(
         get_settings.cache_clear()
 
 
+@pytest.mark.parametrize("content", [b"broken zip", b"%PDF-1.4\nnot a comic archive"])
 async def test_manual_metadata_preview_reports_unreadable_archive(
-    client, _db_factory, tmp_path, monkeypatch
+    client, _db_factory, tmp_path, monkeypatch, content
 ):
     from pullbox.config import get_settings
     from tests.integration.metadata_identity.test_manual_import_metadata_review import gargoyle_case
@@ -346,7 +370,7 @@ async def test_manual_metadata_preview_reports_unreadable_archive(
     get_settings.cache_clear()
     try:
         issue_id, source = await gargoyle_case(_db_factory, tmp_path)
-        source.write_bytes(b"broken zip")
+        source.write_bytes(content)
         response = await client.post(
             f"/api/v1/issues/{issue_id}/import-file/metadata-preview",
             json={"file_path": str(source)},
@@ -354,7 +378,7 @@ async def test_manual_metadata_preview_reports_unreadable_archive(
         assert response.status_code == 409, response.text
         assert "cannot be read" in response.json()["detail"]
         assert "X-Pullbox-Import-Recovery" not in response.headers
-        assert source.read_bytes() == b"broken zip"
+        assert source.read_bytes() == content
     finally:
         get_settings.cache_clear()
 

@@ -102,6 +102,10 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
     job, group, file, issue, other = _run_async_blocking(seed())
     correct = tmp_path / "source" / "002.cbz"
     original = correct.read_bytes()
+    if namespace == "gcd":
+        # An alternate source may be a ZIP comic with a RAR filename.
+        correct = correct.with_name("another copy.cbr")
+        correct.write_bytes(original)
     wrong = correct.with_name("other.cbz")
     provider = "GCD" if namespace == "gcd" else "Metron"
     wrong_id = base + 999

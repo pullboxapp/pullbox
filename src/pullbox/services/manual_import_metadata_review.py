@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, TypeAdapter
 from sqlalchemy import String, cast, or_, select
 
 from pullbox.core.archive import ArchiveError
+from pullbox.core.archive_format import archive_format
 from pullbox.core.archive_metadata import (
     MAX_METADATA_BYTES,
     ArchiveMetadataFiles,
@@ -162,14 +163,16 @@ def _preview(
     editor: IssueMetadataEditorReview | None = None,
 ) -> ReviewedManualMetadata:
     fingerprint = build_file_identity_signature(source)
-    kind = source.suffix.lstrip(".").casefold()
+    kind = archive_format(source)
+    if kind == "pdf" and source.suffix.lower() != ".pdf":
+        raise ArchiveError("PDF content requires a PDF source file")
     files = (
         ArchiveMetadataFiles(MetadataFile("ComicInfo.xml"), MetadataFile("MetronInfo.xml"))
         if kind == "pdf"
         else read_archive_metadata(
             source,
-            "cbz" if kind == "zip" else kind,
-            max_solid_scan_bytes=MAX_METADATA_BYTES if kind in {"cbz", "zip"} else plan.limit,
+            kind,
+            max_solid_scan_bytes=MAX_METADATA_BYTES if kind == "cbz" else plan.limit,
         )
     )
     archive = reconcile_archive_metadata(
