@@ -33,7 +33,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     from playwright.sync_api import Browser, Page
 
@@ -1142,8 +1142,10 @@ async def _reset_seeded_reader_state() -> None:
 
 
 @contextlib.contextmanager
-def _running_live_server() -> Generator[str, None, None]:
-    """Start an isolated live uvicorn server with a fresh migrated database."""
+def _running_live_server(
+    *, before_migration: Callable[[Path, Path], None] | None = None
+) -> Generator[str, None, None]:
+    """Start an isolated live server, optionally upgrading an existing test library."""
     port = _find_free_port()
     base_url = f"http://127.0.0.1:{port}"
 
@@ -1159,6 +1161,8 @@ def _running_live_server() -> Generator[str, None, None]:
     library_root = data_dir / "library"
     for path in (data_dir, logs_dir, covers_dir, temp_dir, backup_dir, library_root):
         path.mkdir(parents=True, exist_ok=True)
+    if before_migration is not None:
+        before_migration(db_path, library_root)
 
     # Set env vars for the app and alembic
     env_overrides = {

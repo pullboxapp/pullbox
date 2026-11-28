@@ -187,7 +187,7 @@ function whatsNewFindAdd() {
     findResults: [], findMessages: [], findPage: 1, findPages: 1, findTotal: 0,
     findSources: [['all', 'All enabled sources']], findRevisions: {}, findSequence: 0, findController: null,
     releaseContext: null, releaseTrigger: null, releaseCompleted: false,
-    findDestinationProblem: null,
+    findDestinationProblem: null, findRootRecheckUrl: '',
 
     findRelease(cacheId, releaseId, trigger) {
       return this.openReleaseFinder(`/api/v1/whats-new/resolve/${cacheId}/${releaseId}`, trigger);
@@ -265,8 +265,9 @@ function whatsNewFindAdd() {
       return this.openReleaseFinder(`/api/v1/whats-new/watch/${interestId}/resolve`, trigger);
     },
 
-    recheckWatchLibrary() {
+    recheckFindLibrary() {
       const problem = this.findDestinationProblem;
+      if (this.findRootRecheckUrl) return this.openReleaseFinder(this.findRootRecheckUrl, this.releaseTrigger);
       if (!Number.isSafeInteger(problem?.watch_id) || !Number.isSafeInteger(problem.library_root_id)) return;
       return this.openReleaseFinder(`/api/v1/whats-new/watch/${problem.watch_id}/resolve?expected_root_id=${problem.library_root_id}`, this.releaseTrigger);
     },
@@ -279,6 +280,7 @@ function whatsNewFindAdd() {
       this.findController = controller;
       this.releaseContext = null;
       this.findDestinationProblem = null;
+      this.findRootRecheckUrl = '';
       this.releaseCompleted = false;
       this.releaseTrigger = trigger;
       this.findOpen = true;
@@ -302,8 +304,11 @@ function whatsNewFindAdd() {
         this.libraryRootId = roots[0]?.id || null;
         this.rootLabel = roots[0] ? roots[0].path + ' - ' + roots[0].name : '';
         this.rootPaths = Object.fromEntries(roots.map(root => [root.id, root.path]));
-        if (data.watch_destination_problem) {
-          this.findDestinationProblem = data.watch_destination_problem;
+        if (data.watch_destination_problem || !this.libraryRootId) {
+          this.findDestinationProblem = data.watch_destination_problem || {
+            message: 'No default managed library is available. In Library roots, choose Make default for a writable managed folder, or restore access to your existing default. Then return here and recheck.',
+          };
+          if (!data.watch_destination_problem) this.findRootRecheckUrl = url;
           this.findBusy = false;
           this.$nextTick(() => requestAnimationFrame(() => {
             if (sequence !== this.findSequence || !this.findOpen || this.disposed) return;

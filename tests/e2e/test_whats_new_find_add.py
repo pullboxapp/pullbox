@@ -1,19 +1,47 @@
 """Discovery is an inline explicit choice, with the normal verified Add preview."""
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from playwright.sync_api import expect
 
 from pullbox.config import get_settings
+from pullbox.services.whats_new_data_client import PullboxDataClientError, WhatsNewDataClient
 from tests.e2e.accessibility import assert_no_axe_violations
-from tests.e2e.conftest import _run_async_blocking
+from tests.e2e.conftest import _run_async_blocking, _running_live_server, _seed_usage_stats_choice
 from tests.e2e.test_source_series_add import preview
 from tests.e2e.test_whats_new_page import _seed_whats_new_current_week
+from tests.e2e.whats_new_upgrade import legacy_snapshot, seed_v130
 
 pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture(scope="module")
+def upgraded_library():
+    def populate(db_path, root):
+        nonlocal baseline
+        folder, snapshot = seed_v130(db_path, root)
+        baseline = db_path, folder, snapshot
+
+    baseline = None
+    with (
+        patch.object(
+            WhatsNewDataClient, "_get_json", side_effect=PullboxDataClientError("Offline fixture")
+        ),
+        _running_live_server(before_migration=populate) as url,
+    ):
+        assert baseline is not None
+        _run_async_blocking(_seed_usage_stats_choice())
+        yield url, baseline
+
+
+@pytest.fixture(scope="module")
+def seeded_server(upgraded_library):
+    return upgraded_library[0]
 
 
 @pytest.fixture
@@ -151,7 +179,7 @@ def test_find_dialog_focus_reflow_and_accessibility(
 
 
 def test_real_local_find_preview_add_link_reload_and_paused_status(
-    release_page, seeded_server, monkeypatch, tmp_path, request
+    release_page, seeded_server, monkeypatch, tmp_path, request, upgraded_library
 ):
     from pullbox.api.v1 import series as series_api
     from pullbox.providers.metadata import sources
@@ -166,9 +194,48 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     monkeypatch.setattr(series_api, "get_event_bus", lambda: bus)
     monkeypatch.setattr(ProviderArtworkClient, "download_cover", AsyncMock(return_value=False))
     page = release_page
+    db_path, folder, before_upgrade = upgraded_library[1]
+    assert len(before_upgrade[0]) == 1
+    assert legacy_snapshot(db_path, folder) == before_upgrade
+    settings = get_settings()
+    assert settings.metadata_whats_new_actions_enabled
+    assert not any(
+        (
+            settings.metadata_paired_import_writer_enabled,
+            settings.metadata_paired_conversion_writer_enabled,
+            settings.metadata_paired_download_writer_enabled,
+            settings.metadata_paired_direct_writer_enabled,
+            settings.metadata_gcd_api_v2_enabled,
+        )
+    )
+    policy_url = f"{seeded_server}/api/v1/metadata/sources"
+    policies = page.request.get(policy_url)
+    assert policies.ok
+    optional = {"metron_api", "gcd_local", "gcd_api_v2"}
+    assert {row["source"] for row in policies.json() if not row["enabled"]} >= optional
     page.goto(f"{seeded_server}/whats-new")
     page.get_by_test_id("whats-new-find-add").first.click()
     finder = page.get_by_test_id("whats-new-find-dialog")
+    recheck = finder.get_by_role("button", name="Recheck library")
+    expect(recheck).to_be_focused()
+    expect(finder.get_by_role("alert").filter(has_text="Make default")).to_be_visible()
+    expect(finder.get_by_role("button", name="Search", exact=True)).not_to_be_visible()
+    recheck.click()
+    expect(recheck).to_be_focused()
+    with page.expect_popup() as opened:
+        finder.get_by_role("link", name="Review library roots").click()
+    roots = opened.value
+    make_default = roots.get_by_role("button", name="Make Library the default managed destination")
+    make_default.click()
+    expect(make_default).to_be_disabled()
+    roots.close()
+
+    def restore_root():
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE library_roots SET is_default_managed_destination=0 WHERE id=1")
+
+    request.addfinalizer(restore_root)
+    recheck.click()
     query = finder.get_by_label("Series title")
     expect(query).to_have_value("Atlas Deluxe")
     query.fill("Dark Knight")
@@ -236,3 +303,5 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     assert update.status == 200
     page.reload()
     expect(row).to_contain_text("Paused")
+    assert page.request.get(policy_url).json() == policies.json()
+    assert legacy_snapshot(db_path, folder) == before_upgrade

@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows **Tracked** or **Paused**, even before you confirm its LOCG series link.
   Choose **Track** on a paused series to resume monitoring without leaving
   the release list. Owned issues and manual skips are preserved.
+  If **Find & Add** has no writable default library, open **Review library
+  roots**, set or restore your default, then choose **Recheck library** to
+  continue with the same release. Pullbox does not pick another folder for you.
 
 - A [fresh PostgreSQL installation guide](docs/postgresql-fresh-install.md)
   and standalone Docker Compose example keep new libraries separate from

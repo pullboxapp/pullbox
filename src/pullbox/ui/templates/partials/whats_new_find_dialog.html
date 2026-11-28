@@ -15,8 +15,8 @@
       <div x-show="findDestinationProblem" x-cloak>
         <p role="alert" class="inline-alert inline-alert-warning" x-text="findDestinationProblem?.message"></p>
         <div x-show="findDestinationProblem && !findDestinationProblem.removed" class="mt-3 flex flex-wrap gap-2">
-          <button type="button" x-ref="findRecheck" class="btn-primary btn-sm" @click="recheckWatchLibrary()">Recheck library</button>
-          <a class="btn-ghost btn-sm" href="/settings?tab=media">Review library roots</a>
+          <button type="button" x-ref="findRecheck" class="btn-primary btn-sm" @click="recheckFindLibrary()">Recheck library</button>
+          <a class="btn-ghost btn-sm" href="/settings?tab=media" target="_blank" rel="noopener">Review library roots<span class="sr-only"> (opens in a new tab)</span></a>
         </div>
       </div>
       <p x-show="releaseContext" class="text-sm text-pb-text-sec" x-text="releaseContext ? [releaseContext.title, releaseContext.publisher, releaseContext.year].filter(Boolean).join(' · ') : ''"></p>
