@@ -24,11 +24,13 @@ lab qualification recorded under Verification And Manual Test.
   paginated issue retrieval, and series refresh with a real GCD account in
   isolation. Exercise disabled-source, auth and rate-limit behavior separately
   in offline tests rather than deliberately exhausting the real account.
-- [ ] Qualify Story Arc membership separately. The published schema did not list
-  `story-arcs/{id}/issues/` or a Story Arc filter on the issues list. Confirm
-  whether the arc detail's `stories[].issue` references can supply complete
-  issue membership within existing limits, or whether a paginated route is
-  required. Do not enable arc preview and Add on a partial list.
+- [x] **v2.0 Story Arc scope:** ship the explicit **Preview with GCD Local**
+  fallback. A missing local dump offers setup, not an incomplete reading order.
+  Searching the API does not switch the source or add an arc.
+- [ ] **After the upstream member endpoint is deployed:** qualify native GCD API
+  membership with both a small and a multi-page arc, including Add and refresh.
+  This is not a v2.0 release blocker. An arc detail's `stories[].issue` references
+  are not a substitute for a verified issue catalog.
 
 With the flag enabled, Metadata settings offers a masked GCD API token field,
 explicit enable/disable, token removal, and revision-checked saves. Credentials

@@ -263,6 +263,12 @@ token; Pullbox does not save your GCD password. Visible GCD API results in
 **Add Series** show a representative issue cover when available. No extra flag
 is needed. GCD Local remains offline and does not request these thumbnails.
 
+In **Add Story Arc**, GCD API can find an arc even when it cannot return its
+issue list. Choose **Preview with GCD Local** to review the issues in your
+local dump, or **Set up GCD Local** if you don't have one configured. The
+reading order comes from that dump, not the API. Previewing does not add
+anything; choose **Add Story Arc** only after reviewing the members.
+
 To try **What's New > Find & Add** and **Watch**, set just
 `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=true` in your Compose `.env`.
 With the supplied Compose file, apply it with
