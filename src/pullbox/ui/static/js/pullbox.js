@@ -19815,9 +19815,16 @@ function issueDetailPage(config) {
       return "Applying your current import settings to the selected file.";
     },
 
+    setImportFileRecovery: function (canChoose, linkedId) {
+      this.importCanChooseAnotherFile = canChoose;
+      var id = typeof linkedId === "string" || Number.isSafeInteger(linkedId) ? String(linkedId) : "";
+      this.importLinkedIssueId = canChoose && /^[1-9][0-9]{0,18}$/.test(id) && id !== String(cfg.issueId) ? id : "";
+    },
+
     applyImportProgress: function (data) {
       var next = data || {};
       this.importState = String(next.state || "idle");
+      this.setImportFileRecovery(this.importState === "failed" && next.can_choose_another_file === true, next.linked_issue_id);
       this.importMessage = String(next.message || "");
       this.importErrorMessage = String(next.error_message || "");
       this.importSafetyException = next.safety_exception || null;
@@ -19915,6 +19922,7 @@ function issueDetailPage(config) {
       }
 
       if ((data && data.state) === "failed") {
+        if (this.importCanChooseAnotherFile) return;
         this.dispatchToast(
           (data && data.error_message) || "Import failed.",
           "error"
@@ -20002,8 +20010,6 @@ function issueDetailPage(config) {
     submitImport: async function (approveMetadata, editorAction) {
       if (!this.form.file_path || this.importing) return;
 
-      this.importCanChooseAnotherFile = false;
-      this.importLinkedIssueId = "";
       this.importing = true;
       this.importModalOpen = true;
       var allowSafetyException = Boolean(this.importAllowSafetyException);
@@ -20037,12 +20043,10 @@ function issueDetailPage(config) {
           });
           var preview = await previewResponse.json();
           if (!previewResponse.ok) {
-            this.importCanChooseAnotherFile = previewResponse.status === 409 &&
-              previewResponse.headers.get("X-Pullbox-Import-Recovery") === "choose-file";
-            var linkedId = previewResponse.headers.get("X-Pullbox-Linked-Issue-Id") || "";
-            if (this.importCanChooseAnotherFile && /^[1-9][0-9]{0,18}$/.test(linkedId) && linkedId !== String(cfg.issueId)) {
-              this.importLinkedIssueId = linkedId;
-            }
+            this.setImportFileRecovery(
+              previewResponse.status === 409 && previewResponse.headers.get("X-Pullbox-Import-Recovery") === "choose-file",
+              previewResponse.headers.get("X-Pullbox-Linked-Issue-Id")
+            );
             throw new Error(_extractApiErrorMessage(previewResponse, preview, "Unable to review file metadata."));
           }
           if (!preview && (last || edits)) throw new Error("Paired import settings changed. Close this review and select the file again.");

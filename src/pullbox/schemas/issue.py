@@ -116,6 +116,8 @@ class ManualFileImportProgressResponse(BaseModel):
     file_format: str | None = None
     match_confidence: str | None = None
     error_message: str | None = None
+    can_choose_another_file: bool = False
+    linked_issue_id: int | None = Field(default=None, gt=0)
     safety_exception: dict[str, object] | None = None
 
 

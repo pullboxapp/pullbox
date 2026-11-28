@@ -42,9 +42,18 @@ class ManualIssueImportError(Exception):
         self.headers = headers
 
 
+class ManualIssueIdentityConflictError(ManualIssueImportError):
+    def __init__(self, detail: str, linked_issue_id: int | None) -> None:
+        self.linked_issue_id = linked_issue_id
+        headers = {"X-Pullbox-Import-Recovery": "choose-file"}
+        if linked_issue_id is not None:
+            headers["X-Pullbox-Linked-Issue-Id"] = str(linked_issue_id)
+        super().__init__(status_code=409, detail=detail, headers=headers)
+
+
 def identity_conflict(
     ref: ExternalIdentityRef, selected_external_id: str | None, other_issue_id: int | None
-) -> ManualIssueImportError:
+) -> ManualIssueIdentityConflictError:
     label = {"gcd": "GCD", "metron": "Metron", "comicvine": "ComicVine", "locg": "LOCG"}[
         ref.namespace
     ]
@@ -54,14 +63,11 @@ def identity_conflict(
         if selected_external_id is not None
         else f"this ID is verified on a different library {kind}."
     )
-    headers = {"X-Pullbox-Import-Recovery": "choose-file"}
     action = "Choose another file for this issue."
     if other_issue_id is not None:
-        headers["X-Pullbox-Linked-Issue-Id"] = str(other_issue_id)
         action = "View the library issue linked to this ID, or choose another file."
-    return ManualIssueImportError(
-        status_code=409,
-        headers=headers,
+    return ManualIssueIdentityConflictError(
+        linked_issue_id=other_issue_id,
         detail=(
             f"This file has {label} {kind} ID {ref.external_id}; {reason} "
             f"{action} No file was changed."

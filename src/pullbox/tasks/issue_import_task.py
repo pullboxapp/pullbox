@@ -20,6 +20,7 @@ from pullbox.services.issue_import_service import (
     execute_manual_issue_import,
     prepare_manual_issue_import,
 )
+from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
 
 logger = structlog.get_logger(__name__)
 
@@ -317,11 +318,14 @@ async def _run_issue_import(issue_id: int, request_payload: dict[str, Any]) -> N
         except (ManualIssueImportError, FileNotFoundError) as exc:
             _issue_import_cancel_requests.discard(issue_id)
             await session.rollback()
+            conflict = exc if isinstance(exc, ManualIssueIdentityConflictError) else None
             failed = _set_issue_import_state(
                 issue_id,
                 state="failed",
-                message="Import failed.",
+                message="File does not match." if conflict is not None else "Import failed.",
                 error_message=str(getattr(exc, "detail", exc)),
+                can_choose_another_file=conflict is not None,
+                linked_issue_id=conflict.linked_issue_id if conflict is not None else None,
                 current_file_stage=None,
                 current_file_progress_current=None,
                 current_file_progress_total=None,

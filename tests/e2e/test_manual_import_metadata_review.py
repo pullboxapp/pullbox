@@ -44,12 +44,25 @@ def enable_manual_metadata(seeded_server, monkeypatch, request):
 
 
 @pytest.mark.parametrize(
-    ("namespace", "kind", "enable_manual_metadata"),
-    [("gcd", "issue", True), ("metron", "series", True), ("metron", "issue", False)],
+    ("namespace", "kind", "enable_manual_metadata", "refusal"),
+    [
+        ("gcd", "issue", True, "preview"),
+        ("metron", "series", True, "preview"),
+        ("metron", "issue", False, "preview"),
+        ("gcd", "issue", True, "worker"),
+        ("metron", "series", False, "worker"),
+    ],
     indirect=["enable_manual_metadata"],
 )
 def test_linked_issue_wrong_file_can_choose_a_correct_copy(
-    authed_page, seeded_server, tmp_path, browser_name, namespace, kind, enable_manual_metadata
+    authed_page,
+    seeded_server,
+    tmp_path,
+    browser_name,
+    namespace,
+    kind,
+    enable_manual_metadata,
+    refusal,
 ):
     from pathlib import Path
     from zipfile import ZipFile
@@ -68,6 +81,7 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
         + 1000 * (namespace == "gcd")
         + 10000 * (browser_name == "firefox")
         + 20000 * (not enable_manual_metadata)
+        + 50000 * (refusal == "worker")
     )
 
     async def seed():
@@ -141,12 +155,33 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
         picker.get_by_test_id("file-browser-directory-entry").get_by_text(
             folder, exact=True
         ).click()
-    with detail.expect_response(f"**/issues/{issue}/import-file/metadata-preview") as refused:
+    if refusal == "worker":
+        wrong.write_bytes(original)
+
+        def replace_after_preview(route):
+            wrong.write_bytes(rejected)
+            route.continue_()
+
+        detail.route(f"**/issues/{issue}/import-file/start", replace_after_preview, times=1)
+    with detail.expect_response(f"**/issues/{issue}/import-file/metadata-preview") as preview:
         picker.get_by_test_id("file-browser-file-entry").get_by_text(wrong.name, exact=True).click()
-    assert refused.value.status == 409
-    message = refused.value.json()["detail"]
-    assert f"{provider} {kind} ID {wrong_id}" in message and str(expected_id) in message
     dialog = detail.get_by_test_id("issue-import-modal")
+    if refusal == "worker":
+        assert preview.value.status == 200
+        expect(
+            dialog.get_by_text(f"This file has {provider} {kind} ID", exact=False)
+        ).to_be_visible()
+        progress = detail.request.get(
+            f"{seeded_server}/api/v1/issues/{issue}/import-file/progress"
+        ).json()
+        assert progress["state"] == "failed"
+        assert progress.get("can_choose_another_file") is True
+        assert progress["linked_issue_id"] == (other if kind == "issue" else None)
+        message = progress["error_message"]
+    else:
+        assert preview.value.status == 409
+        message = preview.value.json()["detail"]
+    assert f"{provider} {kind} ID {wrong_id}" in message and str(expected_id) in message
     expect(dialog.get_by_text(message, exact=True)).to_be_visible()
     expect(dialog.get_by_role("alert")).to_contain_text(message)
     expect(dialog.get_by_role("progressbar")).to_have_count(0)
@@ -170,14 +205,23 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
         name=f"manual-import-wrong-{namespace}-{kind}",
         include=['[data-testid="issue-import-modal"]'],
     )
-    assert not starts and wrong.read_bytes() == rejected
+    expected_starts = int(refusal == "worker")
+    assert len(starts) == expected_starts and wrong.read_bytes() == rejected
+
+    async def no_import():
+        async with get_session_factory()() as session:
+            return await session.scalar(
+                select(LibraryFile.id).where(LibraryFile.issue_id.in_([issue, other]))
+            )
+
+    assert _run_async_blocking(no_import()) is None
     dialog.get_by_role("button", name="Choose another file").click()
     expect(dialog).to_be_hidden()
     with detail.expect_response(f"**/issues/{issue}/import-file/start") as started:
         picker.get_by_test_id("file-browser-file-entry").get_by_text(
             correct.name, exact=True
         ).click()
-    assert started.value.status == 202 and len(starts) == 1
+    assert started.value.status == 202 and len(starts) == expected_starts + 1
     expect(detail.get_by_test_id("issue-detail-status-row")).to_contain_text("Owned", timeout=15000)
     if enable_manual_metadata:
         detail.close()
