@@ -104,8 +104,9 @@ source-order edits stay separate; resetting them does not undo that status.
 ## Deliberately Incomplete
 
 This milestone does not add GCD cover ingestion, conditional refresh,
-recent-issue discovery, or automatic identity matching. Authenticated
-live GCD search/Add still needs an operator-supplied token or successful sign-in.
+recent-issue discovery, or automatic identity matching. Authenticated series
+search and preview have been verified; live Add and repeat-Add still need a
+managed-root rehearsal with an operator.
 No production automatic-writing default, import/recovery policy, reader state,
 or file-safety guarantee changes here. Cross-series cover variants are not
 implicitly reassigned; inconsistent catalog membership requires review.
@@ -177,6 +178,12 @@ safe failures, token-only sign-in, cancellation, transaction-free network calls,
 mounted pending controls, and expanded Light/Dark/System accessibility. System
 coverage checks both OS preferences, reload persistence, and preference changes.
 Tests never contact the live GCD API.
+
+Separately, on November 28, 2026, the 8585 lab recorded a successful connection
+check with its saved production token. A read-only search through the app's
+configured GCD API source returned Badrock (1995), series 50494. Its preview
+returned exactly issues #1 (765609) and #2 (765610), not extra entries for cover
+variants. This check did not submit Add or change any library files.
 
 For an explicitly feature-enabled development instance:
 
