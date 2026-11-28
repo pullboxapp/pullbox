@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock
 import pytest
 from playwright.sync_api import expect
 
-from pullbox.config import get_settings
+import pullbox
+from pullbox.config import PullboxSettings, get_settings
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_source_series_add import preview
@@ -22,8 +23,13 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def release_page(authed_page, seeded_server, monkeypatch):
-    monkeypatch.setenv("PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED", "true")
+def release_page(authed_page, seeded_server, monkeypatch, request):
+    if getattr(request, "param", None) == "stable-default":
+        monkeypatch.setattr(pullbox, "__version__", "2.0.0")
+        monkeypatch.delenv("PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED", raising=False)
+        monkeypatch.setitem(PullboxSettings.model_config, "env_file", None)
+    else:
+        monkeypatch.setenv("PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED", "true")
     get_settings.cache_clear()
     _run_async_blocking(_seed_whats_new_current_week())
     yield authed_page
@@ -198,6 +204,7 @@ def local_catalog(monkeypatch, tmp_path):
     return bus
 
 
+@pytest.mark.parametrize("release_page", ["stable-default"], indirect=True)
 def test_real_local_find_preview_add_link_reload_and_paused_status(
     release_page, seeded_server, local_catalog, request, upgraded_library
 ):

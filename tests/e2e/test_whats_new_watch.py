@@ -70,6 +70,7 @@ def watch_page(release_page):
     _run_async_blocking(cleanup())
 
 
+@pytest.mark.parametrize("release_page", ["stable-default"], indirect=True)
 def test_watch_reload_pull_list_cancel_and_rewatch(watch_page, seeded_server):
     page = watch_page
     errors = []

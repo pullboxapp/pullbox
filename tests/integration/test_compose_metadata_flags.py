@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import pullbox
 from pullbox.config import PullboxSettings
 
 DOCKER_DIR = Path(__file__).resolve().parents[2] / "docker"
@@ -29,8 +30,10 @@ FLAGS = (
         "docker-compose.postgres.yml",
     ],
 )
-@pytest.mark.parametrize("selected", ["defaults", "blank", "nonexperimental", *FLAGS])
-def test_compose_metadata_flags_are_independent(docker_cli, tmp_path, example, selected):
+@pytest.mark.parametrize("selected", ["defaults", "blank", "opt_out", "nonexperimental", *FLAGS])
+def test_compose_metadata_flags_are_independent(
+    docker_cli, tmp_path, example, selected, monkeypatch
+):
     env_file = tmp_path / ".env"
     env = (DOCKER_DIR / ".env.example").read_text()
     enabled = set(FLAGS[:-1]) if selected == "nonexperimental" else {selected} & set(FLAGS)
@@ -44,6 +47,8 @@ def test_compose_metadata_flags_are_independent(docker_cli, tmp_path, example, s
             env += f"{flag}=true\n"
         elif selected == "blank":
             env += f"{flag}=\n"
+        elif selected == "opt_out" and flag == FLAGS[0]:
+            env += f"{flag}=false\n"
     env_file.write_text(env)
     result = subprocess.run(
         [
@@ -67,9 +72,14 @@ def test_compose_metadata_flags_are_independent(docker_cli, tmp_path, example, s
     runtime = json.loads(result.stdout)["services"]["pullbox"]["environment"]
     assert "SHARED_ENV_MARKER" not in runtime
     for flag in FLAGS:
-        default = PullboxSettings.model_fields[flag.removeprefix("PULLBOX_").lower()].default
-        assert default is False
-        value = runtime.get(flag)
-        assert (str(default).lower() if value is None else value) == (
-            "true" if flag in enabled else "false"
-        ), f"{example}: {flag}"
+        monkeypatch.delenv(flag, raising=False)
+        if runtime.get(flag) is not None:
+            monkeypatch.setenv(flag, runtime[flag])
+    for version in ("2.0.0-dev", "2.0.0"):
+        monkeypatch.setattr(pullbox, "__version__", version)
+        settings = PullboxSettings(_env_file=None)
+        for flag in FLAGS:
+            release_default = flag == FLAGS[0] and version == "2.0.0" and selected != "opt_out"
+            assert getattr(settings, flag.removeprefix("PULLBOX_").lower()) is (
+                flag in enabled or release_default
+            ), f"{example}: {version}: {flag}"

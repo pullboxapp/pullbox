@@ -198,7 +198,7 @@ read-only or runtime-managed inside Pullbox.
 | `PULLBOX_RATE_LIMIT_TIER3` | `300` | Read-operation requests per minute per IP. |
 | `PULLBOX_COMICVINE_API_KEY` | unset | Optional ComicVine API key bootstrap value. The UI is preferred after setup. |
 | `PULLBOX_COMICVINE_RATE_LIMIT` | `200` | ComicVine request budget per hour. |
-| `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED` | `false` | Enable Find & Add, Watch and issue actions in What's New. Does not enable automatic file metadata writing. |
+| `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED` | Stable v2: `true`; edge/prerelease: `false` | Show Find & Add, Watch and eligible Grab actions in What's New. Does not enable automatic file metadata writing. |
 | `PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED` | `false` | Write reconciled ComicInfo.xml and MetronInfo.xml on eligible managed import copies when the import policy calls for embedded metadata. |
 | `PULLBOX_METADATA_PAIRED_CONVERSION_WRITER_ENABLED` | `false` | Use both XML formats when converting a matched library file to CBZ. In Mass Convert to CBZ, select the metadata step. |
 | `PULLBOX_METADATA_PAIRED_DOWNLOAD_WRITER_ENABLED` | `false` | Use both XML formats when eligible download-client jobs finish and the ingest policy calls for embedded metadata. |
@@ -269,13 +269,20 @@ local dump, or **Set up GCD Local** if you don't have one configured. The
 reading order comes from that dump, not the API. Previewing does not add
 anything; choose **Add Story Arc** only after reviewing the members.
 
-To try **What's New > Find & Add** and **Watch**, set just
+Stable v2 shows **Find & Add**, **Watch** and **Grab** for eligible releases in
+**What's New** without any setup. To try them on edge, set
 `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=true` in your Compose `.env`.
-With the supplied Compose file, apply it with
+Set it to `false` to keep What's New read-only on either build.
+
+**Upgrading an existing stack:** older Compose examples supply `false` even
+if your `.env` has no setting. To follow the installed version's default,
+use the What's New environment entry from the current example (a bare
+`- PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED` in list form, or
+`PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED:` in mapping form). If you chose
+`false` deliberately, keep that value. Apply Compose changes by recreating
+the service, for example with
 `docker compose -f docker/docker-compose.yml --env-file .env up -d pullbox`.
-If you maintain an older or custom stack, copy the matching variable line
-into its `environment` block first. A container restart alone does not apply
-changed environment variables.
+Restarting the existing container does not change its environment.
 
 The four paired-writer flags above are independent. They do not start a bulk
 rewrite, change source priority, or override import safety checks. For managed

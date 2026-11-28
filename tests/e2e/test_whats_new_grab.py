@@ -151,6 +151,7 @@ def open_picker(page, seeded_server):
     return row, dialog
 
 
+@pytest.mark.parametrize("release_page", ["stable-default"], indirect=True)
 def test_explicit_grab_keeps_table_and_reads_actual_queue(grab_page, seeded_server):
     page, issue_id, calls, client, _mode = grab_page
     row, dialog = open_picker(page, seeded_server)
