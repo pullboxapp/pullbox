@@ -10,14 +10,20 @@ import pytest
 from playwright.sync_api import expect
 from sqlalchemy import delete, select
 
+from pullbox.config import get_settings
 from pullbox.database import get_session_factory
 from pullbox.models.config import SystemConfig
+from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
+from pullbox.models.download import DownloadHistory
 from pullbox.models.library import LibraryRoot
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.series import Series
 from pullbox.models.series_interest import SeriesInterest, SeriesInterestState
-from pullbox.models.whats_new import WhatsNewReleaseCache
-from pullbox.services.whats_new_refresh_queue import run_whats_new_refresh
+from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
+from pullbox.services.whats_new_refresh_queue import (
+    WhatsNewRefreshCoordinator,
+    run_whats_new_refresh,
+)
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_whats_new_find_add import release_page  # noqa: F401
@@ -225,6 +231,7 @@ def test_refresh_moves_already_tracked_watch_out_of_pull_list(watch_page, seeded
 def test_refresh_now_adds_published_watched_series(
     watch_page, seeded_server, monkeypatch, tmp_path
 ):
+    from pullbox.api.v1 import whats_new
     from pullbox.core.events import EventBus
     from pullbox.providers.metadata import sources
     from pullbox.services.catalog import reader as catalog_reader
@@ -240,9 +247,26 @@ def test_refresh_now_adds_published_watched_series(
     row.get_by_role("button", name="Watch", exact=True).click()
     expect(row).to_contain_text("Watching")
 
+    current_week = select(WhatsNewReleaseCache).where(
+        WhatsNewReleaseCache.cache_kind == WhatsNewCacheKind.CURRENT_WEEK
+    )
+
+    async def saved_state():
+        async with get_session_factory()() as session:
+            watch = (await session.execute(select(SeriesInterest.__table__))).mappings().one()
+            records = {}
+            for model in (
+                Series,
+                SeriesExternalIdentity,
+                DownloadHistory,
+                DirectAcquisitionAttempt,
+            ):
+                records[model] = tuple(await session.scalars(select(model.id).order_by(model.id)))
+            return dict(watch), records
+
     async def published_feed():
         async with get_session_factory().begin() as session:
-            cached = await session.scalar(select(WhatsNewReleaseCache))
+            cached = await session.scalar(current_week)
             cached.cache_key = f"current-week:{cached.store_date.isoformat()}"
             cached.fetched_at = datetime.now(UTC) - timedelta(days=1)
             data = {**cached.payload, "issues": [dict(item) for item in cached.payload["issues"]]}
@@ -257,8 +281,14 @@ def test_refresh_now_adds_published_watched_series(
             }
             return data
 
+    async def age_cache():
+        async with get_session_factory().begin() as session:
+            cached = await session.scalar(current_week)
+            cached.fetched_at = datetime.now(UTC) - timedelta(days=1)
+
     feed = _run_async_blocking(published_feed())
-    monkeypatch.setattr(WhatsNewDataClient, "get_current_week", AsyncMock(return_value=feed))
+    fetch_feed = AsyncMock(return_value=feed)
+    monkeypatch.setattr(WhatsNewDataClient, "get_current_week", fetch_feed)
     monkeypatch.setattr(WhatsNewDataClient, "get_upcoming", AsyncMock(return_value={"weeks": []}))
     emitted = Event()
     added = []
@@ -268,10 +298,54 @@ def test_refresh_now_adds_published_watched_series(
         emitted.set()
 
     monkeypatch.setattr(EventBus, "emit", capture)
-    page.reload()
+    saved, records = _run_async_blocking(saved_state())
     try:
+        completed = Event()
+
+        async def observed_refresh():
+            await run_whats_new_refresh()
+            completed.set()
+
+        with monkeypatch.context() as off:
+            off.setenv("PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED", "false")
+            get_settings.cache_clear()
+            off.setattr(
+                whats_new,
+                "refresh_coordinator",
+                WhatsNewRefreshCoordinator(runner=observed_refresh),
+            )
+            stale_cancel = page.request.post(
+                f"{seeded_server}/api/v1/whats-new/watch/{saved['id']}/cancel",
+                headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+            )
+            assert stale_cancel.status == 404, stale_cancel.text()
+            assert "not enabled" in stale_cancel.text()
+            page.goto(f"{seeded_server}/pull-list")
+            expect(page.get_by_test_id("pull-list-watching")).to_have_count(0)
+            page.goto(f"{seeded_server}/whats-new")
+            expect(row).to_be_visible()
+            expect(page.get_by_role("columnheader", name="Library", exact=True)).to_have_count(0)
+            expect(page.get_by_test_id("whats-new-find-add")).to_have_count(0)
+            expect(page.get_by_test_id("whats-new-grab")).to_have_count(0)
+            expect(row.get_by_role("button", name="Cancel Watch", exact=True)).to_have_count(0)
+            page.get_by_test_id("whats-new-refresh-now").click()
+            assert completed.wait(10), "read-only release refresh did not finish"
+            fetch_feed.assert_awaited_once()
+            assert not added
+            assert _run_async_blocking(saved_state()) == (saved, records)
+        get_settings.cache_clear()
+        page.goto(f"{seeded_server}/pull-list")
+        expect(
+            page.get_by_test_id("pull-list-watch-row").filter(has_text="Atlas Deluxe")
+        ).to_have_attribute("data-watch-id", str(saved["id"]))
+        assert _run_async_blocking(saved_state()) == (saved, records)
+        _run_async_blocking(age_cache())
+        page.goto(f"{seeded_server}/whats-new")
+        expect(row).to_be_visible()
+        assert _run_async_blocking(saved_state()) == (saved, records)
         page.get_by_test_id("whats-new-refresh-now").click()
         assert emitted.wait(10), "refresh did not complete a normal Add"
+        assert len(added) == 1
         page.reload()
         expect(row).to_contain_text("Tracked")
         expect(row.get_by_test_id("whats-new-local-series")).to_have_attribute(
@@ -282,6 +356,7 @@ def test_refresh_now_adds_published_watched_series(
             page.get_by_test_id("pull-list-watch-row").filter(has_text="Atlas Deluxe")
         ).to_have_count(0)
     finally:
+        get_settings.cache_clear()
         for series_id in added:
             path = page.request.get(f"{seeded_server}/api/v1/series/{series_id}").json()["path"]
             deleted = page.request.delete(

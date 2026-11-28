@@ -296,6 +296,13 @@ Changing the default does not redirect an existing Watch. If you removed its
 library, close the finder, choose **Cancel Watch**, then use **Find & Add** in
 What's New. Cancelling a Watch does not delete a series or files.
 
+To pause all Watches without cancelling them, set
+`PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=false` and recreate Pullbox.
+You can still browse and refresh releases. Find & Add, Watch and Grab are
+hidden, and a refresh will not add a watched series. When you turn actions
+back on, your Watches reappear with their original library destinations.
+Opening the page does not start a download. A subsequent refresh can add a
+series that now meets its Watch rules.
 
 ## Development
 
