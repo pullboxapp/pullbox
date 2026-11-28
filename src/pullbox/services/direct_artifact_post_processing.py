@@ -308,6 +308,7 @@ async def run_direct_artifact_pack_post_processing(
                     session,
                     prepared,
                     use_paired_metadata=False,
+                    operator_selected_file=False,
                     staged_pack_member=staged_members.get(prepared.issue_id),
                     cancellation_check=check_cancelled,
                     allow_resource_safety_exception=allow_resource_safety_exception,

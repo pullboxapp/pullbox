@@ -359,7 +359,7 @@ async def test_execute_manual_issue_import_wires_converter_progress(
     )
 
     result = await execute_manual_issue_import(
-        object(),  # type: ignore[arg-type]
+        AsyncMock(get=AsyncMock(return_value=None)),
         _prepared(source, library_file=object()),
         allow_resource_safety_exception=True,
         preparation_progress_callback=preparation_progress,

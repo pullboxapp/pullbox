@@ -30,6 +30,13 @@ from pullbox.models.series import Series
 from pullbox.schemas.issue import ManualMetadataApproval
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
+from pullbox.services.manual_import_identity import (
+    ManualIssueImportError as ManualIssueImportError,
+)
+from pullbox.services.manual_import_identity import (
+    check_manual_import_identity,
+    require_same_manual_source,
+)
 from pullbox.services.manual_import_metadata_review import (
     preview_manual_import_metadata,
     preview_manual_source_metadata,
@@ -51,15 +58,6 @@ if TYPE_CHECKING:
     from pullbox.schemas.issue_file_metadata import FileMetadataApproval
     from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
     from pullbox.services.direct_pack_paired_metadata import StagedPackMember
-
-
-class ManualIssueImportError(Exception):
-    """Structured validation error for manual issue imports."""
-
-    def __init__(self, *, status_code: int, detail: str) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
 
 
 def _check_move_source(source: Path) -> None:
@@ -184,6 +182,7 @@ async def execute_manual_issue_import(
     prepared: PreparedManualIssueImport,
     *,
     use_paired_metadata: bool = True,
+    operator_selected_file: bool = True,
     preserve_source: bool = False,
     metadata_approval: FileMetadataApproval | None = None,
     restore_only: bool = False,
@@ -209,6 +208,11 @@ async def execute_manual_issue_import(
     plan = None
     reviewed = None
     source_signature = None
+    checked_source = (
+        await check_manual_import_identity(session, prepared.issue, prepared.source_path)
+        if operator_selected_file
+        else None
+    )
     if metadata_approval is not None and (not paired or staged_pack_member is not None):
         raise ManualIssueImportError(
             status_code=409, detail="Import settings changed; preview metadata again."
@@ -420,6 +424,15 @@ async def execute_manual_issue_import(
         raise ManualIssueImportError(
             status_code=409, detail="A library copy already exists. Preview recovery again."
         )
+
+    async def before_placement(*, target_path: Path, **_: Any) -> None:
+        if checked_source is not None:
+            await asyncio.to_thread(
+                require_same_manual_source, prepared.source_path, checked_source
+            )
+        if preserve_source:
+            await require_separate_copy(target_path=target_path)
+
     library_file = await register_library_file(
         session,
         source_path=prepared.source_path,
@@ -430,7 +443,9 @@ async def execute_manual_issue_import(
         loaded_issue=prepared.issue,
         ingest_policy=prepared.ingest_policy,
         transfer_method="copy" if copy_source else None,
-        placement_started_callback=require_separate_copy if preserve_source else None,
+        placement_started_callback=before_placement
+        if checked_source is not None or preserve_source
+        else None,
         comicinfo_payload={} if paired else None,
         allow_resource_safety_exception=allow_resource_safety_exception,
         transfer_progress_callback=transfer_progress_callback,

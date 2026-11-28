@@ -1,0 +1,159 @@
+"""Read-only, exact provider identity checks for operator-selected issue files."""
+
+from __future__ import annotations
+
+import asyncio
+from itertools import batched
+from typing import TYPE_CHECKING
+
+from sqlalchemy import String, cast, or_, select, tuple_
+
+from pullbox.core.archive import ArchiveError
+from pullbox.core.archive_format import ARCHIVE_SUFFIXES, archive_format
+from pullbox.core.archive_metadata import MAX_METADATA_BYTES, read_archive_metadata
+from pullbox.core.file_safety import get_archive_size_limit_bytes
+from pullbox.core.library_file_ownership import build_file_identity_signature
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models.issue import Issue
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.series import Series
+from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+
+class ManualIssueImportError(Exception):
+    """Validation failure shared by the preview, import request and background job."""
+
+    def __init__(
+        self, *, status_code: int, detail: str, headers: dict[str, str] | None = None
+    ) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+        self.headers = headers
+
+
+def identity_conflict(
+    ref: ExternalIdentityRef, selected_external_id: str | None, other_issue_id: int | None
+) -> ManualIssueImportError:
+    label = {"gcd": "GCD", "metron": "Metron", "comicvine": "ComicVine", "locg": "LOCG"}[
+        ref.namespace
+    ]
+    kind = ref.entity_kind.value
+    reason = (
+        f"the selected {kind} has verified ID {selected_external_id}."
+        if selected_external_id is not None
+        else f"this ID is verified on a different library {kind}."
+    )
+    headers = {"X-Pullbox-Import-Recovery": "choose-file"}
+    action = "Choose another file for this issue."
+    if other_issue_id is not None:
+        headers["X-Pullbox-Linked-Issue-Id"] = str(other_issue_id)
+        action = "View the library issue linked to this ID, or choose another file."
+    return ManualIssueImportError(
+        status_code=409,
+        headers=headers,
+        detail=(
+            f"This file has {label} {kind} ID {ref.external_id}; {reason} "
+            f"{action} No file was changed."
+        ),
+    )
+
+
+def _claims(
+    path: Path, kind: str, limit: int, signature: dict[str, int | str]
+) -> tuple[ExternalIdentityRef, ...]:
+    refs: tuple[ExternalIdentityRef, ...] = ()
+    if kind != "pdf":
+        try:
+            files = read_archive_metadata(path, kind, max_solid_scan_bytes=limit)
+        except ArchiveError:
+            # No readable ID is not proof of a mismatch. Archive safety and the
+            # paired writer still perform their own checks; this is not approval.
+            pass
+        else:
+            refs = tuple(
+                dict.fromkeys(item.identity for item in reconcile_archive_metadata(files).evidence)
+            )
+    require_same_manual_source(path, signature)
+    return refs
+
+
+def require_same_manual_source(path: Path, expected: dict[str, int | str]) -> None:
+    if build_file_identity_signature(path) != expected:
+        raise ManualIssueImportError(
+            status_code=409, detail="The selected file changed. Select it again before importing."
+        )
+
+
+async def check_manual_import_identity(
+    session: AsyncSession, issue: Issue, source: Path
+) -> dict[str, int | str] | None:
+    """Neither unknown IDs nor descriptive differences establish an identity conflict."""
+    if source.suffix.lower() not in ARCHIVE_SUFFIXES:
+        return None
+    signature, archive_kind = await asyncio.to_thread(
+        lambda: (build_file_identity_signature(source), archive_format(source))
+    )
+    limit = (
+        await get_archive_size_limit_bytes(session)
+        if archive_kind in {"cb7", "cbr"}
+        else MAX_METADATA_BYTES
+    )
+    refs = await asyncio.to_thread(_claims, source, archive_kind, limit, signature)
+    for kind in (MetadataEntityKind.ISSUE, MetadataEntityKind.SERIES):
+        claims = [ref for ref in refs if ref.entity_kind is kind]
+        if not claims:
+            continue
+        model = (
+            IssueExternalIdentity if kind is MetadataEntityKind.ISSUE else SeriesExternalIdentity
+        )
+        entity = Issue if kind is MetadataEntityKind.ISSUE else Series
+        owner = (
+            IssueExternalIdentity.issue_id
+            if kind is MetadataEntityKind.ISSUE
+            else SeriesExternalIdentity.series_id
+        )
+        selected = issue.id if kind is MetadataEntityKind.ISSUE else issue.series_id
+        for batch in batched(claims, 200):
+            pairs = [(ref.namespace, ref.external_id) for ref in batch]
+            rows = await session.execute(
+                select(owner, model.identity_namespace, model.external_id)
+                .join_from(model, entity, owner == entity.id)
+                .where(
+                    model.verification_state == IdentityVerificationState.VERIFIED,
+                    or_(
+                        owner == selected,
+                        tuple_(model.identity_namespace, model.external_id).in_(pairs),
+                    ),
+                    or_(
+                        model.identity_namespace != IdentityNamespace.COMICVINE,
+                        entity.comicvine_id.is_(None),
+                        cast(entity.comicvine_id, String) == model.external_id,
+                    ),
+                )
+            )
+            saved = {}
+            others = {}
+            for local_id, namespace, external_id in rows:
+                if local_id == selected:
+                    saved[namespace] = external_id
+                else:
+                    others[(namespace, external_id)] = local_id
+            for ref in batch:
+                other = others.get((ref.namespace, ref.external_id))
+                current = saved.get(ref.namespace)
+                if other is not None or (current is not None and current != ref.external_id):
+                    raise identity_conflict(
+                        ref, current, other if kind is MetadataEntityKind.ISSUE else None
+                    )
+    return signature

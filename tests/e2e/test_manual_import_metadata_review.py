@@ -10,13 +10,15 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture(autouse=True)
-def enable_manual_metadata(seeded_server, monkeypatch):
+def enable_manual_metadata(seeded_server, monkeypatch, request):
     from pullbox.config import get_settings
     from pullbox.database import get_session_factory
     from pullbox.models.config import SystemConfig
 
     # A second in-process server would replace the shared database engine.
-    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "true")
+    enabled = getattr(request, "param", True)
+    value = str(enabled).lower()
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", value)
     get_settings.cache_clear()
 
     async def configure(value):
@@ -33,17 +35,21 @@ def enable_manual_metadata(seeded_server, monkeypatch):
                 session.add(SystemConfig(key=key, value=value, value_type="bool"))
             return previous
 
-    previous = _run_async_blocking(configure("true"))
+    previous = _run_async_blocking(configure(value))
     try:
-        yield
+        yield enabled
     finally:
         _run_async_blocking(configure(previous))
         get_settings.cache_clear()
 
 
-@pytest.mark.parametrize(("namespace", "kind"), [("gcd", "issue"), ("metron", "series")])
+@pytest.mark.parametrize(
+    ("namespace", "kind", "enable_manual_metadata"),
+    [("gcd", "issue", True), ("metron", "series", True), ("metron", "issue", False)],
+    indirect=["enable_manual_metadata"],
+)
 def test_linked_issue_wrong_file_can_choose_a_correct_copy(
-    authed_page, seeded_server, tmp_path, browser_name, namespace, kind
+    authed_page, seeded_server, tmp_path, browser_name, namespace, kind, enable_manual_metadata
 ):
     from pathlib import Path
     from zipfile import ZipFile
@@ -57,7 +63,12 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
     from tests.integration.test_metron_folder_import import _archive
     from tests.integration.test_mylar_recorded_native_identity import seed_ordinary_mylar_followup
 
-    base = 93400000 + 1000 * (namespace == "gcd") + 10000 * (browser_name == "firefox")
+    base = (
+        93400000
+        + 1000 * (namespace == "gcd")
+        + 10000 * (browser_name == "firefox")
+        + 20000 * (not enable_manual_metadata)
+    )
 
     async def seed():
         async with get_session_factory()() as session:
@@ -105,12 +116,16 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
         pages=pages,
     )
     page = authed_page
-    page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job}")
-    page.get_by_test_id(f"import-orphaned-recover-{group}").click()
-    row = page.get_by_test_id(f"orphaned-recovery-file-{file}")
-    with page.expect_popup() as opened:
-        row.get_by_role("link", name=f"Open {provider} issue").click()
-    detail = opened.value
+    if enable_manual_metadata:
+        page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job}")
+        page.get_by_test_id(f"import-orphaned-recover-{group}").click()
+        row = page.get_by_test_id(f"orphaned-recovery-file-{file}")
+        with page.expect_popup() as opened:
+            row.get_by_role("link", name=f"Open {provider} issue").click()
+        detail = opened.value
+    else:
+        detail = page
+        detail.goto(f"{seeded_server}/issues/{issue}")
     starts = []
     detail.on(
         "request",
@@ -160,8 +175,9 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
         ).click()
     assert started.value.status == 202 and len(starts) == 1
     expect(detail.get_by_test_id("issue-detail-status-row")).to_contain_text("Owned", timeout=15000)
-    detail.close()
-    expect(row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")).to_have_value("")
+    if enable_manual_metadata:
+        detail.close()
+        expect(row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")).to_have_value("")
 
     async def registered():
         async with get_session_factory()() as session:
@@ -174,9 +190,14 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
     dest = Path(_run_async_blocking(registered())).resolve(strict=True)
     assert dest.is_relative_to((tmp_path / "library").resolve())
     with ZipFile(dest) as z:
-        assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(z.namelist())
+        if enable_manual_metadata:
+            assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(z.namelist())
+        else:
+            assert dest.read_bytes() == original
         assert tuple(z.read(name) for name in ("page001.jpg", "page002.jpg")) == pages
-    assert correct.read_bytes() == original and wrong.read_bytes() == rejected
+    if enable_manual_metadata:
+        assert correct.read_bytes() == original
+    assert wrong.read_bytes() == rejected
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("tron", 1280)])

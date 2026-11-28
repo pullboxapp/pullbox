@@ -74,6 +74,7 @@ from pullbox.services.issue_import_service import (
     prepare_manual_issue_import,
 )
 from pullbox.services.issue_service import IssueService
+from pullbox.services.manual_import_identity import check_manual_import_identity, identity_conflict
 from pullbox.services.manual_import_metadata_review import (
     ManualSourcePreview,
     other_verified_issue_id,
@@ -1231,6 +1232,7 @@ async def preview_import_file_metadata(
             file_path=body.file_path,
             move_to_library=body.move_to_library,
         )
+        await check_manual_import_identity(session, prepared.issue, prepared.source_path)
         if not (
             get_settings().metadata_paired_import_writer_enabled
             and prepared.ingest_policy.update_embedded_comicinfo_from_match
@@ -1263,24 +1265,14 @@ async def preview_import_file_metadata(
             existing_file_id=plan.existing_file[0] if plan.existing_file else None,
         )
     except ManualIssueImportError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except EmbeddedIdentityMismatchError as exc:
-        ref = exc.embedded
-        label = {"gcd": "GCD", "metron": "Metron", "comicvine": "ComicVine", "locg": "LOCG"}[
-            ref.namespace
-        ]
-        headers = {"X-Pullbox-Import-Recovery": "choose-file"}
-        linked_id = await other_verified_issue_id(session, ref, issue_id)
-        action = "Choose another file for this issue."
-        if linked_id is not None:
-            headers["X-Pullbox-Linked-Issue-Id"] = str(linked_id)
-            action = "View the library issue linked to this ID, or choose another file."
         raise HTTPException(
-            409,
-            f"This file has {label} {ref.entity_kind.value} ID {ref.external_id}; "
-            f"the selected {ref.entity_kind.value} has verified ID {exc.verified.external_id}. "
-            f"{action} No file was changed.",
-            headers=headers,
+            status_code=exc.status_code, detail=exc.detail, headers=exc.headers
+        ) from exc
+    except EmbeddedIdentityMismatchError as exc:
+        linked_id = await other_verified_issue_id(session, exc.embedded, issue_id)
+        conflict = identity_conflict(exc.embedded, exc.verified.external_id, linked_id)
+        raise HTTPException(
+            conflict.status_code, conflict.detail, headers=conflict.headers
         ) from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=file_metadata_error(exc)) from exc
@@ -1318,7 +1310,9 @@ async def import_file_for_issue(
         )
         library_file = result.library_file
     except ManualIssueImportError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        raise HTTPException(
+            status_code=exc.status_code, detail=exc.detail, headers=exc.headers
+        ) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ConfigurationError as exc:

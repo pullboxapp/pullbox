@@ -51,6 +51,57 @@ async def gargoyle_case(factory, tmp_path, *, embedded_title="Canonical series")
     return issue_id, source
 
 
+async def test_worker_refuses_changed_issue_identity_before_replacing_an_owned_copy(
+    identity_probe_db, tmp_path, monkeypatch
+):
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
+    from pullbox.api.v1.issues import preview_import_file_metadata
+    from pullbox.config import get_settings
+    from pullbox.models.config import SystemConfig
+    from pullbox.schemas.issue import ManualFileImportPreviewRequest
+    from pullbox.tasks import issue_import_task
+    from tests.integration.test_metron_folder_import import _archive
+
+    _, factory, _ = identity_probe_db
+    issue_id, source = await gargoyle_case(factory, tmp_path)
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    monkeypatch.setattr(issue_import_task, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(issue_import_task, "_issue_import_states", {})
+    monkeypatch.setattr(issue_import_task, "_queue_issue_import_progress", AsyncMock())
+    try:
+        async with factory.begin() as session:
+            (
+                await session.get(SystemConfig, "update_embedded_comicinfo_from_match_on_import")
+            ).value = "false"
+        async with factory.begin() as session:
+            prepared = await prepare_manual_issue_import(
+                session, issue_id=issue_id, file_path=str(source), move_to_library=True
+            )
+            owned = await execute_manual_issue_import(session, prepared, preserve_source=True)
+            registered = owned.library_file.id
+            target = Path(owned.library_file.file_path)
+        before = target.read_bytes()
+        async with factory() as session:
+            assert (
+                await preview_import_file_metadata(
+                    issue_id, ManualFileImportPreviewRequest(file_path=str(source)), None, session
+                )
+                is None
+            )
+        changed = _archive(source, issue_id="43", series_id="12")
+        await issue_import_task._run_issue_import(issue_id, {"file_path": str(source)})
+        state = issue_import_task.get_issue_import_progress_state(issue_id)
+        assert state.state == "failed" and "Metron issue ID 43" in state.error_message
+        assert target.read_bytes() == before and source.read_bytes() == changed
+        async with factory() as session:
+            assert (await session.scalars(select(LibraryFile.id))).all() == [registered]
+    finally:
+        get_settings.cache_clear()
+
+
 async def test_issue_shortcut_checks_current_ownership_and_comicvine_compatibility(
     identity_probe_db, tmp_path
 ):

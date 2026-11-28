@@ -61,7 +61,11 @@ Declining it keeps the review open. A changed source, binding, or reviewed
 replacement invalidates approval. Pullbox checks the replacement's content digest
 before moving it aside. The selected source file is never the replacement target.
 
-If the file identifies a different issue, the mismatch still blocks import. When
+All manual **Import File** paths check for contradictions with verified issue and
+series IDs, even with XML writing disabled. The background job checks the selected
+file again; a clean preview cannot override a later verified conflict. A
+missing tag or an unknown ID without a verified contradiction does not by itself
+block import, create a provider link, or switch XML writing on. When
 that exact provider issue ID has another verified library owner, **View issue
 linked to this ID** opens its details in a new tab. It does not pass a file path,
 start an import, or resolve Follow-up. From that tab, **Import File** requires a

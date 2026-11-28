@@ -653,6 +653,7 @@ async def run_direct_metadata_recovery(
                     ),
                     recovery_editor=editor,
                     restore_only=True,
+                    operator_selected_file=False,
                     cancellation_check=control,
                     preparation_progress_callback=progress,
                     comicinfo_progress_callback=progress,

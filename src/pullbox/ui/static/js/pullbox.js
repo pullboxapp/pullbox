@@ -20021,7 +20021,7 @@ function issueDetailPage(config) {
 
       try {
         var approval = null;
-        if (cfg.pairedImportMetadata && cfg.importMetadataPreviewUrl) {
+        if (cfg.importMetadataPreviewUrl) {
           this.importState = "checking";
           var last = this.importMetadataPreview;
           var edits = this.importFields ? { edits: this.importFields.editorEdits() } : null;

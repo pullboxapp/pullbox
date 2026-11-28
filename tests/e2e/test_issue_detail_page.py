@@ -232,6 +232,15 @@ def _mock_cross_issue_reader(
 pytestmark = pytest.mark.e2e
 
 
+@pytest.fixture
+def untagged_import_preview(authed_page):
+    # These progress-only scenarios use a synthetic file browser, not a disk file.
+    authed_page.route(
+        "**/api/v1/issues/2/import-file/metadata-preview",
+        lambda route: route.fulfill(status=200, content_type="application/json", body="null"),
+    )
+
+
 class TestIssueDetailPage:
     """Behavior-first E2E coverage for /issues/{id}."""
 
@@ -1115,6 +1124,7 @@ class TestIssueDetailPage:
     def test_wanted_issue_import_selection_opens_live_progress_modal(
         self,
         authed_page,
+        untagged_import_preview,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
@@ -1204,6 +1214,7 @@ class TestIssueDetailPage:
     def test_manual_import_cancel_posts_cancel_and_closes_modal(
         self,
         authed_page,
+        untagged_import_preview,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
