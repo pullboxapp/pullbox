@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If GCD finds a Story Arc but cannot return its issue list, choose **Preview
   with GCD Local** to check the same arc in your local dump. Nothing is added
   until you review the issues and choose **Add Story Arc**.
+  **Check for updates** continues to use that local dump for membership.
+  If a provider no longer lists an issue, the comparison shows its saved
+  series and issue number when available. It stays in your reading order.
 
 - In **What's New**, use **Add Series** directly from a published release
   with a confirmed provider ID and a default managed library. It uses your

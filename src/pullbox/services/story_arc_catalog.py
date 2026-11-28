@@ -45,6 +45,7 @@ from pullbox.services.story_arc_catalog_persistence import (
 )
 from pullbox.services.story_arc_catalog_placement import initialize_catalog_placements
 from pullbox.services.story_arc_catalog_types import (
+    PreservedCatalogIssue,
     StoryArcCatalogError,
     StoryArcCatalogPreview,
     StoryArcCatalogRefreshPreview,
@@ -320,7 +321,12 @@ class StoryArcCatalogService:
                 if value not in represented_ids
             ),
             tuple(
-                row.source_issue_id
+                PreservedCatalogIssue(
+                    row.source_issue_id,
+                    row.source_series_name,
+                    row.source_issue_number_text,
+                    row.source_issue_title,
+                )
                 for row in rows
                 if row.source_issue_id in existing
                 and row.source_kind is StoryArcSourceKind.PROVIDER

@@ -27,7 +27,15 @@
   {% call result_card("story-arc-update-removals", "No longer listed", removals|length, "These issues stay in your arc. Their memberships and files won't be removed.") %}
     {% if removals %}
       <ul class="divide-y divide-pb-border text-sm text-pb-text">
-        {% for provider_id in removals %}<li class="py-3 first:pt-0 last:pb-0 break-words">{{ source_label|default('Comic Vine') }} issue ID {{ provider_id }} — preserved</li>{% endfor %}
+        {% for member in changes.removed_issues %}
+          <li class="space-y-1 py-3 first:pt-0 last:pb-0 break-words">
+            {% if member.series_name or member.issue_number %}
+              <p class="font-medium text-pb-text">{{ member.series_name or "" }}{% if member.issue_number %} #{{ member.issue_number }}{% endif %}</p>
+            {% endif %}
+            {% if member.title %}<p class="text-pb-text-sec">{{ member.title }}</p>{% endif %}
+            <p class="text-pb-text-sec">{{ source_label|default('Comic Vine') }} issue ID {{ member.provider_id }} — preserved</p>
+          </li>
+        {% endfor %}
       </ul>
     {% else %}
       <p class="text-sm text-pb-text-sec">No issues have been removed from {{ source_label|default('Comic Vine') }}'s list.</p>

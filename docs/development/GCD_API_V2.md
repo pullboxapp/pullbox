@@ -198,6 +198,13 @@ mounted pending controls, and expanded Light/Dark/System accessibility. System
 coverage checks both OS preferences, reload persistence, and preference changes.
 Tests never contact the live GCD API.
 
+The fallback browser test starts with a missing API member endpoint, adds the
+arc from a disposable GCD dump, and checks for updates against a second dump.
+The local preview and membership comparison do not call the API. Saving may
+consult an enabled source for descriptive fields, but an unavailable arc
+description does not block the local update. The saved order and skipped issue
+survive; a new member is appended pending reading-order review before placement.
+
 Separately, on November 28, 2026, the 8585 lab recorded a successful connection
 check with its saved production token. A read-only search through the app's
 configured GCD API source returned Badrock (1995), series 50494. Its preview

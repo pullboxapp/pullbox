@@ -19,12 +19,15 @@ gcd_page = _gcd_page
 
 @pytest.fixture
 def gcd_arc_wire(monkeypatch):
-    state = {"failure": False}
+    state = {"failure": False, "detail_unavailable": False, "calls": []}
 
     def handle(request):
+        state["calls"].append(request.url.path)
         if request.url.path == "/api/v2/story-arcs/":
             return httpx.Response(200, json=envelope(request, [arc_row()]))
         if request.url.path == "/api/v2/story-arcs/4/":
+            if state["detail_unavailable"]:
+                return httpx.Response(503)
             return httpx.Response(200, json=arc_row())
         if request.url.path == "/api/v2/story-arcs/4/issues/":
             return (
