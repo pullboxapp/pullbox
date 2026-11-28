@@ -203,7 +203,7 @@ read-only or runtime-managed inside Pullbox.
 | `PULLBOX_METADATA_PAIRED_CONVERSION_WRITER_ENABLED` | `false` | Use both XML formats when converting a matched library file to CBZ. In Mass Convert to CBZ, select the metadata step. |
 | `PULLBOX_METADATA_PAIRED_DOWNLOAD_WRITER_ENABLED` | `false` | Use both XML formats when eligible download-client jobs finish and the ingest policy calls for embedded metadata. |
 | `PULLBOX_METADATA_PAIRED_DIRECT_WRITER_ENABLED` | `false` | Use both XML formats for eligible direct downloads, including supported packs. Separate from download-client jobs. |
-| `PULLBOX_METADATA_GCD_API_V2_ENABLED` | `false` | Experimental remote GCD API controls. Leave off for normal installs. GCD Local does not use this flag. |
+| `PULLBOX_METADATA_GCD_API_V2_ENABLED` | `false` | Show the production GCD API v2 connection in Settings > Metadata. To use it, save a token for www.comics.org or sign in there through Pullbox. GCD Local does not use this flag. |
 | `PULLBOX_DATA_API_BASE_URL` | `https://api.pullbox.app` | Pullbox Data API base URL. Leave default unless testing a private deployment. |
 | `PULLBOX_METADATA_REFRESH_DAYS` | `30` | Metadata refresh age threshold. |
 | `PULLBOX_SEARCH_INTERVAL_HOURS` | `6` | Automatic wanted-search scheduler cadence. |

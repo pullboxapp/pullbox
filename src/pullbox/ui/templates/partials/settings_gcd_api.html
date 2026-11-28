@@ -5,10 +5,10 @@
 {% call section_card(title="GCD API v2 access", title_style="plain", body_class="p-0") %}
   <form @submit.prevent="save()">
     <div class="settings-rows settings-rows-align-end">
-      {% call settings_row(label="Enable GCD API v2", label_for="gcd-api-enabled", help="Use the GCD beta API in your metadata source order. Disabling it keeps the saved token.") %}
+      {% call settings_row(label="Enable GCD API v2", label_for="gcd-api-enabled", help="Use www.comics.org in your metadata source order. Disabling it keeps your production token.") %}
         <input id="gcd-api-enabled" type="checkbox" class="checkbox-pb" x-model="enabled" :disabled="busy">
       {% endcall %}
-      {% call settings_row(label="GCD API token", label_for="gcd-api-token", help="Enter your GCD API token. Leave this field blank to keep the saved token. Pullbox does not save your GCD username or password.") %}
+      {% call settings_row(label="GCD API token", label_for="gcd-api-token", help="Enter a token for www.comics.org. If you used the beta, enter a production token or sign in below. Beta tokens are not reused.") %}
         <div class="w-full max-w-xl space-y-3">
           <input id="gcd-api-token" type="password" class="input-pb w-full font-mono" x-model="token"
                  autocomplete="new-password" maxlength="4096" spellcheck="false" autocapitalize="none"
@@ -23,7 +23,7 @@
       {% endcall %}
     </div>
     <div class="px-5 pb-4 space-y-3">
-      <p class="text-sm text-pb-text-sec">Beta searches use a title substring and inspect at most 100 candidates. Use a specific title and year for broad searches. GCD covers and story arc search are not available here.</p>
+      <p class="text-sm text-pb-text-sec">Search checks up to 100 series candidates. Use a specific title and year to narrow the results. This source does not supply covers.</p>
       <p class="text-sm text-pb-text-sec">Metadata from the <a class="text-pb-interactive underline" href="https://www.comics.org/" target="_blank" rel="noopener noreferrer">Grand Comics Database</a> is licensed separately from Pullbox.</p>
       <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error" x-cloak></p>
       <p role="status" class="text-sm text-pb-success" x-show="message" x-text="message" x-cloak></p>
@@ -39,7 +39,7 @@
            @toggle="if (!$el.open) clearSignIn()">
     <summary class="flex items-center gap-2 text-sm font-medium text-pb-text">{{ ui_icon('chevron-down') }} Sign in with GCD instead</summary>
     <form class="mt-4" @submit.prevent="signIn()" autocomplete="off">
-      <p class="mb-3 text-sm text-pb-text-sec">Send your credentials only to GCD's beta HTTPS endpoint. Pullbox clears them after submission and saves only a verified token. This enables GCD API v2 without changing your source order.</p>
+      <p class="mb-3 text-sm text-pb-text-sec">Your username and password go to www.comics.org over HTTPS. Pullbox saves only the verified token and enables GCD without changing your source order.</p>
       <div class="settings-rows settings-rows-align-end">
         {% call settings_row(label="GCD username", label_for="gcd-sign-in-username") %}
           <input id="gcd-sign-in-username" type="text" class="input-pb w-full" x-model="username"
@@ -62,7 +62,7 @@
 </div>
 <script>
 function gcdApiEditor() {
-  return gcdApiSettings({{ gcd_api|tojson }}, {{ csrf_token|tojson }});
+  return gcdProductionApiSettings({{ gcd_api|tojson }}, {{ csrf_token|tojson }}, 'https://www.comics.org');
 }
 </script>
 {% endif %}

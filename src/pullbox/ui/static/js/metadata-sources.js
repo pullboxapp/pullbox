@@ -62,8 +62,9 @@ function gcdLocalSettings(seed, csrf) {
   };
 }
 
-function gcdApiSettings(seed, csrf) {
+function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
   const clone = value => JSON.parse(JSON.stringify(value));
+  const upgradeMessage = 'This server does not have the production GCD connection. Update or restart Pullbox, then reload Metadata settings.';
   return {
     base: clone(seed), enabled: Boolean(seed?.enabled), token: '', clearToken: false,
     busy: false, error: '', message: '', conflict: false, alive: true, controller: null,
@@ -85,7 +86,8 @@ function gcdApiSettings(seed, csrf) {
       const timeout = setTimeout(() => controller.abort(), 20000);
       try {
         const response = await fetch(url, {...options, signal: controller.signal,
-          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}});
+          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf,
+            ...(credentialOrigin && {'X-GCD-Credential-Origin': credentialOrigin})}});
         return {ok: response.ok, status: response.status, data: response.ok ? await response.json() : null};
       } finally { clearTimeout(timeout); this.controller = null; }
     },
@@ -119,7 +121,7 @@ function gcdApiSettings(seed, csrf) {
       const base = clone(this.base);
       this.busy = true;
       try {
-        const response = await this.request('/api/v1/metadata/sources/gcd_api_v2', {
+        const response = await this.request('/api/v1/metadata/sources/gcd_api_v2/production', {
           method: 'PUT', body: JSON.stringify({revision: base.revision, enabled: this.enabled,
             priority: base.priority, domain_priorities: base.domain_priorities, settings: base.settings,
             ...(this.token && !this.clearToken ? {credential: this.token} : {}), clear_credential: this.clearToken}),
@@ -129,6 +131,9 @@ function gcdApiSettings(seed, csrf) {
           this.conflict = true;
           this.error = 'GCD API settings changed in another session. Your draft is kept. Load saved GCD API settings before retrying.';
           return;
+        }
+        if (response.status === 404 || response.status === 405) {
+          this.error = upgradeMessage; return;
         }
         if (!response.ok) throw new Error('save');
         this.base = clone(response.data); this.enabled = this.base.enabled;
@@ -150,7 +155,7 @@ function gcdApiSettings(seed, csrf) {
       const input = {revision: base.revision, username: this.username, password: this.password};
       this.busy = true; this.error = ''; this.message = ''; this.clearSignIn();
       try {
-        const pending = this.request('/api/v1/metadata/sources/gcd_api_v2/sign-in', {
+        const pending = this.request('/api/v1/metadata/sources/gcd_api_v2/production/sign-in', {
           method: 'POST', body: JSON.stringify(input),
         });
         input.username = ''; input.password = '';
@@ -164,6 +169,8 @@ function gcdApiSettings(seed, csrf) {
         if (!response.ok) {
           const messages = new Map([
             [400, 'GCD did not accept the sign-in or token. Check your GCD credentials. The saved source is unchanged.'],
+            [404, upgradeMessage],
+            [405, upgradeMessage],
             [429, 'GCD is rate-limited. Wait before signing in again. The saved source is unchanged.'],
             [502, 'GCD sign-in or its connection check failed. Try again later. The saved source is unchanged.'],
             [504, 'GCD sign-in or its connection check timed out. Try again later. The saved source is unchanged.'],

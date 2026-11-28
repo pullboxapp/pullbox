@@ -30,9 +30,9 @@ async def gcd_arc_setup(authenticated_client, sec_app, sec_db, monkeypatch, tmp_
     for module in ("metadata_arc_search", "story_arc_source_routes"):
         monkeypatch.setattr(f"pullbox.ui.{module}.get_settings", lambda: settings)
     saved = await authenticated_client.put(
-        "/api/v1/metadata/sources/gcd_api_v2",
+        "/api/v1/metadata/sources/gcd_api_v2/production",
         json=policy(credential=TOKEN),
-        headers=csrf(authenticated_client),
+        headers={**csrf(authenticated_client), "X-GCD-Credential-Origin": "https://www.comics.org"},
     )
     assert saved.status_code == 200, saved.text
     root_path = tmp_path / "comics"

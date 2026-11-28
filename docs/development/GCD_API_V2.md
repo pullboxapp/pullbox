@@ -4,16 +4,21 @@
 
 `PULLBOX_METADATA_GCD_API_V2_ENABLED` defaults to `false`. While it is off,
 the access card is hidden and the registry does not construct a GCD API client.
-This beta integration is not a production activation or an upstream API change.
+Enabling the flag shows the production connection; it does not enable a source
+or transfer credentials from an earlier beta configuration.
 
 ## V2.0 Production Connection Checklist
 
 GCD API v2 is in production. The public [production schema](https://www.comics.org/api/v2/schema/)
 on 2026-11-28 listed token authentication, series, issues, and Story Arc list/detail.
-Pullbox still uses the beta host. Enabling a tested, opt-in production connection
-is a v2.0 release requirement, not a completed deployment.
+An authenticated, opt-in production connection is a v2.0 release requirement.
+The adapter was checked with anonymous public reads: series search and detail
+for Badrock (1995), its two canonical issues (also paged one at a time), and
+exact issue 765610. The observed records passed preview, Add, repeat Add and
+refresh in a disposable library. This is not evidence of a successful
+real-account sign-in.
 
-- [ ] Switch the fixed API base, token exchange and same-origin pagination
+- [x] Switch the fixed API base, token exchange and same-origin pagination
   checks together. Require explicit authorization for production credentials;
   don't silently send a saved beta token to the new origin.
 - [ ] Qualify Settings connection test, series search/add, paginated issue
@@ -27,7 +32,8 @@ is a v2.0 release requirement, not a completed deployment.
 
 With the flag enabled, Metadata settings offers a masked GCD API token field,
 explicit enable/disable, token removal, and revision-checked saves. Credentials
-use the existing encrypted source-policy storage. Saving does not make a remote
+use a production-only encrypted system setting saved with the source policy.
+Beta builds cannot read it as their provider token. Saving does not make a remote
 connection check; the operator can test the saved configuration separately.
 The optional **Sign in with GCD instead** disclosure exchanges a username and
 password once, tests the returned token, and enables the source only after that
@@ -38,13 +44,10 @@ issue catalogs through the existing source-aware preview/Add, linking, and
 refresh services. Selection is explicit. A GCD ID is never treated as a
 ComicVine or Metron ID, and this source supplies no unproven crosswalks.
 
-## Beta Contract
+## Production Contract
 
-The [official beta schema](https://beta.comics.org/api/v2/schema/swagger-ui/)
-was checked on 2026-10-06. The fixed endpoint is
-`https://beta.comics.org/api/v2/`, authenticated with `Authorization: Token`.
-The release flag must remain disabled by default until the official release
-and endpoint contract are confirmed.
+The fixed endpoint is `https://www.comics.org/api/v2/`, authenticated with
+`Authorization: Token`. The release flag remains disabled by default.
 
 - Series discovery currently uses the documented `name` substring filter and
   optional `year_began`, not the proposed ranked/exact search parameter.
@@ -69,12 +72,19 @@ and endpoint contract are confirmed.
 
 The official token endpoint is `POST /api/v2/auth/token/` with JSON
 `username` and `password`, returning a `token`. Pullbox sends credentials only
-to the fixed beta HTTPS endpoint, without following redirects. The browser
+to the fixed production HTTPS endpoint, without following redirects. The browser
 clears both fields as soon as the request is submitted and on disclosure close.
 The service clears its credential model on success, failure, and cancellation;
 neither credentials nor remote response bodies are logged or returned.
 
 The local endpoint requires an interactive operator session and CSRF protection.
+Token replacement, token removal and one-time sign-in additionally require
+`X-GCD-Credential-Origin: https://www.comics.org` from the production settings
+form. This value confirms intent; it never chooses the remote request host.
+An open beta settings form must be reloaded before it can submit credentials.
+Production forms only submit to `PUT /api/v1/metadata/sources/gcd_api_v2/production`
+and `POST /api/v1/metadata/sources/gcd_api_v2/production/sign-in`. An older
+server will not recognize these routes; the form never retries a beta route.
 Input and response sizes are bounded, errors cannot echo invalid secret inputs,
 and exchange/check calls run without a database transaction. Exchange requests
 share an endpoint cooldown and do not automatically retry.
@@ -103,7 +113,8 @@ workflow. This requires the upstream
 [Story Arc member endpoint](https://github.com/GrandComicsDatabase/gcd-django/pull/786)
 to be merged and deployed. Until then, an unavailable member endpoint prevents
 Add from proceeding; the older detail's `stories` field is never used as a fallback
-issue catalog. Live endpoint qualification is still required before activation.
+issue catalog. On November 28, 2026, the production member route for arc 4
+returned HTTP 404. Live membership qualification is still required.
 
 - Search uses `story-arcs/?name=...&page_size=100&page=...`. Same-named arcs
   remain distinct native GCD identities. Detail notes are escaped, and absent

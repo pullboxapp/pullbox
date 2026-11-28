@@ -30,7 +30,9 @@ if TYPE_CHECKING:
 
     from pullbox.schemas.metadata_sources import SeriesDiscoveryQuery
 
-_BASE = "https://beta.comics.org/api/v2/"
+_HOST = "www.comics.org"
+GCD_API_ORIGIN = f"https://{_HOST}"
+_BASE = f"{GCD_API_ORIGIN}/api/v2/"
 _MAX_BYTES = 2 * 1024 * 1024
 
 
@@ -147,7 +149,7 @@ def _envelope(
         query = parse_qsl(url.query, keep_blank_values=True, max_num_fields=10)
         if (
             url.scheme != "https"
-            or url.hostname != "beta.comics.org"
+            or url.hostname != _HOST
             or url.port not in {None, 443}
             or url.username is not None
             or url.password is not None
@@ -199,7 +201,7 @@ class GcdApiV2Source:
     async def search(self, query: SeriesDiscoveryQuery, offset: int) -> SourcePage:
         limit = query.limit_per_source
         if type(offset) is not int or not 0 <= offset < 100 or offset % limit:
-            raise ValueError("GCD beta discovery is bounded to one hundred candidates")
+            raise ValueError("GCD discovery is bounded to one hundred candidates")
         params = {"name": query.query, "page_size": "100", "page": "1"}
         if query.year is not None:
             params["year_began"] = str(query.year)

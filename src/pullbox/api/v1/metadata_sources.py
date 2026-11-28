@@ -11,6 +11,7 @@ from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUs
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.library import LibraryRoot
+from pullbox.providers.metadata.gcd_api_v2 import GCD_API_ORIGIN
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.metadata_sources import (
     DeferredMetadataRead,
@@ -239,8 +240,15 @@ async def save_priorities(
     return await source_status(session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)
 
 
+def _require_gcd_production_origin(request: Request) -> None:
+    if request.headers.get("X-GCD-Credential-Origin") != GCD_API_ORIGIN:
+        raise HTTPException(
+            400, "Reload Metadata settings before changing credentials for www.comics.org."
+        )
+
+
 @router.post(
-    "/sources/gcd_api_v2/sign-in",
+    "/sources/gcd_api_v2/production/sign-in",
     response_model=SourcePolicyRead,
     openapi_extra={
         "requestBody": {
@@ -262,6 +270,7 @@ async def gcd_sign_in(
     user_id = user.id
     if not settings.metadata_gcd_api_v2_enabled:
         raise HTTPException(400, "GCD API v2 is disabled by the release feature flag.")
+    _require_gcd_production_origin(request)
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Use JSON for GCD sign-in.")
     raw = bytearray()
@@ -312,6 +321,18 @@ async def gcd_sign_in(
     return result
 
 
+@router.put("/sources/gcd_api_v2/production", response_model=SourcePolicyRead)
+async def save_gcd_production_source(
+    body: SourcePolicyWrite,
+    request: Request,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+    settings: Settings,
+) -> SourcePolicyRead:
+    _require_gcd_production_origin(request)
+    return await _save_source(MetadataSource.GCD_API_V2, body, request, session, user.id, settings)
+
+
 @router.put("/sources/{source}", response_model=SourcePolicyRead)
 async def save_source(
     source: MetadataSource,
@@ -321,7 +342,21 @@ async def save_source(
     user: InteractiveOperatorUser,
     settings: Settings,
 ) -> SourcePolicyRead:
-    user_id = user.id
+    if source is MetadataSource.GCD_API_V2 and (
+        body.credential is not None or body.clear_credential
+    ):
+        raise HTTPException(400, "Reload Metadata settings to use the production GCD connection.")
+    return await _save_source(source, body, request, session, user.id, settings)
+
+
+async def _save_source(
+    source: MetadataSource,
+    body: SourcePolicyWrite,
+    request: Request,
+    session: DbSession,
+    user_id: int,
+    settings: Settings,
+) -> SourcePolicyRead:
     try:
         candidate = None
         if source is MetadataSource.GCD_LOCAL and body.enabled:

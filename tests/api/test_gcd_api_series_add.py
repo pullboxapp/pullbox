@@ -28,10 +28,11 @@ async def gcd_add_setup(authenticated_client, sec_app, sec_db, monkeypatch, tmp_
     settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
     sec_app.dependency_overrides[get_settings_dep] = lambda: settings
     monkeypatch.setattr("pullbox.api.v1.series.get_settings", lambda: settings)
+    monkeypatch.setattr("pullbox.services.metadata_series_refresh.get_settings", lambda: settings)
     saved = await authenticated_client.put(
-        "/api/v1/metadata/sources/gcd_api_v2",
+        "/api/v1/metadata/sources/gcd_api_v2/production",
         json=policy(credential=TOKEN),
-        headers=csrf(authenticated_client),
+        headers={**csrf(authenticated_client), "X-GCD-Credential-Origin": "https://www.comics.org"},
     )
     assert saved.status_code == 200, saved.text
     root_path = tmp_path / "managed"
@@ -102,6 +103,16 @@ async def test_real_gcd_shape_previews_and_adds_two_canonical_issues(
         headers=csrf(authenticated_client),
     )
     assert repeated.status_code == 201 and repeated.json()["id"] == data["id"]
+    fixture["calls"].clear()
+    refreshed = await authenticated_client.post(
+        f"/api/v1/series/{data['id']}/refresh", headers=csrf(authenticated_client)
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["issue_count"] == 2
+    assert {request.url.path for request in fixture["calls"]} >= {
+        "/api/v2/issues/",
+        "/api/v2/series/50494/",
+    }
     async with sec_db() as session:
         assert await session.scalar(select(func.count()).select_from(Series)) == 1
         assert await session.scalar(select(func.count()).select_from(Issue)) == 2
@@ -112,7 +123,11 @@ async def test_real_gcd_shape_previews_and_adds_two_canonical_issues(
         ]
         assert {row.external_id for row in issue_ids} == {"765609", "765610"}
         assert all(row.identity_namespace == "gcd" for row in issue_ids)
-    assert all(request.headers["authorization"] == f"Token {TOKEN}" for request in fixture["calls"])
+    assert all(
+        request.url.host == "www.comics.org"
+        and request.headers["authorization"] == f"Token {TOKEN}"
+        for request in fixture["calls"]
+    )
 
 
 async def test_wrong_gcd_parent_leaves_database_and_library_untouched(

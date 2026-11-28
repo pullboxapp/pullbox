@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Settings > Metadata** can now connect to the production Grand Comics Database
+  at `www.comics.org` when `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. Enter a
+  production token or use **Sign in with GCD instead**. Saved beta tokens are
+  not reused. GCD Local and existing library matches are unchanged.
+
 - In **What's New**, use **Add Series** directly from a published release
   with a confirmed provider ID and a default managed library. It uses your
   usual monitoring setting. **Find & Add** stays available when an ID is

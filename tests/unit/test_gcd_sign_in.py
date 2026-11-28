@@ -32,7 +32,7 @@ async def test_exchange_sends_exact_credentials_only_in_fixed_https_json_body():
     def handler(request):
         requests.append(request)
         assert request.method == "POST"
-        assert request.url == "https://beta.comics.org/api/v2/auth/token/"
+        assert request.url == "https://www.comics.org/api/v2/auth/token/"
         assert "authorization" not in request.headers and "cookie" not in request.headers
         assert request.headers["content-type"] == "application/json"
         assert "Pullbox/" in request.headers["user-agent"]

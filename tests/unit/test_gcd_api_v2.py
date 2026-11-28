@@ -98,7 +98,7 @@ async def test_exact_series_normalizes_real_shape_without_cover_or_crosswalk_cla
         assert row.publisher == "Image" and row.issue_count == 2
         assert row.resource_url == "https://www.comics.org/series/50494/"
         assert row.image_url is None and row.cross_identities == []
-        assert requests[0].url == "https://beta.comics.org/api/v2/series/50494/"
+        assert requests[0].url == "https://www.comics.org/api/v2/series/50494/"
         assert requests[0].headers["authorization"] == f"Token {TOKEN}"
         assert "Pullbox/" in requests[0].headers["user-agent"]
     finally:
@@ -207,12 +207,12 @@ async def test_redirect_does_not_forward_credentials_or_follow_foreign_origin():
         with pytest.raises(MetadataSourceError) as raised:
             await client.series("50494")
         assert raised.value.status is SourceStatus.INCOMPATIBLE_RESPONSE
-        assert len(calls) == 1 and calls[0].url.host == "beta.comics.org"
+        assert len(calls) == 1 and calls[0].url.host == "www.comics.org"
     finally:
         await client.close()
 
 
-async def test_beta_search_caps_broad_candidates_and_reuses_one_page_per_collection():
+async def test_search_caps_broad_candidates_and_reuses_one_page_per_collection():
     requests = []
     rows = [{**series_row(i), "name": f"Badrock candidate {i}"} for i in range(1, 101)]
 
@@ -222,7 +222,7 @@ async def test_beta_search_caps_broad_candidates_and_reuses_one_page_per_collect
             200,
             json={
                 "count": 3756,
-                "next": "https://beta.comics.org/api/v2/series/?name=Badrock&page_size=100&page=2&year_began=1995",
+                "next": "https://www.comics.org/api/v2/series/?name=Badrock&page_size=100&page=2&year_began=1995",
                 "results": rows,
             },
         )
@@ -245,6 +245,25 @@ async def test_beta_search_caps_broad_candidates_and_reuses_one_page_per_collect
             "page_size": "100",
             "page": "1",
         }
+    finally:
+        await client.close()
+
+
+async def test_beta_continuation_is_not_a_production_connection_check():
+    client = source(
+        lambda _: httpx.Response(
+            200,
+            json={
+                "count": 2,
+                "next": "https://beta.comics.org/api/v2/series/?page_size=1&page=2",
+                "results": [series_row()],
+            },
+        )
+    )
+    try:
+        with pytest.raises(MetadataSourceError) as raised:
+            await client.check()
+        assert raised.value.status is SourceStatus.INCOMPATIBLE_RESPONSE
     finally:
         await client.close()
 

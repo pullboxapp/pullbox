@@ -74,6 +74,44 @@ async def test_reads_do_not_write_defaults_and_caller_controls_commit(identity_p
         assert list(await session.scalars(select(MetadataSourceConfig))) == []
 
 
+async def test_gcd_reauthorization_rolls_back_both_secret_and_policy(identity_probe_db):
+    from pullbox.core.encryption import encrypt_secret
+    from pullbox.services.metadata_sources import load_source_runtime
+
+    _, factory, _ = identity_probe_db
+    source = MetadataSource.GCD_API_V2
+    async with factory.begin() as session:
+        session.add(
+            MetadataSourceConfig(
+                source=source.value,
+                enabled=True,
+                priority=7,
+                revision=4,
+                credential_secret=encrypt_secret("beta-only"),
+            )
+        )
+    async with factory() as session:
+        draft = SourcePolicyWrite(
+            revision=4, enabled=True, priority=7, credential=SecretStr("production-only")
+        )
+        await save_source_policy(session, source, draft, gcd_api_enabled=True)
+        ready = next(
+            item
+            for item in await load_source_runtime(session, gcd_api_enabled=True)
+            if item.policy.source is source
+        )
+        assert ready.credential.get_secret_value() == "production-only"
+        await session.rollback()
+    async with factory() as session:
+        reverted = next(
+            item
+            for item in await load_source_runtime(session, gcd_api_enabled=True)
+            if item.policy.source is source
+        )
+        assert reverted.credential is None and not reverted.policy.credential_configured
+        assert not reverted.policy.enabled and reverted.policy.revision == 4
+
+
 @pytest.mark.parametrize(
     "source,body",
     [

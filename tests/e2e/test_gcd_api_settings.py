@@ -1,5 +1,7 @@
 """Flagged GCD access uses real policy saves; provider traffic stays offline."""
 
+import re
+
 import httpx
 import pytest
 from playwright.sync_api import expect
@@ -23,7 +25,7 @@ def sign_in_wire(monkeypatch):
 
     def handler(request):
         if request.method == "POST":
-            assert request.url == "https://beta.comics.org/api/v2/auth/token/"
+            assert request.url == "https://www.comics.org/api/v2/auth/token/"
             return httpx.Response(200, json={"token": TOKEN})
         assert request.headers["authorization"] == f"Token {TOKEN}"
         return httpx.Response(200, json={"count": 1, "next": None, "results": [series_row()]})
@@ -49,6 +51,28 @@ def fill_sign_in(card):
     card.get_by_label("GCD password", exact=True).fill("synthetic-browser-password")
 
 
+@pytest.mark.parametrize("action", ["sign-in", "save"])
+def test_production_form_never_falls_back_to_beta_routes(gcd_page, action):
+    page = gcd_page
+    card = page.get_by_test_id("gcd-api-access")
+    paths = []
+
+    def old_server(route):
+        paths.append(httpx.URL(route.request.url).path)
+        route.fulfill(status=404, json={"detail": "Not found"})
+
+    page.route(re.compile(r"/sources/gcd_api_v2(?:/.*)?$"), old_server)
+    if action == "sign-in":
+        fill_sign_in(card)
+        card.get_by_role("button", name="Sign in and enable GCD").click()
+    else:
+        card.get_by_label("GCD API token", exact=True).fill(TOKEN)
+        card.get_by_role("button", name="Save GCD API settings").click()
+    expect(card.get_by_role("alert")).to_contain_text("reload Metadata settings", timeout=3000)
+    expected = "/api/v1/metadata/sources/gcd_api_v2/production"
+    assert paths == [expected + ("/sign-in" if action == "sign-in" else "")]
+
+
 def test_gcd_sign_in_clears_credentials_immediately_and_retains_button(gcd_page):
     page = gcd_page
     card = page.get_by_test_id("gcd-api-access")
@@ -59,7 +83,7 @@ def test_gcd_sign_in_clears_credentials_immediately_and_retains_button(gcd_page)
     password.fill("synthetic-browser-password")
     page.evaluate("""() => {
       const fetch = window.fetch.bind(window);
-      window.fetch = (url, options) => url.endsWith('/gcd_api_v2/sign-in')
+      window.fetch = (url, options) => url.endsWith('/gcd_api_v2/production/sign-in')
         ? new Promise(() => {}) : fetch(url, options);
     }""")
     button = card.get_by_role("button", name="Sign in and enable GCD", exact=True)
@@ -78,7 +102,7 @@ def test_gcd_sign_in_saves_a_verified_token_and_preserves_a_priority_draft(gcd_p
     order.locator('[data-order-direction="down"]').first.click()
     draft = order.locator("[data-source-label]").all_text_contents()
     fill_sign_in(card)
-    with page.expect_response("**/gcd_api_v2/sign-in") as response:
+    with page.expect_response("**/gcd_api_v2/production/sign-in") as response:
         card.get_by_role("button", name="Sign in and enable GCD", exact=True).click()
     assert response.value.ok
     saved = response.value.json()
@@ -103,7 +127,7 @@ def test_gcd_sign_in_failure_is_safe_and_clears_fields(gcd_page, status):
     card = page.get_by_test_id("gcd-api-access")
     fill_sign_in(card)
     page.route(
-        "**/gcd_api_v2/sign-in",
+        "**/gcd_api_v2/production/sign-in",
         lambda route: route.fulfill(status=status, json={"detail": "synthetic-browser-password"}),
     )
     card.get_by_role("button", name="Sign in and enable GCD", exact=True).click()
@@ -146,7 +170,7 @@ def gcd_page(authed_page, seeded_server, gcd_flag):
     page = authed_page
     SettingsPage(page, seeded_server).goto("metadata")
     csrf = page.evaluate("readCsrfTokenFromBody()")
-    endpoint = seeded_server + "/api/v1/metadata/sources/gcd_api_v2"
+    endpoint = seeded_server + "/api/v1/metadata/sources/gcd_api_v2/production"
     original = next(
         row
         for row in page.request.get(seeded_server + "/api/v1/metadata/sources").json()
@@ -170,13 +194,13 @@ def gcd_page(authed_page, seeded_server, gcd_flag):
             "revision": current["revision"],
             "clear_credential": True,
         },
-        headers={"X-CSRF-Token": csrf},
+        headers={"X-CSRF-Token": csrf, "X-GCD-Credential-Origin": "https://www.comics.org"},
     )
     assert response.ok
 
 
 def save(page):
-    with page.expect_response("**/api/v1/metadata/sources/gcd_api_v2") as response:
+    with page.expect_response("**/api/v1/metadata/sources/gcd_api_v2/production") as response:
         page.get_by_role("button", name="Save GCD API settings", exact=True).click()
     assert response.value.status == 200
     expect(page.get_by_test_id("gcd-api-access").get_by_role("status")).to_contain_text("saved")
@@ -206,7 +230,7 @@ def test_gcd_token_save_preserve_disable_and_explicit_clear(gcd_page):
     card.get_by_label("Remove saved token", exact=True).check()
     expect(token).to_be_disabled()
     assert save(page).json()["credential_configured"] is False
-    assert not any(url.endswith("/test") or "beta.comics.org" in url for url in requests)
+    assert not any(url.endswith("/test") or "comics.org" in url for url in requests)
 
 
 def test_gcd_priority_and_token_drafts_do_not_overwrite_each_other(gcd_page):
@@ -236,7 +260,7 @@ def test_gcd_errors_do_not_echo_token_or_replace_pending_buttons(gcd_page):
     token = card.get_by_label("GCD API token", exact=True)
     token.fill(TOKEN)
     page.route(
-        "**/api/v1/metadata/sources/gcd_api_v2",
+        "**/api/v1/metadata/sources/gcd_api_v2/production",
         lambda route: route.fulfill(status=500, json={"detail": TOKEN}),
     )
     button = card.get_by_role("button", name="Save GCD API settings", exact=True)
@@ -250,7 +274,7 @@ def test_gcd_errors_do_not_echo_token_or_replace_pending_buttons(gcd_page):
     page.unroute_all(behavior="ignoreErrors")
     page.evaluate("""() => {
       const fetch = window.fetch.bind(window);
-      window.fetch = (url, options) => url.endsWith('/api/v1/metadata/sources/gcd_api_v2')
+      window.fetch = (url, options) => url.endsWith('/api/v1/metadata/sources/gcd_api_v2/production')
         ? new Promise(() => {}) : fetch(url, options);
     }""")
     button.evaluate("node => { node.retained = true; }")
@@ -300,7 +324,7 @@ def test_gcd_stale_save_requires_explicit_reload(gcd_page, seeded_server):
     assert response.ok
     card.get_by_label("Enable GCD API v2", exact=True).check()
     card.get_by_label("GCD API token", exact=True).fill(TOKEN)
-    with page.expect_response("**/api/v1/metadata/sources/gcd_api_v2") as saved:
+    with page.expect_response("**/api/v1/metadata/sources/gcd_api_v2/production") as saved:
         card.get_by_role("button", name="Save GCD API settings", exact=True).click()
     assert saved.value.status == 409
     expect(card.get_by_role("alert")).to_contain_text("changed in another session")
