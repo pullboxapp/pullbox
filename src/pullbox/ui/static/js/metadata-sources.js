@@ -74,6 +74,12 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
     get dirty() {
       return this.enabled !== this.base.enabled || Boolean(this.token) || this.clearToken;
     },
+    get signInBlocked() {
+      return this.conflict || Boolean(this.token) || this.clearToken || (this.base.enabled && !this.enabled);
+    },
+    get needsCredential() {
+      return this.enabled && !this.base.credential_configured && !this.token && !this.clearToken;
+    },
     prioritiesUpdated(detail) {
       const policy = detail?.policies?.find(item => item.source === 'gcd_api_v2');
       if (policy && this.base.revision === detail.previousRevisions?.gcd_api_v2) {
@@ -113,8 +119,8 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
       if (this.enabled && this.clearToken) {
         this.error = 'Disable GCD API v2 before removing its saved token.'; return;
       }
-      if (this.enabled && !this.token && !this.base.credential_configured) {
-        this.error = 'Enter a token before enabling GCD API v2.'; return;
+      if (this.needsCredential) {
+        this.error = 'Enter a token before enabling GCD API v2, or select Sign in with GCD instead.'; return;
       }
       if (this.token && (!/^[\x21-\x7e]+$/.test(this.token) || this.token.length > 4096 || this.token.startsWith('enc:'))) {
         this.error = 'Enter your GCD API token without spaces or line breaks.'; return;
@@ -153,7 +159,7 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
       } finally { this.busy = false; }
     },
     async signIn() {
-      if (this.busy || this.dirty || !this.username || !this.password) return;
+      if (this.busy || this.signInBlocked || !this.username || !this.password) return;
       const base = clone(this.base);
       const input = {revision: base.revision, username: this.username, password: this.password};
       this.busy = true; this.error = ''; this.message = ''; this.clearSignIn();

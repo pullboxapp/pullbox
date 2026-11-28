@@ -47,7 +47,9 @@ def sign_in_wire(monkeypatch):
 
 def fill_sign_in(card):
     card.get_by_text("Sign in with GCD instead", exact=True).click()
-    card.get_by_label("GCD username", exact=True).fill("synthetic-browser-account")
+    username = card.get_by_label("GCD username", exact=True)
+    expect(username).to_be_enabled()
+    username.fill("synthetic-browser-account")
     card.get_by_label("GCD password", exact=True).fill("synthetic-browser-password")
 
 
@@ -95,13 +97,21 @@ def test_gcd_sign_in_clears_credentials_immediately_and_retains_button(gcd_page)
     assert button.evaluate("node => node.retained")
 
 
-def test_gcd_sign_in_saves_a_verified_token_and_preserves_a_priority_draft(gcd_page, sign_in_wire):
+@pytest.mark.parametrize("enable_first", [False, True])
+def test_gcd_sign_in_saves_a_verified_token_and_preserves_a_priority_draft(
+    gcd_page, sign_in_wire, enable_first
+):
     page = gcd_page
     card = page.get_by_test_id("gcd-api-access")
     order = page.get_by_test_id("metadata-order-global")
     order.locator('[data-order-direction="down"]').first.click()
     draft = order.locator("[data-source-label]").all_text_contents()
+    if enable_first:
+        card.get_by_label("Enable GCD API v2", exact=True).check()
+        card.get_by_role("button", name="Save GCD API settings", exact=True).click()
     fill_sign_in(card)
+    if enable_first:
+        expect(card.get_by_role("alert")).to_contain_text("Sign in with GCD instead")
     with page.expect_response("**/gcd_api_v2/production/sign-in") as response:
         card.get_by_role("button", name="Sign in and enable GCD", exact=True).click()
     assert response.value.ok
@@ -152,8 +162,31 @@ def test_gcd_sign_in_disclosure_clears_drafts_and_cannot_overwrite_api_drafts(gc
     expect(card.get_by_label("GCD username", exact=True)).to_be_disabled()
     expect(card.get_by_role("button", name="Sign in and enable GCD", exact=True)).to_be_disabled()
     expect(
-        card.get_by_text("Save or reload your pending API settings changes before signing in.")
+        card.get_by_text("Save or undo your pending GCD settings changes before signing in.")
     ).to_be_visible()
+
+
+def test_sign_in_cannot_supersede_pending_disable_or_token_removal(gcd_page):
+    page = gcd_page
+    card = page.get_by_test_id("gcd-api-access")
+    enabled = card.get_by_label("Enable GCD API v2", exact=True)
+    enabled.check()
+    card.get_by_label("GCD API token", exact=True).fill(TOKEN)
+    save(page)
+    fill_sign_in(card)
+    username = card.get_by_label("GCD username", exact=True)
+    submit = card.get_by_role("button", name="Sign in and enable GCD", exact=True)
+    exchanges = []
+    page.on("request", lambda req: exchanges.append(1) if req.url.endswith("/sign-in") else None)
+    for control in (enabled, card.get_by_label("Remove saved token", exact=True)):
+        original = control.is_checked()
+        control.set_checked(not original)
+        expect(username).to_be_disabled()
+        expect(submit).to_be_disabled()
+        submit.evaluate("button => button.form.requestSubmit()")
+        control.set_checked(original)
+        expect(submit).to_be_enabled()
+    assert not exchanges
 
 
 @pytest.fixture
@@ -322,7 +355,11 @@ def test_gcd_lost_response_reloads_saved_access_without_replaying_it(
             token.fill(TOKEN)
         submit.click()
     expect(card.get_by_role("alert")).to_contain_text("Load saved")
+    if action == "sign-in":
+        expect(card.get_by_label("GCD username", exact=True)).to_be_disabled()
     card.get_by_role("button", name="Load saved GCD API settings").click()
+    if action == "sign-in":
+        expect(card.get_by_label("GCD username", exact=True)).to_be_enabled()
     expect(card.get_by_text("A token is saved.", exact=True)).to_be_visible()
     expect(card.get_by_role("alert")).to_be_hidden()
     expect(token).to_have_value("")

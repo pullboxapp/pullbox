@@ -40,7 +40,11 @@ under **Metadata sources** to check the saved token. Enabling without a test is
 **Not checked yet**, not **Ready**. Disabling keeps the token but disables Test.
 The optional **Sign in with GCD instead** disclosure exchanges a username and
 password once, tests the returned token, and enables the source only after that
-check succeeds. Only the encrypted token is saved, not the username or password.
+check succeeds. You can select **Enable GCD API v2** before signing in; you
+do not need to save the empty token form. A pending token replacement, token
+removal, or disable still needs to be saved or undone first. If a sign-in
+response is lost, load the saved settings before entering credentials again.
+Only the encrypted token is saved, not the username or password.
 
 The source supports series discovery, exact series/issue reads, and canonical
 issue catalogs through the existing source-aware preview/Add, linking, and
@@ -107,6 +111,9 @@ This milestone does not add GCD cover ingestion, conditional refresh,
 recent-issue discovery, or automatic identity matching. The authenticated
 qualification below covers series search, preview, Add, repeat Add, a multi-page
 issue catalog, and series refresh. It does not qualify Story Arc membership.
+Production issue detail for Badrock #2 (765610) included a signed cover URL
+and two issue-level editing credits. Neither is used as series artwork or a
+complete creator list. Series detail for Invincible (17010) had no cover URL.
 No production automatic-writing default, import/recovery policy, reader state,
 or file-safety guarantee changes here. Cross-series cover variants are not
 implicitly reassigned; inconsistent catalog membership requires review.

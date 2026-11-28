@@ -23,12 +23,12 @@
       {% endcall %}
     </div>
     <div class="px-5 pb-4 space-y-3">
-      <p class="text-sm text-pb-text-sec">Search checks up to 100 series candidates. Use a specific title and year to narrow the results. This source does not supply covers.</p>
+      <p class="text-sm text-pb-text-sec">Search checks up to 100 series candidates. Use a specific title and year to narrow the results. Pullbox does not display covers from the GCD API.</p>
       <p class="text-sm text-pb-text-sec">Metadata from the <a class="text-pb-interactive underline" href="https://www.comics.org/" target="_blank" rel="noopener noreferrer">Grand Comics Database</a> is licensed separately from Pullbox.</p>
       <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error" x-cloak></p>
       <p role="status" class="text-sm" :class="dirty ? 'text-pb-text-sec' : 'text-pb-success'"
          x-show="!busy && !error && (dirty || message)" x-cloak
-         x-text="dirty ? 'Unsaved changes. Select Save GCD API settings to apply them.' : message"></p>
+         x-text="needsCredential ? 'Enter a production token or choose Sign in with GCD instead.' : dirty ? 'Unsaved changes. Select Save GCD API settings to apply them.' : message"></p>
     </div>
     {% call settings_footer(align="end") %}
       <div class="settings-footer-actions ml-auto justify-end">
@@ -46,16 +46,16 @@
         {% call settings_row(label="GCD username", label_for="gcd-sign-in-username") %}
           <input id="gcd-sign-in-username" type="text" class="input-pb w-full" x-model="username"
                  maxlength="1024" autocomplete="off" spellcheck="false" autocapitalize="none"
-                 :disabled="busy || dirty">
+                 :disabled="busy || signInBlocked">
         {% endcall %}
         {% call settings_row(label="GCD password", label_for="gcd-sign-in-password") %}
           <input id="gcd-sign-in-password" type="password" class="input-pb w-full" x-model="password"
-                 maxlength="4096" autocomplete="new-password" :disabled="busy || dirty">
+                 maxlength="4096" autocomplete="new-password" :disabled="busy || signInBlocked">
         {% endcall %}
       </div>
-      <p class="mt-3 text-sm text-pb-text-sec" x-show="dirty" x-cloak>Save or reload your pending API settings changes before signing in.</p>
+      <p class="mt-3 text-sm text-pb-text-sec" x-show="signInBlocked && !conflict" x-cloak>Save or undo your pending GCD settings changes before signing in.</p>
       <div class="mt-4 flex justify-end">
-        <button type="submit" class="btn-primary" :disabled="busy || dirty || !username || !password"
+        <button type="submit" class="btn-primary" :disabled="busy || signInBlocked || !username || !password"
                 :aria-busy="busy">Sign in and enable GCD</button>
       </div>
     </form>

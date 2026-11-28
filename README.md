@@ -233,7 +233,7 @@ read-only or runtime-managed inside Pullbox.
 ## Features
 
 - Comic series and issue management.
-- ComicVine, Metron and GCD Local metadata sources.
+- ComicVine, Metron, GCD Local, and opt-in GCD API v2 metadata sources.
 - Newznab, Torznab, Prowlarr, and Jackett indexer support.
 - SABnzbd, NZBGet, qBittorrent, Transmission, and Deluge download clients.
 - Manual and automated wanted-issue search.
@@ -252,6 +252,14 @@ mount an official GCD SQLite dump read-only, enter its **container** path and
 choose **Validate and enable GCD**. Set the source priority, then use **Add
 Series** to search the enabled sources and preview a result. Searching and
 previewing do not add a series or rewrite files. No writer flags are required.
+
+To use **GCD API v2** without a local dump, set
+`PULLBOX_METADATA_GCD_API_V2_ENABLED=true` and recreate the Pullbox container.
+In **Settings > Metadata > GCD API v2 access**, choose **Sign in with GCD
+instead**, or select **Enable GCD API v2**, enter your production token, and
+choose **Save GCD API settings**. With a manually entered token, use **Test
+connection** in the **Metadata sources** list. Signing in already tests the
+token; Pullbox does not save your GCD password. GCD Local remains independent.
 
 To try **What's New > Find & Add** and **Watch**, set just
 `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=true` in your Compose `.env`.

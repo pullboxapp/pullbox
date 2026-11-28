@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at `www.comics.org` when `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. Enter a
   production token or use **Sign in with GCD instead**. Saved beta tokens are
   not reused. GCD Local and existing library matches are unchanged.
+  Selecting **Enable GCD API v2** no longer locks the sign-in form when no
+  token has been entered.
   The access card marks unsaved edits, and a confirmed save updates **Test
   connection** even if refreshing the status list fails.
   If the save confirmation is lost, **Load saved GCD API settings** restores
