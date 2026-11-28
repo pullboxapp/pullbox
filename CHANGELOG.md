@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at `www.comics.org` when `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. Enter a
   production token or use **Sign in with GCD instead**. Saved beta tokens are
   not reused. GCD Local and existing library matches are unchanged.
+  If GCD finds a Story Arc but cannot return its issue list, choose **Preview
+  with GCD Local** to check the same arc in your local dump. Nothing is added
+  until you review the issues and choose **Add Story Arc**.
 
 - In **What's New**, use **Add Series** directly from a published release
   with a confirmed provider ID and a default managed library. It uses your

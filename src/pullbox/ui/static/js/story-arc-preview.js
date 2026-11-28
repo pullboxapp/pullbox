@@ -6,7 +6,7 @@ function storyArcPreview() {
     libraryRootId: '', monitored: false, rootOptions: [],
     title: '', description: '', coverUrl: '', coverFailed: false,
     fingerprint: '', fileDefaultsFingerprint: '', fileSummary: '', fileExample: '',
-    sourceRevision: null, sourceLabel: 'Metadata source',
+    sourceRevision: null, sourceLabel: 'Metadata source', gcdMemberRecovery: null,
     error: '', submitError: '', notice: '', busy: '', controller: null, endpoint: '', reorderAnnouncement: '',
 
     init() {
@@ -64,6 +64,7 @@ function storyArcPreview() {
     },
     applySnapshot(data, preserve = true) {
       this.error = data.error;
+      this.gcdMemberRecovery = data.gcdMemberRecovery || null;
       this.ready = data.ready;
       // A failed/incomplete response is not a replacement for a complete draft.
       if (!data.ready && preserve && this.members.length) { this.publish(); return; }
@@ -135,6 +136,7 @@ function storyArcPreview() {
       if (this.busy) return;
       this.busy = body ? 'adding' : 'retrying';
       this.error = '';
+      this.gcdMemberRecovery = null;
       this.submitError = '';
       this.notice = '';
       const controller = new AbortController();

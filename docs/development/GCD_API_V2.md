@@ -116,6 +116,14 @@ Add from proceeding; the older detail's `stories` field is never used as a fallb
 issue catalog. On November 28, 2026, the production member route for arc 4
 returned HTTP 404. Live membership qualification is still required.
 
+When exact arc detail succeeds but the first membership page returns 404,
+Add Story Arc offers a separate preview of the same GCD ID from an enabled
+local dump, or a link to set up GCD Local in Metadata settings. The API preview
+never reads the dump automatically. A local preview must pass its own membership
+checks and is saved only on explicit Add. Refresh stays on the arc's saved source.
+An absent arc, a missing later page, rate limiting, and other failures do not
+offer this action.
+
 - Search uses `story-arcs/?name=...&page_size=100&page=...`. Same-named arcs
   remain distinct native GCD identities. Detail notes are escaped, and absent
   artwork stays absent.

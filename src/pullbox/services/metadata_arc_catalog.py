@@ -37,12 +37,24 @@ MAX_CATALOG_PARENTS = 200
 class StoryArcSourceError(StoryArcCatalogError):
     """Safe typed source failure, retaining retry advice without provider text."""
 
-    def __init__(self, status: SourceStatus, retry_after_seconds: int | None = None) -> None:
+    def __init__(
+        self, status: SourceStatus, retry_after_seconds: int | None = None, *, message: str = ""
+    ) -> None:
         self.source_status = status
         self.retry_after_seconds = retry_after_seconds
         super().__init__(
             "source_unavailable",
-            f"Could not finish the story arc: {status.value}. Retry the preview.",
+            message or f"Could not finish the story arc: {status.value}. Retry the preview.",
+        )
+
+
+class GcdArcMemberListMissingError(StoryArcSourceError):
+    def __init__(self, *, local_configured: bool) -> None:
+        self.local_configured = local_configured
+        super().__init__(
+            SourceStatus.NOT_FOUND,
+            message="GCD found this Story Arc but did not return its issue list. "
+            "Nothing was changed.",
         )
 
 
@@ -92,7 +104,19 @@ async def fetch_source_arc_catalog(
             page = 1
             total: int | None = None
             while True:
-                current = _required(await registry.story_arc_issues(source, identifier, page=page))
+                fetched = await registry.story_arc_issues(source, identifier, page=page)
+                if (
+                    source is MetadataSource.GCD_API_V2
+                    and page == 1
+                    and fetched.status is SourceStatus.NOT_FOUND
+                ):
+                    local = registry.runtime.get(MetadataSource.GCD_LOCAL)
+                    raise GcdArcMemberListMissingError(
+                        local_configured=local is not None
+                        and local.unavailable is None
+                        and local.gcd_snapshot is not None
+                    )
+                current = _required(fetched)
                 if total is None:
                     total = current.total
                 if current.total != total or (

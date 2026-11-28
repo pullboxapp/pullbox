@@ -19,6 +19,7 @@ from pullbox.schemas.metadata_arc_catalog import (
 )
 from pullbox.schemas.metadata_sources import StoryArcPreviewQuery
 from pullbox.services.cover_url_service import build_story_arc_cover_url
+from pullbox.services.metadata_arc_catalog import GcdArcMemberListMissingError
 from pullbox.services.metadata_arc_commands import (
     ArcCommandResult,
     catalog_writer,
@@ -113,6 +114,7 @@ async def source_arc_preview(
 ) -> Response:
     username = user.username
     preview = None
+    gcd_member_recovery = None
     message = command_message(code=error) if error else ""
     revision = 0
     try:
@@ -128,6 +130,8 @@ async def source_arc_preview(
     except (StoryArcServiceError, StoryArcPlacementIntegrationError, ValidationError) as exc:
         await session.rollback()
         preview, message = None, command_message(exc)
+        if isinstance(exc, GcdArcMemberListMissingError):
+            gcd_member_recovery = "local" if exc.local_configured else "settings"
     roots, truncated = await load_story_arc_placement_roots(session, selected_root_id=None)
     cover = preview.metadata.cover_url if preview else None
     return _render(
@@ -141,6 +145,7 @@ async def source_arc_preview(
         source_revision=revision,
         source_label=SOURCE_LABELS[source],
         source_key=source.value,
+        gcd_member_recovery=gcd_member_recovery,
         preview_cover_url=cover if cover and allowed_artwork_url(cover) else "",
         error_message=message,
         placement_roots=roots,

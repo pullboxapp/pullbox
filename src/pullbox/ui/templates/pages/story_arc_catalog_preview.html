@@ -23,6 +23,7 @@
   "sourceLabel": source_label,
   "sourceRevision": source_revision|default(none),
   "members": members, "error": preview_error, "roots": root_options,
+  "gcdMemberRecovery": gcd_member_recovery|default(none),
   "fingerprint": preview.fingerprint if preview else "",
   "fileDefaultsFingerprint": arc_file_defaults.fingerprint,
   "fileSummary": arc_file_defaults.summary_label,
@@ -72,6 +73,13 @@
   <p class="text-sm text-pb-text-sec">Issues are listed in {{ source_label }}'s returned order. Reorder or skip issues if needed.</p>
   {% endif %}
   <p x-show="error" x-text="error" role="alert" class="rounded-lg border border-pb-error/40 bg-pb-error/10 px-4 py-3 text-sm text-pb-text">{{ preview_error }}</p>
+  {% if source_key|default("") == "gcd_api_v2" %}
+  <div x-cloak x-show="gcdMemberRecovery" class="flex flex-wrap items-center gap-3">
+    <a x-show="gcdMemberRecovery === 'local'" href="/story-arcs/catalog/gcd_local/{{ provider_id }}" class="btn-ghost">Preview with GCD Local</a>
+    <a x-show="gcdMemberRecovery === 'settings'" href="/settings?tab=metadata#gcd-local-path" class="btn-ghost">Set up GCD Local</a>
+    <span class="text-sm text-pb-text-sec">A local preview uses your GCD database instead of the API. You can review its issues before adding the arc.</span>
+  </div>
+  {% endif %}
   <p x-show="notice" x-text="notice" x-cloak role="status" class="rounded-lg border border-pb-border bg-pb-card px-4 py-3 text-sm text-pb-text-sec"></p>
 
   <form action="{{ preview_url }}" method="post" hx-boost="false" novalidate
