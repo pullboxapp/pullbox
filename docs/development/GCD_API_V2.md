@@ -121,6 +121,15 @@ Add from proceeding; the older detail's `stories` field is never used as a fallb
 issue catalog. On November 28, 2026, the production member route for arc 4
 returned HTTP 404. Live membership qualification is still required.
 
+In the November 28 public [Civil War detail](https://www.comics.org/api/v2/story-arcs/4/),
+24 distinct issue references had only an ID and descriptor, with no parent
+series or membership total. The November 15 GCD Local export also returned 24
+issues, but only 22 IDs were common to both sets. Knightfall and The Judas
+Contract agreed across the two snapshots (two and four issues respectively).
+The differing snapshots do not establish which list is more complete. Equal
+counts are not proof of equal membership, and the production issues list
+documents neither an arc filter nor a batch ID lookup.
+
 When exact arc detail succeeds but the first membership page returns 404,
 Add Story Arc offers a separate preview of the same GCD ID from an enabled
 local dump, or a link to set up GCD Local in Metadata settings. The API preview
