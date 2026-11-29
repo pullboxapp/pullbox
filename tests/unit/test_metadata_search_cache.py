@@ -14,6 +14,7 @@ from pullbox.schemas.metadata_sources import (
     SeriesDiscoveryRead,
     SourceOutcome,
     SourceStatus,
+    StoryArcDiscoveryRead,
 )
 from pullbox.services.metadata_search_cache import (
     MetadataSearchBusyError,
@@ -62,6 +63,55 @@ async def test_metron_retry_message_is_not_frozen_in_a_search_snapshot():
     await cache.get("key", load)
     assert (await cache.get("key", load)).sources[0].status is SourceStatus.OK
     assert load.await_count == 2
+
+
+@pytest.mark.parametrize("arc", [False, True], ids=["series", "arcs"])
+async def test_cached_gcd_hold_counts_down_without_requerying_other_sources(arc):
+    now = [100.0]
+    cache = MetadataSearchCache(clock=lambda: now[0])
+    read = cache.get_arcs if arc else cache.get
+    held = StoryArcDiscoveryRead(results=[], sources=[]) if arc else result()
+    held.sources.append(
+        SourceOutcome(
+            source=Source.GCD_API_V2, status=SourceStatus.RATE_LIMITED, retry_after_seconds=5
+        )
+    )
+    fresh = held.model_copy(deep=True)
+    fresh.sources[-1] = SourceOutcome(source=Source.GCD_API_V2, status=SourceStatus.OK)
+    load = AsyncMock(side_effect=[held, fresh])
+    first = await read("title", load)
+    now[0] += 4.5
+    again = await read("title", load)
+    assert again.sources[-1].retry_after_seconds == 1
+    assert first.sources[-1].retry_after_seconds == 5
+    assert first.results == again.results and load.await_count == 1
+    now[0] += 0.5
+    assert (await read("title", load)).sources[-1].status is SourceStatus.OK
+    assert load.await_count == 2
+
+
+async def test_slow_search_cannot_shorten_a_new_gcd_delay_or_extend_a_prior_hold():
+    now = [0.0]
+    cache = MetadataSearchCache(clock=lambda: now[0])
+
+    async def slow():
+        now[0] += 3
+        snapshot = result()
+        snapshot.sources.append(
+            SourceOutcome(
+                source=Source.GCD_API_V2, status=SourceStatus.RATE_LIMITED, retry_after_seconds=5
+            )
+        )
+        return snapshot
+
+    await cache.get("title", slow)
+    fresh = AsyncMock(return_value=result())
+    now[0] = 3.5
+    assert (await cache.get("title", fresh)).sources[-1].retry_after_seconds == 5
+    fresh.assert_not_awaited()
+    now[0] = 5
+    await cache.get("title", fresh)
+    fresh.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

@@ -77,6 +77,10 @@ The fixed endpoint is `https://www.comics.org/api/v2/`, authenticated with
 - Calls have bounded time/body sizes, no automatic retry or redirect following,
   and share account cooldowns. Errors expose typed outcomes, not credentials
   or remote response bodies.
+- In Add Series, a GCD API hold does not block matches from other enabled
+  sources. A repeated search updates the remaining wait. Once the hold ends,
+  searching the API can find the same series added from GCD Local and open its
+  existing library page rather than offering a duplicate.
 
 ## One-Time Sign-In
 
