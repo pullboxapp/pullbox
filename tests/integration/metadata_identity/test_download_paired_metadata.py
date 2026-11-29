@@ -446,8 +446,8 @@ async def test_pdf_download_uses_paired_conversion_without_changing_the_pdf(
     assert source.read_bytes() == original
 
 
-def write_tagged_download(source, embedded_count, *, missing_series=False):
-    fields = f"<Number>50-X</Number><PageCount>{embedded_count}</PageCount>"
+def write_tagged_download(source, embedded_count, *, missing_series=False, number="50-X"):
+    fields = f"<Number>{number}</Number><PageCount>{embedded_count}</PageCount>"
     metron_series = "" if missing_series else "<Series><Name>Canonical series</Name></Series>"
     members = {
         "ComicInfo.xml": f"<ComicInfo>{fields}</ComicInfo>".encode(),

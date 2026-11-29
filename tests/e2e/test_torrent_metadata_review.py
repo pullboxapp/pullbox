@@ -52,6 +52,11 @@ def test_review_preserved_torrent_from_issue(authed_page, seeded_server, tmp_pat
         name="download-metadata-preserved",
         include=['[data-testid="issue-library-file-section"]'],
     )
+    apply_page_count_review(page, managed, original, members, notice)
+    assert source.read_bytes() == original
+
+
+def apply_page_count_review(page, managed, original, members, notice):
     with page.expect_response("**/metadata-editor/preview") as initial:
         page.get_by_role("button", name="Edit metadata", exact=True).click()
     assert initial.value.ok, initial.value.text()
@@ -64,7 +69,7 @@ def test_review_preserved_torrent_from_issue(authed_page, seeded_server, tmp_pat
     assert response.value.ok
     preview = response.value.json()
     assert preview["ready"], [c["key"] for c in preview["conflicts"] if not c["selected"]]
-    assert source.read_bytes() == managed.read_bytes() == original
+    assert managed.read_bytes() == original
     dialog.get_by_role("button", name="Apply selected changes", exact=True).click()
     expect(dialog.get_by_text("Both metadata files are up to date.", exact=True)).to_be_visible(
         timeout=30000
@@ -74,7 +79,6 @@ def test_review_preserved_torrent_from_issue(authed_page, seeded_server, tmp_pat
             assert ElementTree.fromstring(archive.read(name)).findtext("PageCount") == "2"
         for name in ("page-1.jpg", "page-2.jpg"):
             assert archive.read(name) == members[name]
-    assert source.read_bytes() == original
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(notice).to_be_hidden()
     page.reload()

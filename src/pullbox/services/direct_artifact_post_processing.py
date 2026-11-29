@@ -24,6 +24,7 @@ from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.services.direct_artifact_pack import extract_same_series_issue_files
 from pullbox.services.direct_artifact_quarantine import validate_direct_artifact
+from pullbox.services.download_comicinfo_review import DownloadComicInfoReview
 from pullbox.services.issue_import_service import (
     ManualIssueImportResult,
     execute_manual_issue_import,
@@ -59,6 +60,8 @@ class _DirectClient:
 @dataclass(slots=True)
 class _DirectPostProcessingRecord:
     """Ephemeral download-shaped adapter; it is never added to the database."""
+
+    source_owned_by_quarantine = True
 
     id: int
     issue_id: int
@@ -304,16 +307,24 @@ async def run_direct_artifact_pack_post_processing(
         try:
             for prepared in prepared_imports:
                 await check_cancelled()
+                review = DownloadComicInfoReview()
+                legacy_embed = (
+                    prepared.issue_id not in staged_members
+                    and prepared.ingest_policy.update_embedded_comicinfo_from_match
+                )
                 imported = await execute_manual_issue_import(
                     session,
                     prepared,
                     use_paired_metadata=False,
                     operator_selected_file=False,
                     staged_pack_member=staged_members.get(prepared.issue_id),
+                    legacy_materializer=review.materialize if legacy_embed else None,
+                    preserve_source=legacy_embed,
                     cancellation_check=check_cancelled,
                     allow_resource_safety_exception=allow_resource_safety_exception,
                 )
                 imported_results.append(imported)
+                review.record(imported.library_file)
                 await asyncio.to_thread(
                     _materialize_library_symlink,
                     Path(imported.library_file.file_path),

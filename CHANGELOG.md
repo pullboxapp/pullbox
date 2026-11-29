@@ -279,9 +279,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   For newly detected page-count conflicts, Follow-up shows both counts and
   points to **Catalog page count** in the issue editor.
 
-- Importing from a download client no longer creates conflicting XML tags when the paired
-  download writer is off. The issue page explains when both documents were
-  preserved and lets you edit the managed copy without changing a seeding file.
+- Download-client and direct imports no longer create conflicting XML tags when
+  their paired writer is off. The issue page explains when both documents were
+  preserved. In a direct-download pack, only the affected issue needs metadata
+  review. You can edit its library copy without changing a sibling or seeding file.
 
 - **Import File** no longer asks you to repair a readable ZIP comic just
   because it is named `.cbr`. Paired metadata preview uses the detected

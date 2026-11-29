@@ -51,7 +51,7 @@ from pullbox.utilities.executors.archive_subprocess import ControlCheck, convert
 from pullbox.utilities.executors.file_converter import convert_file
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -188,6 +188,7 @@ async def execute_manual_issue_import(
     restore_only: bool = False,
     recovery_editor: IssueMetadataEditorReview | None = None,
     staged_pack_member: StagedPackMember | None = None,
+    legacy_materializer: Callable[..., Awaitable[bool]] | None = None,
     allow_resource_safety_exception: bool = False,
     preparation_progress_callback: Callable[[str, int, int, str], Any] | None = None,
     transfer_progress_callback: Callable[[int, int], Any] | None = None,
@@ -451,7 +452,9 @@ async def execute_manual_issue_import(
         transfer_progress_callback=transfer_progress_callback,
         converter=converter,
         comicinfo_progress_callback=comicinfo_progress_callback,
-        comicinfo_materializer=materialize_cbz_with_progress,
+        comicinfo_materializer=legacy_materializer
+        if legacy_materializer and not paired
+        else materialize_cbz_with_progress,
         strict_import_target=restore_only
         or ((preserve_source or editor is not None) and existing_library_file is None),
         reviewed_replacement_signature=reviewed.replacement_signature if reviewed else None,
