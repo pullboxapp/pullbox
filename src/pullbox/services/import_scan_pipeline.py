@@ -35,7 +35,7 @@ from pullbox.models.import_job import (
 )
 from pullbox.schemas.import_job import ImportProgressEvent
 from pullbox.services.import_mylar_scan_progress import MylarScanProgress
-from pullbox.services.import_progress_runtime import current_item_payload
+from pullbox.services.import_progress_runtime import current_item_payload, default_phase_message
 from pullbox.services.import_referenced_sources import (
     load_mylar_reference_root_boundaries,
     validate_mylar_in_place_files,
@@ -399,11 +399,6 @@ async def run_import_scan_pipeline(
         await session.commit()
 
         if progress_callback:
-            matching_message = (
-                "Resolving local source identities..."
-                if job.source_type == ImportSourceType.FILESYSTEM
-                else "Matching against ComicVine..."
-            )
             await emit_progress(
                 session,
                 job,
@@ -448,7 +443,11 @@ async def run_import_scan_pipeline(
                     status=ImportJobStatus.MATCHING,
                     phase="matching",
                     progress=SCAN_PROGRESS_MATCH_START,
-                    message=matching_message,
+                    message=(
+                        "Resolving local source identities..."
+                        if job.source_type == ImportSourceType.FILESYSTEM
+                        else default_phase_message("scan", "matching")
+                    ),
                     estimated_seconds_remaining=estimate_remaining_seconds(
                         job.scan_started_at,
                         SCAN_PROGRESS_MATCH_START,

@@ -1712,6 +1712,8 @@ class TestImportShellRouteContracts:
                 "phase": "matching",
                 "progress": 63,
                 "message": "Matching against ComicVine...",
+                "current_item_stage": "matching",
+                "current_item_stage_label": "Matching series against ComicVine",
                 "progress_revision": 9,
             }
             job.progress_revision = 9
@@ -1738,7 +1740,8 @@ class TestImportShellRouteContracts:
         payload = response.json()
         assert payload["phase"] == "matching"
         assert payload["progress"] == 63
-        assert payload["message"] == "Matching against ComicVine..."
+        assert payload["message"] == "Matching series..."
+        assert payload["current_item_stage_label"] == "Matching series"
         assert payload["progress_revision"] == 9
 
     async def test_import_progress_state_review_revision_beats_live_heartbeat(

@@ -82,6 +82,26 @@ def test_import_progress_snapshot_terminal_review_overrides_stale_snapshot() -> 
     assert snapshot["control_state"]["can_resume"] is True
 
 
+def test_matching_snapshot_retains_specific_provider_work() -> None:
+    from pullbox.ui.import_progress_snapshot import build_import_progress_snapshot
+
+    job = _job(
+        ImportJobStatus.MATCHING,
+        progress_snapshot={
+            "phase": "matching",
+            "message": "Matching Saga against ComicVine (series 1/2)...",
+            "current_item_stage": "matching",
+            "current_item_stage_label": "Matching series against ComicVine",
+        },
+    )
+    snapshot = build_import_progress_snapshot(
+        job, review_summary={}, recent_logs=[], progress_revision=4
+    )
+    assert snapshot["message"] == job.progress_snapshot["message"]
+    assert snapshot["current_item_stage_label"] == "Matching series"
+    assert job.progress_snapshot["current_item_stage_label"] == "Matching series against ComicVine"
+
+
 def test_import_progress_snapshot_paused_import_uses_mode_specific_message() -> None:
     from pullbox.ui.import_progress_snapshot import build_import_progress_snapshot
 

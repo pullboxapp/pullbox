@@ -5331,7 +5331,7 @@ function importProgressData(jobId, nextStep, sourceType) {
         : "Inventorying collection...",
     message:
       mode === "import"
-        ? "Adding series via ComicVine..."
+        ? "Preparing the selected series for import..."
         : mode === "rollback"
           ? "Rolling back import actions..."
         : "Preparing scan inventory...",
@@ -5397,7 +5397,7 @@ function importProgressData(jobId, nextStep, sourceType) {
       { key: "inventory", label: "Inventory" },
       { key: "scanning", label: "Scanning files" },
       { key: "analyzing", label: "Deduplicating" },
-      { key: "matching", label: "Matching ComicVine" },
+      { key: "matching", label: "Matching series" },
       { key: "file_matching", label: "Matching Files" },
       { key: "review", label: "Review" },
     ],
@@ -5660,7 +5660,7 @@ function importProgressData(jobId, nextStep, sourceType) {
         inventory: "Inventorying collection...",
         scanning: "Scanning your collection...",
         analyzing: "Analyzing for duplicates...",
-        matching: "Matching series against ComicVine...",
+        matching: "Matching series...",
         file_matching: "Matching files to issues...",
         importing: "Importing series into Pullbox...",
         story_arc_placements: "Creating Story Arc placements...",
@@ -6648,7 +6648,7 @@ function importProgressData(jobId, nextStep, sourceType) {
                 : Number(this.stats.series_found) > 0
                   ? 45 + Math.min(35, Math.floor((scanMatchTotal / Number(this.stats.series_found)) * 35))
                   : 45,
-            message: explicitMessage || "Matching against ComicVine...",
+            message: explicitMessage || this.phaseLabelForKey("matching"),
           };
         case "file_matching":
           return {
@@ -6672,7 +6672,7 @@ function importProgressData(jobId, nextStep, sourceType) {
                 : importTotal > 0
                   ? Math.min(99, Math.floor((importDone / importTotal) * 100))
                   : this.progress,
-            message: explicitMessage || "Adding series via ComicVine...",
+            message: explicitMessage || "Importing selected files...",
           };
         case "cancelling":
           return {

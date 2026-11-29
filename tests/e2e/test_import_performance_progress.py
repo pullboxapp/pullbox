@@ -3,6 +3,25 @@
 import pytest
 
 
+def test_file_import_progress_does_not_imply_a_comicvine_add(authed_page, seeded_server):
+    authed_page.goto(f"{seeded_server}/import")
+    labels = authed_page.evaluate(
+        """() => {
+            const controller = window.importProgressData(42, 5, 'filesystem', null, 'import');
+            const fallback = controller.phaseMetaForStatus('importing', {});
+            const known = controller.phaseMetaForStatus('importing', {
+                message: 'Fetching ComicVine metadata for Saga...'
+            });
+            return [controller.message, fallback.message, known.message];
+        }"""
+    )
+    assert labels == [
+        "Preparing the selected series for import...",
+        "Importing selected files...",
+        "Fetching ComicVine metadata for Saga...",
+    ]
+
+
 @pytest.mark.parametrize(
     ("new_series", "files_imported", "files_failed"),
     [(0, 1, 0), (2, 12, 0), (1, 5, 2)],

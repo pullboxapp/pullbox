@@ -85,7 +85,9 @@ def test_shared_progress_spec_owns_phase_ranges_labels_and_defaults() -> None:
     assert phase_range("file_matching") == (80, 99)
     assert phase_range("importing") == (0, 100)
 
-    assert phase_label("matching") == "Matching series against ComicVine..."
+    assert phase_label("matching") == "Matching series..."
+    assert default_phase_message("scan", "matching") == phase_label("matching")
+    assert stage_label("matching") == "Matching series"
     assert phase_label("importing") == "Importing series into Pullbox..."
     assert default_phase_message("scan", "inventory") == "Inventorying collection..."
     assert default_phase_message("import", "importing") == "Importing selected files..."
