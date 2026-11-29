@@ -960,6 +960,18 @@ and runs serially. It never accepts a URL for an existing database. It prints
 the image revision, PostgreSQL and host driver versions. A skipped, absent or
 deselected required case is a failure.
 
+For the separate release-scale rehearsal, set `PULLBOX_TEST_LARGE_CUTOVER=1`
+when running the same gate. Both supported majors must then also pass with a
+generated library of 8,192 shelves, 131,072 catalog issues, 81,920 historical
+file decisions and 4,096 additional real CBZs. Import File and Follow-up run
+on the migrated app, and the original file hashes are checked again after a
+native PostgreSQL restore. Set `PYTEST_ADDOPTS=--junitxml=postgres-scale.xml`
+to retain the redacted counts, snapshot and target sizes, staging time,
+elapsed time from stopped source to working import, and container memory
+peaks where supported. The elapsed time includes negative-control checks; it
+is not a promised maintenance window. This fixture measures catalog and path
+volume, not the cost of hashing terabytes on a NAS.
+
 Trusted Docker validation runs the same gate on the scanned image, without
 publishing or copying it to another runner. The migrated application in this
 gate uses the image's packaged Python code and Alembic files, not source-tree

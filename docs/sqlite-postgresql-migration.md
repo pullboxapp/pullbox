@@ -356,6 +356,15 @@ and remove only its leftover trial container.
 encryption key, hash physical comics, stop writers, retain a PostgreSQL copy,
 or enable cutover. The report deliberately leaves `cutover_ready` false.
 
+**Planning downtime:** Time a rehearsal on your own hardware and storage before
+scheduling the switch. As a point of comparison, one disposable library with
+131,073 issues, 82,069 import-file records and 4,102 library-file records took
+about 9 seconds to stage and verify the database on both PostgreSQL 16 and 18.
+From the stopped source to a working import took 36 to 37 seconds in that test,
+including approval checks. It used local ARM64 Docker, an in-memory PostgreSQL
+data volume and small generated comics. Those times exclude making independent
+backups of the original media and do not predict cutover time on a NAS.
+
 ## Keep an offline staging copy
 
 Use this when you need to retain the verified database rows instead of discarding

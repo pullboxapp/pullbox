@@ -8,6 +8,19 @@ from pathlib import Path
 import pytest
 
 
+def test_release_scale_opt_in_requires_both_large_browser_runs(monkeypatch):
+    from scripts.run_postgres_qualification import required_nodes
+
+    monkeypatch.delenv("PULLBOX_TEST_LARGE_CUTOVER", raising=False)
+    regular = set(required_nodes())
+    monkeypatch.setenv("PULLBOX_TEST_LARGE_CUTOVER", "1")
+    prefix = (
+        "tests/integration/test_postgres_source_handoff.py::"
+        "test_recheck_original_source_and_reviewed_target"
+    )
+    assert set(required_nodes()) - regular == {f"{prefix}[{v}-large-browser]" for v in (16, 18)}
+
+
 def test_gate_requires_mixed_folder_rollback_and_stale_conflict_recovery_on_both_majors():
     from scripts.run_postgres_qualification import required_nodes
 

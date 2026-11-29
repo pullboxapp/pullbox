@@ -26,16 +26,25 @@ def _comic(path, number, series="Harbor Lights", *, colors=("red", "blue")):
 
 OWNED = Path("Harbor Lights (2024)/Harbor Lights 001 (2024).cbz")
 INCOMING = "Harbor Lights 002 (2024).cbz"
+STANDARD_SHELVES = 640
+LARGE_SHELVES = 8192
 
 
-def seed(db, comics, imports):
+def large_comics():
+    for shelf in range(LARGE_SHELVES - 256, LARGE_SHELVES):
+        for number in range(1, 17):
+            title = f"Cutover Shelf {shelf}"
+            yield 10000 + shelf * 16 + number - 1, title, number, Path(title) / f"{number:03}.cbz"
+
+
+def seed(db, comics, imports, *, shelves=STANDARD_SHELVES):
     db.execute("UPDATE system_config SET value='copy' WHERE key='post_processing_method'")
     db.executemany(
         "INSERT INTO series(id,title,sort_title,year_start,status,issue_count,monitored,"
         "library_root_id) VALUES(?,?,?,2024,'ENDED',16,false,77)",
         (
             (1000 + n, title, title.lower())
-            for n in range(640)
+            for n in range(shelves)
             for title in ["Harbor Lights" if not n else f"Cutover Shelf {n}"]
         ),
     )
@@ -44,7 +53,7 @@ def seed(db, comics, imports):
         "VALUES(?,?,?,?,?,'2024-01-01')",
         (
             (10000 + n, 1000 + n // 16, n % 16 + 1, str(n % 16 + 1), "SKIPPED" if n else "OWNED")
-            for n in range(640 * 16)
+            for n in range(shelves * 16)
         ),
     )
     db.execute("UPDATE series SET comicvine_id=91000 WHERE id=1000")
@@ -87,13 +96,13 @@ def seed(db, comics, imports):
     )
     # Prior decisions need no current filesystem access and must not be reopened by recheck.
     db.execute(
-        "UPDATE import_jobs SET scan_total_files=6540, scan_total_dirs=641,series_found=641 "
-        "WHERE id=3"
+        "UPDATE import_jobs SET scan_total_files=?,scan_total_dirs=?,series_found=? WHERE id=3",
+        (140 + shelves * 10, shelves + 1, shelves + 1),
     )
     db.executemany(
         "INSERT INTO import_series(id,import_job_id,status,raw_series_name,series_id,"
         "file_count,has_files) VALUES(?,3,'SKIPPED',?,?,10,true)",
-        ((3000 + n, f"Historical group {n}", 1000 + n) for n in range(640)),
+        ((3000 + n, f"Historical group {n}", 1000 + n) for n in range(shelves)),
     )
     db.executemany(
         "INSERT INTO import_files(id,import_job_id,import_series_id,file_path,file_name,file_size,"
@@ -101,9 +110,26 @@ def seed(db, comics, imports):
         "'SKIPPED',false)",
         (
             (3000 + n, 3000 + n // 10, f"/fixture/{n // 10}/{n % 10 + 1}.cbz", f"{n % 10 + 1}.cbz")
-            for n in range(6400)
+            for n in range(shelves * 10)
         ),
     )
+    if shelves == LARGE_SHELVES:
+        for issue_id, title, number, relative in large_comics():
+            path = comics / relative
+            digest = _comic(path, number, title)
+            db.execute("UPDATE issues SET status='OWNED' WHERE id=?", (issue_id,))
+            db.execute(
+                "INSERT INTO library_files(library_root_id,issue_id,file_path,file_name,file_size,"
+                "file_format,file_modified_at,match_confidence,has_comicinfo,file_hash) "
+                "VALUES(77,?,?,?,?,'CBZ',CURRENT_TIMESTAMP,'HIGH',true,?)",
+                (
+                    issue_id,
+                    "/comics/" + relative.as_posix(),
+                    path.name,
+                    path.stat().st_size,
+                    digest.hex(),
+                ),
+            )
     return original, incoming, stat.st_mtime_ns
 
 
@@ -160,7 +186,16 @@ assert json.loads(body)['requires_import_retry']
 
 
 def verify(
-    sql, db, library, imports, expected, *, mylar_neighbor=False, linked_additions=0, extra_files=()
+    sql,
+    db,
+    library,
+    imports,
+    expected,
+    *,
+    mylar_neighbor=False,
+    linked_additions=0,
+    extra_files=(),
+    shelves=STANDARD_SHELVES,
 ):
     for _ in range(50):
         state = sql(db, "SELECT status FROM import_jobs WHERE id=7")
@@ -171,14 +206,13 @@ def verify(
     assert sql(db, "SELECT status FROM import_files WHERE id=200") == "ALREADY_OWNED"
     assert sql(db, "SELECT matched_issue_id FROM import_files WHERE id=200") == "10000"
     assert sql(db, "SELECT status FROM import_files WHERE id=201") == "NO_MATCH"
-    assert (
-        sql(db, "SELECT count(*) FROM import_files WHERE status='SKIPPED' AND import_job_id=3")
-        == "6400"
-    )
+    assert sql(
+        db, "SELECT count(*) FROM import_files WHERE status='SKIPPED' AND import_job_id=3"
+    ) == str(shelves * 10)
     assert sql(db, "SELECT status FROM import_files WHERE id=2") == "FAILED"
     assert sql(db, "SELECT value FROM system_config WHERE key='post_processing_method'") == "copy"
-    assert sql(db, "SELECT count(*) FROM series") == "642"
-    assert sql(db, "SELECT count(*) FROM issues") == str(10241 + linked_additions)
+    assert sql(db, "SELECT count(*) FROM series") == str(shelves + 2)
+    assert sql(db, "SELECT count(*) FROM issues") == str(shelves * 16 + 1 + linked_additions)
     assert (
         sql(db, "SELECT count(*) FROM issues WHERE id IN (10000,10001) AND status='OWNED'") == "2"
     )
@@ -186,11 +220,25 @@ def verify(
     assert sql(db, "SELECT storage_mode FROM library_files WHERE id=102") == "referenced"
     imported = Path(sql(db, "SELECT file_path FROM library_files WHERE issue_id=10001"))
     relative = imported.relative_to("/comics")
+    scaled_paths = set()
+    if shelves == LARGE_SHELVES:
+        rows = sql(
+            db,
+            "SELECT l.issue_id,l.file_hash FROM library_files l JOIN issues i "
+            "ON i.id=l.issue_id WHERE i.status='OWNED' AND l.file_hash IS NOT NULL",
+        )
+        hashes = dict(row.split("|") for row in rows.splitlines())
+        for issue_id, _, _, path in large_comics():
+            assert (
+                hashlib.sha256((library / path).read_bytes()).hexdigest() == hashes[str(issue_id)]
+            )
+            scaled_paths.add(path)
     assert set(p.relative_to(library) for p in library.rglob("*.cbz")) == {
         OWNED,
         relative,
         Path("one.cbz"),
         *extra_files,
+        *scaled_paths,
         *(
             [Path("Cutover Shelf 1 (2024)/Cutover Shelf 1 (2024) #002.cbz")]
             if mylar_neighbor

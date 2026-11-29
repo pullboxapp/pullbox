@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from uuid import uuid4
 
@@ -74,17 +75,21 @@ def cluster(request):
 
 @pytest.mark.parametrize(
     "start",
-    [None, "activate", "restart", "browser"],
-    ids=["check", "activate", "restart", "browser"],
+    [None, "activate", "restart", "browser", "large-browser"],
+    ids=["check", "activate", "restart", "browser", "large-browser"],
 )
 async def test_recheck_original_source_and_reviewed_target(
-    cluster, populated, tmp_path, monkeypatch, start
+    cluster, populated, tmp_path, monkeypatch, start, request
 ):
     image = os.environ.get("PULLBOX_TEST_SQLITE_SNAPSHOT_IMAGE")
     if not image:
         pytest.skip("requires the disposable source image")
-    browser = start == "browser"
+    large = start == "large-browser"
+    browser = start in {"browser", "large-browser"}
     packaged = os.environ.get("PULLBOX_TEST_PACKAGED_POSTGRES") == "1"
+    if large and (not packaged or os.environ.get("PULLBOX_TEST_LARGE_CUTOVER") != "1"):
+        pytest.skip("opt in to the large-library cutover with a packaged image")
+    shelves = workload.LARGE_SHELVES if large else workload.STANDARD_SHELVES
     source_code_mount = (
         []
         if packaged
@@ -92,7 +97,7 @@ async def test_recheck_original_source_and_reviewed_target(
     )
     if browser and os.environ.get("PULLBOX_TEST_MIGRATION_BROWSER") != "1":
         pytest.skip("opt in to the disposable Chromium cutover rehearsal")
-    activated = start in {"activate", "browser"}
+    activated = start == "activate" or browser
     monkeypatch.syspath_prepend(str(stages.ROOT / "scripts"))
     import check_postgres_handoff as host
 
@@ -126,7 +131,7 @@ async def test_recheck_original_source_and_reviewed_target(
             "(101,77,'/comics/one.cbz','one.cbz',5,'CBZ',CURRENT_TIMESTAMP,'UNMATCHED',0)"
         )
         if activated:
-            expected = workload.seed(db, comics, imports)
+            expected = workload.seed(db, comics, imports, shelves=shelves)
         if browser:
             owned_digest = linked.seed(db, imports, comics)
             manual.seed(db, imports)
@@ -222,6 +227,7 @@ async def test_recheck_original_source_and_reviewed_target(
         if browser:
             series_editor.seed_sidecar(comics)
         write_wal("first confidential title")
+        offline_since = time.monotonic()
         before = hashlib.sha256(source.read_bytes()).digest()
         offline = inspect(name)
         assert not offline["blockers"], offline["blockers"]
@@ -239,10 +245,25 @@ async def test_recheck_original_source_and_reviewed_target(
         receipt.write_text(json.dumps(captured))
         review.hook_terminal(monkeypatch, ["test-passphrase"], ["confirm"])
         stage = {}
+        stage_since = time.monotonic()
         await staging.stage(
             snapshot, url, stage, review=True, token_file=token, capture_report=receipt
         )
         assert stage["source_capture_bound"]
+        if large:
+            tables = stage["verified_tables"]
+            assert tables["issues"] >= 130_000 and tables["import_files"] >= 80_000
+            assert tables["library_files"] >= 4096
+            request.node.user_properties.extend(
+                [
+                    ("stage_seconds", round(time.monotonic() - stage_since, 2)),
+                    ("sqlite_bytes", snapshot.stat().st_size),
+                    *(
+                        (name, tables[name])
+                        for name in ("series", "issues", "library_files", "import_files")
+                    ),
+                ]
+            )
         original_stage = stages.state(sql, db)
         assert original_stage.startswith("false:")
         await check_binding(url, token, captured["snapshot_sha256"])
@@ -458,6 +479,19 @@ async def test_recheck_original_source_and_reviewed_target(
                     )
                     pytest.fail(result.stderr + safe[-3000:])
                 assert stages.state(sql, db) == "true:"
+                if large:
+                    request.node.user_properties.extend(
+                        [
+                            (
+                                "offline_to_working_import_seconds",
+                                round(time.monotonic() - offline_since, 2),
+                            ),
+                            (
+                                "postgres_bytes",
+                                int(sql(db, "SELECT pg_database_size(current_database())")),
+                            ),
+                        ]
+                    )
                 started = docker("logs", app, check=True)
                 assert "[ready] Scheduler: active" in started.stdout + started.stderr
                 assert sql(db, "SELECT status FROM issues WHERE id=83") == "OWNED"
@@ -469,6 +503,7 @@ async def test_recheck_original_source_and_reviewed_target(
                         copied,
                         imports,
                         expected,
+                        shelves=shelves,
                         mylar_neighbor=browser,
                         extra_files=propagation.FILES if browser else (),
                     )
@@ -490,6 +525,18 @@ async def test_recheck_original_source_and_reviewed_target(
                 assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == captured_source.snapshot
                 # A native backup of the now-live original stage must be usable without its
                 # first-start secrets and must retain writes made after SQLite was frozen.
+                if large:
+                    for metric, container, command in [
+                        (
+                            "app_peak_bytes",
+                            app,
+                            ["python", "-c", "print(open('/sys/fs/cgroup/memory.peak').read())"],
+                        ),
+                        ("postgres_peak_bytes", postgres, ["cat", "/sys/fs/cgroup/memory.peak"]),
+                    ]:
+                        peak = docker("exec", container, *command)
+                        if peak.returncode == 0 and peak.stdout.strip().isdigit():
+                            request.node.user_properties.append((metric, int(peak.stdout)))
                 docker("stop", "-t", "12", app, check=True)
                 if cases:
                     stat_query = (
@@ -509,6 +556,10 @@ async def test_recheck_original_source_and_reviewed_target(
                         timeout=60,
                     )
                     dump.seek(0)
+                    if large:
+                        request.node.user_properties.append(
+                            ("pg_dump_bytes", os.fstat(dump.fileno()).st_size)
+                        )
                     subprocess.run(
                         [
                             *commands,
@@ -534,6 +585,7 @@ async def test_recheck_original_source_and_reviewed_target(
                         copied,
                         imports,
                         expected,
+                        shelves=shelves,
                         mylar_neighbor=browser,
                         linked_additions=2 if browser else 0,
                         extra_files=propagation.FILES if browser else (),

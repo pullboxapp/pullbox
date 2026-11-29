@@ -46,6 +46,11 @@ def required_nodes() -> list[str]:
         for major in (16, 18):
             parameter = f"{major}-browser" if module == "test_postgres_source_handoff" else major
             nodes.append(f"tests/integration/{module}.py::{test}[{parameter}]")
+            if (
+                parameter == f"{major}-browser"
+                and os.environ.get("PULLBOX_TEST_LARGE_CUTOVER") == "1"
+            ):
+                nodes.append(f"tests/integration/{module}.py::{test}[{major}-large-browser]")
     module = "tests/integration/test_postgres_mylar.py::"
     for major in (16, 18):
         for provider in ("metron", "gcd"):
