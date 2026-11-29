@@ -41,8 +41,8 @@
           <h3 id="{{ preview_id_prefix|default('add-series') }}-dialog-title" class="add-series-modal-title" x-text="selectedTitle + (selectedYear ? ' (' + selectedYear + ')' : '')"></h3>
           <p class="add-series-modal-subtitle">
             <span x-text="selectedPublisher || 'Unknown publisher'"></span>
-            <template x-if="selectedIssueCount">
-              <span x-text="' · ' + selectedIssueCount + ' issues'"></span>
+            <template x-if="previewReady && selectedIssueCount != null">
+              <span x-text="' · ' + selectedIssueCount + (selectedIssueCount === 1 ? ' issue' : ' issues')"></span>
             </template>
           </p>
           <p class="text-sm text-pb-text-sec" x-text="sourceLabel()"></p>

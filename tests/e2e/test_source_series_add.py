@@ -131,7 +131,10 @@ def test_blocked_sidecar_offers_folder_review_not_another_add(authed_page, seede
     assert len(calls) == 1 and calls[0]["create_series_json"] is True
 
 
-def test_partial_preview_keeps_profile_and_requires_successful_retry(authed_page, seeded_server):
+@pytest.mark.parametrize("total,label", [(1, "1 issue"), (0, "0 issues")])
+def test_partial_preview_keeps_profile_and_requires_successful_retry(
+    authed_page, seeded_server, total, label
+):
     page = authed_page
     calls = []
 
@@ -140,6 +143,8 @@ def test_partial_preview_keeps_profile_and_requires_successful_retry(authed_page
         result = preview()
         if len(calls) == 1:
             result["issues"] = {"status": "rate_limited", "retry_after_seconds": 60}
+        else:
+            result["issues"]["data"].update(total=total, next_page=None)
         route.fulfill(json=result)
 
     page.route("**/api/v1/metadata/series/preview", respond)
@@ -148,9 +153,12 @@ def test_partial_preview_keeps_profile_and_requires_successful_retry(authed_page
     dialog = page.get_by_test_id("add-series-dialog")
     expect(dialog).to_contain_text("Verified series (2024)")
     expect(dialog).to_contain_text("60 seconds")
+    subtitle = dialog.locator(".add-series-modal-subtitle")
+    expect(subtitle).not_to_contain_text("12 issues")
     expect(dialog.get_by_role("button", name="Add series", exact=True)).to_be_disabled()
     dialog.get_by_role("button", name="Retry preview", exact=True).click()
     expect(dialog.get_by_role("button", name="Add series", exact=True)).to_be_enabled()
+    expect(subtitle).to_have_text(f"Test publisher · {label}")
     assert len(calls) == 2
 
 
