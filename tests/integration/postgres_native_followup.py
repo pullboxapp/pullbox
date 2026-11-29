@@ -186,6 +186,7 @@ async def exercise(origin, cases, originals, library, db, sql, owned_digest, pos
     from tests.integration import postgres_linked_catalog as linked
     from tests.integration import postgres_manual_metadata as manual
     from tests.integration import postgres_propagation as propagation
+    from tests.integration import postgres_reader as reader
     from tests.integration import postgres_series_editor as series_editor
     from tests.integration import postgres_watches as watches
 
@@ -204,6 +205,7 @@ async def exercise(origin, cases, originals, library, db, sql, owned_digest, pos
             await page.get_by_test_id("usage-stats-modal-disable").click()
             await expect(page.get_by_test_id("usage-stats-modal")).to_be_hidden()
             await watches.exercise(page)
+            await reader.exercise(page, sql, db)
             watches.verify(sql, db)
             for ns, job, issue, file, unverified in cases["folder"]:
                 comic, original, unknown, untouched = originals[ns]

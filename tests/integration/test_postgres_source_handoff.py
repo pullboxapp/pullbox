@@ -20,6 +20,7 @@ from tests.integration import postgres_linked_catalog as linked
 from tests.integration import postgres_manual_metadata as manual
 from tests.integration import postgres_native_followup as native
 from tests.integration import postgres_propagation as propagation
+from tests.integration import postgres_reader as reader
 from tests.integration import postgres_series_editor as series_editor
 from tests.integration import postgres_watches as watches
 from tests.integration import test_postgres_stage_review as review
@@ -188,6 +189,8 @@ async def test_recheck_original_source_and_reviewed_target(
                     *source_code_mount,
                     "--mount",
                     f"type=bind,src={native.__file__},dst=/scan.py,readonly",
+                    "--mount",
+                    f"type=bind,src={reader.__file__},dst=/reader.py,readonly",
                     "--user",
                     f"{os.getuid()}:{os.getgid()}",
                 ]
@@ -208,6 +211,7 @@ async def test_recheck_original_source_and_reviewed_target(
                 if packaged
                 else "import sys,runpy; sys.path.insert(0,'/candidate/src'); "
             )
+            + "runpy.run_path('/reader.py',run_name='__main__');"
             + "runpy.run_path('/scan.py',run_name='__main__')"
             if browser
             else "pass",
@@ -541,6 +545,7 @@ async def test_recheck_original_source_and_reviewed_target(
                     propagation.verify(sql, restored, copied)
                     propagation.verify_publication_titles(sql, restored, copied)
                     watches.verify(sql, restored)
+                    reader.verify(sql, restored, arc_page=3)
                     assert sql(restored, stat_query) == last_run
                 assert (
                     sql(restored, "SELECT name FROM story_arcs WHERE id=55")

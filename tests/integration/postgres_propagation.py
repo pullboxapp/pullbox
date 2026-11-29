@@ -27,7 +27,8 @@ def seed(db, library):
     for number, relative in enumerate(FILES, 1):
         issue_id, cv = 10031 + number, 93000 + number
         path = library / relative
-        _comic(path, str(number), series=OLD_TITLE)
+        colors = ("red", "blue") if number == 2 else ("red", "blue", "green", "yellow", "cyan")
+        _comic(path, str(number), series=OLD_TITLE, colors=colors)
         alternatives = (
             '<AlternativeNames><AlternativeName id="61">Rivage</AlternativeName>'
             '<AlternativeName lang="fr" id="62">Rivage</AlternativeName></AlternativeNames>'

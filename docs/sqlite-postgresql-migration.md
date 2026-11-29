@@ -673,6 +673,13 @@ read-only, use **Copy**: migration preserves your existing transfer setting,
 and **Move** requires permission to remove the source. Check that the issue
 is owned, the imported pages are readable, and the source copy is intact.
 
+If you use the reader, note an unfinished issue and page in both series and
+Story Arc order before capturing SQLite. On the disposable PostgreSQL copy,
+sign in with the **same account**. Choose **Continue series**, then **Continue
+story arc** from their respective detail pages. Each should open its saved
+issue and page, even when the arc uses a different order. The bookmarks pick
+the issue independently; if both point to the same comic, its page is shared.
+
 If you use GCD Local, mount the external GCD dump separately from your
 application database. Open a saved Story Arc and choose **Check for updates**.
 Its source, reading order and skipped issues should match your SQLite library.

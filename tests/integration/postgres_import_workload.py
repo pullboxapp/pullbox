@@ -10,10 +10,10 @@ from pathlib import Path
 from PIL import Image
 
 
-def _comic(path, number, series="Harbor Lights"):
+def _comic(path, number, series="Harbor Lights", *, colors=("red", "blue")):
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as archive:
-        for index, color in enumerate(("red", "blue"), 1):
+        for index, color in enumerate(colors, 1):
             with io.BytesIO() as page:
                 Image.new("RGB", (32, 48), color).save(page, "PNG")
                 archive.writestr(f"page-{index}.png", page.getvalue())
