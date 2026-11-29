@@ -82,7 +82,9 @@ def test_fresh_example_is_separate_private_and_least_privilege(fresh_stack, majo
     assert db["environment"]["PGDATA"] == image_volume + "/pullbox/cluster"
     assert app["ports"][0]["host_ip"] == "127.0.0.1"
     assert app["depends_on"]["db"]["condition"] == "service_healthy"
-    assert all(app["environment"][flag] == "false" for flag in FLAGS)
+    release_default = "PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED"
+    assert app["environment"].get(release_default) is None
+    assert all(app["environment"][flag] == "false" for flag in FLAGS if flag != release_default)
     assert all(v["type"] == "volume" for v in app["volumes"] + db["volumes"])
     assert not any(v.get("external") for v in spec["volumes"].values())
     assert all(v["name"].startswith(spec["name"] + "_") for v in spec["volumes"].values())
