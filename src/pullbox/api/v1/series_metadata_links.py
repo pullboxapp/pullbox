@@ -202,6 +202,8 @@ async def editor_job(
         projected["message"] = (
             "Library metadata saved. Series.json and comic files were left unchanged."
             if details["mode"] == "library_only"
+            else "Library saved; some folders were left unchanged."
+            if details["partial"] and not details["retryable"] and job.is_terminal
             else "Library saved; unfinished sidecars need attention."
             if details["partial"] and job.is_terminal
             else "Library saved; writing approved sidecars."

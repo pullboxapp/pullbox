@@ -107,7 +107,7 @@
           <div x-show="job" class="space-y-3">
             <p class="text-sm text-pb-success" x-show="librarySaved">Library changes are saved.</p>
             <p class="text-sm text-pb-text" role="status" x-text="job && job.message"></p>
-            <p class="text-sm text-pb-warning" x-show="partial && !active()">Some series.json files still need attention. Review the target details below; retrying does not reapply library changes.</p>
+            <p class="text-sm text-pb-warning" x-show="partial && retryable && !active()">Some series.json files still need attention. Review the target details below; retrying does not reapply library changes.</p>
             <template x-for="warning in jobWarnings" :key="warning"><p class="text-sm text-pb-warning" x-text="warning"></p></template>
             <div class="app-progress">
               <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{ 'is-indeterminate': job && job.percent === null }" :style="job && job.percent !== null ? 'width: ' + job.percent + '%' : ''" role="progressbar" aria-label="Series metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="job ? job.percent : null"></div></div>

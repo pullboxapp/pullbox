@@ -134,7 +134,11 @@ The library update and retained sidecar job are committed together. Sidecar work
 uses the existing background utility queue. Closing the dialog does not cancel
 it; cancelling stops unfinished sidecars, not the already-saved library update.
 **Retry unfinished sidecars** rechecks the original destinations without applying
-the library correction again. An output published before an interrupted receipt
+the library correction again. New retries retain the earlier folder results:
+folders already written stay listed as **Written**, and a reference-only folder
+stays listed as **Left unchanged** with its reason, even after reloading the page.
+Neither kind of folder is written again. A new preview is needed to reconsider
+a folder that was ineligible. An output published before an interrupted receipt
 is recognized by its exact contents and is not rewritten. Changed library values,
 folder ownership or unexpected sidecar contents require a new preview.
 

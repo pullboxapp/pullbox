@@ -1,10 +1,15 @@
 """Sidecar retries retain their exact scope and never reapply library corrections."""
 
+import json
 from datetime import UTC, datetime
+
+import pytest
 
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.library import FileFormat
 from pullbox.services import series_sidecar
+from pullbox.services.series_metadata_editor import read_editor_plan
+from pullbox.utilities.models import UtilityJob
 from tests.api.test_metadata_sources_api import csrf
 from tests.api.test_series_metadata_editor import (
     approve,
@@ -34,6 +39,35 @@ async def retry(client, series_id, job_id):
     return response.json()
 
 
+async def test_retry_receipts_are_settled_distinct_and_from_the_review(
+    authenticated_client, sidecar_target, metadata_queue, sec_db
+):
+    series_id, folder, _ = sidecar_target
+    receipt = await approve(
+        authenticated_client,
+        series_id,
+        {"edits": {"title": {"action": "set", "value": "Reviewed"}}},
+    )
+    async with sec_db() as session:
+        job = await session.get(UtilityJob, receipt["job_id"])
+        config = json.loads(job.config)
+    plan = config["series_editor"]
+    plan.pop("previous_results", None)
+    assert (
+        read_editor_plan(config).previous_results == ()
+    )  # Previously queued jobs have no receipts.
+    prior = {"directory": str(folder), "state": "COMPLETED", "reason": None}
+    plan["previous_results"] = [prior]
+    with pytest.raises(ValueError):
+        read_editor_plan(config)  # A reported folder cannot also be writable.
+    plan["targets"] = []
+    assert read_editor_plan(config).previous_results == (prior,)
+    for invalid in ({"state": "FAILED"}, {"directory": str(folder.parent / "Not reviewed")}):
+        plan["previous_results"] = [{**prior, **invalid}]
+        with pytest.raises(ValueError):
+            read_editor_plan(config)
+
+
 async def test_split_folder_retry_does_not_rewrite_completed_targets(
     authenticated_client, sidecar_target, sec_db, metadata_queue, monkeypatch
 ):
@@ -60,8 +94,12 @@ async def test_split_folder_retry_does_not_rewrite_completed_targets(
         )
     original = series_sidecar._publish
 
+    failures = 0
+
     def failure(target, descriptor, stage):
-        if target.location.directory == str(second):
+        nonlocal failures
+        if target.location.directory == str(second) and failures < 2:
+            failures += 1
             raise OSError("Simulated unavailable storage")
         return original(target, descriptor, stage)
 
@@ -78,12 +116,22 @@ async def test_split_folder_retry_does_not_rewrite_completed_targets(
     assert report["library_saved"] and report["partial"] and report["retryable"], report
     assert {target["state"] for target in report["targets"]} == {"COMPLETED", "FAILED"}
     completed = (folder / "series.json").read_bytes(), (folder / "series.json").stat()
-    monkeypatch.setattr(series_sidecar, "_publish", original)
-    await retry(authenticated_client, series_id, receipt["job_id"])
+    first_retry = await retry(authenticated_client, series_id, receipt["job_id"])
+    await metadata_queue.dispatch_next()
+    again = (await authenticated_client.get(endpoint(series_id) + "/job")).json()
+    assert again["retryable"] and {row["directory"] for row in again["targets"]} == {
+        str(folder),
+        str(second),
+    }
+    await retry(authenticated_client, series_id, first_retry["job_id"])
     await metadata_queue.dispatch_next()
     final = (await authenticated_client.get(endpoint(series_id) + "/job")).json()
     assert not final["partial"] and not final["retryable"], final
     assert final["job"]["state"] == "COMPLETED"
+    assert [(t["directory"], t["state"]) for t in final["targets"]] == [
+        (str(folder), "COMPLETED"),
+        (str(second), "COMPLETED"),
+    ]
     assert ((folder / "series.json").read_bytes(), (folder / "series.json").stat()) == completed
     assert (second / "series.json").exists()
     assert comic.read_bytes() == b"Original comic unchanged"

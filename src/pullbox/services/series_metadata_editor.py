@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypedDict
 from typing import cast as type_cast
 
 from pydantic import TypeAdapter
@@ -77,6 +78,15 @@ REQUIRED = frozenset({"title", "sort_title", "status", "series_type"})
 _MAX_PLAN_BYTES = 4 * 1024 * 1024
 
 
+class _FolderResult(TypedDict):
+    directory: str
+    state: str
+    reason: str | None
+
+
+_SETTLED = frozenset({ItemState.COMPLETED, ItemState.SKIPPED})
+
+
 @dataclass(frozen=True)
 class SeriesEditorPlan:
     state: SeriesRefreshState
@@ -86,6 +96,8 @@ class SeriesEditorPlan:
     edited_fields: frozenset[str]
     mode: str
     warnings: tuple[str, ...] = ()
+    # Report only. The executor builds its items exclusively from targets.
+    previous_results: tuple[_FolderResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -552,21 +564,28 @@ def read_editor_plan(config: dict[str, object]) -> SeriesEditorPlan:
     if set(config) != {"series_id", "series_editor"} or type(config["series_id"]) is not int:
         raise ValueError("Invalid series metadata job.")
     plan = PLAN.validate_python(config["series_editor"])
+    directories = [t.location.directory for t in plan.targets] + [
+        row["directory"] for row in plan.previous_results
+    ]
     if (
         plan.state.series.local_id != config["series_id"]
         or plan.state.issues
         or plan.snapshot != plan.state.series.baseline
         or not plan.edited_fields <= FIELDS.keys()
         or plan.mode not in {"library_only", "library_and_sidecars"}
-        or len(plan.targets) > 50
-        or len({target.location.directory for target in plan.targets}) != len(plan.targets)
-        or (plan.mode == "library_only" and (plan.binding is not None or plan.targets))
-        or (plan.targets and plan.binding is None)
+        or len(directories) > 50
+        or len(set(directories)) != len(directories)
+        or any(row["state"] not in _SETTLED for row in plan.previous_results)
+        or (plan.mode == "library_only" and (plan.binding is not None or directories))
+        or (directories and plan.binding is None)
         or (
             plan.binding is not None
             and (
                 plan.binding.snapshot != plan.snapshot
                 or plan.binding.series_id != plan.state.series.local_id
+                or not {row["directory"] for row in plan.previous_results}.issubset(
+                    location.directory for location in plan.binding.locations
+                )
             )
         )
         or len(PLAN.dump_json(plan)) > _MAX_PLAN_BYTES
@@ -617,8 +636,9 @@ async def latest_editor_job(session: AsyncSession, series_id: int) -> UtilityJob
     )
 
 
-async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str, object]:
-    plan = read_editor_plan(json.loads(job.config))
+async def _current_folder_results(
+    session: AsyncSession, job: UtilityJob, plan: SeriesEditorPlan
+) -> list[_FolderResult]:
     items = list(
         await session.scalars(
             select(UtilityJobItem)
@@ -628,7 +648,7 @@ async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str
         )
     )
     indexed = {json.loads(item.before_state or "{}").get("target_index"): item for item in items}
-    targets = []
+    targets: list[_FolderResult] = []
     for index, target in enumerate(plan.targets):
         item = indexed.get(index)
         targets.append(
@@ -644,20 +664,24 @@ async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str
                 "reason": item.error_message if item else target.read.reason,
             }
         )
-    unfinished = [target for target in targets if target["state"] not in {"COMPLETED", "SKIPPED"}]
-    blocked = any(target.read.action == "blocked" for target in plan.targets)
+    return targets
+
+
+async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str, object]:
+    plan = read_editor_plan(json.loads(job.config))
+    current = await _current_folder_results(session, job, plan)
+    targets = [*plan.previous_results, *current]
+    unfinished = any(row["state"] not in _SETTLED for row in current)
+    blocked = any(row["state"] == ItemState.SKIPPED for row in targets)
     warnings = list(plan.warnings)
     if blocked:
-        warnings.append(
-            "Some folders were ineligible and were not written. "
-            "Review their reasons before a new preview."
-        )
+        warnings.append("Some folders were not written. Review their reasons before a new preview.")
     return {
         "library_saved": True,
         "mode": plan.mode,
         "targets": targets,
-        "partial": bool(unfinished) or blocked or bool(warnings),
-        "retryable": bool(unfinished) and job.is_terminal,
+        "partial": unfinished or blocked or bool(warnings),
+        "retryable": unfinished and job.is_terminal,
         "warnings": warnings,
     }
 
@@ -673,21 +697,16 @@ async def retry_editor_plan(session: AsyncSession, series_id: int, job_id: str) 
         raise ValueError(
             "Library metadata changed. Preview again; retry will not reapply old edits."
         )
-    items = list(
-        await session.scalars(
-            select(UtilityJobItem).where(UtilityJobItem.job_id == job.id).limit(51)
-        )
-    )
-    completed = {
-        json.loads(item.before_state or "{}").get("target_index")
-        for item in items
-        if item.state in {ItemState.COMPLETED, ItemState.SKIPPED}
-    }
+    current = await _current_folder_results(session, job, plan)
     remaining = tuple(
         target
-        for index, target in enumerate(plan.targets)
-        if index not in completed and target.read.action in {"create", "update"}
+        for target, row in zip(plan.targets, current, strict=True)
+        if row["state"] not in _SETTLED and target.read.action in {"create", "update"}
     )
     if not remaining:
         raise ValueError("No unfinished approved sidecars remain.")
-    return replace(plan, targets=remaining)
+    previous_results = (
+        *plan.previous_results,
+        *(row for row in current if row["state"] in _SETTLED),
+    )
+    return replace(plan, targets=remaining, previous_results=previous_results)
