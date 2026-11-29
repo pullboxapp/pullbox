@@ -257,10 +257,10 @@ async def exercise(origin, cases, originals, library, db, sql, owned_digest, pos
             disputed = page.get_by_test_id(f"orphaned-recovery-file-{wrong}")
             await expect(disputed).not_to_contain_text("Suggested #1")
             await expect(disputed.get_by_role("link", name="Open Metron issue")).to_have_attribute(
-                "href", "/issues/10012"
+                "href", "/issues/10012?import_source=copy"
             )
             await expect(dialog.get_by_role("link", name="Open GCD issue")).to_have_attribute(
-                "href", "/issues/10012"
+                "href", "/issues/10012?import_source=copy"
             )
             await page.evaluate(AXE_SCRIPT.read_text())
             violations = await page.evaluate(
@@ -272,11 +272,34 @@ async def exercise(origin, cases, originals, library, db, sql, owned_digest, pos
             assert not violations, violations
             await expect(
                 disputed.get_by_role("link", name="Open recorded issue")
-            ).to_have_attribute("href", "/issues/10016")
+            ).to_have_attribute("href", "/issues/10016?import_source=copy")
             async with page.expect_popup() as popup:
                 await disputed.get_by_role("link", name="Open recorded issue").click()
             recorded = await popup.value
-            await expect(recorded.get_by_test_id("issue-action-import")).to_be_visible()
+            await recorded.get_by_test_id("issue-action-import").click()
+            picker = recorded.get_by_test_id("file-browser-modal")
+            for folder in ("imports", "saved-mylar", "Cutover Shelf 1 (2024)"):
+                await (
+                    picker.get_by_test_id("file-browser-directory-entry")
+                    .get_by_text(folder, exact=True)
+                    .click()
+                )
+            async with recorded.expect_response(
+                "**/issues/10016/import-file/metadata-preview"
+            ) as pending:
+                await (
+                    picker.get_by_test_id("file-browser-file-entry")
+                    .get_by_text("Cutover Shelf 1 001.cbz", exact=True)
+                    .click()
+                )
+            assert (await pending.value).status == 409
+            refusal = recorded.get_by_test_id("issue-import-modal")
+            await expect(refusal.get_by_role("alert")).to_contain_text("Metron")
+            await expect(
+                refusal.get_by_role("link", name="View issue linked to this ID")
+            ).to_have_attribute("href", "/issues/10012?import_source=copy")
+            await refusal.get_by_role("button", name="Choose another file").click()
+            await expect(picker).to_be_visible()
             await recorded.close()
             await expect(dialog).not_to_contain_text("Cutover Shelf 1 002.cbz")
             neighbor = library / "Cutover Shelf 1 (2024)/Cutover Shelf 1 (2024) #002.cbz"
