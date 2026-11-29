@@ -17,12 +17,8 @@ from tests.e2e.whats_new_upgrade import upgraded_library as upgraded_library
 pytestmark = pytest.mark.e2e
 
 
-def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_path, monkeypatch):
-    page = authed_page
-    url, (db_path, folder, original) = upgraded_library
+def _linked_owned_issue(db_path, folder, tmp_path, monkeypatch):
     path = folder / "Legacy Series 001.cbz"
-    with ZipFile(path) as archive:
-        original_pages = {n: archive.read(n) for n in archive.namelist() if not n.endswith(".xml")}
     catalog = _linked_catalogs(db_path, tmp_path, monkeypatch)
     with closing(sqlite3.connect(db_path)) as db, db:
         db.execute(
@@ -42,6 +38,15 @@ def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_p
             ).rowcount
             == 1
         )
+    return catalog, path
+
+
+def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_path, monkeypatch):
+    page = authed_page
+    url, (db_path, folder, original) = upgraded_library
+    catalog, path = _linked_owned_issue(db_path, folder, tmp_path, monkeypatch)
+    with ZipFile(path) as archive:
+        original_pages = {n: archive.read(n) for n in archive.namelist() if not n.endswith(".xml")}
     notes = "Jack & Jill's printed <b>label</b> and literal &amp;."
     with closing(sqlite3.connect(catalog)) as db, db:
         db.execute("UPDATE gcd_issue SET notes=?, page_count=1 WHERE id=10", (notes,))

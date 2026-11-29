@@ -42,6 +42,12 @@ comic. GCD issue summaries are plain text in the editor and both XML documents:
 an ampersand stays an ampersand and literal markup stays text. A previously
 written summary that differs still requires review.
 
+If a linked provider is unavailable, another verified source can still fill a
+blank field. Refresh reports the source that failed and what to check. A saved
+higher-priority value and a manual correction stay in place. If no linked source
+can respond, no metadata changes. Use **Field sources** to see which provider
+supplied each saved value.
+
 With fields checked, **Use ComicInfo.xml** or **Use MetronInfo.xml** chooses
 that document for the checked fields where it has a usable value. Missing or
 incompatible values leave the existing draft choice intact. The shortcut does

@@ -203,7 +203,9 @@ function metadataEntityLinks(kind, localId) {
         if (target) await htmx.ajax("GET", "/htmx/issues/" + localId + "/metadata", { target: target, swap: "morph:outerHTML" });
         if (this.disposed) return;
         await this.load();
-        this.message = result.outcomes.length ? "Metadata refreshed with available providers. Some linked providers could not respond; retry later to fill remaining gaps." : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
+        this.message = result.outcomes.length
+          ? ["Metadata refreshed with available providers."].concat(result.notices || []).join(" ")
+          : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { if (!this.disposed) this.refreshing = false; }
     },

@@ -185,7 +185,7 @@ async def test_changes_during_provider_io_abort_the_entire_issue_refresh(identit
         assert saved.revision == (2 if change == "baseline" else 1)
 
 
-@pytest.mark.parametrize("fault", ["timeout", "renumber", "parent", "disabled"])
+@pytest.mark.parametrize("fault", ["timeout", "not_found", "renumber", "parent", "disabled"])
 async def test_issue_refresh_never_applies_failed_or_contradictory_metadata(
     identity_probe_db, fault
 ):
@@ -197,13 +197,18 @@ async def test_issue_refresh_never_applies_failed_or_contradictory_metadata(
     elif fault == "parent":
         profile.series_external_id = "999"
     async with factory() as session:
-        adapter = IssueAdapter(
-            profile, status=SourceStatus.TIMEOUT if fault == "timeout" else SourceStatus.OK
+        status = {"timeout": SourceStatus.TIMEOUT, "not_found": SourceStatus.NOT_FOUND}.get(
+            fault, SourceStatus.OK
         )
+        adapter = IssueAdapter(profile, status=status)
         registry = reader(adapter)
         if fault == "disabled":
             registry.runtime[profile.source] = runtime(profile.source, enabled=False, revision=1)
-        with pytest.raises(ValueError):
+        message = {
+            "timeout": r"Metron: request timed out; try again in [1-9][0-9]* seconds?\.",
+            "not_found": "Metron: linked issue not found; review the provider match",
+        }.get(fault)
+        with pytest.raises(ValueError, match=message):
             await refresh_issue_from_sources(
                 session, issue_id, gcd_api_enabled=False, registry=registry
             )
