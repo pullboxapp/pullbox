@@ -20,7 +20,7 @@ from pullbox.services.metadata_series_refresh_state import (
     read_series_refresh_state,
 )
 from pullbox.services.series_metadata_propagation_preview import stable_propagation_evidence
-from pullbox.utilities.models import JobType, UtilityJob, UtilityJobItem
+from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 KEY = "series_propagation"
 
@@ -105,6 +105,16 @@ async def job_items(session: AsyncSession, job: UtilityJob) -> list[UtilityJobIt
     )
 
 
+def _cancelled_before_dispatch(job: UtilityJob, item_count: int) -> bool:
+    # Missing rows alone are not proof that a worker never handled these files.
+    return (
+        job.state == JobState.CANCELLED
+        and job.started_at is None
+        and job.total_items == job.completed_items == job.failed_items == job.skipped_items == 0
+        and item_count == 0
+    )
+
+
 async def approved_plan(
     session: AsyncSession,
     series_id: int,
@@ -125,9 +135,12 @@ async def approved_plan(
         or plan.mode != ("write" if retry else "preview")
     ):
         raise ValueError("Wait for this series' preview or write to finish before continuing.")
-    targets = []
+    targets: list[PropagationTarget] = []
     completed = list(plan.previous_results)
-    for item in await job_items(session, job):
+    items = await job_items(session, job)
+    if retry and _cancelled_before_dispatch(job, len(items)):
+        targets.extend(plan.targets)
+    for item in items:
         data = json.loads(item.after_state or "{}")
         before = json.loads(item.before_state or "{}")
         original = plan.targets[before["target_index"]]
@@ -166,6 +179,8 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
     document = JSON().with_variant(Text(), "sqlite")
     before = type_coerce(cast(UtilityJobItem.before_state, document), JSON)
     after = type_coerce(cast(UtilityJobItem.after_state, document), JSON)
+    start = (page - 1) * 20
+    stop = start + 20
     # One snapshot for totals and the visible page; do not load every XML diff on each poll.
     items = (
         await session.execute(
@@ -177,7 +192,7 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
                 after["outcome"].as_string().label("outcome"),
                 case(
                     (
-                        UtilityJobItem.item_index.between((page - 1) * 20, page * 20 - 1),
+                        UtilityJobItem.item_index.between(start, stop - 1),
                         UtilityJobItem.after_state,
                     ),
                     else_=None,
@@ -193,10 +208,17 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
     for item in items:
         target = plan.targets[item.target_index]
         outcome = item.outcome or ("attention" if item.error_message else item.state.lower())
+        if (
+            job.state == JobState.CANCELLED
+            and item.state == ItemState.PENDING
+            and not item.outcome
+            and not item.error_message
+        ):
+            outcome = "cancelled"
         counts[outcome] += 1
         if outcome == "ready":
             ready_ids.append(target.issue_id)
-        if not (page - 1) * 20 <= item.item_index < page * 20:
+        if not start <= item.item_index < stop:
             continue
         details = json.loads(item.details or "{}")
         targets.append(
@@ -216,29 +238,37 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
                 ),
             }
         )
+    offset = len(items)
+    unstarted = _cancelled_before_dispatch(job, offset)
+    if unstarted:
+        offset = len(plan.targets)
+        counts["cancelled"] = offset
+        for target in plan.targets[start:stop]:
+            targets.append(_summary_row(target, "cancelled"))
     counts.update(row.outcome for row in plan.previous_results)
     # Put this attempt first. Only build prior-result rows for the requested page.
-    offset = len(items)
-    for row in plan.previous_results[max(0, (page - 1) * 20 - offset) : max(0, page * 20 - offset)]:
-        targets.append(
-            {
-                "issue_id": row.issue_id,
-                "label": row.label,
-                "outcome": row.outcome,
-                "file_name": "",
-                "changes": [],
-                "reason": "",
-            }
-        )
+    for row in plan.previous_results[max(0, start - offset) : max(0, stop - offset)]:
+        targets.append(_summary_row(row, row.outcome))
     return {
         "mode": plan.mode,
         "fields": sorted(plan.fields),
         "counts": dict(counts),
         "targets": targets,
         "page": page,
-        "pages": max(1, (len(items) + len(plan.previous_results) + 19) // 20),
+        "pages": max(1, (offset + len(plan.previous_results) + 19) // 20),
         "ready_ids": ready_ids,
         "retryable": plan.mode == "write"
         and job.is_terminal
-        and any(i.state != "COMPLETED" for i in items),
+        and (unstarted or any(i.state != "COMPLETED" for i in items)),
+    }
+
+
+def _summary_row(target: PropagationTarget | PropagationReceipt, outcome: str) -> dict[str, Any]:
+    return {
+        "issue_id": target.issue_id,
+        "label": target.label,
+        "outcome": outcome,
+        "file_name": "",
+        "changes": [],
+        "reason": "",
     }

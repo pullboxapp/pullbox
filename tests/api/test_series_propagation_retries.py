@@ -8,6 +8,7 @@ from sqlalchemy import update
 
 from pullbox.services.series_metadata_propagation import KEY, approved_plan, job_details, read_plan
 from pullbox.utilities.executors.file_metadata import FileMetadataExecutor
+from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 
@@ -112,3 +113,73 @@ async def test_unconfirmed_prior_outcome_requests_new_preview_instead_of_replayi
         )
         with pytest.raises(ValueError, match="Preview comic files again"):
             await approved_plan(session, 9, job.id, None, retry=True)
+
+
+@pytest.mark.parametrize("mode", ["write", "preview"])
+async def test_cancel_before_dispatch_lists_the_scope_but_only_retries_approved_writes(
+    sec_db, mode
+):
+    manager = JobQueueManager(sec_db)
+    config = write_config(21)
+    config[KEY]["mode"] = mode
+    if mode == "preview":
+        for target in config[KEY]["targets"]:
+            target["review_key"] = None
+    else:
+        config[KEY]["previous_results"] = [
+            {"issue_id": 22, "label": "Issue 22", "outcome": "written"}
+        ]
+    async with sec_db.begin() as session:
+        job = await manager.create_job(session, JobType.FILE_METADATA, "Test cancel", config)
+        assert not (await job_details(session, job, 1))["retryable"]
+        await manager.cancel_job(session, job.id)
+    async with sec_db() as session:
+        job = await session.get(UtilityJob, job.id)
+        first, second = [await job_details(session, job, page) for page in (1, 2)]
+        assert first["counts"] == (
+            {"cancelled": 21, "written": 1} if mode == "write" else {"cancelled": 21}
+        )
+        assert first["pages"] == second["pages"] == 2
+        rows = first["targets"] + second["targets"]
+        assert [r["issue_id"] for r in rows if r["outcome"] == "cancelled"] == list(range(1, 22))
+        assert not first["ready_ids"] and not second["ready_ids"]
+        assert first["retryable"] == (mode == "write")
+        if mode == "write":
+            retry = await approved_plan(session, 9, job.id, None, retry=True)
+            assert retry.model_dump(mode="json") == read_plan(config).model_dump(mode="json")
+        else:
+            with pytest.raises(ValueError):
+                await approved_plan(session, 9, job.id, None, retry=True)
+            with pytest.raises(ValueError):
+                await approved_plan(session, 9, job.id, [1])
+
+
+async def test_cancellation_with_worker_evidence_does_not_reconstruct_missing_items(sec_db):
+    manager = JobQueueManager(sec_db)
+    async with sec_db.begin() as session:
+        job = await manager.create_job(
+            session, JobType.FILE_METADATA, "Test cancel", write_config(2)
+        )
+        await manager.cancel_job(session, job.id)
+        job.started_at = job.completed_at
+        assert not (await job_details(session, job, 1))["retryable"]
+        with pytest.raises(ValueError, match="No unfinished"):
+            await approved_plan(session, 9, job.id, None, retry=True)
+
+
+async def test_cancelled_job_preserves_finished_results_and_labels_pending_items_cancelled(sec_db):
+    config = write_config(2)
+    async with sec_db.begin() as session:
+        job = await record(session, config, ["written", None])
+        job.state = JobState.CANCELLED
+        await session.execute(
+            update(UtilityJobItem)
+            .where(UtilityJobItem.job_id == job.id, UtilityJobItem.item_index == 1)
+            .values(state=ItemState.PENDING, error_message=None)
+        )
+        report = await job_details(session, job, 1)
+        assert report["counts"] == {"written": 1, "cancelled": 1}
+        assert report["retryable"]
+        retry = await approved_plan(session, 9, job.id, None, retry=True)
+        assert [item.issue_id for item in retry.targets] == [2]
+        assert [row.issue_id for row in retry.previous_results] == [1]

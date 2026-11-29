@@ -15,3 +15,6 @@ test_blocked_folder = editor.test_blocked_sidecar_is_visible_but_never_automatic
 test_comic_retry_pages = (
     propagation.test_repeated_retries_keep_every_selected_issue_on_exactly_one_results_page
 )
+test_cancelled_before_dispatch = (
+    propagation.test_cancel_before_dispatch_lists_the_scope_but_only_retries_approved_writes
+)

@@ -386,8 +386,9 @@ async def test_blocked_preview_identifies_titles_and_a_fresh_review_preserves_re
 
 
 @pytest.mark.parametrize("change", ["series", "file"])
+@pytest.mark.parametrize("cancel_before_start", [False, True])
 async def test_changed_approval_is_actionable_without_rewriting(
-    authenticated_client, sec_db, tmp_path, queue, change
+    authenticated_client, sec_db, tmp_path, queue, change, cancel_before_start, monkeypatch
 ):
     async with prepared(sec_db, tmp_path) as (path, staged, plan):
         await seed_pair(sec_db, path, staged, plan)
@@ -399,6 +400,25 @@ async def test_changed_approval_is_actionable_without_rewriting(
         )
         await queue.dispatch_next()
         report = (await authenticated_client.get(endpoint + "/job")).json()
+
+        async def approve():
+            response = await authenticated_client.post(
+                endpoint + "/write",
+                json={"job_id": report["job"]["id"], "issue_ids": report["ready_ids"]},
+                headers=csrf(authenticated_client),
+            )
+            assert response.status_code == 202, response.text
+            return response.json()["job_id"]
+
+        if cancel_before_start:
+            from pullbox.utilities import router as utility_routes
+
+            monkeypatch.setattr(utility_routes, "_get_manager", lambda: queue)
+            job_id = await approve()
+            cancel = await authenticated_client.post(
+                f"/api/v1/utilities/jobs/{job_id}/cancel", headers=csrf(authenticated_client)
+            )
+            assert cancel.status_code == 200 and cancel.json()["status"] == "cancelled"
         if change == "series":
             async with sec_db.begin() as session:
                 series = await session.get(Series, plan.target.binding.metadata.series.local_id)
@@ -407,12 +427,13 @@ async def test_changed_approval_is_actionable_without_rewriting(
             with ZipFile(path, "a") as archive:
                 archive.writestr("new-page.jpg", b"new content")
         original = path.read_bytes()
-        response = await authenticated_client.post(
-            endpoint + "/write",
-            json={"job_id": report["job"]["id"], "issue_ids": report["ready_ids"]},
-            headers=csrf(authenticated_client),
-        )
-        assert response.status_code == 202, response.text
+        if cancel_before_start:
+            retry = await authenticated_client.post(
+                endpoint + "/retry", json={"job_id": job_id}, headers=csrf(authenticated_client)
+            )
+            assert retry.status_code == 202, retry.text
+        else:
+            await approve()
         await queue.dispatch_next()
         report = (await authenticated_client.get(endpoint + "/job")).json()
         assert report["counts"]["attention"] == 1, report

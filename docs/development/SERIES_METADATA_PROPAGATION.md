@@ -17,6 +17,9 @@ The API rejects an omitted, null, or empty `issue_ids` list without queuing a jo
 Preview and write results are paginated inside the scrollable standard modal.
 The modal may be closed while work continues in Background activity and Utilities.
 Cancellation stops unfinished work; a published file finishes journal accounting.
+If you cancel before the worker starts, the dialog lists the cancelled issues
+even after refresh. **Retry unfinished files** retries only the original write
+selection. A cancelled preview is not approval: use **Preview comic files** again.
 Retry retains the original operation IDs and approvals. Already-published files
 recover from their journals rather than being rewritten. Changed files or metadata
 require a new preview; retry does not silently approve new content.

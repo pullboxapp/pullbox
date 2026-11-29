@@ -23,9 +23,8 @@ def signature(path):
     return path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
 
 
-def test_retry_recovers_one_journal_and_retains_the_selected_issue_results(
-    authed_page, seeded_server, managed_series, monkeypatch
-):
+@pytest.fixture
+def paired_series(managed_series):
     series_id, sidecar = managed_series
     paths = [sidecar.with_name(f"Issue {n}.cbz") for n in (1, 2, 3)]
 
@@ -71,7 +70,13 @@ def test_retry_recovers_one_journal_and_retains_the_selected_issue_results(
                 )
         return ids
 
-    ids = _run_async_blocking(seed())
+    return series_id, sidecar, paths, _run_async_blocking(seed())
+
+
+def test_retry_recovers_one_journal_and_retains_the_selected_issue_results(
+    authed_page, seeded_server, paired_series, monkeypatch
+):
+    series_id, sidecar, paths, ids = paired_series
     before = [signature(p) for p in paths]
     sidecar_before = signature(sidecar)
     pages = []
@@ -139,3 +144,37 @@ def test_retry_recovers_one_journal_and_retains_the_selected_issue_results(
                 i
             ]
     assert [signature(p) for p in paths] == updated and signature(sidecar) == sidecar_before
+
+
+def test_cancel_before_worker_starts_reopens_with_explicit_selected_file_retry(
+    authed_page, seeded_server, paired_series, monkeypatch
+):
+    import pullbox.api.v1.series_metadata_links as api
+
+    series_id, sidecar, paths, _ = paired_series
+    before = [signature(p) for p in [*paths, sidecar]]
+    page = authed_page
+    page.goto(f"{seeded_server}/series/{series_id}")
+    open_dialog = page.get_by_role("button", name="Update comic metadata", exact=True)
+    open_dialog.click()
+    dialog = page.get_by_role("dialog", name="Update series comic metadata")
+    dialog.get_by_label("Series name", exact=True).check()
+    dialog.get_by_role("button", name="Preview comic files", exact=True).click()
+    dialog.get_by_role("checkbox", name="Update Issue 2", exact=True).uncheck(timeout=20000)
+    with monkeypatch.context() as held:
+        held.setattr(api, "_schedule_dispatch", lambda manager: None)
+        dialog.get_by_role("button", name="Update 1 selected file", exact=True).click()
+        dialog.get_by_role("button", name="Cancel unfinished files", exact=True).click()
+        expect(dialog.get_by_role("status").filter(has_text="1 cancelled")).to_be_visible()
+        page.reload()
+        open_dialog.click()
+        expect(dialog.get_by_role("article")).to_have_count(1)
+        expect(dialog.get_by_role("article")).to_contain_text("Issue 1")
+        expect(dialog.get_by_role("article")).to_contain_text("Cancelled")
+        assert [signature(p) for p in [*paths, sidecar]] == before
+    dialog.get_by_role("button", name="Retry unfinished files", exact=True).click()
+    expect(dialog.get_by_role("status").filter(has_text="1 updated")).to_be_visible(timeout=20000)
+    with ZipFile(paths[0]) as comic:
+        assert fromstring(comic.read("ComicInfo.xml")).findtext("Series") == "Planet Atmos"
+        assert fromstring(comic.read("MetronInfo.xml")).findtext("Series/Name") == "Planet Atmos"
+    assert [signature(p) for p in [*paths[1:], sidecar]] == before[1:]
