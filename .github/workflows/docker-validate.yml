@@ -234,6 +234,14 @@ jobs:
       - name: Prepare PostgreSQL test dependencies
         run: .github/scripts/setup-runner-venv.sh "dev,e2e"
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install locked browser test dependencies
+        run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+
       - name: Install Chromium for PostgreSQL qualification
         run: playwright install chromium
 
