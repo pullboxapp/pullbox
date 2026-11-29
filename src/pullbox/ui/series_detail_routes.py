@@ -24,9 +24,12 @@ from pullbox.composition.airdcpp import (
     load_airdcpp_search_clients,
 )
 from pullbox.config import get_settings
+from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.page_sources import SUPPORTED_READER_FORMATS
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArc
 from pullbox.schemas.whats_new import WhatsNewIssueSelection
@@ -375,8 +378,23 @@ async def issue_detail(
         else f"/series/{issue.series_id}"
     )
 
-    # On-demand metadata enrichment: fetch description from ComicVine if missing.
-    if issue.comicvine_id and not issue.description:
+    # The legacy fill has no field provenance. Linked issues use the explicit,
+    # priority-aware refresh so merely opening the page cannot claim a blank field.
+    if (
+        issue.comicvine_id
+        and not issue.description
+        and not await session.scalar(
+            select(
+                select(IssueExternalIdentity.id)
+                .where(
+                    IssueExternalIdentity.issue_id == issue.id,
+                    IssueExternalIdentity.identity_namespace != IdentityNamespace.COMICVINE,
+                    IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+                )
+                .exists()
+            )
+        )
+    ):
         try:
             from pullbox.core.comicvine_key import get_comicvine_api_key
             from pullbox.providers.metadata.comicvine import ComicVineError, ComicVineProvider

@@ -35,6 +35,13 @@ For example, a cover date can come from GCD Local and a store date from LOCG
 release context. A manual correction keeps its own label. A value found in
 the incoming comic is a choice, not proof of where the library value came from.
 
+For an issue linked to ComicVine and a second verified provider, opening the
+issue does not fill a blank description from ComicVine. Use **Refresh metadata**
+to apply the saved core provider order. Refresh changes the library, not the
+comic. GCD issue summaries are plain text in the editor and both XML documents:
+an ampersand stays an ampersand and literal markup stays text. A previously
+written summary that differs still requires review.
+
 With fields checked, **Use ComicInfo.xml** or **Use MetronInfo.xml** chooses
 that document for the checked fields where it has a usable value. Missing or
 incompatible values leave the existing draft choice intact. The shortcut does

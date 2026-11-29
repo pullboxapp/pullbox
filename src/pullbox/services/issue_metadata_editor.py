@@ -54,6 +54,7 @@ from pullbox.schemas.metadata_snapshot import (
     field_domain,
     selectable_imprint,
 )
+from pullbox.services.archive_issue_summary import plain_issue_summary
 from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError,
@@ -424,6 +425,8 @@ def prepare_issue_editor(
     links: DocumentLinks | None = None
     for field, (label, input_type) in EDITABLE_FIELDS.items():
         current = getattr(issue_state.values, field)
+        if field == "description" and field not in issue_state.overrides:
+            current = plain_issue_summary(issue_state.baseline, issue_state.values.description)
         options: dict[str, object] = {"library": current}
         locked_reason = ""
         help_text = FIELD_HELP.get(field, "")
@@ -668,7 +671,9 @@ def prepare_issue_editor(
                 label=label,
                 current=display_editor_value(current),
                 current_source_label=issue_sources.get(field),
-                proposed=display_editor_value(getattr(proposed, field)),
+                proposed=display_editor_value(
+                    current if field == "description" and edit is None else getattr(proposed, field)
+                ),
                 editable=not locked_reason or reset_only,
                 reset_only=reset_only,
                 input_type=input_type,

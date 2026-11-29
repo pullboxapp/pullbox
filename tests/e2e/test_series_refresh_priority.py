@@ -54,6 +54,15 @@ def _linked_catalogs(db_path, tmp_path, monkeypatch):
                     description="ComicVine series notes",
                 )
             }
+        if endpoint == "/issue/4000-272701/":
+            return {
+                "results": issue_payload(
+                    272701,
+                    volume={"id": 2727},
+                    issue_number="1",
+                    description="ComicVine issue notes",
+                )
+            }
         assert endpoint == "/issues/" and params["filter"] == "volume:2727"
         return {
             "number_of_total_results": 1,
@@ -64,12 +73,7 @@ def _linked_catalogs(db_path, tmp_path, monkeypatch):
     return catalog_path
 
 
-def test_series_refresh_uses_saved_core_priority(
-    authed_page, upgraded_library, tmp_path, monkeypatch
-):
-    page = authed_page
-    url, (db_path, folder, original) = upgraded_library
-    catalog = _linked_catalogs(db_path, tmp_path, monkeypatch)
+def _priority_controls(page, url, catalog):
     settings_url = f"{url}/settings?tab=metadata"
     page.goto(settings_url)
     gcd = page.get_by_test_id("gcd-local-access")
@@ -94,6 +98,17 @@ def test_series_refresh_uses_saved_core_priority(
         with page.expect_response("**/api/v1/metadata/priorities") as saved:
             card.get_by_role("button", name="Save metadata priority").click()
         assert saved.value.ok, saved.value.text()
+
+    return change_priority
+
+
+def test_series_refresh_uses_saved_core_priority(
+    authed_page, upgraded_library, tmp_path, monkeypatch
+):
+    page = authed_page
+    url, (db_path, folder, original) = upgraded_library
+    catalog = _linked_catalogs(db_path, tmp_path, monkeypatch)
+    change_priority = _priority_controls(page, url, catalog)
 
     def refresh_and_check(value, source):
         page.goto(f"{url}/series/27")

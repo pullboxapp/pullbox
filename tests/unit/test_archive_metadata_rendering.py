@@ -73,6 +73,35 @@ def origin(field, *, user=False):
     )
 
 
+@pytest.mark.parametrize(
+    "source,user,expected",
+    [
+        (MetadataSource.GCD_LOCAL, False, "A & B; literal &amp;."),
+        (MetadataSource.GCD_API_V2, False, "A & B; literal &amp;."),
+        (MetadataSource.METRON_API, False, "A &amp; B; literal &amp;amp;."),
+        (None, True, "A &amp; B; literal &amp;amp;."),
+    ],
+)
+def test_archive_summary_projects_only_provider_escaped_gcd_notes(source, user, expected):
+    stored = "A &amp; B; literal &amp;amp;."
+    series, issue = snapshots(description=stored)
+    description = origin("description", user=user).model_copy(update={"source": source})
+    issue = issue.model_copy(update={"origins": (description,)})
+    result = render_archive_metadata(series, issue, files())
+    assert ET.fromstring(result.comicinfo).findtext("Summary") == expected
+    assert parse_metroninfo(result.metroninfo).summary == expected
+    assert issue.values.description == stored
+
+
+def test_previous_escaped_xml_summary_requires_review_instead_of_silent_replacement():
+    series, issue = snapshots(description="A &amp; B")
+    source = origin("description").model_copy(update={"source": MetadataSource.GCD_LOCAL})
+    issue = issue.model_copy(update={"origins": (source,)})
+    embedded = files("<ComicInfo><Summary>A &amp;amp; B</Summary></ComicInfo>")
+    with pytest.raises(ArchiveMetadataRenderError, match="unreconciled_field"):
+        render_archive_metadata(series, issue, embedded, previous_issue=issue, replace_managed=True)
+
+
 def test_paired_core_output_uses_one_snapshot_and_validates_offline():
     series, issue = snapshots(
         title="Part <One>",

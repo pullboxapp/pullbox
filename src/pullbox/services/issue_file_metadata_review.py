@@ -13,6 +13,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataSource,
 )
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
+from pullbox.services.archive_issue_summary import plain_issue_summary
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBinding
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
@@ -82,6 +83,12 @@ def review_metadata_fields(
                 if old is not None:
                     options[cast("FileMetadataSource", source)] = old
             proposed = getattr(snapshot.values, field)
+            if kind == "issue" and field == "description":
+                if field not in current.overrides:
+                    options["library"] = plain_issue_summary(
+                        current.baseline, current.values.description
+                    )
+                proposed = plain_issue_summary(snapshot, snapshot.values.description)
             if kind == "series" and field == "series_type" and snapshot.values.archive_format:
                 proposed = snapshot.values.archive_format
             disagrees = any(
