@@ -13,6 +13,7 @@ from sqlalchemy import JSON, Text, cast, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.series_sidecar import read_series_sidecar, render_series_sidecar
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.models import Series
@@ -334,6 +335,8 @@ async def prepare_series_editor(
     fields = []
     for field, (label, input_type) in FIELDS.items():
         current = getattr(state.series.values, field)
+        if field == "description" and field not in state.series.overrides:
+            current = plain_description(state.series.baseline, state.series.values.description)
         previous = origins.get(field)
         edit = review.edits.get(type_cast("EditableSeriesField", field))
         if edit is not None and field in edited_fields:
@@ -384,7 +387,11 @@ async def prepare_series_editor(
                 label=label,
                 current=_display(current),
                 current_source_label=field_sources.get(field),
-                proposed=_display(values.get(field)),
+                proposed=_display(
+                    plain_description(snapshot, snapshot.values.description)
+                    if field == "description" and field not in edited_fields
+                    else values.get(field)
+                ),
                 input_type=input_type,
                 title_draft=(state.series.values.publication_titles or ())
                 if field == "publication_titles"

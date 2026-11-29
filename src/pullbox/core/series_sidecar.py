@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
+from pullbox.core.metadata_plain_text import plain_description_snapshot
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
@@ -153,6 +154,7 @@ def render_series_sidecar(
             raise ValueError(
                 "Existing series.json provider identities disagree. Review the match first."
             )
+    snapshot = plain_description_snapshot(snapshot)
     values = snapshot.values
     fields: dict[str, object] = {
         "name": values.title,

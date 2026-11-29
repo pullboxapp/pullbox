@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from html import escape
 
 import pytest
 
@@ -9,9 +10,53 @@ from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
     MetadataEntityKind,
+    MetadataSource,
 )
 from pullbox.core.series_sidecar import render_series_sidecar, series_sidecar_is_current
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, MetadataValues
+
+
+@pytest.mark.parametrize("source", ["gcd_local", "gcd_api_v2", "metron_api", None])
+def test_sidecar_only_decodes_provider_encoded_gcd_notes(source):
+    plain = "Reader's R&D <notes> and literal &amp;"
+    stored = escape(plain) if source and source.startswith("gcd") else plain
+    now = datetime.now(UTC)
+    snapshot = MetadataSnapshot(
+        entity_kind=MetadataEntityKind.SERIES,
+        identities=(
+            (
+                ExternalIdentityRef(
+                    MetadataSource(source).identity_namespace, MetadataEntityKind.SERIES, "42"
+                ),
+            )
+            if source
+            else ()
+        ),
+        values=MetadataValues(description=stored),
+        origins=(
+            FieldOrigin(
+                field="description",
+                domain="core",
+                observed_at=now,
+                source=source,
+                user_override=source is None,
+            ),
+        ),
+    )
+    existing = b'{"custom":"Keep &amp;","summary":"old"}'
+
+    def render(previous):
+        return render_series_sidecar(
+            snapshot, (), previous, updated_at=now, edited_fields=frozenset({"description"})
+        )
+
+    payload = render(existing)
+    result = json.loads(payload)
+    assert result["pullbox"]["snapshot"]["values"]["description"] == plain
+    assert result["description"] == result["summary"] == plain
+    assert result["custom"] == "Keep &amp;"
+    assert snapshot.values.description == stored
+    assert render(payload) == payload
 
 
 @pytest.mark.parametrize(

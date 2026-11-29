@@ -25,6 +25,12 @@ as issue count). Manual corrections keep their own label. Empty fields and
 values without a recorded source do not get a source label. Previewing a new
 value does not change the source shown for the currently saved value.
 
+GCD Local and GCD API notes are plain text in the editor, the compiled preview
+and the written `series.json`. For example, `R&D` stays `R&D` and a literal
+`&amp;` stays `&amp;`. **Keep library value** keeps the text shown. Existing
+sidecars are not rewritten on opening the editor. An approved write updates
+eligible managed folders only; custom JSON and keep-in-place folders are preserved.
+
 To change which linked provider supplies a series description, open
 **Settings > Metadata > Advanced domain priorities**, enable **Use a separate
 order for Core metadata**, move the preferred provider up, and save. On the

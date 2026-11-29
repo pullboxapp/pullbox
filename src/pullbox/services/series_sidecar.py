@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_plain_text import plain_description_snapshot
 from pullbox.core.series_sidecar import (
     MAX_SIDECAR_BYTES,
     render_series_sidecar,
@@ -408,7 +409,7 @@ async def prepare_series_sidecar(session: AsyncSession, series_id: int) -> Prepa
         targets,
         SeriesSidecarPreview(
             series_id=series_id,
-            snapshot=binding.snapshot,
+            snapshot=plain_description_snapshot(binding.snapshot),
             aliases=list(binding.aliases),
             targets=[target.read for target in targets],
             ready=any(target.read.action in {"create", "update"} for target in targets),

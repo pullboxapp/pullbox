@@ -5,6 +5,7 @@ from typing import cast
 
 from pullbox.core.archive_metadata_fields import canonical_archive_format, comicinfo_credits
 from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_plain_text import plain_description
 from pullbox.schemas.issue_file_metadata import (
     FileMetadataChoices,
     FileMetadataConflict,
@@ -13,7 +14,6 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataSource,
 )
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
-from pullbox.services.archive_issue_summary import plain_issue_summary
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBinding
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
@@ -85,10 +85,10 @@ def review_metadata_fields(
             proposed = getattr(snapshot.values, field)
             if kind == "issue" and field == "description":
                 if field not in current.overrides:
-                    options["library"] = plain_issue_summary(
+                    options["library"] = plain_description(
                         current.baseline, current.values.description
                     )
-                proposed = plain_issue_summary(snapshot, snapshot.values.description)
+                proposed = plain_description(snapshot, snapshot.values.description)
             if kind == "series" and field == "series_type" and snapshot.values.archive_format:
                 proposed = snapshot.values.archive_format
             disagrees = any(

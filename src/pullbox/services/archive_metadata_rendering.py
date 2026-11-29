@@ -109,13 +109,13 @@ def render_archive_metadata(
         from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
 
         return render_series_propagation(series, issue, files, propagation_fields)
-    from pullbox.services.archive_issue_summary import archive_render_issue
+    from pullbox.core.metadata_plain_text import plain_description_snapshot
     from pullbox.services.archive_series_metadata import archive_render_series
 
     series = archive_render_series(series)
-    issue = archive_render_issue(issue)
+    issue = plain_description_snapshot(issue)
     if previous_issue is not None:
-        previous_issue = archive_render_issue(previous_issue)
+        previous_issue = plain_description_snapshot(previous_issue)
     if previous_series is not None:
         previous_series = archive_render_series(previous_series)
     if (

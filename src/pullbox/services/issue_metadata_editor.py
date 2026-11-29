@@ -31,6 +31,7 @@ from pullbox.core.issue_community_rating import (
     shared_score,
 )
 from pullbox.core.issue_notes import UneditableNotesError, document_notes, safe_notes_prose
+from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
@@ -54,7 +55,6 @@ from pullbox.schemas.metadata_snapshot import (
     field_domain,
     selectable_imprint,
 )
-from pullbox.services.archive_issue_summary import plain_issue_summary
 from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError,
@@ -426,7 +426,7 @@ def prepare_issue_editor(
     for field, (label, input_type) in EDITABLE_FIELDS.items():
         current = getattr(issue_state.values, field)
         if field == "description" and field not in issue_state.overrides:
-            current = plain_issue_summary(issue_state.baseline, issue_state.values.description)
+            current = plain_description(issue_state.baseline, issue_state.values.description)
         options: dict[str, object] = {"library": current}
         locked_reason = ""
         help_text = FIELD_HELP.get(field, "")
