@@ -66,6 +66,33 @@ def confirmation(data):
     }
 
 
+@pytest.mark.parametrize(
+    ("status", "delay", "message"),
+    [
+        (SourceStatus.RATE_LIMITED, 60, "requests paused; try again in 60 seconds"),
+        (
+            SourceStatus.AUTHENTICATION_FAILED,
+            None,
+            "credentials were rejected; check Metadata settings",
+        ),
+        (SourceStatus.NOT_FOUND, None, "could not find this series. Choose another match"),
+    ],
+)
+async def test_failed_series_review_has_specific_action_and_no_observation(
+    authenticated_client, link_target, sec_db, monkeypatch, status, delay, message
+):
+    async def unavailable(self, source, external_id):
+        return MetadataFetch(status=status, retry_after_seconds=delay)
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", unavailable)
+    result = await preview(authenticated_client, link_target)
+    assert result.status_code == 409 and message in result.json()["detail"]
+    assert "Metron" in result.json()["detail"]
+    async with sec_db() as session:
+        assert await session.scalar(select(func.count()).select_from(SeriesIdentityEvent)) == 0
+        assert await session.scalar(select(func.count()).select_from(SeriesExternalIdentity)) == 0
+
+
 async def test_preview_confirm_and_reload_preserve_existing_series(
     authenticated_client, link_target, sec_db
 ):

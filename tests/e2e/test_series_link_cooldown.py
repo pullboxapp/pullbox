@@ -21,8 +21,25 @@ from tests.unit.test_metron_source import envelope, series_row, source
 pytestmark = pytest.mark.e2e
 
 
+@pytest.fixture
+def provider_clock(monkeypatch):
+    started = datetime.now(UTC)
+    clock = SimpleNamespace(elapsed=0)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (started + timedelta(seconds=clock.elapsed)).astimezone(tz)
+
+    monkeypatch.setattr(metadata_account_admission, "datetime", Clock)
+    monkeypatch.setattr(
+        provider_cooldown, "time", SimpleNamespace(monotonic=lambda: 1000 + clock.elapsed)
+    )
+    return clock
+
+
 def test_empty_then_rate_limited_link_search_recovers_with_draft_intact(
-    authed_page, upgraded_library, monkeypatch, tmp_path
+    authed_page, upgraded_library, monkeypatch, tmp_path, provider_clock
 ):
     page = authed_page
     url, (database, folder, original) = upgraded_library
@@ -41,18 +58,6 @@ def test_empty_then_rate_limited_link_search_recovers_with_draft_intact(
         calls.append(request.url.params["name"])
         return next(replies)
 
-    started = datetime.now(UTC)
-    elapsed = 0
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return (started + timedelta(seconds=elapsed)).astimezone(tz)
-
-    monkeypatch.setattr(metadata_account_admission, "datetime", Clock)
-    monkeypatch.setattr(
-        provider_cooldown, "time", SimpleNamespace(monotonic=lambda: 1000 + elapsed)
-    )
     cooldown = provider_cooldown.ProviderCooldown()
     monkeypatch.setattr(sources, "_metron", lambda _: source(handle, cooldown=cooldown))
     page.goto(f"{url}/settings?tab=metadata")
@@ -91,7 +96,7 @@ def test_empty_then_rate_limited_link_search_recovers_with_draft_intact(
         return result.value.json()["sources"][0]
 
     for remaining in (60, 1):
-        elapsed = 60 - remaining
+        provider_clock.elapsed = 60 - remaining
         outcome = search()
         assert outcome["status"] == "rate_limited" and outcome["retry_after_seconds"] == remaining
         unit = "second" if remaining == 1 else "seconds"
@@ -114,7 +119,7 @@ def test_empty_then_rate_limited_link_search_recovers_with_draft_intact(
     expect(alert).to_be_hidden()
     assert calls == [query, query]
     select_provider("Metron")
-    elapsed = 61
+    provider_clock.elapsed = 61
     assert search()["status"] == "ok"
     expect(dialog.get_by_role("button", name=f"Review {query}", exact=True)).to_be_enabled()
     expect(alert).to_be_hidden()

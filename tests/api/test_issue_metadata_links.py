@@ -101,6 +101,36 @@ async def link(client, issue_id):
     assert result.status_code == 200, result.text
 
 
+@pytest.mark.parametrize(
+    ("status", "delay", "message"),
+    [
+        (SourceStatus.TIMEOUT, 1, "request timed out; try again in 1 second"),
+        (
+            SourceStatus.AUTHENTICATION_FAILED,
+            None,
+            "credentials were rejected; check Metadata settings",
+        ),
+        (SourceStatus.NOT_FOUND, None, "could not find this issue. Choose another match"),
+    ],
+)
+async def test_failed_issue_review_has_specific_action_and_preserves_parent(
+    authenticated_client, issue_target, sec_db, monkeypatch, status, delay, message
+):
+    async def unavailable(self, source, external_id):
+        return MetadataFetch(status=status, retry_after_seconds=delay)
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", unavailable)
+    result = await preview(authenticated_client, issue_target)
+    assert result.status_code == 409 and message in result.json()["detail"]
+    assert "Metron" in result.json()["detail"]
+    async with sec_db() as session:
+        assert await session.scalar(select(func.count()).select_from(IssueIdentityEvent)) == 0
+        assert await session.scalar(select(func.count()).select_from(IssueExternalIdentity)) == 0
+        assert (
+            await session.scalar(select(SeriesExternalIdentity))
+        ).verification_state == "verified"
+
+
 async def test_issue_review_candidates_confirmation_and_panel(
     authenticated_client, issue_target, sec_db
 ):
