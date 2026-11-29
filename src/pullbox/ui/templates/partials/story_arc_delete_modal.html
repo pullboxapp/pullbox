@@ -12,11 +12,20 @@
   <div class="modal-panel library-browser-modal library-browser-modal--compact">
     <header class="modal-header">
       <h2 id="arc-delete-title" class="library-browser-modal__title"
-          x-text="deletePreview ? 'Delete ' + deletePreview.name + '?' : 'Delete Story Arc?'">Delete Story Arc?</h2>
+          x-text="deletePreview?.pending_member_cleanup ? 'Finish file cleanup: ' + deletePreview.name : deletePreview ? 'Delete ' + deletePreview.name + '?' : 'Delete Story Arc?'">Delete Story Arc?</h2>
     </header>
     <div class="modal-body library-browser-modal__body space-y-3 p-5 text-sm">
       <p x-show="deletePhase === 'loading'" role="status">Loading preview...</p>
-      <template x-if="deletePreview">
+      <template x-if="deletePreview?.pending_member_cleanup">
+        <div class="space-y-2">
+          <p>The previous cleanup stopped while removing this file:</p>
+          <p class="break-all font-mono text-xs" x-text="deletePreview.pending_member_cleanup.path"></p>
+          <p>If removal was not committed, Pullbox will keep or restore the original file.
+            If it was already detached, Pullbox will <span x-text="deletePreview.pending_member_cleanup.trash_path ? 'move it to Trash.' : 'permanently delete it.'"></span></p>
+          <p>This keeps the story arc and does not start cleanup on any other file.</p>
+        </div>
+      </template>
+      <template x-if="deletePreview && !deletePreview.pending_member_cleanup">
         <div class="space-y-3">
           <p>Permanently remove this arc and
             <span x-text="deletePreview.entries + (deletePreview.entries === 1 ? ' reading-order entry' : ' reading-order entries')"></span>.
@@ -107,12 +116,6 @@
           </template>
           <p x-show="deletePreview.blocker" class="text-pb-warning" role="status" x-text="deletePreview.blocker"></p>
           <a x-show="deletePreview.active_cleanup" class="btn-secondary" href="/utilities?tab=queue">View cleanup job</a>
-          <template x-if="deletePreview.pending_member_cleanup">
-            <div class="space-y-1"><p class="break-all" x-text="deletePreview.pending_member_cleanup.path"></p>
-              <p>Pullbox restores an uncommitted removal or finishes the original Trash or delete action on the already detached file. This does not remove the arc or start another file.</p>
-              <button type="button" class="btn-secondary" @click="recoverMember()" :disabled="!!deletePhase">Finish interrupted cleanup</button>
-            </div>
-          </template>
         </div>
       </template>
       <p x-show="deleteError" role="alert" class="text-pb-error" x-text="deleteError"></p>
@@ -120,7 +123,11 @@
     </div>
     <footer class="modal-footer">
       <button x-ref="deleteCancel" type="button" class="btn-secondary" :disabled="deletePhase === 'deleting'" @click="closeDelete()">Cancel</button>
-      <button type="button" class="btn-danger" :disabled="!!deletePhase || !!deleteError || (selectionCount ? !deletePreview?.cleanup_allowed : !deletePreview?.token) || (!!cleanupReview?.shared_arcs?.length && !allowShared)" @click="confirmDelete()"
+      <template x-if="deletePreview?.pending_member_cleanup">
+        <button type="button" class="btn-danger" :disabled="!!deletePhase" @click="recoverMember()"
+                x-text="deletePhase === 'deleting' ? 'Submitting...' : 'Finish interrupted cleanup'">Finish interrupted cleanup</button>
+      </template>
+      <button type="button" class="btn-danger" x-show="!deletePreview?.pending_member_cleanup" :disabled="!!deletePhase || !!deleteError || (selectionCount ? !deletePreview?.cleanup_allowed : !deletePreview?.token) || (!!cleanupReview?.shared_arcs?.length && !allowShared)" @click="confirmDelete()"
               x-text="deletePhase === 'deleting' ? 'Submitting...' : deletePhase === 'reviewing' ? 'Reviewing...' : selectedSeries.length ? (cleanupReview ? (fileCount ? 'Delete arc, series and selected files' : 'Delete arc and selected series') : 'Review selected series') : cleanupReview ? 'Delete arc and selected files' : selectionCount ? 'Review selected files' : 'Delete arc only'">Delete arc only</button>
     </footer>
   </div>

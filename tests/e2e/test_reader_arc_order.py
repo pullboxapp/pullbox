@@ -915,6 +915,179 @@ def test_delete_arc_with_an_explicitly_selected_copy(
     assert not copy.exists() and canonical.read_bytes() == original
 
 
+@pytest.mark.parametrize(
+    ("use_trash", "uncommitted"),
+    [(False, False), (True, False), (True, True)],
+    ids=["delete", "trash", "restore"],
+)
+def test_finish_interrupted_cleanup_keeps_arc_and_unselected_files(
+    authed_page: Page,
+    seeded_server: str,
+    arc_reader: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    use_trash: bool,
+    uncommitted: bool,
+) -> None:
+    import time
+    from uuid import UUID
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.core.exceptions import ValidationError
+    from pullbox.models.config import SystemConfig
+    from pullbox.services import story_arc_member_cleanup
+    from pullbox.services.library_removal import RemovalPlan
+    from pullbox.services.story_arc_member_removal import MemberRemovalReview
+
+    page = authed_page
+    path = tmp_path / "Batman Beyond 091.cbz"
+    original = path.read_bytes()
+    trash = tmp_path / "Trash"
+    trash.mkdir()
+    arc_url = f"{seeded_server}/story-arcs/{arc_reader}"
+    dialog = page.locator('dialog[open][aria-labelledby="arc-delete-title"]')
+
+    async def set_trash(value: str | None) -> str | None:
+        async with get_session_factory().begin() as db:
+            setting = await db.get(SystemConfig, "utility_trash_folder")
+            previous = setting.value if setting else None
+            if value is not None:
+                if setting:
+                    setting.value = value
+                else:
+                    db.add(SystemConfig(key="utility_trash_folder", value=value))
+            elif setting:
+                await db.delete(setting)
+            return previous
+
+    def open_preview() -> None:
+        page.goto(arc_url)
+        page.get_by_role("button", name="Delete Story Arc", exact=True).click()
+
+    async def cleanup_job_id() -> str:
+        async with get_session_factory()() as db:
+            arc = await db.get(StoryArc, arc_reader)
+            assert arc and arc.diagnostics
+            return str(arc.diagnostics["reviewed_cleanup"])
+
+    def wait_for_job(job_id: str, expected: str) -> None:
+        deadline = time.monotonic() + 10
+        while True:
+            response = page.request.get(f"{seeded_server}/api/v1/utilities/jobs/{job_id}")
+            assert response.ok
+            state = response.json()["state"]
+            if state not in {"QUEUED", "RUNNING"} or time.monotonic() >= deadline:
+                assert state == expected
+                return
+            time.sleep(0.05)
+
+    async def interrupt(db: AsyncSession, operation: UUID) -> str:
+        raise ValidationError("Storage temporarily unavailable.")
+
+    stage = story_arc_member_cleanup.stage_member_removal
+
+    async def interrupt_before_commit(
+        db: AsyncSession, review: MemberRemovalReview, plan: RemovalPlan
+    ) -> None:
+        await stage(db, review, plan)
+        raise ValidationError("Storage went offline before commit.")
+
+    async def other_chapter_path() -> Path:
+        async with get_session_factory()() as db:
+            query = (
+                select(LibraryFile.file_path)
+                .join(IssueStoryArc, IssueStoryArc.issue_id == LibraryFile.issue_id)
+                .where(IssueStoryArc.story_arc_id == arc_reader, IssueStoryArc.sequence_number == 1)
+            )
+            return Path((await db.scalars(query.order_by(LibraryFile.id).limit(1))).one())
+
+    async def verify_registration() -> None:
+        async with get_session_factory()() as db:
+            issue = (
+                await db.scalars(
+                    select(Issue)
+                    .join(IssueStoryArc)
+                    .where(
+                        IssueStoryArc.story_arc_id == arc_reader, IssueStoryArc.sequence_number == 2
+                    )
+                )
+            ).one()
+            file_owner = await db.scalar(
+                select(LibraryFile.issue_id).where(LibraryFile.file_path == str(path))
+            )
+            assert file_owner == (issue.id if uncommitted else None)
+            assert issue.status == (IssueStatus.OWNED if uncommitted else IssueStatus.SKIPPED)
+            assert issue.manual_skip == (not uncommitted)
+
+    prior = _run_async_blocking(set_trash(str(trash) if use_trash else ""))
+    try:
+        untouched = _run_async_blocking(other_chapter_path())
+        untouched_bytes = untouched.read_bytes()
+        open_preview()
+        dialog.get_by_role("button", name="Review library comics").click()
+        dialog.get_by_role("checkbox", name=f"Remove library file {path}").check()
+        dialog.get_by_role("button", name="Review selected files").click()
+        with monkeypatch.context() as fault:
+            if uncommitted:
+                # The file was staged, but immediate restoration is unavailable until retry.
+                fault.setattr(
+                    story_arc_member_cleanup, "stage_member_removal", interrupt_before_commit
+                )
+                fault.setattr(story_arc_member_cleanup, "recover_uncommitted_removal", interrupt)
+            else:
+                fault.setattr(story_arc_member_cleanup, "complete_removal", interrupt)
+            with page.expect_response(arc_url + "/delete/cleanup") as queued:
+                dialog.get_by_role("button", name="Delete arc and selected files").click()
+            assert queued.value.status == 202
+            failed_job = _run_async_blocking(cleanup_job_id())
+            wait_for_job(failed_job, "FAILED")
+        assert not path.exists()
+        if not uncommitted:
+            path.write_bytes(b"new file at the old path")
+        # Recovery must use the saved disposition, not today's Trash setting.
+        _run_async_blocking(set_trash("" if use_trash else str(trash)))
+        if use_trash:
+            page.set_viewport_size({"width": 390, "height": 844})
+        open_preview()
+        finish = dialog.get_by_role("button", name="Finish interrupted cleanup")
+        expect(finish).to_be_enabled()
+        expect(dialog.get_by_text(str(path), exact=True)).to_be_visible()
+        expect(dialog.get_by_text("No files will be moved or deleted.")).not_to_be_visible()
+        disposition = "move it to Trash" if use_trash else "permanently delete it"
+        expect(dialog.get_by_text(disposition, exact=False)).to_be_visible()
+        expect(dialog).to_have_accessible_name("Finish file cleanup: Reader crossover")
+        expect(dialog.get_by_role("button", name="Delete arc only")).not_to_be_visible()
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+        expect(finish).to_be_in_viewport(ratio=1)
+        assert_no_axe_violations(page, name="arc-interrupted-cleanup", include=["dialog[open]"])
+        dialog.get_by_role("button", name="Cancel").click()
+        if uncommitted:
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == b"new file at the old path"
+        assert untouched.read_bytes() == untouched_bytes
+        open_preview()
+        with page.expect_response(arc_url + "/delete/recover/*") as recovery:
+            finish.press("Enter")
+        assert recovery.value.status == 202
+        expect(page).to_have_url(re.compile(r"/utilities\?tab=queue$"))
+        recovery_job = _run_async_blocking(cleanup_job_id())
+        assert recovery_job != failed_job
+        wait_for_job(recovery_job, "COMPLETED")
+        open_preview()
+        expect(dialog.get_by_role("button", name="Delete arc only")).to_be_enabled()
+        expect(finish).not_to_be_visible()
+        assert path.read_bytes() == (original if uncommitted else b"new file at the old path")
+        assert untouched.read_bytes() == untouched_bytes
+        assert [p.read_bytes() for p in trash.rglob("*.cbz")] == (
+            [original] if use_trash and not uncommitted else []
+        )
+        _run_async_blocking(verify_registration())
+    finally:
+        _run_async_blocking(set_trash(prior))
+
+
 @pytest.mark.parametrize("change", ["arc", "membership"])
 def test_lost_arc_context_keeps_page_and_explicitly_recovers_series_order(
     authed_page: Page,

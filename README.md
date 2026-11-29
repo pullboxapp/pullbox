@@ -257,6 +257,19 @@ it read. Choose **Continue to next available** if offered, or **Back to story
 arc**. With keyboard focus on a button, Space or Enter activates it. With
 focus on the comic, Space turns to the next page and Shift+Space goes back.
 
+### Finish interrupted Story Arc file cleanup
+
+If a job stops while removing a library comic from a Story Arc, reopen that
+arc and choose **Delete Story Arc** to see its preview. If a file needs
+recovery, the dialog shows its original path and offers **Finish interrupted
+cleanup**. This finishes only that file, not the arc or the rest of the job.
+
+If the removal was not committed, Pullbox keeps or restores the original.
+Otherwise, it finishes the Trash or permanent-delete action you already
+approved, even if you have changed the Trash setting since. You can cancel
+the dialog without doing either. After submitting, check the job in
+**Utilities**; deleting the arc still requires a new review.
+
 ### Try v2 metadata without rewriting comics
 
 On a v2 build, open **Settings > Metadata**. Enable Metron with your token, or
