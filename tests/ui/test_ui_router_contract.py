@@ -208,6 +208,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             "apply_native_assignment",
         ),
         (
+            "/import/{job_id}/catalog-review",
+            ("GET",),
+            "import_catalog_review",
+            "import_catalog_review",
+        ),
+        (
             "/import/{job_id}/metadata-writes",
             ("GET",),
             "import_metadata_write_follow_up",
