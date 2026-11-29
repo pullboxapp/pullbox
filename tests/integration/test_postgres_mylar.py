@@ -6,6 +6,7 @@ import pytest
 
 from pullbox import database
 from pullbox.config import get_settings
+from pullbox.services.operation_progress_dispatch import drain_operation_progress_updates
 from tests.integration import test_mylar_first_series_followup as first_series
 from tests.integration import test_mylar_native_extras as extras
 from tests.integration import test_mylar_recorded_native_identity as recorded
@@ -46,6 +47,8 @@ async def db_session(migrated_database, monkeypatch):
         async with database.get_session_factory()() as session:
             yield session
     finally:
+        # Match application shutdown: the last import progress write may still own a session.
+        await drain_operation_progress_updates()
         await database.dispose_engine()
         get_settings.cache_clear()
         sql("postgres", f"DROP DATABASE {name}")
