@@ -1,5 +1,6 @@
 """Completed downloads use the verified pair, not a ComicInfo-only overwrite."""
 
+import io
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,6 +8,7 @@ from zipfile import ZipFile
 
 import pytest
 from defusedxml import ElementTree
+from PIL import Image
 from sqlalchemy import delete, select
 
 from pullbox.config import get_settings
@@ -25,6 +27,7 @@ from pullbox.models.import_job import (
 )
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services import issue_file_metadata
 from pullbox.services.direct_artifact_post_processing import run_direct_artifact_post_processing
 from pullbox.tasks import (
@@ -73,18 +76,16 @@ async def completed_download(factory, tmp_path, *, conflict=False, method="copy"
             series.issue_count = 5
         issue = await session.get(Issue, issue_id)
         issue.status = IssueStatus.DOWNLOADING
-        session.add_all(
-            SystemConfig(key=key, value=value, value_type=kind)
-            for key, value, kind in (
-                ("comics_directory", str(tmp_path / "comics"), "string"),
-                ("post_processing_method", method, "string"),
-                ("torrent_import_strategy", "seed_safe" if torrent else "standard", "string"),
-                ("update_embedded_comicinfo_from_match_on_import", "true", "bool"),
-                ("convert_to_preferred_format_on_import", "true", "bool"),
-                ("skip_existing_files", "true", "bool"),
-                ("utility_trash_folder", str(tmp_path / "trash"), "string"),
-            )
-        )
+        for key, value, kind in (
+            ("comics_directory", str(tmp_path / "comics"), "string"),
+            ("post_processing_method", method, "string"),
+            ("torrent_import_strategy", "seed_safe" if torrent else "standard", "string"),
+            ("update_embedded_comicinfo_from_match_on_import", "true", "bool"),
+            ("convert_to_preferred_format_on_import", "true", "bool"),
+            ("skip_existing_files", "true", "bool"),
+            ("utility_trash_folder", str(tmp_path / "trash"), "string"),
+        ):
+            await session.merge(SystemConfig(key=key, value=value, value_type=kind))
         download = DownloadHistory(
             issue_id=issue_id,
             title=source.name,
@@ -443,6 +444,116 @@ async def test_pdf_download_uses_paired_conversion_without_changing_the_pdf(
             "page_0002.jpg",
         ]
     assert source.read_bytes() == original
+
+
+def write_tagged_download(source, embedded_count, *, missing_series=False):
+    fields = f"<Number>50-X</Number><PageCount>{embedded_count}</PageCount>"
+    metron_series = "" if missing_series else "<Series><Name>Canonical series</Name></Series>"
+    members = {
+        "ComicInfo.xml": f"<ComicInfo>{fields}</ComicInfo>".encode(),
+        "MetronInfo.xml": f"<MetronInfo>{metron_series}{fields}</MetronInfo>".encode(),
+    }
+    for name, color in (("page-1.jpg", "red"), ("page-2.jpg", "blue")):
+        image = io.BytesIO()
+        Image.new("RGB", (16, 16), color).save(image, "JPEG")
+        members[name] = image.getvalue()
+    with ZipFile(source, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    return members
+
+
+@pytest.mark.parametrize(
+    "embedded_count, missing_series",
+    [(2, False), (12, False), (12, True)],
+    ids=["compatible", "needs-review", "invalid-metron"],
+)
+async def test_seed_safe_torrent_preserves_existing_xml_pair_with_writer_off(
+    identity_probe_db, tmp_path, monkeypatch, embedded_count, missing_series
+):
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_DOWNLOAD_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        _, factory, _ = identity_probe_db
+        download_id, issue_id, source = await completed_download(
+            factory, tmp_path, method="hardlink", torrent=True
+        )
+        members = write_tagged_download(source, embedded_count, missing_series=missing_series)
+        original, info = source.read_bytes(), source.stat()
+        await drain(factory)
+        async with factory() as session:
+            download = await session.get(DownloadHistory, download_id)
+            file = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == issue_id))
+            assert download.imported_at is not None and not download.error_message
+            assert download.final_path == file.file_path
+            assert (await session.get(Issue, issue_id)).status is IssueStatus.OWNED
+        target = Path(file.file_path)
+        assert not source.samefile(target)
+        assert source.read_bytes() == original
+        after = source.stat()
+        assert (after.st_ino, after.st_mode, after.st_mtime_ns) == (
+            info.st_ino,
+            info.st_mode,
+            info.st_mtime_ns,
+        )
+        with ZipFile(target) as archive:
+            assert set(archive.namelist()) == set(members)
+            for name in ("MetronInfo.xml", "page-1.jpg", "page-2.jpg"):
+                assert archive.read(name) == members[name]
+            comicinfo = archive.read("ComicInfo.xml")
+            if embedded_count == 12:
+                assert comicinfo == members["ComicInfo.xml"], (
+                    "Library copy now has competing XML counts"
+                )
+                review = file.naming_snapshot["download_metadata_preserved"]
+                assert review["reason"] == "paired_xml_review_required"
+                assert review["page_counts"] == {"proposed_comicinfo": 2, "existing_metroninfo": 12}
+            else:
+                assert "download_metadata_preserved" not in file.naming_snapshot
+                assert ElementTree.fromstring(comicinfo).findtext("Series") == "Canonical series"
+                assert ElementTree.fromstring(comicinfo).findtext("PageCount") == "2"
+        if missing_series:
+            async with factory() as session:
+                with pytest.raises(ValueError, match="invalid_input") as error:
+                    await issue_file_metadata.prepare_file_metadata(
+                        session, issue_id, editor=IssueMetadataEditorReview()
+                    )
+                message = issue_file_metadata.file_metadata_error(error.value)
+                assert "MetronInfo.xml" in message and "Import File" in message
+            assert source.read_bytes() == target.read_bytes() == original
+        elif embedded_count == 12:
+            async with factory() as session:
+                prepared = await issue_file_metadata.prepare_file_metadata(
+                    session, issue_id, editor=IssueMetadataEditorReview()
+                )
+                assert prepared.preview.editor_fields
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_seed_safe_unsafe_download_is_not_registered_as_preserved(
+    identity_probe_db, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_DOWNLOAD_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        _, factory, _ = identity_probe_db
+        download_id, _, source = await completed_download(
+            factory, tmp_path, method="hardlink", torrent=True
+        )
+        write_tagged_download(source, 12)
+        with ZipFile(source, "a") as archive:
+            archive.writestr("../outside.jpg", b"blocked")
+        original = source.read_bytes()
+        await drain(factory)
+        async with factory() as session:
+            download = await session.get(DownloadHistory, download_id)
+            assert download.state is DownloadState.FAILED and download.imported_at is None
+            assert "path traversal" in download.error_message.lower()
+            assert not download.final_path and await session.scalar(select(LibraryFile)) is None
+        assert source.read_bytes() == original
+    finally:
+        get_settings.cache_clear()
 
 
 async def test_disabled_flag_preserves_legacy_download_behavior(

@@ -101,6 +101,15 @@ def file_metadata_error(exc: BaseException) -> str:
     if isinstance(exc, IssueMetadataEditError):
         return str(exc)
     code = getattr(exc, "code", "")
+    if code == "invalid_input" and (name := getattr(exc, "field", "")) in {
+        "ComicInfo",
+        "MetronInfo",
+    }:
+        return (
+            f"Pullbox cannot safely read the existing {name}.xml for editing. "
+            "Correct the XML in a separate copy of the comic, then use Import File on the "
+            "issue page and review the Replace File confirmation."
+        )
     if code == "invalid_price":
         return (
             "Open Edit issue fields and select Cover prices. Enter a two-letter country code "

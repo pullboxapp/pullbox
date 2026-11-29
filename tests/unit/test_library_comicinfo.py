@@ -176,9 +176,11 @@ async def test_apply_comicinfo_requires_cbz_artifact(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protect_pair", [False, True])
 async def test_apply_comicinfo_delegates_to_embedder_without_blocking_event_loop(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    protect_pair: bool,
 ) -> None:
     artifact = tmp_path / "issue.cbz"
     artifact.write_bytes(b"cbz")
@@ -186,13 +188,18 @@ async def test_apply_comicinfo_delegates_to_embedder_without_blocking_event_loop
     embed_calls: list[tuple[Path, dict[str, Any]]] = []
     event_loop_thread_id = threading.get_ident()
     embed_thread_ids: list[int] = []
+    from pullbox.services.import_comicinfo_pair import render_open_import_pair
+
+    expected_renderer = render_open_import_pair if protect_pair else None
 
     def fake_embed(
         artifact_path: Path,
         comicinfo_payload: dict[str, Any],
         *,
         progress_callback: Any = None,
+        pair_renderer: Any = None,
     ) -> None:
+        assert pair_renderer is expected_renderer
         embed_thread_ids.append(threading.get_ident())
         embed_calls.append((artifact_path, comicinfo_payload))
         assert progress_callback is not None
@@ -204,6 +211,7 @@ async def test_apply_comicinfo_delegates_to_embedder_without_blocking_event_loop
         artifact,
         {"Series": "King Dracula"},
         progress_callback=lambda *args: progress_calls.append(args),
+        pair_renderer=expected_renderer,
     )
 
     assert embed_calls == [(artifact, {"Series": "King Dracula"})]

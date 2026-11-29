@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from pullbox.models import Issue, Series
+from pullbox.models import Issue, LibraryFile, Series
 from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
 from pullbox.schemas.series_metadata_propagation import PropagationReview
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
@@ -55,6 +55,14 @@ async def test_projection_finalizes_without_advancing_canonical_state(
     _, factory, _ = identity_probe_db
     async with prepared(factory, tmp_path) as (path, staged, plan):
         await seed_pair(factory, path, staged, plan)
+        file_id = plan.target.binding.library_file_id
+        preserved = {"reason": "paired_xml_review_required"}
+        async with factory.begin() as session:
+            file = await session.get(LibraryFile, file_id)
+            file.naming_snapshot = {
+                **file.naming_snapshot,
+                "download_metadata_preserved": preserved,
+            }
         series_id = plan.target.binding.metadata.series.local_id
         issue_id = plan.target.binding.metadata.issues[0].local_id
         if field == "publication_titles":
@@ -119,6 +127,8 @@ async def test_projection_finalizes_without_advancing_canonical_state(
         async with factory() as session:
             assert (await session.get(Series, series_id)).updated_at == series_before
             assert (await session.get(Issue, issue_id)).updated_at == issue_before
+            file = await session.get(LibraryFile, file_id)
+            assert file.naming_snapshot["download_metadata_preserved"] == preserved
         manager = JobQueueManager(factory)
         manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
         async with factory.begin() as session:

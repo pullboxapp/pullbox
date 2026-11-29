@@ -7,8 +7,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from pullbox.core.library_comicinfo import apply_comicinfo_to_imported_artifact
 from pullbox.core.library_root_resolution import preferred_managed_root_id
+from pullbox.models.download import DownloadHistory
 from pullbox.models.library import MatchConfidence
+from pullbox.services.import_comicinfo_pair import ImportPairReviewError, render_open_import_pair
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
 
 RegisterLibraryFile = Callable[..., Awaitable[Any]]
@@ -55,6 +58,17 @@ async def transfer_and_register_library_file(
             register_phase_entered = True
             runtime.enter_phase(PostProcessingPhase.REGISTERING_LIBRARY_FILE)
 
+    preserved_metadata: dict[str, object] | None = None
+
+    async def embed_compatible_comicinfo(path: Path, payload: dict[str, Any]) -> None:
+        nonlocal preserved_metadata
+        try:
+            await apply_comicinfo_to_imported_artifact(
+                path, payload, pair_renderer=render_open_import_pair
+            )
+        except ImportPairReviewError as exc:
+            preserved_metadata = {"reason": exc.code, **exc.diagnostics()}
+
     metadata_options: dict[str, Any] = {}
     if paired_metadata:
         # Preserve original embedded evidence and every download/seeding source.
@@ -64,6 +78,10 @@ async def transfer_and_register_library_file(
             "normalize_to_cbz": False,
             "update_embedded_comicinfo_from_match": False,
         }
+    elif (
+        isinstance(download, DownloadHistory) and ingest_policy.update_embedded_comicinfo_from_match
+    ):
+        metadata_options["comicinfo_embedder"] = embed_compatible_comicinfo
     library_file = await register_library_file(
         session,
         comic_file,
@@ -79,6 +97,11 @@ async def transfer_and_register_library_file(
         replacement_trash_dir=replacement_trash_dir,
         **metadata_options,
     )
+    if preserved_metadata is not None:
+        library_file.naming_snapshot = {
+            **(library_file.naming_snapshot or {}),
+            "download_metadata_preserved": preserved_metadata,
+        }
     dest_path = Path(library_file.file_path)
     trace.final_path = str(dest_path)
     trace.source_preserved = await get_running_loop().run_in_executor(
