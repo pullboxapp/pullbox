@@ -22,10 +22,10 @@ from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     SeriesAddPreviewQuery,
     SeriesDiscoveryQuery,
-    SeriesDiscoveryRead,
     SeriesIssuePageQuery,
     SeriesIssuePageRead,
     SeriesPreviewRead,
+    SeriesSearchResponse,
     SourceAccessRead,
     SourceDescriptor,
     SourcePolicyRead,
@@ -53,6 +53,7 @@ from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_series_adoption import SeriesAdoptionError
 from pullbox.services.metadata_series_artwork import representative_series_cover
 from pullbox.services.metadata_series_preview import preview_series_folder, preview_source_series
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_source_reads import read_gcd_cover
 from pullbox.services.metadata_source_status import deferred_work, source_status
 from pullbox.services.metadata_sources import (
@@ -63,6 +64,7 @@ from pullbox.services.metadata_sources import (
     save_source_policy,
     save_source_priorities,
 )
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 router = APIRouter(prefix="/metadata", tags=["metadata"])
 logger = structlog.get_logger(__name__)
@@ -456,16 +458,25 @@ async def _save_source(
     return result
 
 
-@router.post("/search", response_model=SeriesDiscoveryRead)
+@router.post("/search", response_model=SeriesSearchResponse)
 async def search(
     body: SeriesDiscoveryQuery, session: DbSession, _user: AuthenticatedUser, settings: Settings
-) -> SeriesDiscoveryRead:
+) -> SeriesSearchResponse:
     runtime = await load_source_runtime(
         session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
     )
     await session.rollback()
     registry = MetadataSourceRegistry(runtime, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)
-    return await registry.discover(body)
+    snapshot = await registry.discover(body)
+    return SeriesSearchResponse(
+        results=snapshot.results,
+        sources=snapshot.sources,
+        access_notices={
+            outcome.source: f"{SOURCE_LABELS[outcome.source]}: {detail}."
+            for outcome in snapshot.sources
+            if (detail := source_access_detail(outcome))
+        },
+    )
 
 
 @router.post("/sources/{source}/test", response_model=SourceTestRead)

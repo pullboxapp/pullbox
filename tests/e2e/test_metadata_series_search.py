@@ -102,7 +102,7 @@ def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
     expect(card).to_have_count(1)
     expect(card.get_by_test_id("add-series-result-title")).to_have_text("Swamp Thing from the API")
     expect(page.get_by_test_id("add-series-source-outcomes")).to_contain_text(
-        "GCD local: check its configuration"
+        "GCD local: validate the GCD database path in Metadata settings."
     )
     with page.expect_request("**/api/v1/metadata/series/preview") as requested:
         card.get_by_role("button", name="Add", exact=True).click()

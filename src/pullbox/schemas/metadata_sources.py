@@ -353,6 +353,10 @@ class SeriesDiscoveryRead(BaseModel):
     sources: list[SourceOutcome]
 
 
+class SeriesSearchResponse(SeriesDiscoveryRead):
+    access_notices: dict[MetadataSource, str]
+
+
 class StoryArcSourceOutcome(SourceOutcome):
     next_page: int | None = None
 

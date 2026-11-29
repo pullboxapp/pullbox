@@ -82,6 +82,7 @@ function metadataEntityLinks(kind, localId) {
       if (issueMode) return this.browseIssues(offset || 0);
       if (this.busy || !this.source || !this.query.trim()) return;
       var generation = ++this.generation;
+      if (!this.results.length) this.searched = false;
       this.busy = true;
       this.error = "";
       try {
@@ -91,7 +92,9 @@ function metadataEntityLinks(kind, localId) {
         });
         if (this.disposed || generation !== this.generation) return;
         var outcome = data.sources.find(item => item.source === this.source);
-        if (!outcome || (outcome.status !== "ok" && outcome.status !== "empty")) throw new Error("This provider is unavailable. Check Metadata settings or try again later.");
+        if (!outcome || (outcome.status !== "ok" && outcome.status !== "empty")) {
+          throw new Error((outcome && data.access_notices?.[this.source]) || "This provider is unavailable. Check Metadata settings or try again later.");
+        }
         this.results = data.results;
         this.offset = offset || 0;
         this.nextOffset = outcome.next_offset;
