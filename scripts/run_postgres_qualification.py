@@ -54,6 +54,11 @@ def required_nodes() -> list[str]:
                 nodes.append(f"tests/integration/{module}.py::{test}[{major}-large-browser]")
     module = "tests/integration/test_postgres_mylar.py::"
     for major in (16, 18):
+        for interruption in ("outage", "cancel"):
+            nodes.append(
+                "tests/integration/test_postgres_transfer_interruption.py::"
+                f"test_inflight_copy_is_never_activated[{major}-{interruption}]"
+            )
         for provider in ("metron", "gcd"):
             nodes.append(f"{module}test_conflict_followup[{major}-{provider}]")
             for in_place in (False, True):

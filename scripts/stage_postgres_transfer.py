@@ -28,6 +28,7 @@ from postgres_rehearsal_rows import (  # noqa: E402
     STAGE_CLOSED_SQL,
     RehearsalError,
     compare_rows,
+    target_connection_lost,
     target_storage_full,
 )
 from sqlite_source_snapshot import SourceCapture  # noqa: E402
@@ -285,7 +286,13 @@ def main():
     except (RehearsalError, BackupInputError) as exc:
         report["blockers"] = {str(exc): "Staging stopped; do not activate the target."}
     except KeyboardInterrupt:
-        report["blockers"] = {"cancelled": "Staging stopped; do not activate the target."}
+        report["blockers"] = {
+            "cancelled": (
+                "Staging was cancelled. Keep the original SQLite backup. Check the stage status "
+                "from the postgres database. Do not reopen a reserved stage; retry with a fresh, "
+                "empty target."
+            )
+        }
     except Exception as exc:
         # DB and driver exceptions may contain credentials or private data.
         if target_storage_full(exc):
@@ -294,6 +301,15 @@ def main():
                     "PostgreSQL ran out of space. Keep the original SQLite backup and leave the "
                     "incomplete stage closed. After freeing or adding database storage, retry "
                     "from that backup with a fresh, empty PostgreSQL target."
+                )
+            }
+        elif target_connection_lost(exc):
+            report["blockers"] = {
+                "target_connection_lost": (
+                    "The PostgreSQL connection was interrupted. Keep the original SQLite backup. "
+                    "When PostgreSQL returns, check the stage status from the postgres database. "
+                    "Do not activate or reopen that target. Retry from the backup with a fresh, "
+                    "empty target."
                 )
             }
         else:

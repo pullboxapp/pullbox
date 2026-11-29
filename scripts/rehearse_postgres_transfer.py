@@ -20,7 +20,12 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from postgres_rehearsal_rows import RehearsalError, compare_rows, target_storage_full  # noqa: E402
+from postgres_rehearsal_rows import (  # noqa: E402
+    RehearsalError,
+    compare_rows,
+    target_connection_lost,
+    target_storage_full,
+)
 
 from pullbox.config import get_settings  # noqa: E402
 from pullbox.services.database_migration_preflight import (  # noqa: E402
@@ -195,6 +200,13 @@ def main():
                 "target_storage_full": (
                     "The temporary PostgreSQL target ran out of space. Keep the SQLite backup. "
                     "Check the rehearsal's storage limit before retrying; no cutover was performed."
+                )
+            }
+        elif target_connection_lost(exc):
+            report["blockers"] = {
+                "target_connection_lost": (
+                    "The temporary PostgreSQL connection was interrupted. Keep the SQLite backup "
+                    "and rerun the rehearsal once Docker is available. No cutover was performed."
                 )
             }
         else:

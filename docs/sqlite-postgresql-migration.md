@@ -420,6 +420,15 @@ and its tablespaces, then free or add space. Leave the incomplete stage closed;
 retry the staging command with the same backup and a **new, empty target**.
 You do not need to edit the backup, reimport comics, or discard the original library.
 
+**If staging reports `target_connection_lost` or `cancelled`:** keep the
+SQLite backup. Once PostgreSQL is reachable, check the stage status using
+the query above from the `postgres` database. A disconnect alone does not
+tell you which transaction committed. Do not reopen or activate the
+interrupted target. To retry staging, use the original backup and a **fresh,
+empty target**. If you had already begun the separate first-start procedure,
+follow [its interrupted-start instructions](#start-the-reviewed-postgresql-library)
+instead; do not switch back to SQLite based on a lost connection.
+
 ## Review the copied library
 
 To inspect the database as part of staging, add **`--review-library`** when

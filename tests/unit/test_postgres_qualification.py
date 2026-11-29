@@ -54,7 +54,7 @@ def test_gate_requires_gcd_add_and_exact_follow_up_on_both_majors():
         assert f"{module}test_exact_follow_up[{major}]" in nodes
 
 
-def test_gate_requires_recovering_from_target_disk_exhaustion():
+def test_gate_requires_recovering_from_target_failures_and_cancellation():
     from scripts.run_postgres_qualification import required_nodes
 
     module = "tests/integration/test_postgres_transfer_stage.py::"
@@ -63,6 +63,12 @@ def test_gate_requires_recovering_from_target_disk_exhaustion():
             f"{module}test_full_target_stays_closed_and_original_retries_on_new_target[{major}]"
             in required_nodes()
         )
+        name = (
+            "tests/integration/test_postgres_transfer_interruption.py::"
+            "test_inflight_copy_is_never_activated"
+        )
+        for interruption in ("outage", "cancel"):
+            assert f"{name}[{major}-{interruption}]" in required_nodes()
 
 
 @pytest.mark.parametrize(

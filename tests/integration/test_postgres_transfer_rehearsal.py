@@ -147,10 +147,18 @@ def test_unresolved_file_work_blocks_before_starting_target(backup):
     assert not report["target_started"] and not report["cutover_ready"]
 
 
-@pytest.mark.parametrize("sqlstate,storage", [("53100", True), ("53200", False)])
-def test_rehearsal_reports_only_confirmed_target_storage_errors(
-    monkeypatch, capsys, sqlstate, storage
-):
+@pytest.mark.parametrize(
+    "sqlstate,blocker",
+    [
+        ("53100", "target_storage_full"),
+        ("53200", "rehearsal_error"),
+        ("08003", "target_connection_lost"),
+        ("08006", "target_connection_lost"),
+        ("57P01", "target_connection_lost"),
+        ("57014", "rehearsal_error"),
+    ],
+)
+def test_rehearsal_reports_only_confirmed_target_errors(monkeypatch, capsys, sqlstate, blocker):
     import asyncpg
 
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
@@ -170,7 +178,7 @@ def test_rehearsal_reports_only_confirmed_target_storage_errors(
     assert "private host" not in captured.out + captured.err
     report = json.loads(captured.out)
     assert not report["rehearsal_passed"] and not report["cutover_ready"]
-    assert ("target_storage_full" in report["blockers"]) == storage
+    assert set(report["blockers"]) == {blocker}
 
 
 def test_malformed_saved_layout_is_reported_without_guessing(backup):

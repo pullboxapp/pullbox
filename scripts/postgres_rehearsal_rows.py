@@ -21,10 +21,18 @@ STAGE_CLOSED_SQL = (
 )
 
 
-def target_storage_full(exc: Exception) -> bool:
+def _target_sqlstate(exc: Exception) -> str | None:
     # Alembic wraps driver exceptions; the native COPY path does not.
     driver = exc.orig if isinstance(exc, DBAPIError) else exc
-    return getattr(driver, "sqlstate", None) == "53100"
+    return getattr(driver, "sqlstate", None)
+
+
+def target_storage_full(exc: Exception) -> bool:
+    return _target_sqlstate(exc) == "53100"
+
+
+def target_connection_lost(exc: Exception) -> bool:
+    return _target_sqlstate(exc) in {"08003", "08006", "08007", "57P01", "57P02"}
 
 
 async def compare_rows(db, pg, counts, *, retain=False):
@@ -64,9 +72,9 @@ async def compare_rows(db, pg, counts, *, retain=False):
                 snapshots[table] = await table_snapshot(
                     db, pg, table, definitions[table], counts[table], copy=True
                 )
-            except asyncpg.DiskFullError:
-                raise
             except asyncpg.PostgresError as exc:
+                if target_storage_full(exc) or target_connection_lost(exc):
+                    raise
                 field = exc.column_name
                 if field not in definitions[table]:
                     field = next(
@@ -114,7 +122,9 @@ async def compare_rows(db, pg, counts, *, retain=False):
                 await pg.fetchval("SELECT setval($1::regclass,$2,$3)", seq, max(1, high), high > 0)
             next_ids[table] = high + 1
     except BaseException:
-        await tx.rollback()
+        # A disconnected session cannot roll back; that attempt hides the COPY failure.
+        if not pg.is_closed():
+            await tx.rollback()
         raise
     if retain:
         await tx.commit()

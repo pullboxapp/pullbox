@@ -76,7 +76,7 @@ def server(request):
 
 
 @contextmanager
-def disposable_server(major, *, publish_app=False, limited_tablespace=False):
+def disposable_server(major, *, publish_app=False, limited_tablespace=False, restartable=False):
     if os.environ.get("PULLBOX_TEST_MIGRATION_TARGET_DOCKER") != "1":
         pytest.skip("opt in to disposable Docker PostgreSQL 16 and 18")
     password = secrets.token_hex(20)
@@ -88,6 +88,7 @@ def disposable_server(major, *, publish_app=False, limited_tablespace=False):
         )
 
     mount = "/var/lib/postgresql/data" if major == 16 else "/var/lib/postgresql"
+    restartable = restartable or publish_app
     docker(
         "run",
         "--rm",
@@ -104,13 +105,13 @@ def disposable_server(major, *, publish_app=False, limited_tablespace=False):
         "--env",
         "POSTGRES_PASSWORD",
         f"postgres:{major}-bookworm",
-        *(["sleep", "infinity"] if publish_app else []),
+        *(["sleep", "infinity"] if restartable else []),
         env={**os.environ, "POSTGRES_PASSWORD": password},
         check=True,
     )
     try:
-        if publish_app:
-            # Keep shared networking and tmpfs alive when the browser test stops PostgreSQL.
+        if restartable:
+            # Keep networking and tmpfs alive when a test stops PostgreSQL.
             docker("exec", "-d", container, "docker-entrypoint.sh", "postgres", check=True)
         for _ in range(100):
             if not docker(

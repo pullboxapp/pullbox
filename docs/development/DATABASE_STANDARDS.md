@@ -966,6 +966,12 @@ case exhausts only a dedicated 16 MiB tmpfs tablespace. It checks that the
 partial stage stays closed to normal startup and that the unchanged SQLite
 backup stages successfully on a fresh target with sufficient space.
 
+The interruption cases wait for a real PostgreSQL COPY containing uncommitted
+library data. They stop the database server or signal the staging command.
+After a server restart, the reserved target must still refuse application
+startup. A separate inspection clone must have no partial imported rows, and
+the original backup must verify successfully on a fresh target.
+
 For the separate release-scale rehearsal, set `PULLBOX_TEST_LARGE_CUTOVER=1`
 when running the same gate. Both supported majors must then also pass with a
 generated library of 8,192 shelves, 131,072 catalog issues, 81,920 historical
