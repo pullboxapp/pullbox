@@ -12,3 +12,6 @@ ecd22c27eb7607e072ddb98d921738fb213896e4:tests/unit/test_import_scan_pipeline.py
 ecd22c27eb7607e072ddb98d921738fb213896e4:tests/unit/test_import_story_arc_staging.py:generic-api-key:443
 ecd22c27eb7607e072ddb98d921738fb213896e4:tests/unit/test_import_story_arc_staging.py:generic-api-key:455
 ecd22c27eb7607e072ddb98d921738fb213896e4:tests/unit/test_import_story_arc_staging.py:generic-api-key:467
+# Historical SQLAlchemy populate_existing=True argument, not a credential.
+e898935ab48919b65bf2a28d3802a0285af76425:src/pullbox/services/metadata_sources.py:generic-api-key:219
+e898935ab48919b65bf2a28d3802a0285af76425:src/pullbox/services/metadata_sources.py:generic-api-key:270

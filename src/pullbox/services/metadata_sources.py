@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 
 # A separate encrypted slot keeps beta and production tokens apart on upgrades and downgrades.
-_GCD_PRODUCTION_TOKEN = "gcd_www_comics_org_api_token"
+_GCD_PRODUCTION_SETTING = "gcd_www_comics_org_api_token"
 
 
 class SourceConfigurationConflictError(ValueError):
@@ -77,7 +77,7 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
     configured = set(
         await session.scalars(
             select(SystemConfig.key).where(
-                SystemConfig.key.in_(("comicvine_api_key", _GCD_PRODUCTION_TOKEN)),
+                SystemConfig.key.in_(("comicvine_api_key", _GCD_PRODUCTION_SETTING)),
                 SystemConfig.value != "",
             )
         )
@@ -118,7 +118,7 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
                 get_settings().comicvine_api_key
             )
         elif source is MetadataSource.GCD_API_V2:
-            policy.credential_configured = _GCD_PRODUCTION_TOKEN in configured
+            policy.credential_configured = _GCD_PRODUCTION_SETTING in configured
             if row and row.credential_secret and not policy.credential_configured:
                 policy.enabled = False
                 policy.last_success_at = policy.last_tested_at = policy.last_status = None
@@ -216,13 +216,13 @@ async def save_source_policy(
                 encrypted is not None or body.clear_credential
             ):
                 token_row = await session.get(
-                    SystemConfig, _GCD_PRODUCTION_TOKEN, populate_existing=True
+                    SystemConfig, _GCD_PRODUCTION_SETTING, populate_existing=True
                 )
                 if encrypted is not None:
                     if token_row is None:
                         session.add(
                             SystemConfig(
-                                key=_GCD_PRODUCTION_TOKEN, value_type="secret", value=encrypted
+                                key=_GCD_PRODUCTION_SETTING, value_type="secret", value=encrypted
                             )
                         )
                     else:
@@ -267,7 +267,7 @@ async def load_source_runtime(
                 elif policy.source in {MetadataSource.METRON_API, MetadataSource.GCD_API_V2}:
                     if policy.source is MetadataSource.GCD_API_V2:
                         token_row = await session.get(
-                            SystemConfig, _GCD_PRODUCTION_TOKEN, populate_existing=True
+                            SystemConfig, _GCD_PRODUCTION_SETTING, populate_existing=True
                         )
                         encrypted = token_row.value if token_row else None
                     else:
