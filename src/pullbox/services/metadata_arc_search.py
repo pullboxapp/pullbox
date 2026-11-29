@@ -64,12 +64,19 @@ async def collect_arc_candidates(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+    # Keep both source records in the bounded cache until the caller rechecks the local dump.
+    return StoryArcDiscoveryRead(
+        results=[row for rows, _ in pages for row in rows],
+        sources=[outcome for _, outcome in pages],
+    )
+
+
+def group_arc_matches(rows: list[ProviderStoryArcRead]) -> list[ProviderStoryArcRead]:
     grouped = {}
-    for rows, _ in pages:
-        for row in rows:
-            key = (row.identity_namespace, row.external_id)
-            if key not in grouped:
-                grouped[key] = row.model_copy(deep=True)
-            elif row.source not in grouped[key].also_from and row.source != grouped[key].source:
-                grouped[key].also_from.append(row.source)
-    return StoryArcDiscoveryRead(results=list(grouped.values()), sources=[o for _, o in pages])
+    for row in rows:
+        key = (row.identity_namespace, row.external_id)
+        if key not in grouped:
+            grouped[key] = row.model_copy(deep=True)
+        elif row.source not in grouped[key].also_from and row.source != grouped[key].source:
+            grouped[key].also_from.append(row.source)
+    return list(grouped.values())

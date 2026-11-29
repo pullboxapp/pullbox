@@ -132,6 +132,63 @@ async def test_other_arc_failures_do_not_offer_gcd_member_recovery(
     assert "did not return its issue list" not in data["error"]
 
 
+@pytest.mark.parametrize("retire", ["during_search", "on_cached_page", "never"])
+async def test_all_source_arc_preview_keeps_the_healthy_api_result(
+    authenticated_client, gcd_arc_setup, sec_db, tmp_path, monkeypatch, retire
+):
+    from pullbox.providers.metadata.gcd_local import GcdLocalSource
+
+    client = authenticated_client
+    path = arc_dump(tmp_path / "gcd.db")
+    saved = await client.put(
+        "/api/v1/metadata/sources/gcd_local",
+        json=policy(priority=1, settings={"database_path": str(path)}),
+        headers=csrf(client),
+    )
+    assert saved.status_code == 200, saved.text
+    reads = []
+    original = GcdLocalSource.story_arcs
+
+    async def local_rows(self, query, *, page):
+        rows = await original(self, query, page=page)
+        reads.append(page)
+        if retire == "during_search":
+            path.rename(path.with_suffix(".retired"))
+        return rows
+
+    monkeypatch.setattr(GcdLocalSource, "story_arcs", local_rows)
+    url = "/story-arcs/add?q=Civil+War"
+    local_link = 'href="/story-arcs/catalog/gcd_local/4"'
+    remote_link = f'href="{PREVIEW}"'
+    response = await client.get(url)
+    if retire == "on_cached_page":
+        assert local_link in response.text and remote_link not in response.text
+        original_token = GcdLocalSource.cache_token
+
+        async def retire_after_cache_key(self):
+            token = await original_token(self)
+            path.rename(path.with_suffix(".retired"))
+            return token
+
+        monkeypatch.setattr(GcdLocalSource, "cache_token", retire_after_cache_key)
+        response = await client.get(url)
+    assert response.status_code == 200
+    assert (local_link in response.text, remote_link in response.text) == (
+        retire == "never",
+        retire != "never",
+    )
+    assert ('href="/story-arcs/catalog/gcd_local/5"' in response.text) == (retire == "never")
+    assert reads == [1]
+    assert [r.url.path for r in gcd_arc_setup["calls"]] == ["/api/v2/story-arcs/"]
+    if retire != "never":
+        assert "GCD local: unavailable" in response.text
+        detail = seed((await client.get(PREVIEW)).text)
+        assert detail["ready"] and detail["sourceLabel"] == "GCD API"
+        assert [row["issue_number"] for row in detail["members"]] == ["1", "50-x"]
+    async with sec_db() as session:
+        assert await session.scalar(select(func.count()).select_from(StoryArc)) == 0
+
+
 async def test_missing_later_page_is_not_a_missing_member_endpoint(
     authenticated_client, gcd_arc_setup
 ):

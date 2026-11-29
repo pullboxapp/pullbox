@@ -15,7 +15,7 @@ from pullbox.schemas.metadata_sources import (
     StoryArcDiscoveryRead,
     StoryArcSourceOutcome,
 )
-from pullbox.services.metadata_arc_search import collect_arc_candidates
+from pullbox.services.metadata_arc_search import collect_arc_candidates, group_arc_matches
 from pullbox.services.metadata_discovery import (
     MetadataSourceError,
     MetadataSourceRegistry,
@@ -92,16 +92,13 @@ async def arc_search_context(
                         for row in snapshot.results
                         if row.source is not MetadataSource.GCD_LOCAL
                     ]
-                    for row in snapshot.results:
-                        row.also_from = [
-                            item for item in row.also_from if item is not MetadataSource.GCD_LOCAL
-                        ]
                     snapshot.sources = [
                         StoryArcSourceOutcome(source=row.source, status=status, truncated=True)
                         if row.source is MetadataSource.GCD_LOCAL
                         else row
                         for row in snapshot.sources
                     ]
+            snapshot.results = group_arc_matches(snapshot.results)
         except MetadataSearchBusyError as exc:
             error = str(exc)
     if not snapshot.results and any(
