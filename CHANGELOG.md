@@ -283,6 +283,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In **Add Series**, if no default library folder is available, **Configure
+  library roots** opens Settings without closing the preview. Set a writable
+  folder as the default, then choose **Retry preview** to keep the selected
+  series. Pullbox does not choose another folder for you.
+
 - What's New now links to the specific edition, including variant covers. If
   the supplied link doesn't match, the title stays readable instead of opening
   another comic. Free releases show a zero price rather than a missing price,

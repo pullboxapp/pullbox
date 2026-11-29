@@ -192,7 +192,7 @@ function addSeries(config = {}) {
       return reasons[status] || 'The preview could not be verified. Retry or check Metadata settings.';
     },
 
-    async loadPreview() {
+    async loadPreview(retry = false) {
       if (this.adding || !this.showModal) return;
       this.previewController?.abort();
       const controller = new AbortController();
@@ -207,6 +207,21 @@ function addSeries(config = {}) {
       this.reviewPage = 0;
       this.addError = '';
       try {
+        if (retry && config.retryDefaultRoot && !this.libraryRootId) {
+          const response = await fetch('/api/v1/config/library-roots', {
+            signal: controller.signal, cache: 'no-store',
+          });
+          if (!response.ok) throw new Error('Library roots could not be checked. Retry the preview.');
+          const roots = await response.json();
+          if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
+          if (!Array.isArray(roots)) throw new Error('Library roots could not be checked. Retry the preview.');
+          const root = roots.find(r => r.is_default_managed_destination && r.enabled &&
+            r.allow_managed_writes && r.available && r.writable);
+          if (root) {
+            this.libraryRootId = root.id;
+            this.rootLabel = root.path + ' - ' + root.name;
+          }
+        }
         const rootId = Number(this.libraryRootId);
         if (!Number.isSafeInteger(rootId) || rootId < 1) {
           throw new Error('Choose an enabled managed library root in Media Management, then retry.');

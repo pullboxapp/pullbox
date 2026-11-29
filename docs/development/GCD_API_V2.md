@@ -201,6 +201,13 @@ mounted pending controls, and expanded Light/Dark/System accessibility. System
 coverage checks both OS preferences, reload persistence, and preference changes.
 Tests never contact the live GCD API.
 
+The installed-package browser rehearsal uses the real Settings, source search,
+thumbnail proxy, Add and refresh routes with synthetic upstream responses.
+Fresh and v1.3-upgrade libraries open Badrock #1 and #2 with the same issue IDs
+after refresh. The upgrade starts without a default managed destination; retry
+does not contact the provider until the operator sets one. Its existing comic
+and sidecar retain their bytes and timestamps. No GCD Local dump is mounted.
+
 The fallback browser test starts with a missing API member endpoint, adds the
 arc from a disposable GCD dump, and checks for updates against a second dump.
 The local preview and membership comparison do not call the API. Saving may
@@ -239,10 +246,14 @@ For an explicitly feature-enabled development instance:
    credentials. The fields clear immediately; a successful check enables GCD
    and saves only its token. Save pending direct-token edits before using this
    option. Do not send credentials to anyone assisting with testing.
-2. In Add Series, select GCD API v2 and search for a specific title/year.
+2. In Add Series, select **GCD API** and search for a specific title/year.
    A broad search may be incomplete; narrow it instead of assuming absence.
 3. Preview Badrock (1995), GCD 50494. Confirm the two-issue catalog and intended
-   managed library root before Add. Repeat Add must not create a duplicate.
+   managed library root before Add. If a migrated library has no managed
+   default, open **Configure library roots**, set a writable default, then
+   return to the open preview and choose **Retry preview**. This does not turn
+   GCD Local on or change the files in the old library. Repeat Add must not
+   create a duplicate.
 4. Confirm the series retains its GCD identity without a fabricated ComicVine
    ID. Existing paired writing still requires its normal identity, reconciliation,
    file ownership, and explicit approval checks.

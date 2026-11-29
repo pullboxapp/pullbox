@@ -119,7 +119,7 @@
 
   {% include "partials/add_series_results.html" %}
 
-  {% with offer_initial_sidecar=true %}{% include "partials/add_series_preview_dialog.html" %}{% endwith %}
+  {% with offer_initial_sidecar=true, offer_root_setup=true %}{% include "partials/add_series_preview_dialog.html" %}{% endwith %}
 </div>
 {% endblock %}
 
@@ -131,6 +131,7 @@
 <script>
 function addSeriesPage() {
   return addSeries({
+    retryDefaultRoot: true,
     libraryRootId: {{ (roots[0].id if roots else 'null') }},
     rootLabel: {{ (roots[0].path ~ ' - ' ~ roots[0].name if roots else '') | tojson }},
     rootPaths: {

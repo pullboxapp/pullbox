@@ -96,7 +96,14 @@
                 type="text" :value="rootLabel" x-show="libraryRootId" readonly disabled
                 class="input-pb w-full add-series-root-display">
               <div x-show="!libraryRootId" class="inline-alert inline-alert-warning">
+                {% if offer_root_setup|default(false) %}
+                <div class="space-y-2">
+                  <p>No default library folder is available for new series. Set a writable folder as the default, then return here and retry the preview.</p>
+                  <a href="/settings?tab=media#library-roots" target="_blank" rel="noopener noreferrer" class="btn-ghost btn-sm">Configure library roots <span class="sr-only">(opens in a new tab)</span></a>
+                </div>
+                {% else %}
                 <span>No available default managed destination is configured. Review Library roots in Settings.</span>
+                {% endif %}
               </div>
             </div>
           </div>
@@ -133,7 +140,7 @@
 
       <div class="modal-footer">
         <div class="settings-footer-actions ml-auto">
-          <button @click="loadPreview()" x-show="previewFailed" :disabled="previewLoading || adding" class="btn-ghost">Retry preview</button>
+          <button @click="loadPreview(true)" x-show="previewFailed" :disabled="previewLoading || adding" class="btn-ghost">Retry preview</button>
           <button @click="closeModal()" :disabled="adding" class="btn-ghost" x-text="sidecarReviewId ? 'Close' : 'Cancel'">Cancel</button>
           <button
             @click="addSeriesToLibrary()"
