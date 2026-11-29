@@ -31,8 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   title matches. If it's missing, preview and add that exact series without
   leaving Follow-up. Choosing the series does not select or import any issues.
 
-- **Settings > Metadata** can now connect to the production Grand Comics Database
-  at `www.comics.org` when `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. Enter a
+- **Settings > Metadata** shows the production Grand Comics Database connection
+  on stable v2 without a Compose edit. Edge still requires
+  `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. The provider starts disabled. Enter a
   production token or use **Sign in with GCD instead**. Saved beta tokens are
   not reused. GCD Local and existing library matches are unchanged.
   Selecting **Enable GCD API v2** no longer locks the sign-in form when no

@@ -19,6 +19,10 @@ FLAGS = (
     "PULLBOX_METADATA_PAIRED_DIRECT_WRITER_ENABLED",
     "PULLBOX_METADATA_GCD_API_V2_ENABLED",
 )
+RELEASE_DEFAULTS = {
+    "PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED",
+    "PULLBOX_METADATA_GCD_API_V2_ENABLED",
+}
 
 
 @pytest.mark.parametrize(
@@ -30,13 +34,21 @@ FLAGS = (
         "docker-compose.postgres.yml",
     ],
 )
-@pytest.mark.parametrize("selected", ["defaults", "blank", "opt_out", "nonexperimental", *FLAGS])
+@pytest.mark.parametrize(
+    "selected", ["defaults", "blank", "opt_out", "hide_gcd", "read_only", "nonexperimental", *FLAGS]
+)
 def test_compose_metadata_flags_are_independent(
     docker_cli, tmp_path, example, selected, monkeypatch
 ):
     env_file = tmp_path / ".env"
     env = (DOCKER_DIR / ".env.example").read_text()
     enabled = set(FLAGS[:-1]) if selected == "nonexperimental" else {selected} & set(FLAGS)
+    disabled = {
+        "opt_out": RELEASE_DEFAULTS,
+        "hide_gcd": {"PULLBOX_METADATA_GCD_API_V2_ENABLED"},
+        "read_only": {"PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED"},
+        "nonexperimental": {"PULLBOX_METADATA_GCD_API_V2_ENABLED"},
+    }.get(selected, set())
     env += "\nSHARED_ENV_MARKER=belongs-to-another-service\n"
     if example == "docker-compose.postgres.yml":
         env += (
@@ -47,7 +59,7 @@ def test_compose_metadata_flags_are_independent(
             env += f"{flag}=true\n"
         elif selected == "blank":
             env += f"{flag}=\n"
-        elif selected == "opt_out" and flag == FLAGS[0]:
+        elif flag in disabled:
             env += f"{flag}=false\n"
     env_file.write_text(env)
     result = subprocess.run(
@@ -79,7 +91,9 @@ def test_compose_metadata_flags_are_independent(
         monkeypatch.setattr(pullbox, "__version__", version)
         settings = PullboxSettings(_env_file=None)
         for flag in FLAGS:
-            release_default = flag == FLAGS[0] and version == "2.0.0" and selected != "opt_out"
+            release_default = (
+                flag in RELEASE_DEFAULTS and version == "2.0.0" and flag not in disabled
+            )
             assert getattr(settings, flag.removeprefix("PULLBOX_").lower()) is (
                 flag in enabled or release_default
             ), f"{example}: {version}: {flag}"

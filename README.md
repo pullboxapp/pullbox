@@ -203,7 +203,7 @@ read-only or runtime-managed inside Pullbox.
 | `PULLBOX_METADATA_PAIRED_CONVERSION_WRITER_ENABLED` | `false` | Use both XML formats when converting a matched library file to CBZ. In Mass Convert to CBZ, select the metadata step. |
 | `PULLBOX_METADATA_PAIRED_DOWNLOAD_WRITER_ENABLED` | `false` | Use both XML formats when eligible download-client jobs finish and the ingest policy calls for embedded metadata. |
 | `PULLBOX_METADATA_PAIRED_DIRECT_WRITER_ENABLED` | `false` | Use both XML formats for eligible direct downloads, including supported packs. Separate from download-client jobs. |
-| `PULLBOX_METADATA_GCD_API_V2_ENABLED` | `false` | Show the production GCD API v2 connection in Settings > Metadata. To use it, save a token for www.comics.org or sign in there through Pullbox. GCD Local does not use this flag. |
+| `PULLBOX_METADATA_GCD_API_V2_ENABLED` | Stable v2: `true`; edge/prerelease: `false` | Show production GCD API setup in Settings > Metadata. This does not enable the provider. Set `false` to hide setup and prevent GCD API use, even with a saved token. GCD Local is independent. |
 | `PULLBOX_DATA_API_BASE_URL` | `https://api.pullbox.app` | Pullbox Data API base URL. Leave default unless testing a private deployment. |
 | `PULLBOX_METADATA_REFRESH_DAYS` | `30` | Metadata refresh age threshold. |
 | `PULLBOX_SEARCH_INTERVAL_HOURS` | `6` | Automatic wanted-search scheduler cadence. |
@@ -253,9 +253,10 @@ choose **Validate and enable GCD**. Set the source priority, then use **Add
 Series** to search the enabled sources and preview a result. Searching and
 previewing do not add a series or rewrite files. No writer flags are required.
 
-To use **GCD API v2** without a local dump, set
-`PULLBOX_METADATA_GCD_API_V2_ENABLED=true` and recreate the Pullbox container.
-In **Settings > Metadata > GCD API v2 access**, choose **Sign in with GCD
+On stable v2, open **Settings > Metadata > GCD API v2 access**. The API
+doesn't require a local dump. It starts disabled, and opening Settings does
+not contact GCD. On edge, first set `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`
+and recreate the Pullbox container. Choose **Sign in with GCD
 instead**, or select **Enable GCD API v2**, enter your production token, and
 choose **Save GCD API settings**. With a manually entered token, use **Test
 connection** in the **Metadata sources** list. Signing in already tests the
@@ -275,10 +276,11 @@ Stable v2 shows **Find & Add**, **Watch** and **Grab** for eligible releases in
 Set it to `false` to keep What's New read-only on either build.
 
 **Upgrading an existing stack:** older Compose examples supply `false` even
-if your `.env` has no setting. To follow the installed version's default,
-use the What's New environment entry from the current example (a bare
+if your `.env` has no setting. To follow the installed version's defaults,
+use the What's New and GCD setup entries from the current example (a bare
 `- PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED` in list form, or
-`PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED:` in mapping form). If you chose
+`PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED:` in mapping form; use the same
+form for `PULLBOX_METADATA_GCD_API_V2_ENABLED`). If you chose
 `false` deliberately, keep that value. Apply Compose changes by recreating
 the service, for example with
 `docker compose -f docker/docker-compose.yml --env-file .env up -d pullbox`.

@@ -181,7 +181,10 @@ async def test_all_source_arc_preview_keeps_the_healthy_api_result(
     assert reads == [1]
     assert [r.url.path for r in gcd_arc_setup["calls"]] == ["/api/v2/story-arcs/"]
     if retire != "never":
-        assert "GCD local: unavailable" in response.text
+        assert (
+            "GCD local: catalog unavailable; retry or check the mounted database path "
+            "in Metadata settings." in response.text
+        )
         detail = seed((await client.get(PREVIEW)).text)
         assert detail["ready"] and detail["sourceLabel"] == "GCD API"
         assert [row["issue_number"] for row in detail["members"]] == ["1", "50-x"]

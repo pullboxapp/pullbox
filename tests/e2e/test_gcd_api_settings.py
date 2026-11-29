@@ -6,7 +6,8 @@ import httpx
 import pytest
 from playwright.sync_api import expect
 
-from pullbox.config import get_settings
+import pullbox
+from pullbox.config import PullboxSettings, get_settings
 from pullbox.core.provider_cooldown import ProviderCooldown
 from pullbox.providers.metadata.gcd_api_v2 import GcdApiV2Source
 from tests.e2e.accessibility import assert_no_axe_violations
@@ -22,8 +23,10 @@ def sign_in_wire(monkeypatch):
     from pullbox.providers.metadata import gcd_api_v2, sources
 
     original = gcd_api_v2.exchange_gcd_token
+    calls = []
 
     def handler(request):
+        calls.append(request.method)
         if request.method == "POST":
             assert request.url == "https://www.comics.org/api/v2/auth/token/"
             return httpx.Response(200, json={"token": TOKEN})
@@ -43,6 +46,7 @@ def sign_in_wire(monkeypatch):
             token, transport=httpx.MockTransport(handler), cooldown=ProviderCooldown()
         ),
     )
+    return calls
 
 
 def fill_sign_in(card):
@@ -190,8 +194,13 @@ def test_sign_in_cannot_supersede_pending_disable_or_token_removal(gcd_page):
 
 
 @pytest.fixture
-def gcd_flag(seeded_server, monkeypatch):
-    monkeypatch.setenv("PULLBOX_METADATA_GCD_API_V2_ENABLED", "true")
+def gcd_flag(seeded_server, monkeypatch, request):
+    if getattr(request, "param", None) == "stable-default":
+        monkeypatch.setattr(pullbox, "__version__", "2.0.0")
+        monkeypatch.delenv("PULLBOX_METADATA_GCD_API_V2_ENABLED", raising=False)
+        monkeypatch.setitem(PullboxSettings.model_config, "env_file", None)
+    else:
+        monkeypatch.setenv("PULLBOX_METADATA_GCD_API_V2_ENABLED", "true")
     get_settings.cache_clear()
     yield
     monkeypatch.undo()
@@ -266,9 +275,18 @@ def test_gcd_token_save_preserve_disable_and_explicit_clear(gcd_page):
     assert not any(url.endswith("/test") or "comics.org" in url for url in requests)
 
 
-@pytest.mark.parametrize("refresh_result", ["fresh", "failed", "stale"])
+@pytest.mark.parametrize(
+    ("gcd_flag", "refresh_result"),
+    [
+        ("edge-opt-in", "fresh"),
+        ("edge-opt-in", "failed"),
+        ("edge-opt-in", "stale"),
+        ("stable-default", "fresh"),
+    ],
+    indirect=["gcd_flag"],
+)
 def test_gcd_manual_token_save_to_first_connection_check(
-    gcd_page, seeded_server, sign_in_wire, refresh_result
+    sign_in_wire, gcd_page, seeded_server, refresh_result
 ):
     page = gcd_page
     settings = SettingsPage(page, seeded_server)
@@ -278,6 +296,8 @@ def test_gcd_manual_token_save_to_first_connection_check(
     check = health.get_by_role("button", name="Test GCD API v2", exact=True)
     expect(check).to_be_disabled()
     card = page.get_by_test_id("gcd-api-access")
+    expect(card).to_be_visible()
+    expect(card.get_by_label("Enable GCD API v2", exact=True)).not_to_be_checked()
     card.get_by_label("Enable GCD API v2", exact=True).check()
     card.get_by_label("GCD API token", exact=True).fill(TOKEN)
     probes = []
@@ -294,6 +314,7 @@ def test_gcd_manual_token_save_to_first_connection_check(
     row = health.get_by_text("GCD API v2", exact=True).locator("..")
     expect(row.get_by_text("Not checked yet", exact=True)).to_be_visible()
     assert not probes
+    assert not sign_in_wire
     with page.expect_response("**/sources/gcd_api_v2/test") as response:
         check.click()
     assert response.value.ok
@@ -309,6 +330,7 @@ def test_gcd_manual_token_save_to_first_connection_check(
     expect(check).to_be_disabled()
     expect(card.get_by_text("A token is saved.", exact=True)).to_be_visible()
     assert len(probes) == 1
+    assert sign_in_wire == ["GET"]
     assert TOKEN not in page.content()
 
 
@@ -536,3 +558,38 @@ def test_gcd_access_is_hidden_when_flag_is_disabled(authed_page, seeded_server, 
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("gcd_flag", ["stable-default"], indirect=True)
+def test_stable_opt_out_gates_a_saved_connection_without_erasing_it(
+    sign_in_wire, gcd_page, seeded_server, monkeypatch
+):
+    page = gcd_page
+    card = page.get_by_test_id("gcd-api-access")
+    enable = card.get_by_label("Enable GCD API v2", exact=True)
+    enable.check()
+    card.get_by_label("GCD API token", exact=True).fill(TOKEN)
+    saved = save(page).json()
+    assert saved["enabled"] and saved["credential_configured"]
+    endpoint = seeded_server + "/api/v1/metadata/sources"
+    with monkeypatch.context() as override:
+        override.setenv("PULLBOX_METADATA_GCD_API_V2_ENABLED", "false")
+        get_settings.cache_clear()
+        page.reload()
+        expect(card).to_have_count(0)
+        policy = next(
+            row for row in page.request.get(endpoint).json() if row["source"] == "gcd_api_v2"
+        )
+        assert policy["availability"] == "feature_disabled"
+        assert policy["enabled"] and policy["credential_configured"]
+        checked = page.request.post(
+            endpoint + "/gcd_api_v2/test",
+            headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+        )
+        assert checked.ok and checked.json()["outcome"]["status"] == "feature_disabled"
+    get_settings.cache_clear()
+    page.reload()
+    expect(enable).to_be_checked()
+    expect(card.get_by_text("A token is saved.", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Test GCD API v2", exact=True)).to_be_enabled()
+    assert not sign_in_wire

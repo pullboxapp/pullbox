@@ -27,6 +27,7 @@ def release_page(authed_page, seeded_server, monkeypatch, request):
     if getattr(request, "param", None) == "stable-default":
         monkeypatch.setattr(pullbox, "__version__", "2.0.0")
         monkeypatch.delenv("PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED", raising=False)
+        monkeypatch.delenv("PULLBOX_METADATA_GCD_API_V2_ENABLED", raising=False)
         monkeypatch.setitem(PullboxSettings.model_config, "env_file", None)
     else:
         monkeypatch.setenv("PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED", "true")
@@ -215,13 +216,13 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     assert legacy_snapshot(db_path, folder) == before_upgrade
     settings = get_settings()
     assert settings.metadata_whats_new_actions_enabled
+    assert settings.metadata_gcd_api_v2_enabled
     assert not any(
         (
             settings.metadata_paired_import_writer_enabled,
             settings.metadata_paired_conversion_writer_enabled,
             settings.metadata_paired_download_writer_enabled,
             settings.metadata_paired_direct_writer_enabled,
-            settings.metadata_gcd_api_v2_enabled,
         )
     )
     policy_url = f"{seeded_server}/api/v1/metadata/sources"

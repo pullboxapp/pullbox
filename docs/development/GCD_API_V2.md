@@ -2,10 +2,11 @@
 
 ## Current Milestone
 
-`PULLBOX_METADATA_GCD_API_V2_ENABLED` defaults to `false`. While it is off,
-the access card is hidden and the registry does not construct a GCD API client.
-Enabling the flag shows the production connection; it does not enable a source
-or transfer credentials from an earlier beta configuration.
+Stable v2 shows production GCD API setup by default. Edge and prerelease builds
+still require `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. Explicit `false` on
+either build hides the access card and prevents the registry from constructing
+a GCD API client, without clearing a saved token. Showing setup does not enable
+the source, contact GCD, or transfer credentials from a beta configuration.
 
 ## V2.0 Production Connection Checklist
 
@@ -56,7 +57,7 @@ ComicVine or Metron ID, and this source supplies no unproven crosswalks.
 ## Production Contract
 
 The fixed endpoint is `https://www.comics.org/api/v2/`, authenticated with
-`Authorization: Token`. The release flag remains disabled by default.
+`Authorization: Token`. The provider remains disabled until configured and enabled.
 
 - Series discovery currently uses the documented `name` substring filter and
   optional `year_began`, not the proposed ranked/exact search parameter.
@@ -181,8 +182,8 @@ offer this action.
   need extra exact issue reads, deduplicated within that page and still bounded
   by the existing eight-second operation budget.
 - No new flags, migrations, retry loops, concurrency increases, import behavior,
-  or file-writing defaults are introduced. The existing GCD flag remains off by
-  default, and a configured source must also be explicitly enabled.
+  or file-writing defaults are introduced. Story Arc search uses the same
+  explicitly enabled provider as series search.
 
 Offline tests cover the actual upstream wire contract, paginated adoption,
 duplicate prevention, preserved skip/order decisions on refresh, stale source

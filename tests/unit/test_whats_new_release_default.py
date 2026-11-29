@@ -6,9 +6,10 @@ from pydantic import ValidationError
 import pullbox
 from pullbox.config import PullboxSettings
 
-FLAG = "PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED"
 
-
+@pytest.mark.parametrize(
+    "field", ["metadata_whats_new_actions_enabled", "metadata_gcd_api_v2_enabled"]
+)
 @pytest.mark.parametrize(
     "version,default",
     [
@@ -19,14 +20,15 @@ FLAG = "PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED"
         ("2.0.1", True),
     ],
 )
-def test_installed_version_and_operator_choice(monkeypatch, version, default):
+def test_installed_version_and_operator_choice(monkeypatch, version, default, field):
     monkeypatch.setattr(pullbox, "__version__", version)
+    flag = "PULLBOX_" + field.upper()
     for raw, expected in ((None, default), ("", default), ("true", True), ("false", False)):
         if raw is None:
-            monkeypatch.delenv(FLAG, raising=False)
+            monkeypatch.delenv(flag, raising=False)
         else:
-            monkeypatch.setenv(FLAG, raw)
-        assert PullboxSettings(_env_file=None).metadata_whats_new_actions_enabled is expected
-    monkeypatch.setenv(FLAG, "mistyped")
-    with pytest.raises(ValidationError, match="metadata_whats_new_actions_enabled"):
+            monkeypatch.setenv(flag, raw)
+        assert getattr(PullboxSettings(_env_file=None), field) is expected
+    monkeypatch.setenv(flag, "mistyped")
+    with pytest.raises(ValidationError, match=field):
         PullboxSettings(_env_file=None)
