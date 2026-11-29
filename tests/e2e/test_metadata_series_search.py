@@ -223,6 +223,32 @@ def test_source_switch_does_not_name_the_previous_provider_while_loading(
         page.unroute("**/series/add?**source=metron_api**")
 
 
+def test_unavailable_source_can_be_switched_without_changing_the_title(
+    authed_page, seeded_server, metron_search, browser_name
+):
+    page = authed_page
+    query = f"Unavailable-source-{browser_name}"
+    page.goto(f"{seeded_server}/series/add?q={query}&source=comicvine_api")
+    expect(page.get_by_test_id("add-series-results")).to_contain_text(
+        "No metadata source completed this search"
+    )
+    expect(page.get_by_test_id("add-series-source-outcomes")).to_contain_text(
+        "ComicVine API: needs credentials"
+    )
+    assert not metron_search
+    page.get_by_test_id("add-series-source-select").get_by_role("button").click()
+    page.get_by_role("option", name="Metron", exact=True).click()
+    expect(
+        page.get_by_test_id("add-series-result-card").first.get_by_role(
+            "button", name="Add", exact=True
+        )
+    ).to_be_enabled()
+    expect(page.get_by_test_id("add-series-results")).not_to_contain_text(
+        "No metadata source completed"
+    )
+    assert metron_search[0][0] == query
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("light", 320)])
 def test_metron_covers_load_after_results_and_continue_into_preview(
     authed_page, seeded_server, metron_search, browser_name, theme, width

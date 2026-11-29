@@ -24,7 +24,7 @@ from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from pullbox.models.user import User
-from pullbox.schemas.metadata_sources import SeriesDiscoveryQuery, SourceCapability
+from pullbox.schemas.metadata_sources import SeriesDiscoveryQuery, SourceCapability, SourceStatus
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.metadata_discovery import describe_source_policies
@@ -640,6 +640,7 @@ async def load_add_series_search_context(
             and (allowed_sources is None or item.source in allowed_sources)
         ],
         "search_source_messages": [],
+        "search_performed": False,
         "search_query": normalized_query,
         "add_series_sort": normalized_sort,
         "is_preview_search": False,
@@ -700,7 +701,17 @@ async def load_add_series_search_context(
             cache or MetadataSearchCache(),
             gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         )
+        base_context["search_performed"] = True
+        base_context["is_preview_search"] = preview_mode
         base_context["search_source_messages"] = source_messages(snapshot)
+        if not snapshot.results and not any(
+            outcome.status in {SourceStatus.EMPTY, SourceStatus.OK} for outcome in snapshot.sources
+        ):
+            base_context["search_error"] = (
+                "No metadata source completed this search. "
+                "Choose another source or check Metadata settings."
+            )
+            return base_context
         searchable_total = len(snapshot.results)
         total_pages = max(1, (searchable_total + per_page - 1) // per_page)
         resolved_page = min(requested_page, total_pages)
@@ -733,7 +744,6 @@ async def load_add_series_search_context(
 
     base_context.update(
         {
-            "is_preview_search": preview_mode,
             "search_results": search_results,
             "search_total_results": searchable_total,
             "search_shown_count": shown_count,

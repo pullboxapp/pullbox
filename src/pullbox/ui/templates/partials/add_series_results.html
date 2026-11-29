@@ -7,7 +7,7 @@
 >
   {{ comicvine_search_loading("add-series-results-loading", "add-series-results-loading", label="Searching metadata sources") }}
 
-  {% if is_preview_search and search_query %}
+  {% if is_preview_search and search_query and not search_error %}
     <div
       data-testid="add-series-preview-notice"
       class="add-series-preview-notice"
@@ -54,7 +54,7 @@
   {% endif %}
 
   {% if search_error %}
-    <div class="inline-alert inline-alert-danger">
+    <div class="inline-alert inline-alert-danger" role="alert">
       <svg class="inline-alert-icon h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008z"/>
         <path stroke-linecap="round" stroke-linejoin="round" d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
@@ -67,7 +67,7 @@
         {% include "partials/search_result_card.html" %}
       {% endfor %}
     </div>
-  {% elif search_query %}
+  {% elif search_performed %}
     <div data-testid="add-series-empty-state" class="add-series-empty-state">
       <svg class="mx-auto h-10 w-10 text-pb-text-dim" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
         <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>

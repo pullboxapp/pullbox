@@ -78,6 +78,21 @@ async def test_review_search_is_native_only_and_keeps_files_unselected(
         assert not file.include_in_import and file.matched_issue_id is None
 
 
+async def test_unconfigured_source_in_review_does_not_suggest_renaming_the_series(
+    authenticated_client, sec_db, tmp_path
+):
+    async with sec_db() as session:
+        job_id, file_id, *_ = await seed_library_choice(session, tmp_path)
+        parent_id = (await session.get(ImportedFile, file_id)).import_series_id
+    response = await authenticated_client.get(
+        f"/import/{job_id}/series/{parent_id}/review-library-search?q=Harbor&source=metron_api"
+    )
+    assert response.status_code == 200
+    assert "No metadata source completed this search" in response.text
+    assert "No matching series returned" not in response.text
+    assert "Back to library choices" in response.text
+
+
 async def test_review_search_rejects_other_sources_and_stale_reviews(
     authenticated_client, sec_db, tmp_path, monkeypatch
 ):

@@ -282,6 +282,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Series searches now distinguish an unavailable source from a search with no
+  matches. Add Series, What's New **Find & Add**, and import review keep the
+  provider's reason visible so you can choose another source without changing the title.
+
 - When a folder or Mylar import updates only ComicInfo.xml, Pullbox now checks
   it against any existing MetronInfo.xml. If they would disagree, the comic
   still imports with both documents untouched. Open the issue from Import

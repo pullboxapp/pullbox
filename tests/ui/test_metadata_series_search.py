@@ -69,6 +69,63 @@ async def test_add_page_displays_source_control_partial_results_and_source_bound
     discovery[1].assert_not_awaited()
 
 
+@pytest.mark.parametrize("mode", ["preview", "full"])
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (SourceStatus.TIMEOUT, "request timed out; try again in 37 seconds"),
+        (SourceStatus.UNCONFIGURED, "needs credentials in Metadata settings"),
+    ],
+)
+async def test_failed_search_is_not_presented_as_an_empty_catalog(
+    authenticated_client, discovery, mode, status, reason
+):
+    full, quick = discovery
+    search = quick if mode == "preview" else full
+    search.return_value = SeriesDiscoveryRead(
+        results=[],
+        sources=[
+            SourceOutcome(
+                source=Source.METRON_API,
+                status=status,
+                retry_after_seconds=37 if status is SourceStatus.TIMEOUT else None,
+            )
+        ],
+    )
+    response = await authenticated_client.get(
+        f"/series/add?q=Example&source=metron_api&search_mode={mode}"
+    )
+    assert response.status_code == 200
+    assert reason in response.text
+    assert "No metadata source completed this search" in response.text
+    assert "No matches returned" not in response.text
+    assert "No quick matches were found" not in response.text
+    assert 'data-testid="add-series-full-search-button"' not in response.text
+
+
+async def test_completed_empty_search_with_an_optional_disabled_source_still_offers_title_help(
+    authenticated_client, discovery
+):
+    discovery[0].return_value = SeriesDiscoveryRead(
+        results=[],
+        sources=[
+            SourceOutcome(source=Source.METRON_API, status=SourceStatus.EMPTY),
+            SourceOutcome(source=Source.COMICVINE_API, status=SourceStatus.DISABLED),
+        ],
+    )
+    response = await authenticated_client.get("/series/add?q=Example")
+    assert "No matches returned" in response.text
+    assert "Try the exact title" in response.text
+    assert "No metadata source completed" not in response.text
+
+
+async def test_short_query_does_not_claim_a_completed_search(authenticated_client, discovery):
+    response = await authenticated_client.get("/series/add?q=x")
+    assert "No matches returned" not in response.text
+    assert "Type a series name" in response.text
+    discovery[0].assert_not_awaited()
+
+
 async def test_filter_preview_and_pagination_keep_source_and_do_not_repeat_search(
     authenticated_client, discovery
 ):

@@ -328,6 +328,19 @@ async def test_sparse_release_adds_series_without_inventing_locg_identity(
     assert 'data-testid="whats-new-local-series"' not in page.text
 
 
+async def test_find_add_unconfigured_source_is_not_an_empty_search(
+    authenticated_client, release_cache
+):
+    result = await authenticated_client.get(
+        f"/whats-new/find-series/{release_cache}/1514020?q=Batman&source=metron_api"
+    )
+    assert result.status_code == 200
+    data = result.json()
+    assert data["search_results"] == []
+    assert "No metadata source completed this search" in data["search_error"]
+    assert any("Metron:" in message for message in data["search_source_messages"])
+
+
 async def test_discovery_requires_interactive_user_and_csrf(
     authenticated_client, unauthenticated_client, sec_api_key, source_add_setup, release_cache
 ):
