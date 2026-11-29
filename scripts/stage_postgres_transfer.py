@@ -24,7 +24,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from alembic.config import Config  # noqa: E402
-from postgres_rehearsal_rows import STAGE_CLOSED_SQL, RehearsalError, compare_rows  # noqa: E402
+from postgres_rehearsal_rows import (  # noqa: E402
+    STAGE_CLOSED_SQL,
+    RehearsalError,
+    compare_rows,
+    target_storage_full,
+)
 from sqlite_source_snapshot import SourceCapture  # noqa: E402
 
 from alembic import command  # noqa: E402
@@ -281,15 +286,25 @@ def main():
         report["blockers"] = {str(exc): "Staging stopped; do not activate the target."}
     except KeyboardInterrupt:
         report["blockers"] = {"cancelled": "Staging stopped; do not activate the target."}
-    except Exception:
+    except Exception as exc:
         # DB and driver exceptions may contain credentials or private data.
-        report["blockers"] = {
-            "stage_error": (
-                "Staging could not finish. Inspect the stage status from the postgres database. "
-                "Check owner connectivity, available storage and the selected backup. "
-                "Use a fresh target if a reservation exists; do not reopen a partial copy."
-            )
-        }
+        if target_storage_full(exc):
+            report["blockers"] = {
+                "target_storage_full": (
+                    "PostgreSQL ran out of space. Keep the original SQLite backup and leave the "
+                    "incomplete stage closed. After freeing or adding database storage, retry "
+                    "from that backup with a fresh, empty PostgreSQL target."
+                )
+            }
+        else:
+            report["blockers"] = {
+                "stage_error": (
+                    "Staging could not finish. Inspect the stage status from the "
+                    "postgres database. "
+                    "Check owner connectivity, available storage and the selected backup. "
+                    "Use a fresh target if a reservation exists; do not reopen a partial copy."
+                )
+            }
     print(json.dumps(report, sort_keys=True))
     return 0 if report["rows_verified"] and not report["blockers"] else 1
 

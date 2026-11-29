@@ -413,6 +413,13 @@ does not resume, reopen or delete the old stage. Have the database owner
 confirm its identity before retiring it. Do not enable connections manually.
 Even a successful stage is **not ready for normal startup**.
 
+**If the report says `target_storage_full`:** PostgreSQL reported that it ran
+out of space. This is not an invalid series or issue in your SQLite library.
+Keep the original SQLite backup. Check capacity on the target database volume
+and its tablespaces, then free or add space. Leave the incomplete stage closed;
+retry the staging command with the same backup and a **new, empty target**.
+You do not need to edit the backup, reimport comics, or discard the original library.
+
 ## Review the copied library
 
 To inspect the database as part of staging, add **`--review-library`** when

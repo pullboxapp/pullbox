@@ -13,6 +13,7 @@ CASES = (
     "test_database_migration_target::test_postgres_downgrade_cannot_lose_large_import_byte_count",
     "test_postgres_transfer_rehearsal::test_complete_verified_rehearsal",
     "test_postgres_transfer_stage::test_killed_copy_does_not_activate_partial_library",
+    "test_postgres_transfer_stage::test_full_target_stays_closed_and_original_retries_on_new_target",
     "test_postgres_cutover::test_cutover_refuses_drift_then_releases_original_database",
     "test_postgres_native_restore::test_native_restore_preserves_new_writes_without_touching_offline_stage",
     "test_postgres_source_handoff::test_recheck_original_source_and_reviewed_target",

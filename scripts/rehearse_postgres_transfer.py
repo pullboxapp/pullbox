@@ -20,7 +20,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from postgres_rehearsal_rows import RehearsalError, compare_rows  # noqa: E402
+from postgres_rehearsal_rows import RehearsalError, compare_rows, target_storage_full  # noqa: E402
 
 from pullbox.config import get_settings  # noqa: E402
 from pullbox.services.database_migration_preflight import (  # noqa: E402
@@ -190,7 +190,15 @@ def main():
         report["blockers"] = {"cancelled": "Rehearsal cancelled."}
     except Exception as exc:
         # Driver, subprocess and decoding exceptions can include private row values or credentials.
-        report["blockers"] = {"rehearsal_error": type(exc).__name__}
+        if target_storage_full(exc):
+            report["blockers"] = {
+                "target_storage_full": (
+                    "The temporary PostgreSQL target ran out of space. Keep the SQLite backup. "
+                    "Check the rehearsal's storage limit before retrying; no cutover was performed."
+                )
+            }
+        else:
+            report["blockers"] = {"rehearsal_error": type(exc).__name__}
     print(json.dumps(report, sort_keys=True))
     return 0 if report["rehearsal_passed"] else 1
 

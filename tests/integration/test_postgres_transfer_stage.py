@@ -170,6 +170,67 @@ asyncio.run(stage.stage(Path(sys.argv[1]), sys.stdin.readline().strip(), {}))
         assert hashlib.file_digest(f, "sha256").digest() == before
 
 
+@pytest.mark.parametrize("major", [16, 18])
+def test_full_target_stays_closed_and_original_retries_on_new_target(major, backup):
+    with closing(sqlite3.connect(backup)) as source, source:
+        # Uncompressible descriptions exceed only the disposable 16 MiB tablespace.
+        source.executemany(
+            "INSERT INTO series(title,sort_title,status,issue_count,monitored,description) "
+            "VALUES(?,?,'ENDED',0,false,?)",
+            ((f"Shelf {n}", str(n), os.urandom(32768).hex()) for n in range(512)),
+        )
+    with targets.disposable_server(major, limited_tablespace=True) as (container, instance):
+        db, url, sql = target(instance)
+        subprocess.run(
+            ["docker", "exec", "-u", "postgres", container, "mkdir", "/limited-stage/data"],
+            check=True,
+        )
+        sql(
+            "postgres", "CREATE TABLESPACE limited OWNER probe_owner LOCATION '/limited-stage/data'"
+        )
+        sql("postgres", f"ALTER DATABASE {db} SET default_tablespace=limited")
+        code, failed = stage(backup, url)
+        assert code == 1 and failed["target_closed"]
+        assert not failed["rows_verified"] and not failed["cutover_ready"]
+        assert state(sql, db) == "false:pullbox:offline-stage:incomplete"
+        bootstrap_is_blocked(url)
+        assert stage(backup, url)[0] == 1
+        logs = subprocess.run(
+            ["docker", "logs", container], capture_output=True, text=True, check=True
+        )
+        assert "No space left on device" in (logs.stdout + logs.stderr)
+        # Exercise the SQLAlchemy/Alembic path as well as the native COPY path.
+        filled = subprocess.run(
+            [
+                "docker",
+                "exec",
+                container,
+                "dd",
+                "if=/dev/zero",
+                "of=/limited-stage/padding",
+                "bs=1M",
+                "count=16",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert filled.returncode and "No space left on device" in filled.stderr
+        early_db, early_url, _ = target(instance)
+        sql("postgres", f"ALTER DATABASE {early_db} SET default_tablespace=limited")
+        code, early = stage(backup, early_url)
+        assert code == 1 and not early["rows_verified"] and not early["cutover_ready"]
+        assert state(sql, early_db) == "false:pullbox:offline-stage:incomplete"
+        bootstrap_is_blocked(early_url)
+        _, fresh, _ = target(instance)
+        code, recovered = stage(backup, fresh)
+        assert code == 0 and recovered["verified_tables"]["series"] == 514
+        assert state(sql, db) == "false:pullbox:offline-stage:incomplete"
+        for result in (early, failed):
+            assert "target_storage_full" in result["blockers"], result["blockers"]
+            message = result["blockers"]["target_storage_full"].lower()
+            assert "fresh" in message and "backup" in message and "space" in message
+
+
 def test_existing_comment_is_preserved(server, backup):
     db, url, sql = target(server)
     sql("postgres", f"COMMENT ON DATABASE {db} IS 'Reserved for someone else'")

@@ -147,6 +147,32 @@ def test_unresolved_file_work_blocks_before_starting_target(backup):
     assert not report["target_started"] and not report["cutover_ready"]
 
 
+@pytest.mark.parametrize("sqlstate,storage", [("53100", True), ("53200", False)])
+def test_rehearsal_reports_only_confirmed_target_storage_errors(
+    monkeypatch, capsys, sqlstate, storage
+):
+    import asyncpg
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import rehearse_postgres_transfer as rehearsal
+
+    def interrupted(*args):
+        raise asyncpg.PostgresError.new(
+            {"C": sqlstate, "M": "private host: No space left on device"}
+        )
+
+    monkeypatch.setattr(rehearsal, "_run", interrupted)
+    monkeypatch.setattr(
+        sys, "argv", ["rehearse", "--backup", "unused.db", "--postgres-major", "16"]
+    )
+    assert rehearsal.main() == 1
+    captured = capsys.readouterr()
+    assert "private host" not in captured.out + captured.err
+    report = json.loads(captured.out)
+    assert not report["rehearsal_passed"] and not report["cutover_ready"]
+    assert ("target_storage_full" in report["blockers"]) == storage
+
+
 def test_malformed_saved_layout_is_reported_without_guessing(backup):
     with closing(sqlite3.connect(backup)) as conn, conn:
         conn.execute(

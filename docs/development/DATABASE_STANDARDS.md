@@ -960,6 +960,12 @@ and runs serially. It never accepts a URL for an existing database. It prints
 the image revision, PostgreSQL and host driver versions. A skipped, absent or
 deselected required case is a failure.
 
+Both majors must report `target_storage_full` for a confirmed PostgreSQL
+disk-full error during schema initialization or row transfer. The qualification
+case exhausts only a dedicated 16 MiB tmpfs tablespace. It checks that the
+partial stage stays closed to normal startup and that the unchanged SQLite
+backup stages successfully on a fresh target with sufficient space.
+
 For the separate release-scale rehearsal, set `PULLBOX_TEST_LARGE_CUTOVER=1`
 when running the same gate. Both supported majors must then also pass with a
 generated library of 8,192 shelves, 131,072 catalog issues, 81,920 historical

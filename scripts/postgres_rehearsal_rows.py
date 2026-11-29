@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from sqlalchemy.exc import DBAPIError
+
 from pullbox.models import Base
 from pullbox.services.database_migration_preflight import SOURCE_REVISION
 from pullbox.services.migration_row_comparison import (
@@ -17,6 +19,12 @@ STAGE_CLOSED_SQL = (
     "WHERE datid=d.oid AND pid<>pg_catalog.pg_backend_pid()) "
     "FROM pg_catalog.pg_database d WHERE datname=pg_catalog.current_database()"
 )
+
+
+def target_storage_full(exc: Exception) -> bool:
+    # Alembic wraps driver exceptions; the native COPY path does not.
+    driver = exc.orig if isinstance(exc, DBAPIError) else exc
+    return getattr(driver, "sqlstate", None) == "53100"
 
 
 async def compare_rows(db, pg, counts, *, retain=False):
@@ -56,6 +64,8 @@ async def compare_rows(db, pg, counts, *, retain=False):
                 snapshots[table] = await table_snapshot(
                     db, pg, table, definitions[table], counts[table], copy=True
                 )
+            except asyncpg.DiskFullError:
+                raise
             except asyncpg.PostgresError as exc:
                 field = exc.column_name
                 if field not in definitions[table]:

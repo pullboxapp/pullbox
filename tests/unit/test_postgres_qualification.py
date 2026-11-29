@@ -54,6 +54,17 @@ def test_gate_requires_gcd_add_and_exact_follow_up_on_both_majors():
         assert f"{module}test_exact_follow_up[{major}]" in nodes
 
 
+def test_gate_requires_recovering_from_target_disk_exhaustion():
+    from scripts.run_postgres_qualification import required_nodes
+
+    module = "tests/integration/test_postgres_transfer_stage.py::"
+    for major in (16, 18):
+        assert (
+            f"{module}test_full_target_stays_closed_and_original_retries_on_new_target[{major}]"
+            in required_nodes()
+        )
+
+
 @pytest.mark.parametrize(
     ("selection", "skip", "success"),
     [("", False, True), ("", True, False), ("-k one", False, False)],
