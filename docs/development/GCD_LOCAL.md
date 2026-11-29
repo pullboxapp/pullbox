@@ -15,6 +15,9 @@ checksum, or change provider health. Disabled sources skip the file check.
 Revalidating the same path updates its evidence without discarding the other
 catalog. To keep an older dump available, mount the replacement at a separate
 path; Pullbox does not back up the file itself.
+When activating a third path, Pullbox prefers the outgoing catalog as the restore
+choice if it still matches. If it cannot be verified and the earlier saved file
+still matches, Pullbox keeps that earlier file as the restore choice instead.
 
 **Restore previous catalog** selects only a server-recorded previous dump.
 The operator supplies the displayed policy revision and SHA-256, never a path.

@@ -35,6 +35,39 @@ async def two_catalogs(client, tmp_path):
     )
 
 
+@pytest.mark.parametrize("outgoing", ["missing", "changed", "healthy", "both_missing"])
+async def test_replacement_keeps_the_last_usable_restore_choice(
+    authenticated_client, tmp_path, outgoing
+):
+    client = authenticated_client
+    first, second, body = await two_catalogs(client, tmp_path)
+    third = gcd_dump(tmp_path / "third.db")
+    if outgoing in {"missing", "both_missing"}:
+        second.unlink()
+    elif outgoing == "changed":
+        with closing(sqlite3.connect(second)) as db, db:
+            db.execute("UPDATE gcd_series SET year_began=2001")
+    if outgoing == "both_missing":
+        first.unlink()
+    saved = await activate(client, third, body["revision"])
+    assert saved.status_code == 200, saved.text
+    history = (await client.get(STATUS)).json()
+    assert history["current"]["file_name"] == third.name
+    expected = first if outgoing in {"missing", "changed"} else second
+    assert history["previous"]["file_name"] == expected.name
+    restored = await client.post(
+        RESTORE,
+        json={"revision": history["revision"], "previous_sha256": history["previous"]["sha256"]},
+        headers=csrf(client),
+    )
+    if outgoing == "both_missing":
+        assert restored.status_code == 409
+        assert (await client.get(STATUS)).json() == history
+    else:
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["settings"]["database_path"] == str(expected)
+
+
 async def test_restore_swaps_catalogs_and_search_without_touching_dump_files(
     authenticated_client, tmp_path
 ):
@@ -62,6 +95,32 @@ async def test_restore_swaps_catalogs_and_search_without_touching_dump_files(
     assert (await client.post(RESTORE, json=body, headers=csrf(client))).status_code == 409
     assert (await client.get(STATUS)).json() == updated
     assert evidence() == files
+
+
+async def test_mount_check_cannot_overwrite_a_more_recent_replacement(
+    authenticated_client, tmp_path, monkeypatch
+):
+    client = authenticated_client
+    first, second, body = await two_catalogs(client, tmp_path)
+    second.unlink()
+    third, fourth = (gcd_dump(tmp_path / name) for name in ("third.db", "fourth.db"))
+    check = gcd_local_activation._bounded_mounted_state
+    replaced = False
+
+    async def concurrent_replacement(snapshot):
+        nonlocal replaced
+        if not replaced and snapshot.path == str(second):
+            replaced = True
+            newer = await activate(client, fourth, body["revision"])
+            assert newer.status_code == 200, newer.text
+        return await check(snapshot)
+
+    monkeypatch.setattr(gcd_local_activation, "_bounded_mounted_state", concurrent_replacement)
+    stale = await activate(client, third, body["revision"])
+    assert replaced and stale.status_code == 409
+    history = (await client.get(STATUS)).json()
+    assert history["current"]["file_name"] == fourth.name
+    assert history["previous"]["file_name"] == first.name
 
 
 @pytest.mark.parametrize(

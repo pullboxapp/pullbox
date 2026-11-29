@@ -45,6 +45,7 @@ from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.gcd_local_activation import (
     activate_snapshot,
     catalog_history,
+    keep_usable_previous,
     restore_previous_catalog,
     validate_for_request,
 )
@@ -453,19 +454,21 @@ async def _save_source(
 ) -> SourcePolicyRead:
     try:
         candidate = None
+        keep_previous = False
         if source is MetadataSource.GCD_LOCAL and body.enabled:
             await _require_source_revision(session, source, body.revision)
             await session.rollback()
             candidate = await validate_for_request(
                 body.settings.database_path, request.is_disconnected
             )
+            keep_previous = await keep_usable_previous(session, candidate)
             # Prove the semantic joins, not just table names, before activation.
             await GcdLocalSource(candidate).check()
         result = await save_source_policy(
             session, source, body, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
         )
         if candidate is not None:
-            await activate_snapshot(session, candidate)
+            await activate_snapshot(session, candidate, keep_previous=keep_previous)
     except SourceConfigurationConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:

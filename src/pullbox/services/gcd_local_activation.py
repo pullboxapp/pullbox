@@ -86,6 +86,12 @@ async def _mounted_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
         return "unavailable"
 
 
+async def _bounded_mounted_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
+    check = asyncio.create_task(_mounted_state(snapshot))
+    done, _ = await asyncio.wait({check}, timeout=1)
+    return check.result() if done else "unavailable"
+
+
 async def _describe(snapshot: GcdSnapshot | None, enabled: bool) -> GcdCatalogRead | None:
     if snapshot is None:
         return None
@@ -116,6 +122,18 @@ async def _snapshots(session: AsyncSession) -> tuple[GcdSnapshot | None, GcdSnap
 async def _local_policy(session: AsyncSession) -> SourcePolicyRead:
     return next(
         p for p in await read_source_policies(session) if p.source is MetadataSource.GCD_LOCAL
+    )
+
+
+async def keep_usable_previous(session: AsyncSession, candidate: GcdSnapshot) -> bool:
+    """Check before the policy write lock; the caller's revision guard covers both records."""
+    current, previous = await _snapshots(session)
+    await session.rollback()
+    if not current or not previous or candidate.path in (current.path, previous.path):
+        return False
+    return (
+        await _bounded_mounted_state(current) != "matches"
+        and await _bounded_mounted_state(previous) == "matches"
     )
 
 
@@ -171,20 +189,20 @@ async def restore_previous_catalog(
     )
     # A file can change while waiting for the policy lock. Check only its attributes
     # here and never hold the writer waiting indefinitely for a stalled mount.
-    check = asyncio.create_task(_mounted_state(previous))
-    done, _ = await asyncio.wait({check}, timeout=1)
-    if not done or check.result() != "matches":
+    if await _bounded_mounted_state(previous) != "matches":
         raise SourceConfigurationConflictError(unavailable)
     await activate_snapshot(session, previous)
     return result
 
 
-async def activate_snapshot(session: AsyncSession, candidate: GcdSnapshot) -> None:
+async def activate_snapshot(
+    session: AsyncSession, candidate: GcdSnapshot, *, keep_previous: bool = False
+) -> None:
     """Caller owns the policy revision lock and commits both records together."""
     current = await session.get(SystemConfig, ACTIVE_KEY, populate_existing=True)
     old = _saved_snapshot(current.value) if current is not None else None
     # Revalidation updates the evidence, but cannot restore old bytes at the same path.
-    if old is not None and old.path != candidate.path:
+    if old is not None and old.path != candidate.path and not keep_previous:
         previous = await session.get(SystemConfig, PREVIOUS_KEY, populate_existing=True)
         if previous is None:
             previous = SystemConfig(

@@ -81,3 +81,28 @@ def test_saved_catalog_survives_invalid_candidate_and_reports_missing_mount(
     expect(current).to_contain_text(first.name)
     expect(previous).to_contain_text("File missing")
     expect(restore).not_to_be_visible()
+
+
+def test_replace_missing_catalog_then_restore_last_working_file(
+    authed_page, seeded_server, tmp_path
+):
+    page = authed_page
+    SettingsPage(page, seeded_server).goto("metadata")
+    card = page.get_by_test_id("gcd-local-access")
+    field = card.get_by_label("GCD SQLite database", exact=True)
+    validate = card.get_by_role("button", name="Validate and enable GCD")
+    current = card.get_by_role("group", name="Last validated catalog")
+    previous = card.get_by_role("group", name="Previous catalog")
+    first, second, third = (gcd_dump(tmp_path / n) for n in ("A.db", "B.db", "C.db"))
+    for path in (first, second, third):
+        if path == third:
+            second.unlink()
+        field.fill(str(path))
+        validate.click()
+        expect(current).to_contain_text(path.name)
+    page.reload()
+    expect(previous).to_contain_text(first.name)
+    previous.get_by_role("button", name="Restore previous catalog").click()
+    expect(current).to_contain_text(first.name)
+    expect(previous).to_contain_text(third.name)
+    expect(field).to_have_value(str(first))
