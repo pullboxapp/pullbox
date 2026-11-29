@@ -203,6 +203,17 @@ def test_gcd_result_artwork_is_local_and_optional(
     assert 0 < len(paths) < 20 and all(path.startswith(seeded_server) for path in paths)
 
 
+def test_uninstalled_comicvine_catalog_points_to_download_not_credentials(
+    authed_page, seeded_server
+):
+    page = authed_page
+    page.goto(f"{seeded_server}/series/add?q=Missing+Catalog&source=comicvine_local")
+    notices = page.get_by_test_id("add-series-source-outcomes")
+    expect(notices).to_contain_text("download the local catalog in Metadata settings")
+    expect(notices).not_to_contain_text("credentials")
+    expect(page.get_by_test_id("add-series-empty-state")).not_to_be_visible()
+
+
 def test_source_switch_does_not_name_the_previous_provider_while_loading(
     authed_page, seeded_server, metron_search
 ):
@@ -221,6 +232,49 @@ def test_source_switch_does_not_name_the_previous_provider_while_loading(
         for route in pending:
             route.abort()
         page.unroute("**/series/add?**source=metron_api**")
+
+
+def test_partial_empty_preview_can_still_open_working_full_results(
+    authed_page, seeded_server, monkeypatch
+):
+    from pullbox.schemas.metadata_sources import SeriesDiscoveryRead, SourceOutcome
+    from pullbox.ui import series_routes
+
+    outcomes = [
+        SourceOutcome(source=Source.GCD_LOCAL, status="empty"),
+        SourceOutcome(source=Source.METRON_API, status="timeout", retry_after_seconds=3),
+    ]
+    snapshots = AsyncMock(
+        side_effect=[
+            SeriesDiscoveryRead(results=[], sources=outcomes),
+            SeriesDiscoveryRead(
+                results=[
+                    ProviderSeriesRead(
+                        source=Source.METRON_API,
+                        identity_namespace="metron",
+                        external_id="42",
+                        title="Recovered series",
+                    )
+                ],
+                sources=[SourceOutcome(source=Source.METRON_API, status="ok")],
+            ),
+        ]
+    )
+    monkeypatch.setattr(series_routes, "search_snapshot", snapshots)
+    page = authed_page
+    page.goto(f"{seeded_server}/series/add?q=Partial+catalog&search_mode=preview")
+    results = page.get_by_test_id("add-series-results")
+    expect(results.get_by_role("alert")).to_contain_text(
+        "No matches from the sources that responded"
+    )
+    expect(results.get_by_role("status").filter(has_text="Metron:")).to_contain_text("3 seconds")
+    expect(results).not_to_contain_text("No matches returned")
+    results.get_by_role("link", name="Search all results").click()
+    match = results.get_by_test_id("add-series-result-card")
+    expect(match).to_contain_text("Recovered series")
+    expect(match.get_by_role("button", name="Add", exact=True)).to_be_enabled()
+    expect(results.get_by_role("alert")).not_to_be_visible()
+    assert [call.args[0].search_mode for call in snapshots.await_args_list] == ["preview", "full"]
 
 
 def test_unavailable_source_can_be_switched_without_changing_the_title(

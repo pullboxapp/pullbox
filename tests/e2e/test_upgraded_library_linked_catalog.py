@@ -21,8 +21,11 @@ def _save_library_description(page, correction):
     dialog = page.get_by_role("dialog", name="Edit series metadata")
     dialog.get_by_label("Library only", exact=True).check()
     dialog.get_by_role("button", name="All fields", exact=True).click()
-    _source(page, dialog, "Description", "Enter correction")
-    dialog.get_by_label("New Description", exact=True).fill(correction)
+    if correction is None:
+        _source(page, dialog, "Description", "Remove manual override")
+    else:
+        _source(page, dialog, "Description", "Enter correction")
+        dialog.get_by_label("New Description", exact=True).fill(correction)
     dialog.get_by_role("button", name="Update preview", exact=True).click()
     with page.expect_response("**/27/metadata-editor/write") as write:
         dialog.get_by_role("button", name="Apply selected changes", exact=True).click()

@@ -2,6 +2,7 @@
 # ruff: noqa: F811 - pytest fixture imported from the owning Add API tests.
 
 from datetime import UTC, date, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import func, select
@@ -12,6 +13,7 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
+from pullbox.schemas.metadata_sources import SeriesDiscoveryRead, SourceOutcome
 from tests.api.test_metadata_sources_api import csrf
 from tests.api.test_source_series_add_api import source_add_setup  # noqa: F401
 from tests.ui.test_whats_new_ui_routes import _issue_summary
@@ -339,6 +341,27 @@ async def test_find_add_unconfigured_source_is_not_an_empty_search(
     assert data["search_results"] == []
     assert "No metadata source completed this search" in data["search_error"]
     assert any("Metron:" in message for message in data["search_source_messages"])
+
+
+async def test_find_add_distinguishes_partial_search_from_no_matches(
+    authenticated_client, release_cache, monkeypatch
+):
+    search = SeriesDiscoveryRead(
+        results=[],
+        sources=[
+            SourceOutcome(source="gcd_local", status="empty"),
+            SourceOutcome(source="metron_api", status="rate_limited", retry_after_seconds=37),
+        ],
+    )
+    monkeypatch.setattr("pullbox.ui.series_routes.search_snapshot", AsyncMock(return_value=search))
+    response = await authenticated_client.get(
+        f"/whats-new/find-series/{release_cache}/1514020?q=Batman"
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["search_results"] == []
+    assert "No matches from the sources that responded." in result["search_error"]
+    assert any("try again in 37 seconds" in message for message in result["search_source_messages"])
 
 
 async def test_discovery_requires_interactive_user_and_csrf(

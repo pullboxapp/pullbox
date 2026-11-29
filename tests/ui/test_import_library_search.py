@@ -93,6 +93,37 @@ async def test_unconfigured_source_in_review_does_not_suggest_renaming_the_serie
     assert "Back to library choices" in response.text
 
 
+async def test_partial_search_in_review_keeps_the_file_unmatched(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    async with sec_db() as session:
+        job_id, file_id, *_ = await seed_library_choice(session, tmp_path)
+        parent_id = (await session.get(ImportedFile, file_id)).import_series_id
+    monkeypatch.setattr(
+        "pullbox.ui.series_routes.search_snapshot",
+        AsyncMock(
+            return_value=SeriesDiscoveryRead(
+                results=[],
+                sources=[
+                    SourceOutcome(source=Source.GCD_LOCAL, status="empty"),
+                    SourceOutcome(source=Source.METRON_API, status="unavailable"),
+                ],
+            )
+        ),
+    )
+    response = await authenticated_client.get(
+        f"/import/{job_id}/series/{parent_id}/review-library-search?q=Harbor"
+    )
+    assert response.status_code == 200
+    assert "No matches from the sources that responded." in response.text
+    assert "No matching series returned" not in response.text
+    assert "Back to library choices" in response.text
+    async with sec_db() as session:
+        file = await session.get(ImportedFile, file_id)
+        assert file.status == ImportedFileStatus.NO_MATCH
+        assert not file.include_in_import and file.matched_issue_id is None
+
+
 async def test_review_search_rejects_other_sources_and_stale_reviews(
     authenticated_client, sec_db, tmp_path, monkeypatch
 ):

@@ -7,7 +7,7 @@
 >
   {{ comicvine_search_loading("add-series-results-loading", "add-series-results-loading", label="Searching metadata sources") }}
 
-  {% if is_preview_search and search_query and not search_error %}
+  {% if is_preview_search and search_query and (not search_error or search_partial_empty) %}
     <div
       data-testid="add-series-preview-notice"
       class="add-series-preview-notice"
@@ -25,7 +25,7 @@
         <p class="add-series-preview-notice-copy">
           {% if search_shown_count %}
             Showing {{ search_shown_count }} quick match{% if search_shown_count != 1 %}es{% endif %}.
-          {% else %}
+          {% elif not search_partial_empty %}
             No quick matches were found in the fast preview.
           {% endif %}
           Press Enter or search all results for a broader search of the selected sources.

@@ -25,8 +25,18 @@ as issue count). Manual corrections keep their own label. Empty fields and
 values without a recorded source do not get a source label. Previewing a new
 value does not change the source shown for the currently saved value.
 
+To change which linked provider supplies a series description, open
+**Settings > Metadata > Advanced domain priorities**, enable **Use a separate
+order for Core metadata**, move the preferred provider up, and save. On the
+series page, choose **Refresh metadata**, then **Edit metadata > All fields**.
+Under **Description**, compare **Library** with **Saved source**. The separate
+order changes core priority without editing the global setting or granting
+permission to rewrite comic files. Turn it off and save to use global priority again.
+
 Manual corrections and intentional clears survive provider refresh. Removing an
 override keeps the current value until configured refresh supplies a replacement.
+To return a corrected description to provider control, select **Update
+Description > Remove manual override**, preview and apply, then refresh the series.
 Missing source values cannot silently erase data. Required values cannot be
 cleared. User choices remain available after validation errors.
 

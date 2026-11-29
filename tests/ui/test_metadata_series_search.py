@@ -126,6 +126,29 @@ async def test_short_query_does_not_claim_a_completed_search(authenticated_clien
     discovery[0].assert_not_awaited()
 
 
+@pytest.mark.parametrize("mode", ["preview", "full"])
+@pytest.mark.parametrize("status", [SourceStatus.TIMEOUT, SourceStatus.RATE_LIMITED])
+async def test_empty_and_failed_sources_do_not_claim_a_complete_search(
+    authenticated_client, discovery, mode, status
+):
+    full, quick = discovery
+    (quick if mode == "preview" else full).return_value = SeriesDiscoveryRead(
+        results=[],
+        sources=[
+            SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.EMPTY),
+            SourceOutcome(source=Source.METRON_API, status=status, retry_after_seconds=37),
+        ],
+    )
+    response = await authenticated_client.get(f"/series/add?q=Example&search_mode={mode}")
+    assert "No matches from the sources that responded." in response.text
+    assert "try again in 37 seconds" in response.text
+    assert "No matches returned" not in response.text
+    assert "Try the exact title" not in response.text
+    if mode == "preview":
+        assert 'data-testid="add-series-full-search-button"' in response.text
+        assert "No quick matches were found" not in response.text
+
+
 async def test_filter_preview_and_pagination_keep_source_and_do_not_repeat_search(
     authenticated_client, discovery
 ):

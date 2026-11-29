@@ -644,6 +644,7 @@ async def load_add_series_search_context(
         "search_query": normalized_query,
         "add_series_sort": normalized_sort,
         "is_preview_search": False,
+        "search_partial_empty": False,
         "add_series_full_search_url": "",
         "search_results": [],
         "search_error": None,
@@ -710,6 +711,24 @@ async def load_add_series_search_context(
             base_context["search_error"] = (
                 "No metadata source completed this search. "
                 "Choose another source or check Metadata settings."
+            )
+            return base_context
+        if not snapshot.results and any(
+            outcome.status
+            in {
+                SourceStatus.TIMEOUT,
+                SourceStatus.UNAVAILABLE,
+                SourceStatus.RATE_LIMITED,
+                SourceStatus.AUTHENTICATION_FAILED,
+                SourceStatus.INVALID_CONFIG,
+                SourceStatus.INCOMPATIBLE_RESPONSE,
+            }
+            for outcome in snapshot.sources
+        ):
+            base_context["search_partial_empty"] = True
+            base_context["search_error"] = (
+                "No matches from the sources that responded. "
+                "Check the source messages before retrying."
             )
             return base_context
         searchable_total = len(snapshot.results)

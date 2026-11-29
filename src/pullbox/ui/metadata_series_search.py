@@ -61,6 +61,11 @@ _OUTCOME_TEXT = {
     SourceStatus.UNSUPPORTED: "does not support series search",
 }
 
+_LOCAL_SETUP = {
+    MetadataSource.COMICVINE_LOCAL: "download the local catalog in Metadata settings",
+    MetadataSource.GCD_LOCAL: "validate the GCD database path in Metadata settings",
+}
+
 
 def _resource_url(row: ProviderSeriesRead) -> str | None:
     if not row.resource_url:
@@ -101,6 +106,8 @@ def source_messages(snapshot: SeriesDiscoveryRead | StoryArcDiscoveryRead) -> li
     messages = []
     for outcome in snapshot.sources:
         detail = _OUTCOME_TEXT.get(outcome.status)
+        if outcome.status is SourceStatus.UNCONFIGURED:
+            detail = _LOCAL_SETUP.get(outcome.source, detail)
         if outcome.source is MetadataSource.METRON_API and outcome.retry_after_seconds:
             waiting = {
                 SourceStatus.RATE_LIMITED: "requests paused",

@@ -158,6 +158,23 @@ def test_metron_backoff_message_includes_when_to_retry():
     assert search.source_messages(snapshot) == ["Metron: requests paused; try again in 4 seconds."]
 
 
+@pytest.mark.parametrize(
+    ("source", "action"),
+    [
+        (Source.COMICVINE_LOCAL, "download the local catalog in Metadata settings"),
+        (Source.GCD_LOCAL, "validate the GCD database path in Metadata settings"),
+        (Source.COMICVINE_API, "needs credentials in Metadata settings"),
+        (Source.METRON_API, "needs credentials in Metadata settings"),
+        (Source.GCD_API_V2, "needs credentials in Metadata settings"),
+    ],
+)
+def test_unconfigured_search_names_the_required_setup(source, action):
+    snapshot = SeriesDiscoveryRead(
+        results=[], sources=[SourceOutcome(source=source, status=SourceStatus.UNCONFIGURED)]
+    )
+    assert search.source_messages(snapshot) == [f"{search.SOURCE_LABELS[source]}: {action}."]
+
+
 async def test_unreadable_catalog_does_not_bypass_search_admission(monkeypatch):
     started, release = asyncio.Event(), asyncio.Event()
 
