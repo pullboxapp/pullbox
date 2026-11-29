@@ -35,10 +35,17 @@ class PropagationRetry(BaseModel):
     job_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
-class PropagationTarget(BaseModel):
+class _PropagationIssue(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     issue_id: int = Field(gt=0, strict=True)
     label: str = Field(max_length=500)
+
+
+class PropagationReceipt(_PropagationIssue):
+    outcome: Literal["written", "current"]
+
+
+class PropagationTarget(_PropagationIssue):
     review_key: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
@@ -48,3 +55,5 @@ class PropagationPlan(PropagationReview):
     series_key: str = Field(pattern=r"^[a-f0-9]{64}$")
     mode: Literal["preview", "write"]
     targets: tuple[PropagationTarget, ...] = Field(min_length=1, max_length=10000)
+    # Report-only receipts. No review key or operation ID can authorize another write.
+    previous_results: tuple[PropagationReceipt, ...] = Field(default=(), max_length=10000)

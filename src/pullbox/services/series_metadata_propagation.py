@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.models import Issue, LibraryFile
 from pullbox.schemas.series_metadata_propagation import (
     PropagationPlan,
+    PropagationReceipt,
     PropagationReview,
     PropagationTarget,
 )
@@ -28,8 +29,12 @@ def read_plan(config: dict[str, Any]) -> PropagationPlan:
     if set(config) != {KEY}:
         raise ValueError("Invalid propagation job")
     plan = PropagationPlan.model_validate(config[KEY])
-    if len({t.issue_id for t in plan.targets}) != len(plan.targets) or any(
-        (t.review_key is not None) != (plan.mode == "write") for t in plan.targets
+    ids = [t.issue_id for t in plan.targets] + [r.issue_id for r in plan.previous_results]
+    if (
+        len(ids) > 10000
+        or len(set(ids)) != len(ids)
+        or (plan.previous_results and plan.mode != "write")
+        or any((t.review_key is not None) != (plan.mode == "write") for t in plan.targets)
     ):
         raise ValueError("Invalid propagation targets")
     return plan
@@ -121,6 +126,7 @@ async def approved_plan(
     ):
         raise ValueError("Wait for this series' preview or write to finish before continuing.")
     targets = []
+    completed = list(plan.previous_results)
     for item in await job_items(session, job):
         data = json.loads(item.after_state or "{}")
         before = json.loads(item.before_state or "{}")
@@ -128,6 +134,17 @@ async def approved_plan(
         if retry:
             if item.state != "COMPLETED":
                 targets.append(original)
+            else:
+                outcome = data.get("outcome") if isinstance(data, dict) else None
+                if outcome not in ("current", "written"):
+                    raise ValueError(
+                        "A completed file has no confirmed write result. Preview comic files again."
+                    )
+                completed.append(
+                    PropagationReceipt(
+                        issue_id=original.issue_id, label=original.label, outcome=outcome
+                    )
+                )
         elif data.get("outcome") == "ready":
             targets.append(original.model_copy(update={"review_key": data["review_key"]}))
     if selected is not None:
@@ -139,7 +156,9 @@ async def approved_plan(
         raise ValueError(
             "No unfinished eligible files are selected. Preview again or review the issue details."
         )
-    return plan.model_copy(update={"mode": "write", "targets": tuple(targets)})
+    return plan.model_copy(
+        update={"mode": "write", "targets": tuple(targets), "previous_results": tuple(completed)}
+    )
 
 
 async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict[str, object]:
@@ -197,13 +216,27 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
                 ),
             }
         )
+    counts.update(row.outcome for row in plan.previous_results)
+    # Put this attempt first. Only build prior-result rows for the requested page.
+    offset = len(items)
+    for row in plan.previous_results[max(0, (page - 1) * 20 - offset) : max(0, page * 20 - offset)]:
+        targets.append(
+            {
+                "issue_id": row.issue_id,
+                "label": row.label,
+                "outcome": row.outcome,
+                "file_name": "",
+                "changes": [],
+                "reason": "",
+            }
+        )
     return {
         "mode": plan.mode,
         "fields": sorted(plan.fields),
         "counts": dict(counts),
         "targets": targets,
         "page": page,
-        "pages": max(1, (len(items) + 19) // 20),
+        "pages": max(1, (len(items) + len(plan.previous_results) + 19) // 20),
         "ready_ids": ready_ids,
         "retryable": plan.mode == "write"
         and job.is_terminal

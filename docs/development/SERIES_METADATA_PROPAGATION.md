@@ -20,6 +20,11 @@ Cancellation stops unfinished work; a published file finishes journal accounting
 Retry retains the original operation IDs and approvals. Already-published files
 recover from their journals rather than being rewritten. Changed files or metadata
 require a new preview; retry does not silently approve new content.
+After a retry, the result count and pages cover the entire original write
+selection, including issues completed on a previous attempt. Only unfinished
+issues run again. Issues left out of the write are not counted as updated;
+use **Preview comic files** to see their current status and **Review issue**
+for a file that needs attention.
 
 ## Boundaries
 

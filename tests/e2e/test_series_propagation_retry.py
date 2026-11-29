@@ -1,0 +1,141 @@
+"""A retry recovers only an unfinished issue and reports the whole approved selection."""
+
+from datetime import UTC, datetime
+from zipfile import ZipFile
+
+import pytest
+from defusedxml.ElementTree import fromstring
+from playwright.sync_api import expect
+
+from pullbox.database import get_session_factory
+from pullbox.models import Issue, LibraryFile, Series
+from pullbox.models.library import FileFormat, LibraryFileStorageMode
+from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.utilities.executors import series_metadata_propagation as executor
+from tests.e2e.conftest import _run_async_blocking
+from tests.e2e.test_series_sidecar_recovery import managed_series as managed_series
+from tests.integration.postgres_import_workload import _comic
+
+pytestmark = pytest.mark.e2e
+
+
+def signature(path):
+    return path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
+
+
+def test_retry_recovers_one_journal_and_retains_the_selected_issue_results(
+    authed_page, seeded_server, managed_series, monkeypatch
+):
+    series_id, sidecar = managed_series
+    paths = [sidecar.with_name(f"Issue {n}.cbz") for n in (1, 2, 3)]
+
+    async def seed():
+        ids = []
+        async with get_session_factory().begin() as session:
+            series = await session.get(Series, series_id)
+            for n, path in enumerate(paths, 1):
+                _comic(path, str(n), series="Old title")
+                with ZipFile(path, "a") as archive:
+                    archive.writestr(
+                        "MetronInfo.xml",
+                        f"<MetronInfo><Series><Name>Old title</Name></Series>"
+                        f"<Number>{n}</Number></MetronInfo>",
+                    )
+                issue = Issue(series_id=series_id, issue_number=n, issue_number_text=str(n))
+                session.add(issue)
+                await session.flush()
+                ids.append(issue.id)
+                issue.comicvine_id = 93000000 + issue.id
+                session.add(
+                    IssueExternalIdentity(
+                        issue_id=issue.id,
+                        identity_namespace="comicvine",
+                        external_id=str(issue.comicvine_id),
+                        verification_state="verified",
+                        evidence_kind="provider_result",
+                    )
+                )
+                session.add(
+                    LibraryFile(
+                        issue_id=issue.id,
+                        library_root_id=series.library_root_id,
+                        file_path=str(path),
+                        file_name=path.name,
+                        file_size=path.stat().st_size,
+                        file_modified_at=datetime.fromtimestamp(path.stat().st_mtime, UTC),
+                        file_format=FileFormat.CBZ,
+                        storage_mode=LibraryFileStorageMode.REFERENCED
+                        if n == 3
+                        else LibraryFileStorageMode.MANAGED,
+                    )
+                )
+        return ids
+
+    ids = _run_async_blocking(seed())
+    before = [signature(p) for p in paths]
+    sidecar_before = signature(sidecar)
+    pages = []
+    for path in paths:
+        with ZipFile(path) as archive:
+            pages.append({n: archive.read(n) for n in archive.namelist() if n.endswith(".png")})
+    writes = []
+    writer = executor.write_file_metadata
+
+    async def lost_response(factory, issue_id, key, operation_id, **kwargs):
+        outcome = await writer(factory, issue_id, key, operation_id, **kwargs)
+        writes.append((issue_id, operation_id, outcome))
+        if issue_id == ids[1] and outcome == "written":
+            raise OSError("Lost job response after durable publication")
+        return outcome
+
+    monkeypatch.setattr(executor, "write_file_metadata", lost_response)
+    page = authed_page
+    page.goto(f"{seeded_server}/series/{series_id}")
+    opener = page.get_by_role("button", name="Update comic metadata", exact=True)
+    opener.click()
+    dialog = page.get_by_role("dialog", name="Update series comic metadata")
+    preview = dialog.get_by_role("button", name="Preview comic files", exact=True)
+    dialog.get_by_label("Series name", exact=True).check()
+    preview.click()
+    blocked = dialog.get_by_role("article").filter(has_text="Issue 3")
+    expect(blocked.get_by_role("link", name="Review issue")).to_have_attribute(
+        "href", f"/issues/{ids[2]}", timeout=15000
+    )
+    expect(blocked).to_contain_text("kept in place")
+    expect(dialog.get_by_test_id("series-propagation-results")).to_contain_text("Ready to update")
+    assert [signature(p) for p in paths] == before
+    dialog.get_by_role("button", name="Update 2 selected files", exact=True).click()
+    retry = dialog.get_by_role("button", name="Retry unfinished files", exact=True)
+    expect(retry).to_be_enabled(timeout=20000)
+    updated = [signature(p) for p in paths]
+    assert updated[0] != before[0] and updated[1] != before[1] and updated[2] == before[2]
+    retry.click()
+    expect(dialog.get_by_role("article").filter(has_text="Issue 2")).to_contain_text(
+        "Updated", timeout=20000
+    )
+    assert [signature(p) for p in paths] == updated
+    assert sorted((issue, result) for issue, _, result in writes) == sorted(
+        [(ids[0], "written"), (ids[1], "written"), (ids[1], "recovered")]
+    )
+    assert len({op for issue, op, _ in writes if issue == ids[1]}) == 1
+    page.reload()
+    opener.click()
+    expect(dialog.get_by_role("status").filter(has_text="2 updated")).to_be_visible()
+    expect(dialog.get_by_role("article").filter(has_text="Issue 1")).to_contain_text("Updated")
+    expect(retry).to_be_hidden()
+    preview.click()
+    expect(dialog.get_by_role("status").filter(has_text="2 already current")).to_be_visible()
+    expect(blocked.get_by_role("link", name="Review issue")).to_be_visible()
+    for i, path in enumerate(paths):
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert (
+                ci.findtext("Series")
+                == mi.findtext("Series/Name")
+                == ("Old title" if i == 2 else "Planet Atmos")
+            )
+            assert {n: archive.read(n) for n in archive.namelist() if n.endswith(".png")} == pages[
+                i
+            ]
+    assert [signature(p) for p in paths] == updated and signature(sidecar) == sidecar_before

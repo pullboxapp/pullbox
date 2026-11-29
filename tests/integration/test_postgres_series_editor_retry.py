@@ -1,7 +1,8 @@
-"""Keep the same series-sidecar retry boundary on both supported PostgreSQL majors."""
+"""Keep series sidecar and comic metadata retry boundaries on both PostgreSQL majors."""
 
 from tests.api import test_series_editor_recovery as recovery
 from tests.api import test_series_metadata_editor as editor
+from tests.api import test_series_propagation_retries as propagation
 from tests.integration.test_postgres_gcd_series import sec_db as sec_db
 from tests.integration.test_postgres_mylar import db_session as db_session
 from tests.integration.test_postgres_mylar import migrated_database as migrated_database
@@ -11,3 +12,6 @@ metadata_queue = editor.metadata_queue
 sidecar_target = editor.sidecar_target
 test_split_retry = recovery.test_split_folder_retry_does_not_rewrite_completed_targets
 test_blocked_folder = editor.test_blocked_sidecar_is_visible_but_never_automatically_retryable
+test_comic_retry_pages = (
+    propagation.test_repeated_retries_keep_every_selected_issue_on_exactly_one_results_page
+)
