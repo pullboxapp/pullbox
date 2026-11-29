@@ -95,6 +95,7 @@ async def _seed_adjacent_reader_issue(
     current_issue_id: int,
     source: Path,
     number: int = 2,
+    exact_number: str | None = None,
 ) -> int:
     async with factory() as session:
         current = await session.get(Issue, current_issue_id)
@@ -112,6 +113,8 @@ async def _seed_adjacent_reader_issue(
             title="Adjacent Issue",
             status=IssueStatus.OWNED,
         )
+        if exact_number is not None:
+            issue.issue_number_text = exact_number
         session.add(issue)
         await session.flush()
         stat = source.stat()
@@ -448,6 +451,51 @@ async def test_manifest_builds_server_owned_adjacent_issue_links(
         "issue_detail_url": f"/issues/{next_issue_id}",
         "download_url": f"/api/v1/issues/{next_issue_id}/download-file",
     }
+
+
+@pytest.mark.parametrize(("number", "suffixes"), [(13, ("A", "B", "C")), (50, ("", "-O", "-X"))])
+async def test_reader_navigates_exact_issue_numbers_in_series_order(
+    authenticated_client, sec_db, sec_app, tmp_path, number, suffixes
+):
+    source = tmp_path / "last.cbz"
+    _write_cbz(source)
+    last = await _seed_reader_issue(sec_db, source)
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, last)
+        issue.issue_number = number
+        issue.issue_number_text = f"{number}{suffixes[2]}"
+        series_id = issue.series_id
+    ids = [last]
+    for suffix in reversed(suffixes[:2]):
+        source = tmp_path / f"{number}{suffix}.cbz"
+        _write_cbz(source)
+        ids.insert(
+            0,
+            await _seed_adjacent_reader_issue(
+                sec_db,
+                current_issue_id=last,
+                source=source,
+                number=number,
+                exact_number=f"{number}{suffix}",
+            ),
+        )
+    if not suffixes[0]:  # Older libraries may have only the numeric value on a bare issue.
+        async with sec_db.begin() as session:
+            (await session.get(Issue, ids[0])).issue_number_text = None
+    sec_app.state.reader_content_service = ReaderContentService(cache_dir=tmp_path / "cache")
+    for index, current in enumerate(ids):
+        response = await authenticated_client.get(f"/api/v1/reader/issues/{current}/manifest")
+        assert response.status_code == 200
+        manifest = response.json()
+        for field, target in [("previous_issue", index - 1), ("next_issue", index + 1)]:
+            neighbor = manifest[field]
+            if target < 0 or target >= len(ids):
+                assert neighbor is None
+            else:
+                assert neighbor["issue_id"] == ids[target]
+                assert neighbor["issue_label"] == f"#{number}{suffixes[target]}"
+    detail = await authenticated_client.get(f"/series/{series_id}")
+    assert f'href="/issues/{ids[0]}?read=1"' in detail.text
 
 
 @pytest.mark.asyncio

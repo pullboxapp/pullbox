@@ -19,7 +19,6 @@ from pullbox.core.events import (
     ReaderWantToReadChanged,
     get_event_bus,
 )
-from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.page_sources import PageSourceError, PageSourceErrorCode, ReaderResourceLimits
 from pullbox.core.page_sources.capabilities import inspect_reader_capabilities
 from pullbox.schemas.reader import (
@@ -421,7 +420,6 @@ async def reader_manifest(
             adjacent = await load_adjacent_readable_issues(
                 session,
                 series_id=source.series_id,
-                current_issue_number=source.issue_number_value,
                 current_issue_id=issue_id,
             )
             previous, following = (
@@ -714,7 +712,7 @@ def _adjacent_response(
     issue_id = adjacent.issue_id
     return ReaderAdjacentIssueResponse(
         issue_id=issue_id,
-        issue_label=f"#{format_issue_number(adjacent.issue_number)}",
+        issue_label=f"#{adjacent.issue_number}",
         title=adjacent.title,
         manifest_url=f"/api/v1/reader/issues/{issue_id}/manifest",
         issue_detail_url=f"/issues/{issue_id}",

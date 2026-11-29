@@ -217,6 +217,8 @@ def test_series_resume_is_independent_of_arc_position_and_list_filter(
                 )
             ).one()
             issue.series_id = series_id
+            issue.issue_number = 1
+            issue.issue_number_text = "1A"
             return issue.id
 
     second = _run_async_blocking(move_second_chapter(1))
@@ -231,7 +233,10 @@ def test_series_resume_is_independent_of_arc_position_and_list_filter(
     expect(start).to_have_attribute("href", re.compile(r"^/issues/1\?read=1"))
     start.click()
     expect(issue_page.reader_status).to_have_text("Page 2 of 3")
-    page.get_by_test_id("comic-reader-next-issue").click()
+    page.get_by_role("button", name="Next issue, #1A", exact=True).click()
+    expect(page.get_by_test_id("comic-reader-previous-issue")).to_have_accessible_name(
+        "Previous issue, #1"
+    )
     with page.expect_response(
         lambda r: r.request.method == "PUT" and r.url.endswith(f"/{second}/progress")
     ):

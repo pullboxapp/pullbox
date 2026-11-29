@@ -569,7 +569,6 @@ async def test_adjacency_skips_unreadable_missing_and_unowned_issues(
     around_six = await load_adjacent_readable_issues(
         db_session,
         series_id=series.id,
-        current_issue_number=6,
         current_issue_id=issues[5].id,
     )
 

@@ -282,6 +282,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Read series**, **Previous issue**, and **Next issue** now follow exact issue
+  numbers such as #13A, #13B and #13C, even if you imported the issues out of order.
+  The reader keeps suffixes like #50-X in its navigation labels. Story Arc
+  reading still follows the arc's saved order.
+
 - Series searches now distinguish an unavailable source from a search with no
   matches. Add Series, What's New **Find & Add**, and import review keep the
   provider's reason visible so you can choose another source without changing the title.
