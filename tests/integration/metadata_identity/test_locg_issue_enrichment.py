@@ -26,6 +26,7 @@ from pullbox.services.metadata_baselines import (
 )
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
 from pullbox.services.metadata_series_refresh import refresh_series_from_sources
+from pullbox.services.whats_new_cache_service import WhatsNewCacheService
 from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter, reader
 from tests.integration.metadata_identity.test_locg_series_enrichment import (
     configured_sources,  # noqa: F401
@@ -72,8 +73,8 @@ def issue_release(identifier=1001, **updates):
     }
 
 
-async def setup(factory, *, exact=True, rows=None, age=timedelta()):
-    series_id, issue_id, data, cache_id = await prepare(factory, age=age)
+async def setup(factory, *, exact=True, rows=None, age=timedelta(), count=1):
+    series_id, issue_id, data, cache_id = await prepare(factory, age=age, count=count)
     data.issues[0].store_date = None
     data.issues[0].cover_date = None if exact else DAY
     async with factory.begin() as session:
@@ -420,3 +421,46 @@ async def test_many_variants_use_bounded_resolver_batches_and_share_one_issue(
         assert batches == [200, 5, 200, 5]
         assert await session.scalar(select(func.count()).select_from(Issue)) == 1
         await session.commit()
+
+
+@pytest.mark.parametrize(
+    "dispute", ["other_date", "other_number", "own_date", "changed_identity", "unidentified"]
+)
+async def test_overlapping_feed_date_disagreement(identity_probe_db, refresh_command, dispute):
+    _, factory, _ = identity_probe_db
+    first = issue_release(2000, issue_number="2", metron_issue_id=101)
+    if dispute == "own_date":
+        first.update(issue_number="1", metron_issue_id=100)
+    elif dispute in {"other_number", "unidentified"}:
+        first.pop("metron_issue_id")
+    if dispute == "unidentified":
+        first["issue_number"] = None
+    later = {**first, "store_date": "2026-10-07"}
+    if dispute == "changed_identity":
+        later.update(issue_number="3", metron_issue_id=102)
+    series_id, issue_id, data, _ = await setup(
+        factory,
+        count=2,
+        rows=[
+            issue_release(1001, metron_issue_id=100),
+            issue_release(3000, issue_number="2", metron_issue_id=101),
+            first,
+        ],
+    )
+    async with factory.begin() as session:
+        await WhatsNewCacheService().upsert_current_week(
+            session, store_date=DAY, payload={"issues": [later, first]}
+        )
+    async with factory() as session:
+        await refresh_command(session, series_id, issue_id, data)
+        issue = await session.get(Issue, issue_id)
+        assert issue.store_date == (DAY if dispute in {"other_date", "other_number"} else None)
+        if issue.store_date:
+            baseline = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, issue_id)
+            origin = next(o for o in baseline.snapshot.origins if o.field == "store_date")
+            assert origin.passive_release.release_ids == ("1001",)
+        if dispute in {"other_date", "other_number"}:
+            sibling = await session.scalar(
+                select(Issue).where(Issue.series_id == series_id, Issue.id != issue_id)
+            )
+            assert sibling.store_date is None

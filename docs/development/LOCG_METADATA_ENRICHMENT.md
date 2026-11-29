@@ -60,6 +60,11 @@ crosswalk, the normalized issue number and date must corroborate the local
 issue. Disputed crosswalks do not fall back to a number match. Variants that
 disagree about the date cannot fill the gap.
 
+If the current and upcoming feeds identify the same issue but disagree about
+its store date, that issue stays unfilled. Independently proven dates for other
+issues in the series can still be used. If a repeated release ID points to
+different issues, Pullbox does not use the series' cached issue dates.
+
 `FieldOrigin.passive_release` records the confirmed series ID, distinct release
 IDs and oldest contributing cache fetch timestamp. It is separate from
 `MetadataSource`, requires the same verified series identity in the snapshot, and
@@ -78,6 +83,12 @@ explicit paired-XML and series.json workflows consume the saved snapshot and
 retain their admission, preview and file-safety guarantees. Page rendering remains
 read-only. Enrichment does not create or promote Watches, attach identities,
 or alter import/recovery decisions. Watch promotion is a separate workflow.
+
+To verify a date, open the issue and select **Refresh metadata**, then **Field
+sources**. A date filled by What's New shows **LOCG release context**. To
+write the saved date to a managed comic, choose **Write file metadata**,
+review the preview, and select **Write both metadata files**. Only MetronInfo
+has a store date field. Pullbox does not use it as a ComicInfo cover date.
 
 ### Public Feed Field Audit
 

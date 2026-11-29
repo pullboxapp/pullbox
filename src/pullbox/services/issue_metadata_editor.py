@@ -109,6 +109,7 @@ EDITABLE_FIELDS = {
 }
 
 FIELD_HELP = {
+    "store_date": "Written to MetronInfo.xml only. The cover date is unchanged.",
     "web_links": "List reference links in the order you want. MetronInfo can mark one as primary. "
     "Provider links stay in their original documents, even if you clear this list.",
     **BARCODE_HELP,

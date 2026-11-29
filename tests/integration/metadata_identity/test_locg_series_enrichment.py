@@ -53,8 +53,8 @@ def release(identifier=1001):
     }
 
 
-async def prepare(factory, *, claim=IdentityVerificationState.VERIFIED, age=timedelta()):
-    series_id, issue_id, data = await seed(factory)
+async def prepare(factory, *, claim=IdentityVerificationState.VERIFIED, age=timedelta(), count=1):
+    series_id, issue_id, data = await seed(factory, count=count)
     data.series.publisher = None
     data.series.year_start = None
     data.series.volume = None

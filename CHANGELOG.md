@@ -282,6 +282,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Refresh metadata** can now fill a verified What's New store date even if
+  the feeds disagree about a different issue's date in the same series. The
+  disputed date stays blank. Refresh does not write to comic files.
+
 - Import File now checks the current library copy before asking whether to
   replace it. An older issue tab can no longer silently replace a file added
   from another tab, and a changed copy needs a fresh confirmation.
