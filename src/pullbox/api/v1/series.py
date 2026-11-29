@@ -20,6 +20,7 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from pullbox.schemas.issue import IssueListResponse
+from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.schemas.series import (
     SeriesBulkDelete,
@@ -44,8 +45,10 @@ from pullbox.services.metadata_series_adoption import (
     fetch_source_series_bundle,
 )
 from pullbox.services.metadata_service import MetadataService
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.search_targets import load_series_wanted_search_targets
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 from pullbox.services.series_service import SeriesService, want_auto_skipped_issues
 from pullbox.services.series_sidecar import (
     create_added_series_sidecar,
@@ -467,6 +470,18 @@ async def add_series(
                 logger.info("series_add_sidecar_result", series_id=record.id, outcome=outcome)
             return record
         except SeriesAdoptionError as exc:
+            if exc.status is SourceStatus.RATE_LIMITED:
+                reason = source_access_detail(
+                    SourceOutcome(
+                        source=body.source,
+                        status=exc.status,
+                        retry_after_seconds=exc.retry_after_seconds,
+                    )
+                )
+                raise HTTPException(
+                    409,
+                    f"{SOURCE_LABELS[body.source]}: {reason}. Select Retry preview to continue.",
+                ) from exc
             raise HTTPException(409, str(exc)) from exc
         except (
             WhatsNewSelectionError,

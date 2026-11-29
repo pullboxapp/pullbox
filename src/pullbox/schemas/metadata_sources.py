@@ -306,6 +306,7 @@ class SeriesPreviewQuery(BaseModel):
 
 class SeriesAddPreviewQuery(SeriesPreviewQuery):
     library_root_id: int | None = Field(default=None, gt=0, lt=2**63, strict=True)
+    revalidate: bool = Field(default=False, strict=True)
 
 
 class SeriesIssuePageQuery(SeriesPreviewQuery):

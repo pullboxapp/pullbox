@@ -171,6 +171,7 @@ async def preview_series(
                 runtime,
                 gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
                 read_cache=source_read_cache(session),
+                revalidate_reads=body.revalidate,
             ),
             body.source,
             body.external_id,

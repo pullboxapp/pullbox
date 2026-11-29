@@ -186,7 +186,7 @@ function addSeries(config = {}) {
         unconfigured: 'Configure this source in Metadata settings, then retry.',
         authentication_failed: 'Check this source\'s credentials in Metadata settings, then retry.',
         not_found: 'This series is no longer available from the selected source.',
-        rate_limited: 'This source is rate limited.' + (Number.isSafeInteger(retryAfter) && retryAfter > 0 ? ' Retry in ' + retryAfter + ' seconds.' : ' Try again later.'),
+        rate_limited: 'This source is rate limited.' + (Number.isSafeInteger(retryAfter) && retryAfter > 0 ? ' Retry in ' + retryAfter + (retryAfter === 1 ? ' second.' : ' seconds.') : ' Try again later.'),
         timeout: 'This source took too long to respond. Retry the preview.',
       };
       return reasons[status] || 'The preview could not be verified. Retry or check Metadata settings.';
@@ -229,7 +229,7 @@ function addSeries(config = {}) {
         const response = await fetch('/api/v1/metadata/series/preview', {
           method: 'POST', signal: controller.signal,
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },
-          body: JSON.stringify({ source, external_id: externalId, library_root_id: rootId }),
+          body: JSON.stringify({ source, external_id: externalId, library_root_id: rootId, ...(retry ? { revalidate: true } : {}) }),
         });
         const data = await response.json();
         if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
@@ -368,9 +368,9 @@ function importMetronSeries(config) {
       await this.loadPreview();
     },
 
-    async loadPreview() {
+    async loadPreview(retry = false) {
       if (this.adding || !this.showModal) return;
-      if (this.importContextReady) return shared.loadPreview.call(this);
+      if (this.importContextReady) return shared.loadPreview.call(this, retry);
       this.previewController?.abort();
       const controller = new AbortController();
       this.previewController = controller;
@@ -399,7 +399,7 @@ function importMetronSeries(config) {
         clearTimeout(timeout);
         if (sequence === this.previewSequence) this.previewLoading = false;
       }
-      if (this.importContextReady && this.showModal && !this.disposed) await shared.loadPreview.call(this);
+      if (this.importContextReady && this.showModal && !this.disposed) await shared.loadPreview.call(this, retry);
     },
 
     afterSeriesAdded() {
