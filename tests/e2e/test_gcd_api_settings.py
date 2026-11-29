@@ -19,7 +19,12 @@ TOKEN = "synthetic-browser-gcd-token"
 
 
 @pytest.fixture
-def sign_in_wire(monkeypatch):
+def gcd_wire_responses():
+    return {}
+
+
+@pytest.fixture
+def sign_in_wire(monkeypatch, gcd_wire_responses):
     from pullbox.providers.metadata import gcd_api_v2, sources
 
     original = gcd_api_v2.exchange_gcd_token
@@ -27,6 +32,8 @@ def sign_in_wire(monkeypatch):
 
     def handler(request):
         calls.append(request.method)
+        if request.method in gcd_wire_responses:
+            return gcd_wire_responses[request.method]
         if request.method == "POST":
             assert request.url == "https://www.comics.org/api/v2/auth/token/"
             return httpx.Response(200, json={"token": TOKEN})
@@ -142,7 +149,11 @@ def test_gcd_sign_in_failure_is_safe_and_clears_fields(gcd_page, status):
     fill_sign_in(card)
     page.route(
         "**/gcd_api_v2/production/sign-in",
-        lambda route: route.fulfill(status=status, json={"detail": "synthetic-browser-password"}),
+        lambda route: route.fulfill(
+            status=status,
+            headers={"Retry-After": "synthetic-browser-password"} if status == 429 else {},
+            json={"detail": "synthetic-browser-password"},
+        ),
     )
     card.get_by_role("button", name="Sign in and enable GCD", exact=True).click()
     expect(card.get_by_role("alert")).to_be_visible()
@@ -150,9 +161,68 @@ def test_gcd_sign_in_failure_is_safe_and_clears_fields(gcd_page, status):
     expect(card.get_by_label("GCD password", exact=True)).to_have_value("")
     assert "synthetic-browser-password" not in card.inner_text()
     assert TOKEN not in page.content()
+    if status == 429:
+        expect(card.get_by_role("alert")).to_contain_text("Wait before signing in again")
     if status in {409, 500}:
         card.get_by_role("button", name="Load saved GCD API settings", exact=True).click()
         expect(card.get_by_role("alert")).not_to_be_visible()
+
+
+@pytest.mark.parametrize(("upstream", "local_status"), [(429, 429), (503, 502)])
+def test_gcd_sign_in_shows_server_retry_delay(
+    gcd_page, gcd_wire_responses, sign_in_wire, upstream, local_status
+):
+    card = gcd_page.get_by_test_id("gcd-api-access")
+    gcd_wire_responses["POST"] = httpx.Response(
+        upstream, headers={"Retry-After": "75"}, json={"detail": "synthetic-browser-password"}
+    )
+    fill_sign_in(card)
+    with gcd_page.expect_response("**/gcd_api_v2/production/sign-in") as result:
+        card.get_by_role("button", name="Sign in and enable GCD").click()
+    assert result.value.status == local_status and result.value.headers["retry-after"] == "75"
+    expect(card.get_by_role("alert")).to_contain_text("75 seconds", timeout=2500)
+    expect(card.get_by_role("alert")).to_contain_text("saved source is unchanged")
+    expect(card.get_by_label("GCD username", exact=True)).to_have_value("")
+    expect(card.get_by_label("GCD password", exact=True)).to_have_value("")
+    expect(card.get_by_label("Enable GCD API v2", exact=True)).not_to_be_checked()
+    assert sign_in_wire == ["POST"]
+    assert "synthetic-browser-password" not in card.inner_text()
+
+
+@pytest.mark.parametrize("delay", [5, 75])
+def test_gcd_connection_check_announces_current_result_and_respects_hold(
+    gcd_page, gcd_wire_responses, sign_in_wire, delay
+):
+    page = gcd_page
+    card = page.get_by_test_id("gcd-api-access")
+    card.get_by_label("Enable GCD API v2", exact=True).check()
+    card.get_by_label("GCD API token", exact=True).fill(f"{TOKEN}-held-{delay}")
+    save(page)
+    health = page.get_by_test_id("metadata-source-health")
+    check = health.get_by_role("button", name="Test GCD API v2", exact=True)
+    row = health.get_by_text("GCD API v2", exact=True).locator("..")
+    gcd_wire_responses["GET"] = httpx.Response(401)
+    check.click()
+    expect(row.get_by_text("Authentication required", exact=True)).to_be_visible()
+    # Reload to start the next check with the persisted authentication hold.
+    page.reload()
+    expect(row.get_by_text("Authentication required", exact=True)).to_be_visible()
+    gcd_wire_responses["GET"] = httpx.Response(429, headers={"Retry-After": str(delay)})
+    with page.expect_response("**/sources/gcd_api_v2/test") as result:
+        check.click()
+    assert result.value.json()["outcome"]["status"] == "rate_limited"
+    expect(health.get_by_role("status")).to_have_text(
+        f"GCD API v2: Rate limited. Wait at least {delay} seconds before retrying.", timeout=2500
+    )
+    expect(row.get_by_text("Rate limited", exact=True)).to_be_visible()
+    expect(row.get_by_text("Requests can resume after", exact=False)).to_be_visible()
+    with page.expect_response("**/sources/gcd_api_v2/test") as held:
+        check.click()
+    outcome = held.value.json()["outcome"]
+    assert outcome["status"] == "rate_limited"
+    if delay == 5:
+        assert 5 < outcome["retry_after_seconds"] <= 60
+    assert sign_in_wire == ["GET", "GET"]
 
 
 def test_gcd_sign_in_disclosure_clears_drafts_and_cannot_overwrite_api_drafts(gcd_page):

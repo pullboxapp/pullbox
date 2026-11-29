@@ -97,7 +97,11 @@ and `POST /api/v1/metadata/sources/gcd_api_v2/production/sign-in`. An older
 server will not recognize these routes; the form never retries a beta route.
 Input and response sizes are bounded, errors cannot echo invalid secret inputs,
 and exchange/check calls run without a database transaction. Exchange requests
-share an endpoint cooldown and do not automatically retry.
+share an endpoint cooldown and do not automatically retry. If sign-in returns a
+bounded retry delay, Settings shows how long to wait without echoing the error
+body. **Test connection** reports the outcome of that check, not a previous
+account error. Its delay is a minimum; the source row shows when Pullbox's
+account hold expires if it is longer.
 
 The returned token must pass the existing source connection check before the
 revision-checked policy save. Failure preserves the saved token, enabled state,

@@ -62,6 +62,11 @@ function gcdLocalSettings(seed, csrf) {
   };
 }
 
+function metadataRetryDuration(seconds) {
+  if (!/^[1-9]\d{0,5}$/.test(seconds) || Number(seconds) > 7 * 86400) return '';
+  return seconds + (Number(seconds) === 1 ? ' second' : ' seconds');
+}
+
 function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
   const clone = value => JSON.parse(JSON.stringify(value));
   const upgradeMessage = 'This server does not have the production GCD connection. Update or restart Pullbox, then reload Metadata settings.';
@@ -94,7 +99,10 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
         const response = await fetch(url, {...options, signal: controller.signal,
           headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf,
             ...(credentialOrigin && {'X-GCD-Credential-Origin': credentialOrigin})}});
-        return {ok: response.ok, status: response.status, data: response.ok ? await response.json() : null};
+        return {
+          ok: response.ok, status: response.status, data: response.ok ? await response.json() : null,
+          retryDuration: metadataRetryDuration(response.headers.get('Retry-After')),
+        };
       } finally { clearTimeout(timeout); this.controller = null; }
     },
     async reload() {
@@ -176,12 +184,13 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
           return;
         }
         if (!response.ok) {
+          const wait = response.retryDuration && 'Wait ' + response.retryDuration + ' before signing in again.';
           const messages = new Map([
             [400, 'GCD did not accept the sign-in or token. Check your GCD credentials. The saved source is unchanged.'],
             [404, upgradeMessage],
             [405, upgradeMessage],
-            [429, 'GCD is rate-limited. Wait before signing in again. The saved source is unchanged.'],
-            [502, 'GCD sign-in or its connection check failed. Try again later. The saved source is unchanged.'],
+            [429, 'GCD is rate-limited. ' + (wait || 'Wait before signing in again.') + ' The saved source is unchanged.'],
+            [502, 'GCD sign-in or its connection check failed. ' + (wait || 'Try again later.') + ' The saved source is unchanged.'],
             [504, 'GCD sign-in or its connection check timed out. Try again later. The saved source is unchanged.'],
           ]);
           if (!messages.has(response.status)) throw new Error('sign-in');
@@ -442,7 +451,9 @@ function metadataSourceSettings(seed, csrf) {
     },
     status(item) {
       if (!item.capabilities.length && item.availability !== 'feature_disabled') return 'Not available in this build';
-      const state = item.availability || item.account?.status || item.last_status || 'not_checked';
+      return this.statusLabel(item.availability || item.account?.status || item.last_status || 'not_checked');
+    },
+    statusLabel(state) {
       return {
         ok: 'Ready', empty: 'Ready', disabled: 'Disabled', feature_disabled: 'Not released yet',
         not_implemented: 'Not available in this build', unconfigured: 'Not configured',
@@ -525,10 +536,9 @@ function metadataSourceSettings(seed, csrf) {
           return;
         }
         item.last_status = data.outcome.status;
-        this.healthMessage = this.labels[item.source] + ': ' + this.status(item) + '.';
-        if (data.outcome.retry_after_seconds != null) {
-          this.healthMessage += ' Retry in ' + data.outcome.retry_after_seconds + ' seconds.';
-        }
+        this.healthMessage = this.labels[item.source] + ': ' + this.statusLabel(data.outcome.status) + '.';
+        const wait = metadataRetryDuration(data.outcome.retry_after_seconds);
+        if (wait) this.healthMessage += ' Wait at least ' + wait + ' before retrying.';
       } catch (_) {
         if (this.alive) this.healthMessage = 'Could not check ' + this.labels[item.source] + '. Check the connection and retry.';
       } finally {
