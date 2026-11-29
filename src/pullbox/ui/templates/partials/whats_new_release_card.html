@@ -27,8 +27,8 @@
     </h3>
     <p class="mt-1 text-sm text-pb-text-sec">
       {{ release.series.title }}
-      {% if release.price %}
-        <span aria-hidden="true"> · </span>{{ "$%.2f"|format(release.price) }}
+      {% if release.price_label %}
+        <span aria-hidden="true"> · </span>{{ release.price_label }}
       {% endif %}
     </p>
 

@@ -13,23 +13,15 @@ from pullbox.database import get_session_factory
 from pullbox.models import LibraryRoot, Series, SeriesExternalIdentity
 from pullbox.models.whats_new import WhatsNewReleaseCache
 from pullbox.providers.metadata import sources
-from pullbox.services import whats_new_refresh_queue
 from pullbox.services.catalog import reader as catalog_reader
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_whats_new_find_add import release_page  # noqa: F401
+from tests.e2e.test_whats_new_page import isolated_release_feed as isolated_release_feed
 from tests.unit.test_catalog_reader import installed_reader
 
 pytestmark = pytest.mark.e2e
-
-
-@pytest.fixture(scope="module", autouse=True)
-def isolated_release_feed():
-    # Do not race a real upstream startup refresh against the seeded public feed.
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(whats_new_refresh_queue, "refresh_whats_new_cache_if_needed", AsyncMock())
-        yield
 
 
 @pytest.mark.parametrize(("theme", "width"), [("light", 1280), ("dark", 390), ("monitor", 320)])

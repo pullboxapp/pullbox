@@ -86,7 +86,7 @@
             data-sort-variants="{{ release.variant_count | default(0) }}"
             data-sort-pulls="{{ release.community_counts.pull | default(0) }}"
             data-sort-rating="{{ release.community_rating if release.community_rating is not none else '' }}"
-            data-sort-price="{{ release.price if release.price else '' }}"
+            data-sort-price="{{ release.price if release.price is not none else '' }}"
           >
             <td>
               <div class="whats-new-release-title-cell flex min-w-0 items-center gap-3">
@@ -123,7 +123,7 @@
               {% if release.community_rating is not none %}{{ "%.1f"|format(release.community_rating) }}{% else %}&mdash;{% endif %}
             </td>
             <td class="r table-mono-dim">
-              {% if release.price %}{{ "$%.2f"|format(release.price) }}{% else %}&mdash;{% endif %}
+              {% if release.price_label %}{{ release.price_label }}{% else %}&mdash;{% endif %}
             </td>
             {% if whats_new_actions_enabled %}
             <td class="r" data-discovery-series="{{ release.discovery_series_id or '' }}" data-discovery-issue="{{ release.local_issue.issue_id if release.local_issue else '' }}"

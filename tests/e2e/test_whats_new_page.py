@@ -5,13 +5,23 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, date, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
 from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
+from pullbox.services import whats_new_refresh_queue
 from tests.e2e.conftest import wait_for_htmx
 
 pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture(scope="module", autouse=True)
+def isolated_release_feed():
+    # Do not race a real upstream startup refresh against the seeded public feed.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(whats_new_refresh_queue, "refresh_whats_new_cache_if_needed", AsyncMock())
+        yield
 
 
 def _run_async_blocking(coro):  # type: ignore[no-untyped-def]
@@ -50,6 +60,7 @@ def _release_summary(
     publisher_id: int,
     price: float,
     issue_number: str,
+    currency: str | None = "USD",
 ) -> dict[str, object]:
     return {
         "locg_issue_id": locg_issue_id,
@@ -59,6 +70,7 @@ def _release_summary(
         "issue_number": issue_number,
         "store_date": "2026-05-20",
         "price": price,
+        "currency": currency,
         "community_rating": 4.0,
         "community_counts": {"pull": 1000},
         "variant_count": 0,
@@ -105,6 +117,7 @@ async def _seed_whats_new_current_week() -> None:
                             publisher_name="Zenith Press",
                             publisher_id=501,
                             price=9.99,
+                            currency="CAD",
                             issue_number="1",
                         ),
                         _release_summary(
@@ -114,7 +127,7 @@ async def _seed_whats_new_current_week() -> None:
                             series_id=960002,
                             publisher_name="Bravo Press",
                             publisher_id=502,
-                            price=1.99,
+                            price=0.00,
                             issue_number="1",
                         ),
                         _release_summary(
@@ -289,6 +302,11 @@ class TestWhatsNewPage:
         assert authed_page.locator("#whats-new-sort-input").input_value() == "price"
 
         price_header = authed_page.locator("[data-testid='whats-new-sort-price']").first
+        rows = authed_page.get_by_test_id("whats-new-release-row")
+        assert (
+            rows.filter(has_text="Atlas Deluxe #1").get_by_text("CAD 9.99", exact=True).is_visible()
+        )
+        assert rows.filter(has_text="Budget Hero #1").get_by_text("$0.00", exact=True).is_visible()
         price_header.click()
         wait_for_htmx(authed_page)
 

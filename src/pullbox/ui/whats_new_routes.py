@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime
 from functools import cmp_to_key
-from math import ceil
+from math import ceil, isfinite
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import urlencode
 
@@ -824,10 +824,24 @@ def _release_view(value: object) -> object:
     if not isinstance(value, dict):
         return value
     release = dict(value)
-    release["price"] = _parse_float(release.get("price"))
+    price = _parse_float(release.get("price"))
+    release["price"] = price if price is not None and isfinite(price) and price >= 0 else None
+    release["price_label"] = _price_label(release["price"], release.get("currency"))
     if "store_date" in release:
         release["store_date"] = _parse_date(release["store_date"])
     return release
+
+
+def _price_label(price: float | None, currency: object) -> str | None:
+    if price is None:
+        return None
+    code = currency.strip().upper() if isinstance(currency, str) else ""
+    amount = f"{price:.2f}"
+    if code == "USD":
+        return f"${amount}"
+    if len(code) == 3 and code.isascii() and code.isalpha():
+        return f"{code} {amount}"
+    return amount
 
 
 def _release_group_key(release: dict[str, Any]) -> tuple[object, ...] | None:
@@ -898,7 +912,10 @@ def _parse_float(value: object) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int | float):
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError:
+            return None
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
