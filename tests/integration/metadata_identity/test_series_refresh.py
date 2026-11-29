@@ -178,6 +178,10 @@ class RefreshAdapter(ReadAdapter):
         if self.wait:
             await self.wait.wait()
         if self.profile_failure:
+            if self.profile_failure is not SourceStatus.NOT_FOUND:
+                from pullbox.services.metadata_discovery import MetadataSourceError
+
+                raise MetadataSourceError(self.profile_failure)
             return MetadataFetch(status=self.profile_failure)
         return MetadataFetch(status=SourceStatus.OK, data=self.data.series)
 
@@ -783,10 +787,16 @@ async def test_failed_profile_is_not_retried_again_for_catalog_in_same_refresh(
     adapter = RefreshAdapter(data)
     adapter.profile_failure = failure
     async with factory() as session:
-        with pytest.raises(SeriesRefreshError):
+        with pytest.raises(SeriesRefreshError) as failure_result:
             await refresh_series_from_sources(
                 session, series_id, registry=refresh_registry(adapter)
             )
+        expected = {
+            SourceStatus.RATE_LIMITED: "rate limited",
+            SourceStatus.TIMEOUT: "timed out",
+            SourceStatus.NOT_FOUND: "review the provider match",
+        }[failure]
+        assert any(expected in notice for notice in failure_result.value.notices)
     assert adapter.calls == [("series", "42")]
 
 
@@ -919,8 +929,12 @@ async def test_changing_page_total_without_consistent_fallback_is_actionable_and
 
         adapters[Source.COMICVINE_API].issues = rate_limited
     async with factory() as session:
-        with pytest.raises(SeriesRefreshError, match="inconsistent issue counts"):
+        with pytest.raises(SeriesRefreshError, match="inconsistent issue counts") as blocked:
             await refresh_series_from_sources(session, series_id, registry=instance)
+        assert "ComicVine Local: catalog data was inconsistent" in " ".join(blocked.value.notices)
+        assert any("try again in 300 seconds" in notice for notice in blocked.value.notices) == (
+            fallback == "rate_limited"
+        )
         await session.commit()
     async with factory() as session:
         assert (await session.get(Series, series_id)).description == "Original description"

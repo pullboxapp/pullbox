@@ -73,9 +73,9 @@ def provider_refresh(monkeypatch):
     async def refresh(session, series_id):
         series = await session.get(Series, series_id)
         series.title = "Refreshed title"
-        return series
+        return metadata_series_refresh.SeriesCatalogRefresh(series, ())
 
-    monkeypatch.setattr(metadata_series_refresh, "refresh_series_from_sources", refresh)
+    monkeypatch.setattr(metadata_series_refresh, "refresh_series_catalog_from_sources", refresh)
 
 
 async def test_refresh_updates_managed_split_but_preserves_referenced_folder(
@@ -218,7 +218,7 @@ async def test_refresh_sidecar_boundaries(
             (await session.get(Series, series_id)).title = "Not committed"
             raise metadata_series_refresh.SeriesRefreshError("Catalog needs review")
 
-        monkeypatch.setattr(metadata_series_refresh, "refresh_series_from_sources", fail)
+        monkeypatch.setattr(metadata_series_refresh, "refresh_series_catalog_from_sources", fail)
     if scenario == "unsafe-json":
         sidecar.write_bytes(b"invalid original")
     result = await client.post(f"/api/v1/series/{series_id}/refresh", headers=headers)

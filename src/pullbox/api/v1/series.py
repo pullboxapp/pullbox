@@ -28,6 +28,7 @@ from pullbox.schemas.series import (
     SeriesDeleteContextRequest,
     SeriesDeleteContextResponse,
     SeriesListResponse,
+    SeriesRefreshResponse,
     SeriesResponse,
     SeriesUpdate,
     SourceSeriesCreate,
@@ -653,14 +654,14 @@ async def search_series(
     }
 
 
-@router.post("/{series_id}/refresh", response_model=SeriesResponse)
+@router.post("/{series_id}/refresh", response_model=SeriesRefreshResponse)
 async def refresh_series(
     series_id: int,
     request: Request,
     response: Response,
     _user: AuthenticatedUser,
     session: DbSession,
-) -> SeriesResponse:
+) -> SeriesRefreshResponse:
     """Refresh metadata and the issue catalog from configured, verified sources."""
     from pullbox.services.metadata_series_refresh import (
         SeriesRefreshError,
@@ -676,10 +677,12 @@ async def refresh_series(
             detail="Initial metadata sync is already in progress.",
         )
     try:
-        async with source_series_refresh_transaction(session, series_id):
+        async with source_series_refresh_transaction(session, series_id) as notices:
             record = await _load_series_response(session, series_id)
+            refreshed = SeriesRefreshResponse(**record.model_dump(), notices=notices)
     except SeriesRefreshError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        detail = " ".join((str(exc), *exc.notices))
+        raise HTTPException(status_code=409, detail=detail) from exc
     if getattr(request.state, "auth_method", None) in {"session", "local_bypass"}:
         sidecars = await sync_refreshed_series_sidecars(session, series_id)
         if sidecars is not None:
@@ -692,7 +695,7 @@ async def refresh_series(
                 outcome=sidecars.outcome,
                 folders=sidecars.counts,
             )
-    return record
+    return refreshed
 
 
 @router.post("/{series_id}/rename-folder", status_code=200)

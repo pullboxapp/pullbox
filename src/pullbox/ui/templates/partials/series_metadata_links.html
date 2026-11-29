@@ -18,6 +18,11 @@
       <button type="button" class="btn-ghost btn-sm" @click="openLink()" :disabled="loading">Link provider</button>
     </div>
   </div>
+  <div role="status" class="space-y-1 text-sm text-pb-text" x-show="refreshSourceNotices.length" x-cloak>
+    <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
+    <template x-for="notice in refreshSourceNotices" :key="notice"><p x-text="notice"></p></template>
+    <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
+  </div>
   <div class="flex flex-wrap items-center gap-2" x-show="sidecarNotice()" x-cloak>
     <p class="text-sm text-pb-text" role="status" x-text="sidecarNotice()"></p>
     <button type="button" class="btn-ghost btn-sm" x-show="sidecarOutcome === 'review'" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>

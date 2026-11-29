@@ -20220,11 +20220,22 @@ function seriesDetailPage(config) {
     metadataSyncing: false,
     metadataSyncTimer: null,
     issueSearchState: {},
+    refreshSourceNotices: [],
 
     init: function () {
       this.monitored = !!cfg.monitored;
       this.metadataSyncing = !!cfg.metadataSyncing;
       var url = new URL(window.location.href);
+      var state = window.history.state;
+      if (state && state.pullboxSeriesRefresh) {
+        var report = state.pullboxSeriesRefresh;
+        if (report.seriesId === cfg.seriesId && Array.isArray(report.notices)) {
+          this.refreshSourceNotices = report.notices;
+        }
+        state = Object.assign({}, state);
+        delete state.pullboxSeriesRefresh;
+        window.history.replaceState(state, "");
+      }
       if (url.searchParams.has("series-json")) {
         this.sidecarOutcome = url.searchParams.get("series-json");
         this.sidecarCounts = this.parseSidecarCounts(url.searchParams.get("series-json-counts"));
@@ -20579,6 +20590,9 @@ function seriesDetailPage(config) {
       var self = this;
       if (self.refreshing) return;
       self.refreshing = true;
+      self.refreshSourceNotices = [];
+      self.sidecarOutcome = "";
+      self.sidecarCounts = null;
       var failureMessage = "Failed to refresh metadata";
       fetch(cfg.refreshUrl, {
         method: "POST",
@@ -20592,13 +20606,23 @@ function seriesDetailPage(config) {
             }
             throw new Error(failureMessage);
           }
+          var body = await _readJsonBody(response);
+          var notices = body && Array.isArray(body.notices) ? body.notices : [];
           var destination = new URL(self.currentDetailUrl(), window.location.origin);
           var sidecars = response.headers.get("X-Pullbox-Series-Json");
           if (sidecars) {
             destination.searchParams.set("series-json", sidecars);
             var counts = self.parseSidecarCounts(response.headers.get("X-Pullbox-Series-Json-Counts"));
             if (counts) destination.searchParams.set("series-json-counts", JSON.stringify(counts));
-          } else self.dispatchToast("Metadata refreshed", "success");
+          } else if (!notices.length) self.dispatchToast("Metadata refreshed", "success");
+          if (notices.length) {
+            // Show this result after reloading the saved series, without putting messages in URLs.
+            window.history.replaceState(Object.assign({}, window.history.state, {
+              pullboxSeriesRefresh: { seriesId: cfg.seriesId, notices: notices }
+            }), "", destination);
+            window.location.reload();
+            return;
+          }
           setTimeout(function () {
             window.location.assign(destination);
           }, 500);

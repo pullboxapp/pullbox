@@ -39,6 +39,14 @@ Under **Description**, compare **Library** with **Saved source**. The separate
 order changes core priority without editing the global setting or granting
 permission to rewrite comic files. Turn it off and save to use global priority again.
 
+If another linked source can supply a complete issue list, **Refresh metadata**
+can still succeed during an outage. **Series partially refreshed** in
+**Metadata sources** identifies the unavailable source and what to do next.
+The separate `series.json` report describes only folder writes. If no source
+can supply a complete catalog, the refresh stops before changing the library
+or writing sidecars. Bring the source back or wait for its reported retry
+interval, then refresh again. A healthy refresh clears the source warning.
+
 Manual corrections and intentional clears survive provider refresh. Removing an
 override keeps the current value until configured refresh supplies a replacement.
 To return a corrected description to provider control, select **Update

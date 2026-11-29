@@ -130,6 +130,10 @@ class SeriesResponse(BaseModel):
     updated_at: datetime
 
 
+class SeriesRefreshResponse(SeriesResponse):
+    notices: tuple[str, ...] = ()
+
+
 SERIES_BULK_UPDATE_MAX_IDS = 10_000
 
 
