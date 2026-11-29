@@ -36,7 +36,7 @@ from pullbox.core.metadata_identity_state import (
 from pullbox.models import LibraryRoot, SeriesExternalIdentity, SeriesInterest, User
 from pullbox.models.series_interest import SeriesInterestState as State
 from pullbox.models.whats_new import WhatsNewReleaseCache
-from pullbox.schemas.metadata_sources import SourceCapability, SourceStatus
+from pullbox.schemas.metadata_sources import SourceCapability, SourceOutcome, SourceStatus
 from pullbox.services.library_root_management import validate_managed_library_root
 from pullbox.services.metadata_catalog_review import approve_catalog_review
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -50,8 +50,10 @@ from pullbox.services.metadata_series_adoption import (
     SourceSeriesBundle,
     fetch_source_series_bundle,
 )
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.series_interest import ACTIVE_STATES
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 from pullbox.services.whats_new_cache_service import upcoming_cache_key
 
 if TYPE_CHECKING:
@@ -62,6 +64,19 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 _RETRY = {SourceStatus.TIMEOUT, SourceStatus.UNAVAILABLE, SourceStatus.RATE_LIMITED}
+
+
+class PublishedCatalogDeferredError(SeriesAdoptionError):
+    """No corroborated catalog yet; only bounded source outcomes are safe to display."""
+
+    def __init__(self, failures: list[SourceOutcome]) -> None:
+        notices = [
+            f"{SOURCE_LABELS[item.source]}: {source_access_detail(item)}." for item in failures
+        ]
+        super().__init__(
+            " ".join([*notices, "Retry Add Series or use Find & Add."]),
+            status=SourceStatus.UNAVAILABLE,
+        )
 
 
 @dataclass(frozen=True)
@@ -159,7 +174,7 @@ async def fetch_published_catalog(
         revalidate_reads=True,
     )
     await session.rollback()
-    retry = False
+    failures = []
     for source in registry.ordered_sources():
         identity = claims.get(source.identity_namespace)
         if not identity or registry.source_availability(source, SourceCapability.ISSUE_LIST):
@@ -169,8 +184,14 @@ async def fetch_published_catalog(
                 registry, source, identity, source_revision=registry.runtime[source].policy.revision
             )
         except SeriesAdoptionError as exc:
-            if exc.status in _RETRY:
-                retry = True
+            if exc.status is not None and exc.status in _RETRY:
+                failures.append(
+                    SourceOutcome(
+                        source=source,
+                        status=exc.status,
+                        retry_after_seconds=exc.retry_after_seconds,
+                    )
+                )
                 continue
             if exc.status in {
                 SourceStatus.NOT_FOUND,
@@ -193,9 +214,9 @@ async def fetch_published_catalog(
         if not claims.keys() <= verified.keys():
             continue  # A lower-priority source may corroborate every supplied ID.
         return approve_catalog_review(bundle, None)
-    raise SeriesAdoptionError(
-        "No available exact catalog.", status=SourceStatus.UNAVAILABLE if retry else None
-    )
+    if failures:
+        raise PublishedCatalogDeferredError(failures)
+    raise SeriesAdoptionError("No available exact catalog.")
 
 
 async def _add(session: AsyncSession, job: WatchAdd) -> None:

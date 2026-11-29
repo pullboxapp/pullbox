@@ -56,6 +56,7 @@ from pullbox.services.whats_new_refresh_queue import (
     run_whats_new_refresh,
 )
 from pullbox.services.whats_new_track import track_release_series
+from pullbox.services.whats_new_watch_add import PublishedCatalogDeferredError
 
 if TYPE_CHECKING:
     from pullbox.models.whats_new import WhatsNewReleaseCache
@@ -162,7 +163,7 @@ async def add_published_series(
         raise HTTPException(404, "Release discovery actions are not enabled.")
     try:
         return await add_exact_release(session, body, user.id)
-    except WhatsNewSelectionError as exc:
+    except (WhatsNewSelectionError, PublishedCatalogDeferredError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except (
         SeriesAdoptionError,

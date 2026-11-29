@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from html import unescape
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
@@ -125,6 +126,29 @@ async def test_exact_add_from_release_uses_normal_policy_and_is_repeat_safe(
         'data-testid="whats-new-local-series"'
         in (await authenticated_client.get("/whats-new")).text
     )
+
+
+@pytest.mark.parametrize("http_status", [429, 503, 200])
+async def test_exact_add_reports_temporary_source_failures_not_invalid_catalogs(
+    authenticated_client, sec_db, published, source_add_setup, http_status
+):
+    selected = await offer(authenticated_client)
+    source_add_setup["responses"].append(
+        httpx.Response(http_status, text="private diagnostic", headers={"Retry-After": "60"})
+    )
+    result = await submit(authenticated_client, selected)
+    assert result.status_code == 409 and "private diagnostic" not in result.text
+    if http_status == 200:
+        assert "could not be confirmed. Use Find & Add." in result.text
+        assert "Retry Add Series" not in result.text
+    else:
+        assert "Metron:" in result.text and "Retry Add Series or use Find & Add." in result.text
+        if http_status == 429:
+            assert "try again in 60 seconds" in result.text
+    async with sec_db() as db:
+        for model in (Series, Issue, SeriesExternalIdentity):
+            assert await db.scalar(select(func.count()).select_from(model)) == 0
+    assert not list(source_add_setup["root"].iterdir())
 
 
 @pytest.mark.parametrize(

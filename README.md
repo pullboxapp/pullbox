@@ -338,6 +338,12 @@ Pullbox remembers the selected library. A refresh can add the monitored series
 when publication and an exact provider match are confirmed. If it needs your
 choice, open **Pull List > Watching > Find & Add** and review the provider result.
 
+If a provider asks Pullbox to wait, leave the Watch in place. Other Watches
+with confirmed matches can still be added during the same refresh. A later
+refresh can add the waiting series once its catalog is available. If you used
+**Add Series** yourself, retry that button after the displayed wait or choose
+**Find & Add** to review another source.
+
 If the saved library is offline, restore the mount and use **Recheck library**.
 Changing the default does not redirect an existing Watch. If you removed its
 library, close the finder, choose **Cancel Watch**, then use **Find & Add** in
