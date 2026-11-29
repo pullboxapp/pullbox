@@ -590,7 +590,7 @@ class TestSeriesDetailRouteContracts:
         assert "issue list and release metadata" in response.text
         if catalog_state in {"partial", "failed"}:
             assert 'data-testid="series-detail-catalog-refresh"' in response.text
-            assert "Retry metadata sync" in response.text
+            assert "Refresh metadata" in response.text
         else:
             assert 'data-testid="series-detail-catalog-refresh"' not in response.text
 

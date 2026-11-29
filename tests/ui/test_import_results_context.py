@@ -411,11 +411,13 @@ async def test_load_import_results_context_counts_pending_catalog_sync(db_sessio
 
     assert context["catalog_sync_pending_count"] == 1
     assert context["catalog_sync_failed_count"] == 1
-    assert context["catalog_sync_attention_count"] == 2
-    assert [item.title for item in context["catalog_sync_series"]] == [
-        "Needs Retry",
-        "Still Syncing",
-    ]
+    assert context["catalog_review_total"] == 1
+    from pullbox.ui.import_follow_up import load_import_follow_up_context
+
+    follow_up = await load_import_follow_up_context(
+        db_session, view="all", requested_page=1, job_id=job.id
+    )
+    assert [item.title for item in follow_up["catalog_review_rows"]] == ["Needs Retry"]
 
 
 @pytest.mark.asyncio

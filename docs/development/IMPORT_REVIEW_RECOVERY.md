@@ -168,6 +168,13 @@ do not appear.
 Step 5 remains a concise completion receipt. When follow-up exists, it shows an
 above-fold count and a direct link to that import's Follow-up workspace.
 
+A partial issue list is not a queued update. For a partial list or a catalog
+that needs manual retry, use **Review follow-up → Issue catalogs to refresh**,
+open the series, and select **Refresh metadata**. Results count each series
+once even if several import groups contributed files. Catalogs awaiting a
+background update or automatic retry stay out of this list. Opening Follow-up
+does not contact a provider, rerun the import or write a comic.
+
 Available recovery actions are intentionally narrow:
 
 A later task or optional Story Arc failure does not hide these actions after

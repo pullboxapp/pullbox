@@ -20,7 +20,6 @@ from pullbox.models.import_job import (
 )
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, LibraryRoot
-from pullbox.models.series import IssueCatalogState, Series
 from pullbox.models.story_arc import (
     ImportedStoryArcStatus,
     IssueStoryArc,
@@ -48,6 +47,7 @@ from pullbox.services.import_safety_diagnostics import (
 )
 from pullbox.services.import_terminal_recovery import allows_terminal_import_recovery
 from pullbox.services.import_workflow_state import import_control_state_for_job
+from pullbox.ui.import_catalog_follow_up import catalog_outcome_counts
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -525,41 +525,6 @@ async def _orphaned_file_no_match_count(session: AsyncSession, job_id: int) -> i
         ).scalar_one()
         or 0
     )
-
-
-async def _load_catalog_sync_series(session: AsyncSession, job_id: int) -> list[Series]:
-    """Return imported series whose full ComicVine issue catalog is not complete yet."""
-    state_rank = {
-        IssueCatalogState.FAILED: 0,
-        IssueCatalogState.PARTIAL: 1,
-        IssueCatalogState.HYDRATING: 2,
-    }
-    result = await session.execute(
-        select(Series)
-        .join(ImportedSeries, ImportedSeries.series_id == Series.id)
-        .where(
-            ImportedSeries.import_job_id == job_id,
-            ImportedSeries.status == ImportSeriesStatus.IMPORTED,
-            Series.issue_catalog_state.in_(
-                [
-                    IssueCatalogState.HYDRATING,
-                    IssueCatalogState.PARTIAL,
-                    IssueCatalogState.FAILED,
-                ]
-            ),
-        )
-        .order_by(
-            case(
-                *[
-                    (Series.issue_catalog_state == state, rank)
-                    for state, rank in state_rank.items()
-                ],
-                else_=99,
-            ),
-            Series.sort_title.asc(),
-        )
-    )
-    return list(result.unique().scalars().all())
 
 
 def _positive_int(value: object) -> int | None:
@@ -1078,13 +1043,8 @@ async def load_import_results_context(
 
     write_counts = await outstanding_metadata_write_counts(session, job_id)
     archive_metadata_failed_count = write_counts.get("failed", 0)
-    catalog_sync_series = await _load_catalog_sync_series(session, job_id)
-    catalog_sync_failed_count = sum(
-        1
-        for series in catalog_sync_series
-        if series.issue_catalog_state == IssueCatalogState.FAILED
-    )
-    catalog_sync_pending_count = len(catalog_sync_series) - catalog_sync_failed_count
+    catalogs = await catalog_outcome_counts(session, job_id)
+    manual_catalogs = catalogs.get("partial", 0) + catalogs.get("failed", 0)
     rollback_journal_summary = await _load_rollback_journal_summary(session, job_id)
     story_arc_results_summary = await _load_story_arc_results_summary(session, job_id)
     follow_up_group_count = (
@@ -1097,7 +1057,7 @@ async def load_import_results_context(
         + int(files_failed > 0)
         + int(job.status is ImportJobStatus.FAILED and files_safety_blocked > 0)
         + int(story_arc_results_summary["story_arcs_follow_up_count"] > 0)
-        + int(catalog_sync_failed_count > 0)
+        + int(manual_catalogs > 0)
         + int(archive_metadata_failed_count > 0)
     )
     rollback_incomplete = bool(
@@ -1129,12 +1089,13 @@ async def load_import_results_context(
         "files_no_match": files_no_match,
         "orphaned_file_no_match_count": orphaned_file_no_match_count,
         "identified_series_file_no_match_count": identified_series_file_no_match_count,
-        "catalog_sync_pending_count": catalog_sync_pending_count,
+        "catalog_sync_pending_count": catalogs.get("pending", 0),
+        "catalog_sync_retry_count": catalogs.get("retry", 0),
+        "catalog_sync_partial_count": catalogs.get("partial", 0),
         "archive_metadata_failed_count": archive_metadata_failed_count,
         "archive_metadata_pending_count": write_counts.get("pending", 0),
-        "catalog_sync_failed_count": catalog_sync_failed_count,
-        "catalog_sync_attention_count": len(catalog_sync_series),
-        "catalog_sync_series": catalog_sync_series,
+        "catalog_sync_failed_count": catalogs.get("failed", 0),
+        "catalog_review_total": manual_catalogs,
         "files_failed": files_failed,
         "files_skipped": files_skipped,
         "source_changed_files": source_changed_files,

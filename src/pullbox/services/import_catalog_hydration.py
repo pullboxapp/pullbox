@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+    from sqlalchemy.sql.elements import ColumnElement
 
 logger = structlog.get_logger(__name__)
 
@@ -459,6 +460,16 @@ async def _run_planned_catalog_hydration_batch(
     return recovered
 
 
+def retryable_catalog_error_filter() -> ColumnElement[bool]:
+    """Stored failures the catalog worker can retry without an operator."""
+    return or_(
+        Series.issue_catalog_error.startswith(_RETRYABLE_ERROR_PREFIX),
+        Series.issue_catalog_error.ilike("%HTTP 420%"),
+        Series.issue_catalog_error.ilike("%HTTP 429%"),
+        Series.issue_catalog_error.ilike("%rate limit%"),
+    )
+
+
 async def load_pending_catalog_hydration(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -480,12 +491,7 @@ async def load_pending_catalog_hydration(
         if recent_provider_pause is not None:
             return []
 
-        retryable_failure = or_(
-            Series.issue_catalog_error.startswith(_RETRYABLE_ERROR_PREFIX),
-            Series.issue_catalog_error.ilike("%HTTP 420%"),
-            Series.issue_catalog_error.ilike("%HTTP 429%"),
-            Series.issue_catalog_error.ilike("%rate limit%"),
-        )
+        retryable_failure = retryable_catalog_error_filter()
         stmt = (
             sa_select(Series.id, Series.monitored)
             .where(

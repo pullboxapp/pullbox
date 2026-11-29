@@ -116,6 +116,37 @@ def _ctx(request: Request, user: object | None = None, **kwargs: object) -> dict
     return dict(context)
 
 
+@router.get("/import/{job_id}/catalog-review", response_class=HTMLResponse, include_in_schema=False)
+async def import_catalog_review(
+    job_id: int,
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    page: int = Query(1, ge=1),
+) -> Response:
+    from pullbox.ui.import_catalog_follow_up import catalog_outcome_counts, catalog_review_page
+
+    job = await session.get(ImportJob, job_id)
+    if (
+        job is None
+        or job.archived_at is not None
+        or job.status not in {ImportJobStatus.COMPLETED, ImportJobStatus.FAILED}
+    ):
+        raise NotFoundError("ImportJob", job_id)
+    counts = await catalog_outcome_counts(session, job.id)
+    total = counts.get("partial", 0) + counts.get("failed", 0)
+    return _templates().TemplateResponse(
+        request,
+        "partials/import_catalog_review.html",
+        _ctx(
+            request,
+            user,
+            job=job,
+            **await catalog_review_page(session, job.id, page=page, total=total),
+        ),
+    )
+
+
 @router.get(
     "/import/{job_id}/metadata-writes", response_class=HTMLResponse, include_in_schema=False
 )

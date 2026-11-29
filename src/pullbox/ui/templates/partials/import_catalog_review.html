@@ -1,0 +1,18 @@
+{% from "components/pagination.html" import pagination %}
+<ul class="space-y-2">
+  {% for series in catalog_review_rows %}
+  <li class="flex flex-wrap items-center gap-2">
+    <a href="/series/{{ series.id }}#issue-catalog" class="btn-ghost btn-sm">{{ series.title }}</a>
+    {% if series.issue_catalog_state.value == 'partial' %}
+    <span class="pill pill-warning">Incomplete issue list</span>
+    {% else %}
+    <span class="pill pill-error">Metadata update failed</span>
+    {% endif %}
+  </li>
+  {% else %}
+  <li class="section-copy">No issue catalogs need a manual refresh.</li>
+  {% endfor %}
+</ul>
+{% if catalog_pages|default(1) > 1 %}
+{{ pagination(catalog_page, catalog_pages, '/import/' ~ job.id ~ '/catalog-review', hx_target='#import-catalog-review', hx_swap='innerHTML', hx_select='', hx_push_url='false', id_prefix='catalog-review-') }}
+{% endif %}
