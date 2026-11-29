@@ -134,8 +134,10 @@ def inspect_rows(run, ids):
     for i in range(0, len(ids), 64):
         data = run("container", "inspect", "--format", FIELDS, *ids[i : i + 64])
         for line in data.splitlines():
-            cid, *row = json.loads(line)
-            rows[cid] = row
+            cid, *state, mounts, managed, unclean = json.loads(line)
+            # Docker does not guarantee mount order. Keep every record and field.
+            mounts.sort(key=lambda mount: mount["Destination"])
+            rows[cid] = [*state, mounts, managed, unclean]
     if sorted(rows) != ids:
         raise OfflineCheckError("inventory_changed")
     return rows

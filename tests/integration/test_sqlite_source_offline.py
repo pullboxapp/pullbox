@@ -33,7 +33,19 @@ def test_unqualified_source_is_never_offline_evidence(layout):
         module["check_source_paths"](config, mounts)
 
 
-def test_restart_during_inventory_invalidates_report_even_with_same_container_id(monkeypatch):
+@pytest.mark.parametrize(
+    "change",
+    [
+        "order_only",
+        "restart",
+        "source",
+        "writable",
+        "propagation",
+        "removed_mount",
+        "new_container",
+    ],
+)
+def test_offline_inventory_distinguishes_mount_order_from_real_changes(monkeypatch, change):
     module = runpy.run_path(str(SCRIPT))
     inspect = module["inspect_source"]
     cid = "a" * 64
@@ -43,6 +55,8 @@ def test_restart_during_inventory_invalidates_report_even_with_same_container_id
         if args[0] == "info":
             return "engine|linux|Linux"
         if args[:2] == ("container", "ls"):
+            if change == "new_container" and observations:
+                return cid + "\n" + "b" * 64
             return cid
         template = args[3]
         if template == "{{.Id}}":
@@ -51,12 +65,27 @@ def test_restart_during_inventory_invalidates_report_even_with_same_container_id
             return '"PULLBOX_DB_URL=sqlite:////data/db"\n"PULLBOX_LIBRARY_ROOT=/data/library"'
         assert template == module["FIELDS"]
         observations.append(True)
-        mounts = [{"Destination": "/data", "Source": "/private-source", "Type": "bind", "RW": True}]
+        data = {"Destination": "/data", "Source": "/private-source", "Type": "bind", "RW": True}
+        extra = {"Destination": "/imports", "Source": "/files", "Type": "bind", "RW": False}
+        mounts = [data, extra]
+        started = "first"
+        if len(observations) > 1:
+            mounts.reverse()
+            if change == "restart":
+                started = "second"
+            elif change == "source":
+                extra["Source"] = "/different-files"
+            elif change == "writable":
+                extra["RW"] = True
+            elif change == "propagation":
+                extra["Propagation"] = "shared"
+            elif change == "removed_mount":
+                mounts.remove(extra)
         return json.dumps(
             [
                 cid,
                 "exited",
-                "first" if len(observations) == 1 else "second",
+                started,
                 "stopped",
                 "no",
                 mounts,
@@ -68,6 +97,11 @@ def test_restart_during_inventory_invalidates_report_even_with_same_container_id
     monkeypatch.setenv("DOCKER_HOST", "unix:///test-socket")
     monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     monkeypatch.setitem(inspect.__globals__, "docker", replay)
+    if change == "order_only":
+        blockers, _, writers, _ = inspect("source", None)
+        assert not blockers and not writers
+        assert len(observations) == 2
+        return
     with pytest.raises(module["OfflineCheckError"], match="inventory_changed"):
         inspect("source", None)
 
