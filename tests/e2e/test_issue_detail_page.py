@@ -237,7 +237,12 @@ def untagged_import_preview(authed_page):
     # These progress-only scenarios use a synthetic file browser, not a disk file.
     authed_page.route(
         "**/api/v1/issues/2/import-file/metadata-preview",
-        lambda route: route.fulfill(status=200, content_type="application/json", body="null"),
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body="null",
+            headers={"X-Pullbox-Import-Target": "unowned"},
+        ),
     )
 
 
@@ -1204,6 +1209,7 @@ class TestIssueDetailPage:
 
         assert request_info.value.post_data_json == {
             "allow_resource_safety_exception": False,
+            "reviewed_target": "unowned",
             "file_path": "/tmp/imports/Batman 002.cbz",
             "move_to_library": True,
         }

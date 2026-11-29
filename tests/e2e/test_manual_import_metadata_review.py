@@ -262,6 +262,7 @@ def test_manual_editor_requires_updated_preview_and_replacement_consent(
         editor = body.get("editor")
         title = (editor or {}).get("edits", {}).get("title", {}).get("value")
         route.fulfill(
+            headers={"X-Pullbox-Import-Target": "c" * 64},
             json={
                 "ready": bool(title),
                 "review_key": ("b" if title else "a") * 64,
@@ -305,7 +306,7 @@ def test_manual_editor_requires_updated_preview_and_replacement_consent(
                 ]
                 if editor is not None
                 else [],
-            }
+            },
         )
 
     def start(route):
@@ -377,6 +378,7 @@ def test_manual_import_reviews_fields_before_start(
     def preview(route):
         selected = route.request.post_data_json.get("choices", {}).get("issue.page_count")
         route.fulfill(
+            headers={"X-Pullbox-Import-Target": "unowned"},
             json={
                 "ready": bool(selected),
                 "review_key": ("b" if selected else "a") * 64,
@@ -393,7 +395,7 @@ def test_manual_import_reviews_fields_before_start(
                         ],
                     }
                 ],
-            }
+            },
         )
 
     def start(route):
@@ -436,6 +438,7 @@ def test_manual_import_reviews_fields_before_start(
     assert starts == [
         {
             "file_path": "/imports/fixture.cbz",
+            "reviewed_target": "unowned",
             "move_to_library": True,
             "allow_resource_safety_exception": False,
             "metadata_approval": {
@@ -487,12 +490,13 @@ def test_long_manual_review_scrolls_between_visible_header_and_actions(
     page.route(
         "**/api/v1/issues/2/import-file/metadata-preview",
         lambda route: route.fulfill(
+            headers={"X-Pullbox-Import-Target": "unowned"},
             json={
                 "ready": False,
                 "review_key": "a" * 64,
                 "context_key": "b" * 64,
                 "conflicts": conflicts,
-            }
+            },
         ),
     )
     page.goto(f"{seeded_server}/issues/2")

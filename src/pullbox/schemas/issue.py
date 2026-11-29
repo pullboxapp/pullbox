@@ -51,6 +51,12 @@ class ManualFileImportRequest(BaseModel):
     """Request body for manually importing a file for an issue."""
 
     file_path: str = Field(..., min_length=1, description="Absolute path to the comic file")
+    reviewed_target: str | None = Field(
+        default=None,
+        pattern=r"^(unowned|[a-f0-9]{64})$",
+        max_length=64,
+        description="Library target version returned by the issue import preview.",
+    )
     preserve_source: bool = Field(
         False, description="Copy to a separate managed artifact; never move or link the source."
     )

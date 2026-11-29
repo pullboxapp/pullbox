@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
+from fastapi import Response
 from sqlalchemy import delete, select
 
 from pullbox.models import Issue, LibraryFile
@@ -87,7 +88,11 @@ async def test_worker_refuses_changed_issue_identity_before_replacing_an_owned_c
         async with factory() as session:
             assert (
                 await preview_import_file_metadata(
-                    issue_id, ManualFileImportPreviewRequest(file_path=str(source)), None, session
+                    issue_id,
+                    ManualFileImportPreviewRequest(file_path=str(source)),
+                    None,
+                    session,
+                    Response(),
                 )
                 is None
             )
@@ -290,11 +295,15 @@ async def test_editor_replacement_needs_separate_current_file_confirmation(
             before = target.read_bytes()
             with pytest.raises(HTTPException, match="separate source") as rejected:
                 await preview_import_file_metadata(
-                    issue_id, body.model_copy(update={"file_path": str(target)}), None, session
+                    issue_id,
+                    body.model_copy(update={"file_path": str(target)}),
+                    None,
+                    session,
+                    Response(),
                 )
             assert rejected.value.status_code == 409 and target.read_bytes() == before
             return
-        preview = await preview_import_file_metadata(issue_id, body, None, session)
+        preview = await preview_import_file_metadata(issue_id, body, None, session, Response())
         assert preview.ready and preview.existing_file_id == file_id
     if case == "changed-target":
         import os
@@ -375,11 +384,19 @@ async def test_manual_editor_previews_and_applies_only_approved_edits(
 
         with pytest.raises(HTTPException, match="series editor"):
             await preview_import_file_metadata(
-                issue_id, ManualFileImportPreviewRequest.model_validate(review), None, session
+                issue_id,
+                ManualFileImportPreviewRequest.model_validate(review),
+                None,
+                session,
+                Response(),
             )
         review["choices"]["series.title"] = "library"
         preview = await preview_import_file_metadata(
-            issue_id, ManualFileImportPreviewRequest.model_validate(review), None, session
+            issue_id,
+            ManualFileImportPreviewRequest.model_validate(review),
+            None,
+            session,
+            Response(),
         )
         conflict = next(c for c in preview.conflicts if c.key == "series.title")
         assert [option.source for option in conflict.options if option.selectable] == ["library"]

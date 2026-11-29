@@ -40,6 +40,7 @@ from pullbox.core.library_file_ownership import (
     resolve_referenced_library_root,
     validate_file_identity_signature,
 )
+from pullbox.core.library_import_review import check_import_target, require_replaceable_target
 from pullbox.core.library_leave_in_place import handle_leave_in_place as _handle_leave_in_place
 from pullbox.core.library_materialization import (
     paths_on_same_filesystem,
@@ -275,6 +276,7 @@ async def register_library_file(
     replacement_trash_dir: Path | None = None,
     preserve_replaced_artifact: bool = False,
     reviewed_replacement_signature: dict[str, int | str] | None = None,
+    reviewed_import_target: str | None = None,
     source_scan_root: Path | None = None,
     strict_import_target: bool = False,
     recover_existing_managed_artifact: bool = False,
@@ -312,6 +314,7 @@ async def register_library_file(
         replacement_trash_dir=replacement_trash_dir,
         preserve_replaced_artifact=preserve_replaced_artifact,
         reviewed_replacement_signature=reviewed_replacement_signature,
+        reviewed_import_target=reviewed_import_target,
         source_scan_root=source_scan_root,
         strict_import_target=strict_import_target,
         recover_existing_managed_artifact=recover_existing_managed_artifact,
@@ -352,6 +355,7 @@ async def register_library_file_with_metadata(
     replacement_trash_dir: Path | None = None,
     preserve_replaced_artifact: bool = False,
     reviewed_replacement_signature: dict[str, int | str] | None = None,
+    reviewed_import_target: str | None = None,
     source_scan_root: Path | None = None,
     strict_import_target: bool = False,
     recover_existing_managed_artifact: bool = False,
@@ -469,6 +473,20 @@ async def register_library_file_with_metadata(
         if inspect.isawaitable(callback_result):
             await callback_result
 
+    async def stage_replacement(current: Issue, artifact: Path) -> _ReplacementStash | None:
+        if reviewed_import_target is not None:
+            await check_import_target(
+                session, current.id, current.library_file, reviewed_import_target
+            )
+        return await _stage_replacement_file(
+            current,
+            artifact,
+            replace_existing_library_file=replace_existing_library_file,
+            replacement_trash_dir=replacement_trash_dir,
+            preserve_replaced_artifact=preserve_replaced_artifact,
+            reviewed_replacement_signature=reviewed_replacement_signature,
+        )
+
     try:
         # Prevent callers with dirty ORM state from opening a SQLite write
         # transaction before we finish the slow planning/materialization work.
@@ -542,6 +560,12 @@ async def register_library_file_with_metadata(
                 else loaded_issue
             )
             series = effective_issue.series
+            if reviewed_import_target is not None:
+                await check_import_target(
+                    session, issue.id, effective_issue.library_file, reviewed_import_target
+                )
+                if effective_issue.library_file is None:
+                    strict_import_target = True
 
             # 5. Resolve library root
             if effective_storage_mode == LibraryFileStorageMode.REFERENCED:
@@ -644,14 +668,7 @@ async def register_library_file_with_metadata(
                         strict_import=strict_import_target,
                     )
                     target_path = target.path
-                    replacement_stash = await _stage_replacement_file(
-                        effective_issue,
-                        prepared_source,
-                        replace_existing_library_file=replace_existing_library_file,
-                        replacement_trash_dir=replacement_trash_dir,
-                        preserve_replaced_artifact=preserve_replaced_artifact,
-                        reviewed_replacement_signature=reviewed_replacement_signature,
-                    )
+                    replacement_stash = await stage_replacement(effective_issue, prepared_source)
                     same_filesystem = await asyncio.to_thread(
                         paths_on_same_filesystem,
                         prepared_source,
@@ -696,14 +713,7 @@ async def register_library_file_with_metadata(
                         source_scan_root=source_scan_root,
                         strict_import=strict_import_target,
                     )
-                    replacement_stash = await _stage_replacement_file(
-                        effective_issue,
-                        prepared_source,
-                        replace_existing_library_file=replace_existing_library_file,
-                        replacement_trash_dir=replacement_trash_dir,
-                        preserve_replaced_artifact=preserve_replaced_artifact,
-                        reviewed_replacement_signature=reviewed_replacement_signature,
-                    )
+                    replacement_stash = await stage_replacement(effective_issue, prepared_source)
                     if _can_materialize_cbz_with_comicinfo(
                         prepared_source,
                         transfer_method,
@@ -1029,6 +1039,8 @@ async def _stage_replacement_file(
         return None
 
     library_file = issue.library_file
+    if not preserve_replaced_artifact:
+        require_replaceable_target(library_file)
     original_path = Path(library_file.file_path)
     if reviewed_replacement_signature is not None and (
         original_path.is_symlink()

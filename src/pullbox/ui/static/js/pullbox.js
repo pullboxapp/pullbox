@@ -19604,7 +19604,7 @@ function issueDetailPage(config) {
     deletingIssueFile: false,
     importing: false,
     cancellingImport: false,
-    importReplacementConfirmed: false,
+    importConfirmedTarget: null,
     importMetadataPreview: null,
     importMetadataChoices: {},
     importFields: null,
@@ -19704,7 +19704,7 @@ function issueDetailPage(config) {
       this.form.file_name = selection.name;
       this.form.file_size = selection.size || 0;
       this.form.file_ext = selection.ext || "";
-      this.importReplacementConfirmed = false;
+      this.importConfirmedTarget = null;
       this.importMetadataPreview = null;
       this.importMetadataChoices = {};
       this.importFields = null;
@@ -20027,6 +20027,7 @@ function issueDetailPage(config) {
 
       try {
         var approval = null;
+        var reviewedTarget = null;
         if (cfg.importMetadataPreviewUrl) {
           this.importState = "checking";
           var last = this.importMetadataPreview;
@@ -20049,6 +20050,10 @@ function issueDetailPage(config) {
             );
             throw new Error(_extractApiErrorMessage(previewResponse, preview, "Unable to review file metadata."));
           }
+          reviewedTarget = previewResponse.headers.get("X-Pullbox-Import-Target");
+          if (!reviewedTarget || !/^(unowned|[a-f0-9]{64})$/.test(reviewedTarget)) {
+            throw new Error("Could not verify the current library file. Reload this issue and choose the file again.");
+          }
           if (!preview && (last || edits)) throw new Error("Paired import settings changed. Close this review and select the file again.");
           var changed = preview && last && editorAction !== "open" && preview.context_key !== last.context_key;
           this.importMetadataPreview = preview;
@@ -20059,7 +20064,7 @@ function issueDetailPage(config) {
             }
             this.importFields.preview = preview;
             if (changed || editorAction === "open") this.importFields.initializeFields(preview);
-            if (changed) { this.importMetadataChoices = {}; this.importReplacementConfirmed = false; }
+            if (changed) { this.importMetadataChoices = {}; this.importConfirmedTarget = null; }
             this.importFields.choicesDirty = !!changed;
             if (!approveMetadata || changed || !preview.ready || !last || preview.review_key !== last.review_key) {
               this.importState = "metadata_review";
@@ -20079,7 +20084,8 @@ function issueDetailPage(config) {
             if (edits) approval.editor = edits;
           }
         }
-        if ((cfg.hasLibraryFile || (preview && preview.existing_file_id)) && (!this.importReplacementConfirmed || (approval && approval.editor))) {
+        if (!reviewedTarget) throw new Error("Reload this issue to check the current library file before importing.");
+        if (reviewedTarget !== "unowned" && (this.importConfirmedTarget !== reviewedTarget || (approval && approval.editor))) {
           this.importModalOpen = false;
           var replaceConfirmed = await pbConfirm({
             title: "Replace Issue File",
@@ -20092,7 +20098,7 @@ function issueDetailPage(config) {
             return;
           }
           this.importModalOpen = true;
-          this.importReplacementConfirmed = true;
+          this.importConfirmedTarget = reviewedTarget;
         }
         if (approval && approval.editor && preview.existing_file_id) approval.replace_file_id = preview.existing_file_id;
         this.importState = "running";
@@ -20100,6 +20106,7 @@ function issueDetailPage(config) {
           file_path: this.form.file_path,
           move_to_library: this.form.move_to_library,
           allow_resource_safety_exception: allowSafetyException,
+          reviewed_target: reviewedTarget,
         };
         if (approval) requestBody.metadata_approval = approval;
         if (cfg.preserveImportSource) requestBody.preserve_source = true;

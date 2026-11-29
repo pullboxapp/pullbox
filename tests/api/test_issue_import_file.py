@@ -1286,3 +1286,107 @@ async def test_get_manual_issue_import_progress_returns_snapshot(
     assert data["state"] == "running"
     assert data["current_file_stage"] == "transferring"
     assert data["current_file_progress_pct"] == 68
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["request", "worker"])
+async def test_reviewed_import_refuses_new_or_changed_target(
+    client, _db_factory, tmp_path, monkeypatch, background
+):
+    from pathlib import Path
+
+    from pullbox.config import get_settings
+    from pullbox.tasks import issue_import_task
+    from tests.integration.metadata_identity.test_manual_import_preserved_pair import (
+        tagged_manual_source,
+    )
+
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        issue, source, _ = await tagged_manual_source(_db_factory, tmp_path, 2, "copy")
+        endpoint = f"/api/v1/issues/{issue}/import-file"
+        body = {"file_path": str(source)}
+        original = source.read_bytes()
+        first = await client.post(endpoint + "/metadata-preview", json=body)
+        assert first.status_code == 200 and first.json() is None
+        assert first.headers.get("X-Pullbox-Import-Target") == "unowned"
+        owned = await client.post(endpoint, json={**body, "reviewed_target": "unowned"})
+        assert owned.status_code == 201, owned.text
+        path = Path(owned.json()["file_path"])
+        preview = await client.post(endpoint + "/metadata-preview", json=body)
+        revision = preview.headers["X-Pullbox-Import-Target"]
+        assert len(revision) == 64
+        # The registry ID and path stay the same when a file is edited in place.
+        before = path.read_bytes() + b"new library edit"
+        path.write_bytes(before)
+        for stale in ("unowned", revision):
+            request = {**body, "reviewed_target": stale}
+            if background:
+                monkeypatch.setattr(issue_import_task, "get_session_factory", lambda: _db_factory)
+                await issue_import_task._run_issue_import(issue, request)
+                result = issue_import_task.get_issue_import_progress_state(issue)
+                assert result.state == "failed" and "changed after preview" in result.error_message
+            else:
+                blocked = await client.post(endpoint, json=request)
+                assert blocked.status_code == 409 and "changed after preview" in blocked.text
+            assert path.read_bytes() == before and source.read_bytes() == original
+            assert not list((tmp_path / "trash").rglob("*.cbz"))
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("case", ["changed_during_conversion", "kept_in_place"])
+async def test_manual_replacement_preserves_current_file(
+    client, _db_factory, tmp_path, monkeypatch, case
+):
+    from pathlib import Path
+
+    from pullbox.config import get_settings
+    from pullbox.core import file_ops
+    from pullbox.models.library import LibraryFileStorageMode
+    from tests.integration.metadata_identity.test_manual_import_preserved_pair import (
+        tagged_manual_source,
+    )
+    from tests.unit.test_nonzip_metadata_writing import nonzip_archive
+
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        issue, source, members = await tagged_manual_source(_db_factory, tmp_path, 2, "copy")
+        endpoint = f"/api/v1/issues/{issue}/import-file"
+        owned = await client.post(endpoint, json={"file_path": str(source)})
+        assert owned.status_code == 201, owned.text
+        path = Path(owned.json()["file_path"])
+        other = nonzip_archive(source.with_suffix(".cb7"), list(members.items()))
+        incoming, before = other.read_bytes(), path.read_bytes()
+        request = {"file_path": str(other)}
+        if case == "kept_in_place":
+            async with _db_factory.begin() as session:
+                file = await session.get(LibraryFile, owned.json()["library_file_id"])
+                file.storage_mode = LibraryFileStorageMode.REFERENCED
+            preview = await client.post(endpoint + "/metadata-preview", json=request)
+        else:
+            preview = await client.post(endpoint + "/metadata-preview", json=request)
+            request["reviewed_target"] = preview.headers["X-Pullbox-Import-Target"]
+            prepare = file_ops._prepare_source_artifact
+            before += b"changed while converting"
+
+            async def change_after_conversion(*args, **kwargs):
+                result = await prepare(*args, **kwargs)
+                path.write_bytes(before)
+                return result
+
+            monkeypatch.setattr(file_ops, "_prepare_source_artifact", change_after_conversion)
+        blocked = await client.post(endpoint, json=request)
+        if case == "kept_in_place":
+            assert (preview.status_code, blocked.status_code, path.read_bytes() == before) == (
+                409,
+                409,
+                True,
+            ), blocked.text
+            assert "kept in place" in preview.text and "kept in place" in blocked.text
+        assert blocked.status_code == 409, blocked.text
+        assert path.read_bytes() == before and other.read_bytes() == incoming
+        assert not list((tmp_path / "trash").rglob("*.cbz"))
+    finally:
+        get_settings.cache_clear()

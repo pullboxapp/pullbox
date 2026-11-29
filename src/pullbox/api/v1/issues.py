@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import joinedload, selectinload
@@ -19,6 +19,7 @@ from pullbox.composition.airdcpp import (
 from pullbox.config import get_settings
 from pullbox.core.exceptions import ConfigurationError, NotFoundError, ValidationError
 from pullbox.core.file_safety import classify_resource_safety_exception
+from pullbox.core.library_import_review import ImportTargetReviewError, import_target_version
 from pullbox.models.airdcpp import AirDcppAcquisition
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
@@ -1219,6 +1220,7 @@ async def preview_import_file_metadata(
     body: ManualFileImportPreviewRequest,
     _user: AuthenticatedUser,
     session: DbSession,
+    response: Response,
 ) -> ManualSourcePreview | None:
     """Review the selected source without registering it or modifying either file."""
     from pullbox.config import get_settings
@@ -1233,6 +1235,9 @@ async def preview_import_file_metadata(
             move_to_library=body.move_to_library,
         )
         await check_manual_import_identity(session, prepared.issue, prepared.source_path)
+        response.headers["X-Pullbox-Import-Target"] = await import_target_version(
+            prepared.issue.library_file
+        )
         if not (
             get_settings().metadata_paired_import_writer_enabled
             and prepared.ingest_policy.update_embedded_comicinfo_from_match
@@ -1268,6 +1273,8 @@ async def preview_import_file_metadata(
         raise HTTPException(
             status_code=exc.status_code, detail=exc.detail, headers=exc.headers
         ) from exc
+    except ConfigurationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except EmbeddedIdentityMismatchError as exc:
         linked_id = await other_verified_issue_id(session, exc.embedded, issue_id)
         conflict = identity_conflict(exc.embedded, exc.verified.external_id, linked_id)
@@ -1305,6 +1312,7 @@ async def import_file_for_issue(
             session,
             prepared,
             preserve_source=body.preserve_source,
+            reviewed_target=body.reviewed_target,
             allow_resource_safety_exception=body.allow_resource_safety_exception,
             metadata_approval=body.metadata_approval,
         )
@@ -1313,6 +1321,8 @@ async def import_file_for_issue(
         raise HTTPException(
             status_code=exc.status_code, detail=exc.detail, headers=exc.headers
         ) from exc
+    except ImportTargetReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ConfigurationError as exc:

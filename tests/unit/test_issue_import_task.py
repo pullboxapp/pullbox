@@ -140,6 +140,7 @@ async def test_run_issue_import_accepts_positional_progress_callbacks(monkeypatc
         prepared_arg,
         *,
         preserve_source=False,
+        reviewed_target=None,
         allow_resource_safety_exception=False,
         metadata_approval=None,
         preparation_progress_callback=None,
@@ -150,6 +151,7 @@ async def test_run_issue_import_accepts_positional_progress_callbacks(monkeypatc
         assert prepared_arg is prepared
         assert allow_resource_safety_exception is True
         assert preserve_source is False
+        assert reviewed_target is None
         assert metadata_approval is None
         assert preparation_progress_callback is not None
         assert transfer_progress_callback is not None
@@ -232,6 +234,7 @@ async def test_run_issue_import_accepts_worker_thread_progress_callbacks(monkeyp
         prepared_arg,
         *,
         preserve_source=False,
+        reviewed_target=None,
         allow_resource_safety_exception=False,
         metadata_approval=None,
         preparation_progress_callback=None,
@@ -242,6 +245,7 @@ async def test_run_issue_import_accepts_worker_thread_progress_callbacks(monkeyp
         assert prepared_arg is prepared
         assert metadata_approval.review_key == "b" * 64
         assert preserve_source is True
+        assert reviewed_target == "e" * 64
         assert metadata_approval.choices == {"issue.page_count": "ComicInfo.xml"}
         assert comicinfo_progress_callback is not None
 
@@ -289,6 +293,7 @@ async def test_run_issue_import_accepts_worker_thread_progress_callbacks(monkeyp
         11,
         {
             "file_path": "/tmp/imports/Aliens Epic Collection.cbz",
+            "reviewed_target": "e" * 64,
             "preserve_source": True,
             "move_to_library": True,
             "allow_resource_safety_exception": False,

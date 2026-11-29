@@ -282,6 +282,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Import File now checks the current library copy before asking whether to
+  replace it. An older issue tab can no longer silently replace a file added
+  from another tab, and a changed copy needs a fresh confirmation.
+
 - **Read series**, **Previous issue**, and **Next issue** now follow exact issue
   numbers such as #13A, #13B and #13C, even if you imported the issues out of order.
   The reader keeps suffixes like #50-X in its navigation labels. Story Arc

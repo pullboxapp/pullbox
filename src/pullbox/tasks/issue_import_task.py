@@ -12,6 +12,7 @@ from typing import Any
 import structlog
 
 from pullbox.core.file_safety import classify_resource_safety_exception
+from pullbox.core.library_import_review import ImportTargetReviewError
 from pullbox.database import get_session_factory
 from pullbox.schemas.issue import ManualFileImportProgressResponse, ManualFileImportRequest
 from pullbox.services.import_job_execution import calculate_import_file_progress_pct
@@ -242,6 +243,7 @@ async def _run_issue_import(issue_id: int, request_payload: dict[str, Any]) -> N
                 session,
                 prepared,
                 preserve_source=request.preserve_source,
+                reviewed_target=request.reviewed_target,
                 allow_resource_safety_exception=request.allow_resource_safety_exception,
                 metadata_approval=request.metadata_approval,
                 preparation_progress_callback=emit_stage_progress,
@@ -315,7 +317,7 @@ async def _run_issue_import(issue_id: int, request_payload: dict[str, Any]) -> N
             )
             await _queue_issue_import_progress(cancelled)
             raise
-        except (ManualIssueImportError, FileNotFoundError) as exc:
+        except (ManualIssueImportError, ImportTargetReviewError, FileNotFoundError) as exc:
             _issue_import_cancel_requests.discard(issue_id)
             await session.rollback()
             conflict = exc if isinstance(exc, ManualIssueIdentityConflictError) else None

@@ -124,9 +124,11 @@ async def test_size_review_remains_required_before_preserving_pair(identity_prob
 
 
 @pytest.mark.usefixtures("unpaired_import")
+@pytest.mark.parametrize("changed", [False, True], ids=["confirmed", "stale"])
 async def test_replacing_from_a_tagged_cb7_preserves_source_and_conflicting_documents(
-    identity_probe_db, tmp_path
+    identity_probe_db, tmp_path, changed
 ):
+    from pullbox.core.library_import_review import ImportTargetReviewError, import_target_version
     from tests.unit.test_nonzip_metadata_writing import nonzip_archive
 
     _, factory, _ = identity_probe_db
@@ -137,6 +139,7 @@ async def test_replacing_from_a_tagged_cb7_preserves_source_and_conflicting_docu
         )
         owned = (await execute_manual_issue_import(db, initial)).library_file
         owned_path = Path(owned.file_path)
+        reviewed = await import_target_version(owned)
     old_archive = owned_path.read_bytes()
     members = write_tagged_download(source, 12)
     other = nonzip_archive(source.with_suffix(".cb7"), list(members.items()))
@@ -145,7 +148,16 @@ async def test_replacing_from_a_tagged_cb7_preserves_source_and_conflicting_docu
         replacement = await prepare_manual_issue_import(
             db, issue_id=issue, file_path=str(other), move_to_library=True
         )
-        result = await execute_manual_issue_import(db, replacement)
+        if changed:
+            newer = owned_path.with_suffix(".new")
+            newer.write_bytes(old_archive)
+            newer.replace(owned_path)
+            with pytest.raises(ImportTargetReviewError, match="changed after preview"):
+                await execute_manual_issue_import(db, replacement, reviewed_target=reviewed)
+            assert other.read_bytes() == original and owned_path.read_bytes() == old_archive
+            assert not list((tmp_path / "trash").rglob("*.cbz"))
+            return
+        result = await execute_manual_issue_import(db, replacement, reviewed_target=reviewed)
         assert (
             result.library_file.naming_snapshot["download_metadata_preserved"]["page_counts"][
                 "existing_metroninfo"

@@ -234,6 +234,7 @@ async def execute_manual_issue_import(
     use_paired_metadata: bool = True,
     operator_selected_file: bool = True,
     preserve_source: bool = False,
+    reviewed_target: str | None = None,
     metadata_approval: FileMetadataApproval | None = None,
     restore_only: bool = False,
     recovery_editor: IssueMetadataEditorReview | None = None,
@@ -529,6 +530,7 @@ async def execute_manual_issue_import(
         strict_import_target=restore_only
         or ((separate_copy or editor is not None) and existing_library_file is None),
         reviewed_replacement_signature=reviewed.replacement_signature if reviewed else None,
+        reviewed_import_target=reviewed_target,
         replace_existing_library_file=not restore_only and existing_library_file is not None,
         replacement_trash_dir=await resolve_configured_utility_trash_dir(session)
         if existing_library_file is not None
