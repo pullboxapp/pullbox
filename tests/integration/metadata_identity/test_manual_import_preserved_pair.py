@@ -77,9 +77,57 @@ async def test_manual_copy_checks_proposed_comicinfo(
 
 
 @pytest.mark.usefixtures("unpaired_import")
-async def test_review_is_not_permission_to_import_a_corrupt_page(identity_probe_db, tmp_path):
+@pytest.mark.parametrize("count", [2, 12], ids=["compatible", "conflicting"])
+async def test_ordinary_move_stops_before_xml_disagreement(identity_probe_db, tmp_path, count):
     _, factory, _ = identity_probe_db
-    issue, source, members = await tagged_manual_source(factory, tmp_path, 12, "copy")
+    issue, source, members = await tagged_manual_source(factory, tmp_path, count, "move")
+    original, modified = source.read_bytes(), source.stat().st_mtime_ns
+
+    async def import_file(*, copy=False):
+        async with factory.begin() as db:
+            req = await prepare_manual_issue_import(
+                db, issue_id=issue, file_path=str(source), move_to_library=True
+            )
+            assert req.ingest_policy.post_processing_method == "move"
+            return (await execute_manual_issue_import(db, req, preserve_source=copy)).library_file
+
+    if count == 2:
+        owned = await import_file()
+        assert not source.exists()
+        with ZipFile(owned.file_path) as archive:
+            assert (
+                ElementTree.fromstring(archive.read("ComicInfo.xml")).findtext("PageCount") == "2"
+            )
+            for name in ("MetronInfo.xml", "page-1.jpg", "page-2.jpg"):
+                assert archive.read(name) == members[name]
+        return
+
+    with pytest.raises(ManualIssueImportError, match="Copy instead") as refused:
+        await import_file()
+    assert refused.value.status_code == 409
+    assert refused.value.headers == {"X-Pullbox-Import-Recovery": "copy-instead"}
+    assert (source.read_bytes(), source.stat().st_mtime_ns) == (original, modified)
+    assert not list((tmp_path / "comics").rglob("*.cbz"))
+    async with factory() as db:
+        assert await db.scalar(select(LibraryFile.id)) is None
+        assert (await db.get(Issue, issue)).status == IssueStatus.WANTED
+    owned = await import_file(copy=True)
+    assert Path(owned.file_path).read_bytes() == original
+    assert not source.samefile(owned.file_path)
+    assert (source.read_bytes(), source.stat().st_mtime_ns) == (original, modified)
+    assert owned.naming_snapshot["download_metadata_preserved"]["page_counts"] == {
+        "proposed_comicinfo": 2,
+        "existing_metroninfo": 12,
+    }
+
+
+@pytest.mark.usefixtures("unpaired_import")
+@pytest.mark.parametrize("method", ["copy", "move"])
+async def test_review_is_not_permission_to_import_a_corrupt_page(
+    identity_probe_db, tmp_path, method
+):
+    _, factory, _ = identity_probe_db
+    issue, source, members = await tagged_manual_source(factory, tmp_path, 12, method)
     page = members["page-1.jpg"]
     bad = source.read_bytes().replace(page, page[:-1] + bytes([page[-1] ^ 1]), 1)
     source.write_bytes(bad)

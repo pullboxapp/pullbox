@@ -22,6 +22,13 @@ edits apply to the individual issue, not the whole pack. If the editor names an 
 cannot read safely, correct a separate copy and use **Import File** to review
 the replacement instead of retrying the same preview.
 
+With ordinary **Import File** set to **Move** and automatic paired writing off,
+Pullbox stops before moving a source if it cannot safely update ComicInfo.xml
+alongside the existing MetronInfo.xml. **Close** leaves the files as they are.
+**Copy instead** rechecks the selected file and asks again before replacing an
+owned issue. It preserves both documents in the managed copy and leaves the
+original in place. The library's transfer setting stays on **Move**.
+
 If the browser loses the response to **Apply selected changes**, use **Check
 this edit**. It reads the saved job for that operator, issue and submission,
 not the latest job on the issue. A queued job is not a completed file write.

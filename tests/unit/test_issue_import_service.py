@@ -293,10 +293,11 @@ async def test_execute_manual_issue_import_wires_converter_progress(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    source = tmp_path / "source.cbr"
+    from tests.unit.test_nonzip_metadata_writing import nonzip_archive
+
+    source = nonzip_archive(tmp_path / "source.cb7", [("page.jpg", b"page bytes")])
     converted = tmp_path / "source.cbz"
     destination = tmp_path / "converted.cbz"
-    source.write_bytes(b"cbr")
     progress_calls: list[tuple[str, int, int, str]] = []
     convert_calls: list[dict[str, Any]] = []
 
@@ -400,6 +401,7 @@ async def test_execute_manual_issue_import_wires_threaded_comicinfo_materializer
         *,
         transfer_method: str,
         progress_callback: Any = None,
+        pair_renderer: Any = None,
     ) -> bool:
         materialize_calls.append(
             {
@@ -411,6 +413,7 @@ async def test_execute_manual_issue_import_wires_threaded_comicinfo_materializer
             }
         )
         assert progress_callback is comicinfo_progress
+        assert callable(pair_renderer)
         progress_callback("transferring", 5, 10, "bytes")
         progress_callback("rewriting", 1, 1, "entries")
         return True
@@ -442,7 +445,7 @@ async def test_execute_manual_issue_import_wires_threaded_comicinfo_materializer
     monkeypatch.setattr(issue_import_service, "register_library_file", fake_register_library_file)
 
     result = await execute_manual_issue_import(
-        object(),  # type: ignore[arg-type]
+        AsyncMock(get=AsyncMock(return_value=None)),
         _prepared(source),
         comicinfo_progress_callback=comicinfo_progress,
     )
@@ -485,7 +488,7 @@ async def test_execute_manual_issue_import_omits_converter_without_preparation_p
     monkeypatch.setattr(issue_import_service, "register_library_file", fake_register_library_file)
 
     result = await execute_manual_issue_import(
-        object(),  # type: ignore[arg-type]
+        AsyncMock(get=AsyncMock(return_value=None)),
         _prepared(source, preferred_library_root_id=None),
     )
 

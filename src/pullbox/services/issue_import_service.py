@@ -59,13 +59,17 @@ from pullbox.services.manual_paired_metadata import (
     materialize_manual_metadata,
     read_manual_metadata_plan,
 )
-from pullbox.utilities.comicinfo import materialize_cbz_with_comicinfo
+from pullbox.utilities.comicinfo import (
+    PreserveOriginalComicArchiveError,
+    materialize_cbz_with_comicinfo,
+)
 from pullbox.utilities.executors.archive_metadata_staging import ArchiveMetadataStagingError
 from pullbox.utilities.executors.archive_subprocess import ControlCheck, convert_file_interruptible
 from pullbox.utilities.executors.file_converter import convert_file
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
+    from zipfile import ZipFile
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,9 +94,33 @@ def _manual_archive_errors() -> Iterator[None]:
         raise ManualIssueImportError(status_code=400, detail=exc.reason) from exc
 
 
-async def _manual_copy_review(
+class ManualMoveRequiresCopyError(ManualIssueImportError):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=409,
+            detail="Pullbox could not update ComicInfo.xml without risking a disagreement "
+            "with MetronInfo.xml. The source was not moved. Choose Copy instead to keep "
+            "the original and preserve both documents in the library copy.",
+            headers={"X-Pullbox-Import-Recovery": "copy-instead"},
+        )
+
+
+class _ManualTransferReview(ManagedComicInfoReview):
+    def render_before_move(
+        self, archive: ZipFile, payload: dict[str, Any], path: Path
+    ) -> tuple[str, str, bool] | None:
+        try:
+            return self.render(archive, payload, path)
+        except PreserveOriginalComicArchiveError as exc:
+            # Offer Copy only if every member of the inspected source can actually be read.
+            if archive.testzip() is not None:
+                raise BadZipFile("A comic archive member failed its checksum.") from exc
+            raise ManualMoveRequiresCopyError from exc
+
+
+async def _manual_transfer_review(
     session: AsyncSession, source: Path, allow_size_once: bool
-) -> ManagedComicInfoReview:
+) -> _ManualTransferReview:
     limit = sys.maxsize if allow_size_once else await get_archive_size_limit_bytes(session)
     block_dangerous = await is_dangerous_file_blocking_enabled(session)
     if source.suffix.lower() != ".cbz":
@@ -101,7 +129,7 @@ async def _manual_copy_review(
             await asyncio.to_thread(
                 run_safety_checks, source, block_dangerous=block_dangerous, max_archive_size=limit
             )
-    return ManagedComicInfoReview(
+    return _ManualTransferReview(
         validate_members=partial(
             validate_metadata_archive_members,
             limit=limit,
@@ -281,13 +309,15 @@ async def execute_manual_issue_import(
     editor = manual_approval.editor if manual_approval is not None else recovery_editor
     # A Follow-up reference must remain usable even if the normal policy is Move.
     copy_source = paired or preserve_source
-    check_manual_copy = (
+    check_manual_transfer = (
         operator_selected_file
         and not paired
         and prepared.ingest_policy.update_embedded_comicinfo_from_match
-        and (preserve_source or prepared.ingest_policy.post_processing_method == "copy")
+        and (preserve_source or prepared.ingest_policy.post_processing_method in {"copy", "move"})
     )
-    separate_copy = preserve_source or check_manual_copy
+    separate_copy = preserve_source or (
+        check_manual_transfer and prepared.ingest_policy.post_processing_method == "copy"
+    )
     if not copy_source and prepared.ingest_policy.post_processing_method == "move":
         await asyncio.to_thread(_check_move_source, prepared.source_path)
     if staged_pack_member is not None:
@@ -443,9 +473,19 @@ async def execute_manual_issue_import(
                         "issue, or choose a corrected source file, then retry."
                     ),
                 ) from None
-        if manual_copy_review is not None:
+        if manual_review is not None:
             with _manual_archive_errors():
-                return await manual_copy_review.materialize(
+                if transfer_method == "move":
+                    return await asyncio.to_thread(
+                        materialize_cbz_with_comicinfo,
+                        source,
+                        target,
+                        comicinfo_payload,
+                        transfer_method="move",
+                        progress_callback=progress_callback,
+                        pair_renderer=manual_review.render_before_move,
+                    )
+                return await manual_review.materialize(
                     source,
                     target,
                     comicinfo_payload,
@@ -481,9 +521,11 @@ async def execute_manual_issue_import(
 
     if separate_copy and existing_library_file is not None:
         await require_separate_copy(target_path=Path(existing_library_file.file_path))
-    manual_copy_review = (
-        await _manual_copy_review(session, prepared.source_path, allow_resource_safety_exception)
-        if check_manual_copy
+    manual_review = (
+        await _manual_transfer_review(
+            session, prepared.source_path, allow_resource_safety_exception
+        )
+        if check_manual_transfer
         else None
     )
     if manual_approval is not None and editor is not None:
@@ -538,8 +580,8 @@ async def execute_manual_issue_import(
     )
     if paired:
         library_file.has_comicinfo = True
-    if manual_copy_review is not None:
-        manual_copy_review.record(library_file)
+    if manual_review is not None:
+        manual_review.record(library_file)
 
     if (
         editor is not None

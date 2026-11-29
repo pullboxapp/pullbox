@@ -19614,6 +19614,8 @@ function issueDetailPage(config) {
     importFields: null,
     importPreviewController: null,
     importCanChooseAnotherFile: false,
+    importCanCopyInstead: false,
+    importCopySourcePath: null,
     importLinkedIssueId: "",
     importModalOpen: false,
     importPollTimer: null,
@@ -19704,6 +19706,7 @@ function issueDetailPage(config) {
     },
 
     applyImportFileSelection: function (selection) {
+      this.importCopySourcePath = null;
       this.form.file_path = selection.path;
       this.form.file_name = selection.name;
       this.form.file_size = selection.size || 0;
@@ -19737,6 +19740,7 @@ function issueDetailPage(config) {
         return;
       }
       this.stopImportPolling();
+      this.importCopySourcePath = null;
       this.importModalOpen = false;
     },
 
@@ -19825,9 +19829,22 @@ function issueDetailPage(config) {
       this.importLinkedIssueId = canChoose && /^[1-9][0-9]{0,18}$/.test(id) && id !== String(cfg.issueId) ? id : "";
     },
 
+    hasImportFileDecision: function () {
+      return this.importCanChooseAnotherFile || this.importCanCopyInstead;
+    },
+
+    retryImportAsCopy: function () {
+      if (!this.importCanCopyInstead || !this.form.file_path || this.importing) return;
+      this.importCopySourcePath = this.form.file_path;
+      this.importConfirmedTarget = null;
+      return this.submitImport();
+    },
+
     applyImportProgress: function (data) {
       var next = data || {};
       this.importState = String(next.state || "idle");
+      this.importCanCopyInstead = this.importState === "failed" && Boolean(this.form.file_path) &&
+        next.copy_instead_for === this.form.file_path;
       this.setImportFileRecovery(this.importState === "failed" && next.can_choose_another_file === true, next.linked_issue_id);
       this.importMessage = String(next.message || "");
       this.importErrorMessage = String(next.error_message || "");
@@ -19926,7 +19943,7 @@ function issueDetailPage(config) {
       }
 
       if ((data && data.state) === "failed") {
-        if (this.importCanChooseAnotherFile) return;
+        if (this.hasImportFileDecision()) return;
         this.dispatchToast(
           (data && data.error_message) || "Import failed.",
           "error"
@@ -20113,7 +20130,7 @@ function issueDetailPage(config) {
           reviewed_target: reviewedTarget,
         };
         if (approval) requestBody.metadata_approval = approval;
-        if (cfg.preserveImportSource) requestBody.preserve_source = true;
+        if (cfg.preserveImportSource || this.importCopySourcePath === this.form.file_path) requestBody.preserve_source = true;
         var response = await fetch(cfg.importStartUrl, {
           method: "POST",
           headers: {

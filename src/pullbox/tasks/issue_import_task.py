@@ -18,6 +18,7 @@ from pullbox.schemas.issue import ManualFileImportProgressResponse, ManualFileIm
 from pullbox.services.import_job_execution import calculate_import_file_progress_pct
 from pullbox.services.issue_import_service import (
     ManualIssueImportError,
+    ManualMoveRequiresCopyError,
     execute_manual_issue_import,
     prepare_manual_issue_import,
 )
@@ -321,12 +322,16 @@ async def _run_issue_import(issue_id: int, request_payload: dict[str, Any]) -> N
             _issue_import_cancel_requests.discard(issue_id)
             await session.rollback()
             conflict = exc if isinstance(exc, ManualIssueIdentityConflictError) else None
+            copy_instead = isinstance(exc, ManualMoveRequiresCopyError)
             failed = _set_issue_import_state(
                 issue_id,
                 state="failed",
-                message="File does not match." if conflict is not None else "Import failed.",
+                message="Move stopped."
+                if copy_instead
+                else ("File does not match." if conflict is not None else "Import failed."),
                 error_message=str(getattr(exc, "detail", exc)),
                 can_choose_another_file=conflict is not None,
+                copy_instead_for=request.file_path if copy_instead else None,
                 linked_issue_id=conflict.linked_issue_id if conflict is not None else None,
                 current_file_stage=None,
                 current_file_progress_current=None,
