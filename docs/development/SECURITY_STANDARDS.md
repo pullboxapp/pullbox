@@ -748,6 +748,10 @@ default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; 
   release image publication.
 - Docker validation and release scanning verify that Python's bundled Expat is
   at least 2.8.1 before accepting the image.
+- Legacy XML readers, indexer responses and NZBGet XML-RPC reject internal DTD
+  subsets before parsing their declarations. A bare or external-only doctype
+  is accepted without retrieving the external document. The bounded paired
+  metadata editor continues to reject all doctypes.
 - `.grype.yaml` limits reviewed container exceptions to exact package versions;
   the Grype High-severity gate remains blocking.
 - Local `make ci-full` scans both current files and the PR commit range with

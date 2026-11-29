@@ -3,8 +3,30 @@
 from __future__ import annotations
 
 import pytest
+from defusedxml.common import DefusedXmlException
 
-from pullbox.core.xml_security import normalize_xml_for_expat
+from pullbox.core.xml_security import normalize_xml_for_expat, parse_untrusted_xml
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_legacy_xml_rejects_even_an_empty_internal_subset(encoding: str) -> None:
+    xml = '<!DOCTYPE ComicInfo SYSTEM "urn:example:private-value" []><ComicInfo/>'
+    with pytest.raises(DefusedXmlException, match="internal DTD") as error:
+        parse_untrusted_xml(xml.encode(encoding))
+    assert "private-value" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "doctype",
+    [
+        "<!DOCTYPE rss>",
+        '<!DOCTYPE rss SYSTEM "file:///nonexistent/pullbox-test.dtd">',
+        '<!DOCTYPE rss PUBLIC "-//Example//DTD RSS//EN" "urn:example:feeds">',
+    ],
+)
+def test_legacy_xml_accepts_an_unfetched_external_or_bare_declaration(doctype: str) -> None:
+    root = parse_untrusted_xml(doctype + "<rss><title>Fixture</title></rss>")
+    assert root.findtext("title") == "Fixture"
 
 
 @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])

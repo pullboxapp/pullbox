@@ -218,6 +218,22 @@ class TestRequest:
 class TestCapabilitiesAndHealth:
     """Tests for Newznab capability and health behavior."""
 
+    @pytest.mark.parametrize("subset", ["", " []"])
+    async def test_external_caps_declaration_needs_no_external_fetch(self, subset: str) -> None:
+        indexer = _make_indexer()
+        xml = (
+            f'<!DOCTYPE caps SYSTEM "urn:fixture"{subset}>'
+            '<caps><categories><category id="7030" name="Comics"/></categories></caps>'
+        )
+        request = AsyncMock(return_value=xml)
+        indexer._request = request  # type: ignore[method-assign]
+        if subset:
+            with pytest.raises(NewznabError, match="internal DTD"):
+                await indexer.get_capabilities()
+        else:
+            assert (await indexer.get_capabilities()).categories == ["7030:Comics"]
+        request.assert_awaited_once()
+
     async def test_get_capabilities_parses_categories_search_types_and_limits(self) -> None:
         indexer = _make_indexer()
         indexer._request = AsyncMock(return_value=_caps_xml())  # type: ignore[method-assign]

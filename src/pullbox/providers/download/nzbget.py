@@ -17,10 +17,11 @@ import xmlrpc.client  # nosec B411
 from typing import Any
 
 import structlog
+from defusedxml.xmlrpc import DefusedExpatParser
 from defusedxml.xmlrpc import monkey_patch as _defusedxml_xmlrpc_monkey_patch
 
 from pullbox.core.config_resolver import resolve_runtime_service_url
-from pullbox.core.xml_security import normalize_xml_for_expat
+from pullbox.core.xml_security import RejectInternalDtd, normalize_xml_for_expat
 from pullbox.providers.base import ClientOptions, DownloadStatus, ProviderHealthResult
 
 # NZBGet exposes XML-RPC only; defusedxml patches stdlib XML-RPC parsing.
@@ -461,6 +462,10 @@ def _human_readable_status(status: str) -> str:
     return labels.get(status, status)
 
 
+class _ResponseParser(RejectInternalDtd, DefusedExpatParser):
+    pass
+
+
 class _TimeoutTransport(xmlrpc.client.Transport):
     """XML-RPC transport with configurable timeout."""
 
@@ -494,7 +499,8 @@ class _TimeoutTransport(xmlrpc.client.Transport):
             raise ValueError("XML-RPC response exceeded the 30 MiB safety limit")
 
         normalized = normalize_xml_for_expat(payload)
-        parser, unmarshaller = self.getparser()
+        unmarshaller = xmlrpc.client.Unmarshaller()
+        parser = _ResponseParser(unmarshaller, forbid_dtd=True)
         parser.feed(normalized)
         parser.close()
         return unmarshaller.close()

@@ -6,6 +6,21 @@ import re
 from xml.etree import ElementTree
 
 from defusedxml import ElementTree as DefusedElementTree
+from defusedxml.common import DefusedXmlException
+
+
+class RejectInternalDtd:
+    """DefusedXML doctype callback for legacy readers that accept external IDs."""
+
+    def defused_start_doctype_decl(
+        self, name: str, sysid: str | None, pubid: str | None, has_internal_subset: bool
+    ) -> None:
+        if has_internal_subset:
+            raise DefusedXmlException("XML with an internal DTD is not supported")
+
+
+class _LegacyXmlParser(RejectInternalDtd, DefusedElementTree.DefusedXMLParser):
+    pass
 
 
 class UnsafeXmlError(ValueError):
@@ -97,4 +112,7 @@ def parse_untrusted_xml(payload: bytes | str) -> ElementTree.Element:
         normalized = normalize_xml_for_expat(payload)
     except UnsafeXmlError as exc:
         raise ElementTree.ParseError(str(exc)) from exc
-    return DefusedElementTree.fromstring(normalized)
+    # forbid_dtd installs our doctype callback; entity and external I/O guards stay on.
+    parser = _LegacyXmlParser(target=ElementTree.TreeBuilder(), forbid_dtd=True)
+    parser.feed(normalized)
+    return parser.close()

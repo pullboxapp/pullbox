@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from defusedxml.common import DefusedXmlException
 
 from pullbox.providers.download.nzbget import (
     NZBGetClient,
@@ -27,6 +28,22 @@ from pullbox.providers.download.nzbget import (
 
 # Fake NZB content that passes the content-type / body validation
 _FAKE_NZB_CONTENT = b"<?xml version='1.0'?><nzb>fake</nzb>"
+
+
+@pytest.mark.parametrize("internal", [False, True])
+def test_xmlrpc_preserves_unfetched_declaration_but_refuses_internal_subset(internal: bool) -> None:
+    subset = b" []" if internal else b""
+    xml = (
+        b'<!DOCTYPE methodResponse SYSTEM "urn:example:unfetched"' + subset + b">"
+        b"<methodResponse><params><param><value><string>ok</string></value>"
+        b"</param></params></methodResponse>"
+    )
+    transport = _TimeoutTransport()
+    if internal:
+        with pytest.raises(DefusedXmlException, match="internal DTD"):
+            transport.parse_response(io.BytesIO(xml))
+    else:
+        assert transport.parse_response(io.BytesIO(xml)) == ("ok",)
 
 
 def test_xmlrpc_transport_normalizes_response_before_expat(

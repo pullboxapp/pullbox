@@ -232,6 +232,22 @@ class TestMalformedXml:
 
         assert result is None
 
+    def test_legacy_doctype_compatibility_does_not_change_the_source(self, tmp_path: Path) -> None:
+        cbz = tmp_path / "legacy.cbz"
+        for subset in ("", " []"):
+            _make_cbz(
+                cbz,
+                f'<!DOCTYPE ComicInfo SYSTEM "urn:fixture"{subset}>'
+                "<ComicInfo><Series>Fritzi Ritz</Series></ComicInfo>",
+            )
+            original = cbz.read_bytes()
+            result = read_comicinfo(cbz)
+            if subset:
+                assert result is None
+            else:
+                assert result is not None and result.series_name == "Fritzi Ritz"
+            assert cbz.read_bytes() == original
+
     def test_malformed_utf16_surrogate_is_rejected(self, tmp_path: Path) -> None:
         cbz = tmp_path / "malformed-utf16.cbz"
         payload = (
