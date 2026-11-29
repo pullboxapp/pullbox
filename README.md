@@ -245,6 +245,18 @@ read-only or runtime-managed inside Pullbox.
 - Health checks, diagnostics, logs, backups, and audit trail.
 - Server-rendered UI with HTMX, Alpine.js, and Tailwind CSS.
 
+### Read in series or Story Arc order
+
+On a v2 build, choose **Read series** on the series page or **Read story arc**
+on the arc page. **Continue series** and **Continue story arc** keep separate
+bookmarks. Your page within an issue is shared between the two.
+To change order without losing your page, use **Reading order** in the reader.
+
+If the next arc chapter is unavailable, the reader stops rather than marking
+it read. Choose **Continue to next available** if offered, or **Back to story
+arc**. With keyboard focus on a button, Space or Enter activates it. With
+focus on the comic, Space turns to the next page and Shift+Space goes back.
+
 ### Try v2 metadata without rewriting comics
 
 On a v2 build, open **Settings > Metadata**. Enable Metron with your token, or

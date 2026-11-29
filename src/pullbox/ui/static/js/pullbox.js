@@ -19481,6 +19481,8 @@ function readerMixin(config) {
       }
 
       var key = event.key;
+      // Let Space activate the focused button instead of turning the page underneath it.
+      if (key === " " && event.target instanceof HTMLButtonElement) return;
       var handled = true;
       if (key === "ArrowLeft") this.readerTapZone("left");
       else if (key === "ArrowRight") this.readerTapZone("right");

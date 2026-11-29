@@ -6,7 +6,7 @@ import base64
 import json
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Page, expect
 
 from tests.e2e.pages.issue_detail import IssueDetailPage
 
@@ -339,10 +339,12 @@ class TestIssueDetailPage:
         expect(issue.read_button).to_be_focused()
         assert authed_page.url.endswith("/issues/1")
 
+    @pytest.mark.parametrize("key", ["Enter", "Space"])
     def test_reader_switches_issues_from_the_keyboard(
         self,
-        authed_page,
-        seeded_server: str,  # type: ignore[no-untyped-def]
+        authed_page: Page,
+        seeded_server: str,
+        key: str,
     ) -> None:
         traces = _mock_cross_issue_reader(authed_page)
         issue = IssueDetailPage(authed_page, seeded_server)
@@ -352,7 +354,7 @@ class TestIssueDetailPage:
 
         next_issue.focus()
         expect(next_issue).to_be_focused()
-        next_issue.press("Enter")
+        next_issue.press(key)
 
         expect(authed_page.locator("#comic-reader-title")).to_have_text("I Am Gotham 2")
         expect(authed_page.locator("[data-testid='comic-reader-viewport']")).to_be_focused()
