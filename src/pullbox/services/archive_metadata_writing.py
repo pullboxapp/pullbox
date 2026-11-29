@@ -105,7 +105,7 @@ def write_cbz_metadata(
             source_path,
             limit=max_uncompressed_bytes,
             scratch_parent=target_path.parent,
-            validate=lambda entries: _validate_members(
+            validate=lambda entries: validate_metadata_archive_members(
                 entries, max_uncompressed_bytes, block_dangerous
             ),
             check_cancelled=lambda: _check_cancelled(check_cancelled),
@@ -238,7 +238,10 @@ def _metadata_member(entry: zipfile.ZipInfo) -> bool:
     return PurePosixPath(entry.filename.replace("\\", "/")).name.casefold() in _METADATA_NAMES
 
 
-def _validate_members(entries: list[zipfile.ZipInfo], limit: int, block_dangerous: bool) -> None:
+def validate_metadata_archive_members(
+    entries: list[zipfile.ZipInfo], limit: int, block_dangerous: bool
+) -> None:
+    """Validate the open ZIP directory before a metadata writer reads or preserves its entries."""
     seen: set[str] = set()
     total = 0
     for entry in entries:

@@ -2,7 +2,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from pullbox.services.download_comicinfo_review import DownloadComicInfoReview
+from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
 from pullbox.utilities.comicinfo import materialize_cbz_with_comicinfo
 
 
@@ -39,7 +39,7 @@ def test_pack_member_refuses_changed_paths(tmp_path, change, pages):
             target,
             {"PageCount": 1, "Series": "Example", "Number": "1"},
             transfer_method="copy",
-            pair_renderer=DownloadComicInfoReview().render,
+            pair_renderer=ManagedComicInfoReview().render,
             progress_callback=concurrent_change,
             exclusive_copy=True,
         )

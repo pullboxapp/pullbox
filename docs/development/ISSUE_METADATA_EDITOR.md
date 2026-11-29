@@ -12,7 +12,8 @@ or enter corrections, then **Update preview** and **Apply selected changes**.
 Preview does not query providers or write files. The existing background progress
 and cancellation controls apply after approval.
 
-For a completed download-client or direct import, **Library File** explains when Pullbox
+After a download import or an issue-page **Import File** using **Copy**,
+**Library File** explains when Pullbox
 kept both XML documents instead of writing a conflicting ComicInfo.xml. If it
 shows two page counts, review **Catalog page count** under **All fields**. A
 verified full metadata write clears the notice; a partial series edit does not.

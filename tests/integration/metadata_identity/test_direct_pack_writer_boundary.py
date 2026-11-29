@@ -36,7 +36,7 @@ from pullbox.services import (
     direct_pack_paired_metadata,
     issue_import_service,
 )
-from pullbox.services.download_comicinfo_review import DownloadComicInfoReview
+from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
 from tests.integration.metadata_identity.test_direct_paired_metadata import (
     approve_size as approve_intervention,
 )
@@ -195,14 +195,14 @@ async def test_direct_legacy_move_retains_original_on_write_failure(
     async with factory.begin() as session:
         (await session.get(SystemConfig, "post_processing_method")).value = "move"
     original = source.read_bytes()
-    render = DownloadComicInfoReview.render
+    render = ManagedComicInfoReview.render
 
     def fail_write(self, archive, payload, path):
         if kind == "single" or str(payload.get("Number")) == "6":
             raise OSError("Injected write error")
         return render(self, archive, payload, path)
 
-    monkeypatch.setattr(DownloadComicInfoReview, "render", fail_write)
+    monkeypatch.setattr(ManagedComicInfoReview, "render", fail_write)
     assert (
         await execute(factory, tmp_path, attempt_id, artifact_id)
     ).state is DirectAcquisitionState.INTERVENTION
@@ -215,7 +215,7 @@ async def test_direct_legacy_move_retains_original_on_write_failure(
     async with factory() as session:
         assert await session.scalar(select(LibraryFile)) is None
         assert (await session.scalar(select(DownloadHistory))).imported_at is None
-    monkeypatch.setattr(DownloadComicInfoReview, "render", render)
+    monkeypatch.setattr(ManagedComicInfoReview, "render", render)
     await approve_intervention(factory)
     assert (
         await execute(factory, tmp_path, attempt_id, artifact_id)

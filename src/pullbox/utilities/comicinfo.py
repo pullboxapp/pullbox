@@ -493,6 +493,11 @@ def materialize_cbz_with_comicinfo(
                 # Copy the exact bytes we inspected, without reopening a potentially replaced path.
                 if identity is None:
                     raise ValueError("Preserving both XML files requires a managed copy.") from None
+                # A verbatim copy must reject an unreadable page just as repacking it would.
+                if src.testzip() is not None:
+                    raise zipfile.BadZipFile(
+                        "A comic archive member failed its checksum."
+                    ) from None
                 total_bytes = identity[2]
                 original.seek(0)
                 with temp_output_path.open("wb") as dst_file:

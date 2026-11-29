@@ -5,9 +5,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import sys
+import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zipfile import BadZipFile
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -16,7 +21,14 @@ from sqlalchemy.orm import joinedload
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
 from pullbox.core.file_ops import register_library_file
-from pullbox.core.file_safety import get_allowed_extensions
+from pullbox.core.file_safety import (
+    FileSafetyError,
+    classify_resource_safety_exception,
+    get_allowed_extensions,
+    get_archive_size_limit_bytes,
+    is_dangerous_file_blocking_enabled,
+    run_safety_checks,
+)
 from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.core.library_policy import (
     LibraryIngestPolicy,
@@ -29,7 +41,9 @@ from pullbox.models.library import LibraryFile, MatchConfidence
 from pullbox.models.series import Series
 from pullbox.schemas.issue import ManualMetadataApproval
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
+from pullbox.services.archive_metadata_writing import validate_metadata_archive_members
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
+from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
 from pullbox.services.manual_import_identity import (
     ManualIssueImportError as ManualIssueImportError,
 )
@@ -51,13 +65,49 @@ from pullbox.utilities.executors.archive_subprocess import ControlCheck, convert
 from pullbox.utilities.executors.file_converter import convert_file
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.schemas.issue_file_metadata import FileMetadataApproval
     from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
     from pullbox.services.direct_pack_paired_metadata import StagedPackMember
+
+
+@contextmanager
+def _manual_archive_errors() -> Iterator[None]:
+    try:
+        yield
+    except (BadZipFile, EOFError, zlib.error) as exc:
+        raise ManualIssueImportError(
+            status_code=400,
+            detail="Pullbox could not read every archive member. "
+            "Choose a complete copy and retry. The selected file was left unchanged.",
+        ) from exc
+    except FileSafetyError as exc:
+        if classify_resource_safety_exception(exc):
+            raise
+        raise ManualIssueImportError(status_code=400, detail=exc.reason) from exc
+
+
+async def _manual_copy_review(
+    session: AsyncSession, source: Path, allow_size_once: bool
+) -> ManagedComicInfoReview:
+    limit = sys.maxsize if allow_size_once else await get_archive_size_limit_bytes(session)
+    block_dangerous = await is_dangerous_file_blocking_enabled(session)
+    if source.suffix.lower() != ".cbz":
+        # The converter may expand the source before the final ZIP directory is checked.
+        with _manual_archive_errors():
+            await asyncio.to_thread(
+                run_safety_checks, source, block_dangerous=block_dangerous, max_archive_size=limit
+            )
+    return ManagedComicInfoReview(
+        validate_members=partial(
+            validate_metadata_archive_members,
+            limit=limit,
+            block_dangerous=block_dangerous,
+        )
+    )
 
 
 def _check_move_source(source: Path) -> None:
@@ -230,6 +280,13 @@ async def execute_manual_issue_import(
     editor = manual_approval.editor if manual_approval is not None else recovery_editor
     # A Follow-up reference must remain usable even if the normal policy is Move.
     copy_source = paired or preserve_source
+    check_manual_copy = (
+        operator_selected_file
+        and not paired
+        and prepared.ingest_policy.update_embedded_comicinfo_from_match
+        and (preserve_source or prepared.ingest_policy.post_processing_method == "copy")
+    )
+    separate_copy = preserve_source or check_manual_copy
     if not copy_source and prepared.ingest_policy.post_processing_method == "move":
         await asyncio.to_thread(_check_move_source, prepared.source_path)
     if staged_pack_member is not None:
@@ -385,6 +442,15 @@ async def execute_manual_issue_import(
                         "issue, or choose a corrected source file, then retry."
                     ),
                 ) from None
+        if manual_copy_review is not None:
+            with _manual_archive_errors():
+                return await manual_copy_review.materialize(
+                    source,
+                    target,
+                    comicinfo_payload,
+                    transfer_method=transfer_method,
+                    progress_callback=progress_callback,
+                )
         return bool(
             await asyncio.to_thread(
                 materialize_cbz_with_comicinfo,
@@ -412,8 +478,13 @@ async def execute_manual_issue_import(
                 "Choose a separate source file; the original was left unchanged.",
             )
 
-    if preserve_source and existing_library_file is not None:
+    if separate_copy and existing_library_file is not None:
         await require_separate_copy(target_path=Path(existing_library_file.file_path))
+    manual_copy_review = (
+        await _manual_copy_review(session, prepared.source_path, allow_resource_safety_exception)
+        if check_manual_copy
+        else None
+    )
     if manual_approval is not None and editor is not None:
         current_file_id = existing_library_file.id if existing_library_file is not None else None
         if manual_approval.replace_file_id != current_file_id:
@@ -431,7 +502,7 @@ async def execute_manual_issue_import(
             await asyncio.to_thread(
                 require_same_manual_source, prepared.source_path, checked_source
             )
-        if preserve_source:
+        if separate_copy:
             await require_separate_copy(target_path=target_path)
 
     library_file = await register_library_file(
@@ -445,7 +516,7 @@ async def execute_manual_issue_import(
         ingest_policy=prepared.ingest_policy,
         transfer_method="copy" if copy_source else None,
         placement_started_callback=before_placement
-        if checked_source is not None or preserve_source
+        if checked_source is not None or separate_copy
         else None,
         comicinfo_payload={} if paired else None,
         allow_resource_safety_exception=allow_resource_safety_exception,
@@ -456,7 +527,7 @@ async def execute_manual_issue_import(
         if legacy_materializer and not paired
         else materialize_cbz_with_progress,
         strict_import_target=restore_only
-        or ((preserve_source or editor is not None) and existing_library_file is None),
+        or ((separate_copy or editor is not None) and existing_library_file is None),
         reviewed_replacement_signature=reviewed.replacement_signature if reviewed else None,
         replace_existing_library_file=not restore_only and existing_library_file is not None,
         replacement_trash_dir=await resolve_configured_utility_trash_dir(session)
@@ -465,6 +536,8 @@ async def execute_manual_issue_import(
     )
     if paired:
         library_file.has_comicinfo = True
+    if manual_copy_review is not None:
+        manual_copy_review.record(library_file)
 
     if (
         editor is not None

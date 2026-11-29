@@ -24,12 +24,12 @@ from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.services.direct_artifact_pack import extract_same_series_issue_files
 from pullbox.services.direct_artifact_quarantine import validate_direct_artifact
-from pullbox.services.download_comicinfo_review import DownloadComicInfoReview
 from pullbox.services.issue_import_service import (
     ManualIssueImportResult,
     execute_manual_issue_import,
     prepare_manual_issue_import,
 )
+from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
 from pullbox.tasks.download_task import _run_post_processing
 
 if TYPE_CHECKING:
@@ -307,7 +307,7 @@ async def run_direct_artifact_pack_post_processing(
         try:
             for prepared in prepared_imports:
                 await check_cancelled()
-                review = DownloadComicInfoReview()
+                review = ManagedComicInfoReview()
                 legacy_embed = (
                     prepared.issue_id not in staged_members
                     and prepared.ingest_policy.update_embedded_comicinfo_from_match

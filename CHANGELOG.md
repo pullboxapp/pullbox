@@ -284,6 +284,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   preserved. In a direct-download pack, only the affected issue needs metadata
   review. You can edit its library copy without changing a sibling or seeding file.
 
+- **Import File** now preserves both embedded XML documents when a **Copy**
+  import with paired writing off would leave them in disagreement. Use
+  **Edit metadata** on the issue to review the managed copy without changing
+  the file you selected.
+
 - **Import File** no longer asks you to repair a readable ZIP comic just
   because it is named `.cbr`. Paired metadata preview uses the detected
   archive format and keeps the usual identity and safety checks.

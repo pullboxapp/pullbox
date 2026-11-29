@@ -1,0 +1,158 @@
+"""Issue-page Import File must not introduce conflicting XML on a managed copy."""
+
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+from defusedxml import ElementTree
+from sqlalchemy import delete, select
+
+from pullbox.config import get_settings
+from pullbox.core.file_safety import FileSafetyError, classify_resource_safety_exception
+from pullbox.models import LibraryFile
+from pullbox.models.config import SystemConfig
+from pullbox.models.download import DownloadHistory
+from pullbox.models.issue import Issue, IssueStatus
+from pullbox.services.issue_import_service import (
+    ManualIssueImportError,
+    execute_manual_issue_import,
+    prepare_manual_issue_import,
+)
+from tests.integration.metadata_identity.test_download_paired_metadata import (
+    completed_download,
+    write_tagged_download,
+)
+
+
+async def tagged_manual_source(factory, root, count, method):
+    download, issue, source = await completed_download(factory, root, method=method)
+    async with factory.begin() as db:
+        await db.execute(delete(DownloadHistory).where(DownloadHistory.id == download))
+        (await db.get(Issue, issue)).status = IssueStatus.WANTED
+    members = write_tagged_download(source, count)
+    return issue, source, members
+
+
+@pytest.fixture
+def unpaired_import(monkeypatch):
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("unpaired_import")
+@pytest.mark.parametrize("method,preserve", [("copy", False), ("move", True)])
+@pytest.mark.parametrize("count", [2, 12])
+async def test_manual_copy_checks_proposed_comicinfo(
+    identity_probe_db, tmp_path, count, method, preserve
+):
+    _, factory, _ = identity_probe_db
+    issue, source, members = await tagged_manual_source(factory, tmp_path, count, method)
+    before = source.read_bytes()
+    async with factory.begin() as db:
+        prepared = await prepare_manual_issue_import(
+            db, issue_id=issue, file_path=str(source), move_to_library=True
+        )
+        result = await execute_manual_issue_import(db, prepared, preserve_source=preserve)
+        target = Path(result.library_file.file_path)
+        snapshot = result.library_file.naming_snapshot
+        assert result.ingest_policy.post_processing_method == "copy"
+    assert source.read_bytes() == before and not source.samefile(target)
+    with ZipFile(target) as comic:
+        assert comic.read("MetronInfo.xml") == members["MetronInfo.xml"]
+        for name in ("page-1.jpg", "page-2.jpg"):
+            assert comic.read(name) == members[name]
+        xml = ElementTree.fromstring(comic.read("ComicInfo.xml"))
+        assert xml.findtext("PageCount") == str(count)
+        if count == 2:
+            assert xml.findtext("Series") == "Canonical series"
+            assert "download_metadata_preserved" not in snapshot
+        else:
+            assert target.read_bytes() == before
+            assert snapshot["download_metadata_preserved"]["page_counts"] == {
+                "proposed_comicinfo": 2,
+                "existing_metroninfo": 12,
+            }
+
+
+@pytest.mark.usefixtures("unpaired_import")
+async def test_review_is_not_permission_to_import_a_corrupt_page(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    issue, source, members = await tagged_manual_source(factory, tmp_path, 12, "copy")
+    page = members["page-1.jpg"]
+    bad = source.read_bytes().replace(page, page[:-1] + bytes([page[-1] ^ 1]), 1)
+    source.write_bytes(bad)
+    with ZipFile(source) as archive:
+        assert archive.testzip() == "page-1.jpg"
+    with pytest.raises(ManualIssueImportError, match="could not read every archive member"):
+        async with factory.begin() as db:
+            req = await prepare_manual_issue_import(
+                db, issue_id=issue, file_path=str(source), move_to_library=True
+            )
+            await execute_manual_issue_import(db, req, allow_resource_safety_exception=True)
+    async with factory() as db:
+        assert await db.scalar(select(LibraryFile.id)) is None
+    assert source.read_bytes() == bad
+    assert not list((tmp_path / "comics").rglob("*.cbz"))
+
+
+@pytest.mark.usefixtures("unpaired_import")
+async def test_size_review_remains_required_before_preserving_pair(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    issue, source, _ = await tagged_manual_source(factory, tmp_path, 12, "copy")
+    with ZipFile(source, "a") as archive:
+        archive.writestr("notes.txt", b"x" * 1048576)
+    before = source.read_bytes()
+    async with factory.begin() as db:
+        await db.merge(SystemConfig(key="archive_size_limit_mb", value="1", value_type="int"))
+    with pytest.raises(FileSafetyError) as blocked:
+        async with factory.begin() as db:
+            req = await prepare_manual_issue_import(
+                db, issue_id=issue, file_path=str(source), move_to_library=True
+            )
+            await execute_manual_issue_import(db, req)
+    assert classify_resource_safety_exception(blocked.value).kind == "archive_decompressed_size"
+    async with factory.begin() as db:
+        assert await db.scalar(select(LibraryFile.id)) is None
+        req = await prepare_manual_issue_import(
+            db, issue_id=issue, file_path=str(source), move_to_library=True
+        )
+        result = await execute_manual_issue_import(db, req, allow_resource_safety_exception=True)
+        assert Path(result.library_file.file_path).read_bytes() == before
+    assert source.read_bytes() == before
+
+
+@pytest.mark.usefixtures("unpaired_import")
+async def test_replacing_from_a_tagged_cb7_preserves_source_and_conflicting_documents(
+    identity_probe_db, tmp_path
+):
+    from tests.unit.test_nonzip_metadata_writing import nonzip_archive
+
+    _, factory, _ = identity_probe_db
+    issue, source, _ = await tagged_manual_source(factory, tmp_path, 2, "copy")
+    async with factory.begin() as db:
+        initial = await prepare_manual_issue_import(
+            db, issue_id=issue, file_path=str(source), move_to_library=True
+        )
+        owned = (await execute_manual_issue_import(db, initial)).library_file
+        owned_path = Path(owned.file_path)
+    old_archive = owned_path.read_bytes()
+    members = write_tagged_download(source, 12)
+    other = nonzip_archive(source.with_suffix(".cb7"), list(members.items()))
+    original = other.read_bytes()
+    async with factory.begin() as db:
+        replacement = await prepare_manual_issue_import(
+            db, issue_id=issue, file_path=str(other), move_to_library=True
+        )
+        result = await execute_manual_issue_import(db, replacement)
+        assert (
+            result.library_file.naming_snapshot["download_metadata_preserved"]["page_counts"][
+                "existing_metroninfo"
+            ]
+            == 12
+        )
+        with ZipFile(result.library_file.file_path) as book:
+            assert {n: book.read(n) for n in book.namelist()} == members
+    assert other.read_bytes() == original
+    assert any(p.read_bytes() == old_archive for p in (tmp_path / "trash").rglob("*.cbz"))

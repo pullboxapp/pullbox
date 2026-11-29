@@ -9,7 +9,7 @@ from typing import Any
 
 from pullbox.core.library_root_resolution import preferred_managed_root_id
 from pullbox.models.library import MatchConfidence
-from pullbox.services.download_comicinfo_review import DownloadComicInfoReview
+from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
 
 RegisterLibraryFile = Callable[..., Awaitable[Any]]
@@ -56,7 +56,7 @@ async def transfer_and_register_library_file(
             register_phase_entered = True
             runtime.enter_phase(PostProcessingPhase.REGISTERING_LIBRARY_FILE)
 
-    review = DownloadComicInfoReview()
+    review = ManagedComicInfoReview()
 
     def on_comicinfo_progress(stage: str, done: int, total: int, unit: str) -> None:
         if stage == "transferring" and unit == "bytes":
