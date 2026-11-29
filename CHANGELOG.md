@@ -337,9 +337,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a series the release feed confirms is already published. Existing Watches
   can still be reviewed or cancelled.
 
-- The supplied Docker Compose files now pass v2 metadata flags from `.env` to
-  Pullbox. What's New actions and each paired XML writer can be enabled
-  independently; all remain off by default.
+- Stable v2 shows **Find & Add**, **Watch**, and **Grab** for eligible releases
+  in **What's New** by default. Set `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=false`
+  to keep it read-only. Edge builds still require an explicit opt-in, and the
+  four automatic XML writers remain off unless enabled separately.
 
 - Refresh Metadata now reports how many series folders received an updated
   `series.json`, were already current, or were not written. Use **Review
