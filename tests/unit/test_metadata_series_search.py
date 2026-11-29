@@ -13,9 +13,68 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.services.metadata_discovery import SourcePage
 from pullbox.services.metadata_search_cache import MetadataSearchBusyError, MetadataSearchCache
 from pullbox.services.metadata_sources import SourceRuntime, default_policy
 from pullbox.ui import metadata_series_search as search
+
+
+@pytest.mark.parametrize(
+    "local,api",
+    [(Source.COMICVINE_LOCAL, Source.COMICVINE_API), (Source.GCD_LOCAL, Source.GCD_API_V2)],
+)
+@pytest.mark.parametrize("mode", ["preview", "full"])
+@pytest.mark.parametrize("changed", [True, False])
+async def test_preferred_local_and_api_match_retain_the_actual_winning_payload(
+    monkeypatch, tmp_path, local, api, mode, changed
+):
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+    from tests.api.test_gcd_local import gcd_dump
+
+    path = gcd_dump(tmp_path / "gcd.db") if local is Source.GCD_LOCAL else None
+    snapshot = await validate_candidate(str(path)) if path else None
+    reads = []
+
+    async def fetch(self, source, query, semaphore, deadline, handle=None):
+        reads.append(source)
+        if changed and path and source is local:
+            path.rename(path.with_suffix(".retired"))
+        rows = [
+            ProviderSeriesRead(
+                source=source,
+                identity_namespace=source.identity_namespace,
+                external_id=key,
+                title=f"{source.value} {key}",
+            )
+            for key in (["42", "43"] if source is local else ["42", "44"])
+        ]
+        return SourcePage(rows), SourceOutcome(source=source, status=SourceStatus.OK)
+
+    monkeypatch.setattr(search.MetadataSourceRegistry, "_run", fetch)
+    token = AsyncMock(side_effect=["before", "after" if changed else "before"])
+    if local is Source.COMICVINE_LOCAL:
+        monkeypatch.setattr(search, "catalog_search_cache_token", token)
+    runtime = [
+        SourceRuntime(
+            default_policy(source).model_copy(update={"enabled": True, "priority": rank}),
+            gcd_snapshot=snapshot if source is local else None,
+        )
+        for rank, source in enumerate((local, api))
+    ]
+    result = await search.search_snapshot(
+        SeriesDiscoveryQuery(query="Example", search_mode=mode),
+        runtime,
+        MetadataSearchCache(),
+        gcd_api_enabled=True,
+    )
+    assert sorted(reads) == sorted([local, api])
+    assert {row.external_id for row in result.results} == (
+        {"42", "44"} if changed else {"42", "43", "44"}
+    )
+    winner = next(row for row in result.results if row.external_id == "42")
+    assert (winner.source, winner.title, winner.also_from) == (
+        (api, f"{api.value} 42", []) if changed else (local, f"{local.value} 42", [api])
+    )
 
 
 async def test_generation_change_drops_local_rows_but_keeps_healthy_remote_results(monkeypatch):
@@ -34,8 +93,16 @@ async def test_generation_change_drops_local_rows_but_keeps_healthy_remote_resul
             SourceOutcome(source=source, status=SourceStatus.OK) for source in (local, remote)
         ],
     )
-    read = AsyncMock(return_value=snapshot)
-    monkeypatch.setattr(search.MetadataSourceRegistry, "discover_all", read)
+    reads = []
+
+    async def read_page(self, source, *_args):
+        reads.append(source)
+        return (
+            SourcePage([item for item in snapshot.results if item.source is source]),
+            next(outcome for outcome in snapshot.sources if outcome.source is source),
+        )
+
+    monkeypatch.setattr(search.MetadataSourceRegistry, "_run", read_page)
     monkeypatch.setattr(
         search, "catalog_search_cache_token", AsyncMock(side_effect=["one", "two", "two", "two"])
     )
@@ -56,7 +123,7 @@ async def test_generation_change_drops_local_rows_but_keeps_healthy_remote_resul
         cache,
         gcd_api_enabled=False,
     )
-    assert read.await_count == 2
+    assert reads.count(local) == reads.count(remote) == 2
 
 
 def test_no_enabled_sources_has_an_actionable_message():
@@ -82,7 +149,7 @@ def test_metron_backoff_message_includes_when_to_retry():
 async def test_unreadable_catalog_does_not_bypass_search_admission(monkeypatch):
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def load(query):
+    async def load(query, **kwargs):
         started.set()
         await release.wait()
         return SeriesDiscoveryRead(results=[], sources=[])
@@ -140,9 +207,9 @@ async def test_gcd_search_cache_reuses_reads_but_never_hides_replaced_dump(tmp_p
     original = search.MetadataSourceRegistry.discover
     calls = []
 
-    async def counted(self, query):
+    async def counted(self, query, **kwargs):
         calls.append(query)
-        return await original(self, query)
+        return await original(self, query, **kwargs)
 
     monkeypatch.setattr(search.MetadataSourceRegistry, "discover", counted)
     cache = MetadataSearchCache()

@@ -19,7 +19,6 @@ from pullbox.schemas.metadata_sources import (
     ProviderSeriesRead,
     SeriesDiscoveryQuery,
     SeriesDiscoveryRead,
-    SourceOutcome,
     SourceStatus,
     StoryArcDiscoveryRead,
 )
@@ -162,12 +161,8 @@ async def search_snapshot(
             generation = "unreadable"
             cacheable = False
 
-    async def load() -> SeriesDiscoveryRead:
-        result = (
-            await registry.discover(query)
-            if query.search_mode == "preview"
-            else await registry.discover_all(query)
-        )
+    async def recheck_catalogs() -> dict[MetadataSource, SourceStatus]:
+        invalid = {}
         if generation != "unreadable" and local_selected:
             try:
                 async with asyncio.timeout(8):
@@ -175,28 +170,7 @@ async def search_snapshot(
             except (CatalogError, OSError, ValueError, TimeoutError, MetadataSourceError):
                 changed = True
             if changed:
-                # Never present mixed generations as one complete local snapshot,
-                # or hide healthy remote candidates because the catalog changed.
-                result = result.model_copy(deep=True)
-                result.results = [
-                    row
-                    for row in result.results
-                    if row.source is not MetadataSource.COMICVINE_LOCAL
-                ]
-                for row in result.results:
-                    row.also_from = [
-                        source
-                        for source in row.also_from
-                        if source is not MetadataSource.COMICVINE_LOCAL
-                    ]
-                result.sources = [
-                    SourceOutcome(
-                        source=outcome.source, status=SourceStatus.UNAVAILABLE, truncated=True
-                    )
-                    if outcome.source is MetadataSource.COMICVINE_LOCAL
-                    else outcome
-                    for outcome in result.sources
-                ]
+                invalid[MetadataSource.COMICVINE_LOCAL] = SourceStatus.UNAVAILABLE
         if gcd_runtime is not None and gcd_generation != "unreadable":
             try:
                 changed = (
@@ -205,23 +179,12 @@ async def search_snapshot(
             except MetadataSourceError:
                 changed = True
             if changed:
-                result = result.model_copy(deep=True)
-                result.results = [
-                    row for row in result.results if row.source is not MetadataSource.GCD_LOCAL
-                ]
-                for row in result.results:
-                    row.also_from = [
-                        source for source in row.also_from if source is not MetadataSource.GCD_LOCAL
-                    ]
-                result.sources = [
-                    SourceOutcome(
-                        source=outcome.source, status=SourceStatus.INVALID_CONFIG, truncated=True
-                    )
-                    if outcome.source is MetadataSource.GCD_LOCAL
-                    else outcome
-                    for outcome in result.sources
-                ]
-        return result
+                invalid[MetadataSource.GCD_LOCAL] = SourceStatus.INVALID_CONFIG
+        return invalid
+
+    async def load() -> SeriesDiscoveryRead:
+        search = registry.discover if query.search_mode == "preview" else registry.discover_all
+        return await search(query, recheck_catalogs=recheck_catalogs)
 
     return await cache.get(
         discovery_cache_key(

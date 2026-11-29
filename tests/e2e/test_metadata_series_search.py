@@ -17,6 +17,88 @@ from tests.e2e.test_source_series_add import preview
 pytestmark = pytest.mark.e2e
 
 
+def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
+    authed_page, seeded_server, tmp_path, monkeypatch
+):
+    from pullbox.providers.metadata import sources
+    from pullbox.providers.metadata.gcd_local import GcdLocalSource
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+    from pullbox.ui import series_routes
+    from tests.api.test_gcd_local import gcd_dump
+    from tests.e2e.conftest import _run_async_blocking
+
+    local, api = Source.GCD_LOCAL, Source.GCD_API_V2
+    path = gcd_dump(tmp_path / "catalog.db")
+    snapshot = _run_async_blocking(validate_candidate(str(path)))
+    settings = series_routes.get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
+    monkeypatch.setattr(series_routes, "get_settings", lambda: settings)
+    runtime = [
+        SourceRuntime(
+            default_policy(source).model_copy(update={"enabled": True, "priority": rank}),
+            gcd_snapshot=snapshot if source is local else None,
+        )
+        for rank, source in enumerate((local, api))
+    ]
+    monkeypatch.setattr(series_routes, "load_source_runtime", AsyncMock(return_value=runtime))
+
+    calls = []
+    local_search = GcdLocalSource.search
+
+    async def replaced(self, query, offset):
+        result = await local_search(self, query, offset)
+        assert "2999" in {row.external_id for row in result.results}
+        calls.append(local)
+        path.rename(path.with_suffix(".retired"))
+        return result
+
+    monkeypatch.setattr(GcdLocalSource, "search", replaced)
+
+    class Api:
+        async def search(self, query, offset):
+            calls.append(api)
+            return SourcePage(
+                [
+                    ProviderSeriesRead(
+                        source=api,
+                        identity_namespace=api.identity_namespace,
+                        external_id="2999",
+                        title="Swamp Thing from the API",
+                    )
+                ],
+                total=1,
+            )
+
+        async def close(self):
+            pass
+
+    registrations = sources.metadata_sources()
+    registrations[api] = SourceRegistration(
+        frozenset({SourceCapability.SERIES_SEARCH}), lambda runtime: Api()
+    )
+    monkeypatch.setattr(sources, "metadata_sources", lambda: registrations)
+    page = authed_page
+    page.route(
+        "**/api/v1/metadata/gcd/series/*/thumbnail?*", lambda route: route.fulfill(status=404)
+    )
+    page.route(
+        "**/api/v1/metadata/series/preview",
+        lambda route: route.fulfill(json=preview(api.value, "2999")),
+    )
+    page.goto(f"{seeded_server}/series/add?q=Swamp+Thing")
+    card = page.get_by_test_id("add-series-result-card")
+    expect(card).to_have_count(1)
+    expect(card.get_by_test_id("add-series-result-title")).to_have_text("Swamp Thing from the API")
+    expect(page.get_by_test_id("add-series-source-outcomes")).to_contain_text(
+        "GCD local: check its configuration"
+    )
+    with page.expect_request("**/api/v1/metadata/series/preview") as requested:
+        card.get_by_role("button", name="Add", exact=True).click()
+    payload = requested.value.post_data_json
+    assert (payload["source"], payload["external_id"]) == (api.value, "2999")
+    expect(page.get_by_test_id("add-series-dialog")).to_be_visible()
+    assert sorted(calls) == sorted([api, local])
+
+
 @pytest.fixture
 def metron_search(monkeypatch, request):
     from pullbox.providers.metadata import sources

@@ -31,13 +31,14 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services.metadata_account_admission import AccountAttempt, account_request
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from datetime import datetime
 
     from pullbox.services.metadata_read_cache import MetadataReadCache
     from pullbox.services.metadata_sources import SourceRuntime
 
 logger = structlog.get_logger(__name__)
+type CatalogRecheck = Callable[[], Awaitable[Mapping[MetadataSource, SourceStatus]]]
 
 
 def describe_source_policies(
@@ -315,9 +316,22 @@ class MetadataSourceRegistry:
         return self._unavailable(source, capability=capability)
 
     @staticmethod
-    def _group_pages(pages: Sequence[tuple[SourcePage, SourceOutcome]]) -> SeriesDiscoveryRead:
+    async def _group_pages(
+        pages: Sequence[tuple[SourcePage, SourceOutcome]], recheck_catalogs: CatalogRecheck | None
+    ) -> SeriesDiscoveryRead:
+        invalid = await recheck_catalogs() if recheck_catalogs is not None else {}
         grouped = {}
-        for page, _ in pages:
+        outcomes = []
+        for page, outcome in pages:
+            # Reject a changed local catalog before it can hide the same ID from a healthy API.
+            if outcome.source in invalid:
+                outcomes.append(
+                    SourceOutcome(
+                        source=outcome.source, status=invalid[outcome.source], truncated=True
+                    )
+                )
+                continue
+            outcomes.append(outcome)
             for item in page.results:
                 key = (item.identity_namespace, item.external_id)
                 if key not in grouped:
@@ -326,15 +340,14 @@ class MetadataSourceRegistry:
                     item.source != grouped[key].source and item.source not in grouped[key].also_from
                 ):
                     grouped[key].also_from.append(item.source)
-        return SeriesDiscoveryRead(
-            results=list(grouped.values()), sources=[outcome for _, outcome in pages]
-        )
+        return SeriesDiscoveryRead(results=list(grouped.values()), sources=outcomes)
 
     async def discover(
         self,
         query: SeriesDiscoveryQuery,
         *,
         satisfied_by: Callable[[SourcePage], bool] | None = None,
+        recheck_catalogs: CatalogRecheck | None = None,
     ) -> SeriesDiscoveryRead:
         """Cascade only stops when the caller proves its requirements are met."""
         sources = self._ordered_sources(query)
@@ -365,7 +378,7 @@ class MetadataSourceRegistry:
                     if not task.done():
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-        return self._group_pages(pages)
+        return await self._group_pages(pages, recheck_catalogs)
 
     async def check(
         self, source: MetadataSource, *, retry_authentication: bool = False
@@ -380,7 +393,11 @@ class MetadataSourceRegistry:
         return outcome
 
     async def discover_all(
-        self, query: SeriesDiscoveryQuery, *, max_results_per_source: int = 1000
+        self,
+        query: SeriesDiscoveryQuery,
+        *,
+        max_results_per_source: int = 1000,
+        recheck_catalogs: CatalogRecheck | None = None,
     ) -> SeriesDiscoveryRead:
         """Collect a bounded candidate set for interactive sorting and pagination."""
         if query.mode != "interactive" or query.offsets:
@@ -413,7 +430,7 @@ class MetadataSourceRegistry:
             await asyncio.gather(*tasks, return_exceptions=True)
         # Group only after collecting each source: a preferred source's later
         # page must still win over the same identity on another source's first.
-        return self._group_pages(pages)
+        return await self._group_pages(pages, recheck_catalogs)
 
     async def _collect_source(
         self,
