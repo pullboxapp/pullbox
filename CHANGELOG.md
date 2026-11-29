@@ -282,6 +282,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- What's New now links to the specific edition, including variant covers. If
+  the supplied link doesn't match, the title stays readable instead of opening
+  another comic. Free releases show a zero price rather than a missing price,
+  and prices keep their supplied currency.
+
 - **Refresh metadata** can now fill a verified What's New store date even if
   the feeds disagree about a different issue's date in the same series. The
   disputed date stays blank. Refresh does not write to comic files.

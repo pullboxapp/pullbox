@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime
 from functools import cmp_to_key
@@ -84,6 +85,10 @@ async def find_release_series(
 
 
 _DEFAULT_SORT = "release"
+_LOCG_EDITION_URL = re.compile(
+    r"https://leagueofcomicgeeks\.com/comic/([1-9][0-9]*)/[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"(?:\?variant=([1-9][0-9]*))?"
+)
 _VALID_WINDOWS = {"current", "upcoming"}
 _VALID_SORTS = {
     "release",
@@ -824,12 +829,24 @@ def _release_view(value: object) -> object:
     if not isinstance(value, dict):
         return value
     release = dict(value)
+    release["locg_url"] = _edition_link(release.get("locg_url"), release.get("locg_issue_id"))
     price = _parse_float(release.get("price"))
     release["price"] = price if price is not None and isfinite(price) and price >= 0 else None
     release["price_label"] = _price_label(release["price"], release.get("currency"))
     if "store_date" in release:
         release["store_date"] = _parse_date(release["store_date"])
     return release
+
+
+def _edition_link(url: object, release_id: object) -> str | None:
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    match = _LOCG_EDITION_URL.fullmatch(url)
+    if match is None:
+        return None
+    # Cover editions use their parent's path and identify themselves in the query.
+    base, variant = match.groups()
+    return url if base != variant and (variant or base) == positive_id(release_id) else None
 
 
 def _price_label(price: float | None, currency: object) -> str | None:

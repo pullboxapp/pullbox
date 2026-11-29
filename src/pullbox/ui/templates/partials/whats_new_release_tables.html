@@ -98,9 +98,13 @@
                   {% endif %}
                 </div>
                 <div class="min-w-0">
-                  <a href="{{ release.locg_url }}" target="_blank" rel="noopener noreferrer" class="series-mission-control-name">
-                    {{ release.display_title | default(release.title) }}
-                  </a>
+                  {% if release.locg_url %}
+                    <a href="{{ release.locg_url }}" target="_blank" rel="noopener noreferrer" class="series-mission-control-name">
+                      {{ release.display_title | default(release.title) }}
+                    </a>
+                  {% else %}
+                    <span class="font-bold text-pb-text">{{ release.display_title | default(release.title) }}</span>
+                  {% endif %}
                   <div class="series-mission-control-publisher">
                     {{ release.series.title }}
                     {% if release.series.volume %} &middot; Vol. {{ release.series.volume }}{% endif %}

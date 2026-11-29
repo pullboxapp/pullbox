@@ -1082,7 +1082,8 @@ async def test_whats_new_page_renders_upcoming_release_sections(
     sec_db: async_sessionmaker[AsyncSession],
 ) -> None:
     fetched_at = datetime(2026, 5, 15, 12, 0, tzinfo=UTC)
-    release = _issue_summary() | {"price": "0.00", "currency": " cad "}
+    edition_url = "https://leagueofcomicgeeks.com/comic/1500000/absolute-flash-1?variant=1514020"
+    release = _issue_summary() | {"price": "0.00", "currency": " cad ", "locg_url": edition_url}
     async with sec_db() as session:
         session.add(
             WhatsNewReleaseCache(
@@ -1112,6 +1113,7 @@ async def test_whats_new_page_renders_upcoming_release_sections(
     assert 'data-testid="whats-new-upcoming-release-table"' in response.text
     assert 'data-testid="whats-new-upcoming-compact-release-table"' not in response.text
     assert "CAD 0.00" in response.text
+    assert f'href="{edition_url}"' in response.text
     assert 'data-sort-price="0.0"' in response.text
     assert "In Store" in response.text
     assert "Mar 25" in response.text

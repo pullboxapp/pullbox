@@ -11,6 +11,50 @@ import pytest
 from pullbox.ui import whats_new_routes
 
 
+@pytest.mark.parametrize(
+    ("url", "release_id", "usable"),
+    [
+        ("https://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1", 3745229, True),
+        (
+            "https://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1?variant=3453326",
+            3453326,
+            True,
+        ),
+        ("https://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1", 3453326, False),
+        (
+            "https://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1?variant=3453326",
+            3745229,
+            False,
+        ),
+        (
+            "https://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1?variant=3745229",
+            3745229,
+            False,
+        ),
+        (
+            "https://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1?variant=2&variant=3",
+            3,
+            False,
+        ),
+        ("https://example.org/comic/3745229/absolute-batman-1", 3745229, False),
+        ("http://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1", 3745229, False),
+        ("https://leagueofcomicgeeks.com/comics/series/3745229/absolute-batman", 3745229, False),
+        ("https://leagueofcomicgeeks.com/comic/3745229/absolute-batman-1#other", 3745229, False),
+        ("https://leagueofcomicgeeks.com/comic/1/book", True, False),
+        ("", 3745229, False),
+        (None, 3745229, False),
+    ],
+)
+def test_release_link_names_the_specific_edition(
+    url: object, release_id: object, usable: bool
+) -> None:
+    cached = {"locg_url": url, "locg_issue_id": release_id}
+    view = whats_new_routes._release_view(cached)
+    assert isinstance(view, dict)
+    assert view["locg_url"] == (url if usable else None)
+    assert cached == {"locg_url": url, "locg_issue_id": release_id}
+
+
 class RecordingTemplates:
     """Tiny template recorder so route tests can assert context directly."""
 
