@@ -17,6 +17,7 @@ from pullbox.providers.metadata.gcd_thumbnail import ThumbnailCache, fetch_thumb
 from pullbox.schemas.metadata_sources import (
     DeferredMetadataRead,
     GcdCatalogHistory,
+    GcdCatalogRestore,
     GcdSignInRequest,
     MetadataFetch,
     MetadataPage,
@@ -44,6 +45,7 @@ from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.gcd_local_activation import (
     activate_snapshot,
     catalog_history,
+    restore_previous_catalog,
     validate_for_request,
 )
 from pullbox.services.gcd_sign_in import sign_in_gcd
@@ -278,10 +280,23 @@ async def sources(
 
 @router.get("/sources/gcd_local/catalogs", response_model=GcdCatalogHistory)
 async def gcd_catalogs(session: DbSession, _user: InteractiveOperatorUser) -> GcdCatalogHistory:
-    policies = await read_source_policies(session)
-    return await catalog_history(
-        session, enabled=next(p.enabled for p in policies if p.source is MetadataSource.GCD_LOCAL)
-    )
+    return await catalog_history(session)
+
+
+@router.post("/sources/gcd_local/catalogs/restore", response_model=SourcePolicyRead)
+async def restore_gcd_catalog(
+    body: GcdCatalogRestore,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+) -> SourcePolicyRead:
+    user_id = user.id
+    try:
+        result = await restore_previous_catalog(session, body)
+        await session.commit()
+    except SourceConfigurationConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    logger.info("gcd_local_catalog_restored", revision=result.revision, user_id=user_id)
+    return result
 
 
 @router.get("/retries", response_model=PaginatedResponse[DeferredMetadataRead])

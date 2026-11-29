@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.config import SystemConfig
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.gcd_local_database import (
     GcdDatabaseError,
     GcdSnapshot,
@@ -18,7 +20,21 @@ from pullbox.providers.metadata.gcd_local_database import (
     signature,
     validate_candidate,
 )
-from pullbox.schemas.metadata_sources import GcdCatalogFileState, GcdCatalogHistory, GcdCatalogRead
+from pullbox.schemas.metadata_sources import (
+    GcdCatalogFileState,
+    GcdCatalogHistory,
+    GcdCatalogRead,
+    GcdCatalogRestore,
+    SourcePolicyRead,
+    SourcePolicyWrite,
+    SourceSettings,
+)
+from pullbox.services.metadata_discovery import MetadataSourceError
+from pullbox.services.metadata_sources import (
+    SourceConfigurationConflictError,
+    read_source_policies,
+    save_source_policy,
+)
 
 ACTIVE_KEY = "metadata.gcd_local.active"
 PREVIOUS_KEY = "metadata.gcd_local.previous"
@@ -63,26 +79,27 @@ def _file_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
         return "unavailable"
 
 
+async def _mounted_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
+    try:
+        return await disk_read(lambda _stop, _deadline: _file_state(snapshot))
+    except GcdDatabaseError:
+        return "unavailable"
+
+
 async def _describe(snapshot: GcdSnapshot | None, enabled: bool) -> GcdCatalogRead | None:
     if snapshot is None:
         return None
-    state: GcdCatalogFileState = "not_checked"
-    if enabled:
-        try:
-            state = await disk_read(lambda _stop, _deadline: _file_state(snapshot))
-        except GcdDatabaseError:
-            state = "unavailable"
     return GcdCatalogRead(
         file_name=Path(snapshot.path).name,
         sha256=snapshot.sha256,
         size_bytes=snapshot.signature[2],
         validated_at=snapshot.validated_at,
         modified_at=datetime.fromtimestamp(snapshot.signature[3] // 1_000_000_000, UTC),
-        file_state=state,
+        file_state=await _mounted_state(snapshot) if enabled else "not_checked",
     )
 
 
-async def catalog_history(session: AsyncSession, *, enabled: bool) -> GcdCatalogHistory:
+async def _snapshots(session: AsyncSession) -> tuple[GcdSnapshot | None, GcdSnapshot | None]:
     result = await session.execute(
         select(SystemConfig.key, SystemConfig.value).where(
             SystemConfig.key.in_((ACTIVE_KEY, PREVIOUS_KEY))
@@ -91,12 +108,75 @@ async def catalog_history(session: AsyncSession, *, enabled: bool) -> GcdCatalog
     rows = dict(result.tuples().all())
     current = _saved_snapshot(rows.get(ACTIVE_KEY))
     previous = _saved_snapshot(rows.get(PREVIOUS_KEY))
-    await session.rollback()
     if current and previous and current.path == previous.path:
         previous = None  # Legacy revalidations could record the current file twice.
-    return GcdCatalogHistory(
-        current=await _describe(current, enabled), previous=await _describe(previous, enabled)
+    return current, previous
+
+
+async def _local_policy(session: AsyncSession) -> SourcePolicyRead:
+    return next(
+        p for p in await read_source_policies(session) if p.source is MetadataSource.GCD_LOCAL
     )
+
+
+async def catalog_history(session: AsyncSession) -> GcdCatalogHistory:
+    policy = await _local_policy(session)
+    current, previous = await _snapshots(session)
+    await session.rollback()
+    return GcdCatalogHistory(
+        revision=policy.revision,
+        current=await _describe(current, policy.enabled),
+        previous=await _describe(previous, policy.enabled),
+    )
+
+
+async def restore_previous_catalog(
+    session: AsyncSession, selection: GcdCatalogRestore
+) -> SourcePolicyRead:
+    policy = await _local_policy(session)
+    current, previous = await _snapshots(session)
+    await session.rollback()
+    if (
+        not policy.enabled
+        or policy.revision != selection.revision
+        or current is None
+        or current.path != policy.settings.database_path
+        or previous is None
+        or previous.sha256 != selection.previous_sha256
+    ):
+        raise SourceConfigurationConflictError(
+            "Catalog selection changed or is no longer available. "
+            "Load saved GCD settings before restoring."
+        )
+
+    unavailable = (
+        "The previous catalog could not be verified. Check its mount and permissions, "
+        "then load saved GCD settings. The active catalog was not changed."
+    )
+    try:
+        await GcdLocalSource(previous).check()
+    except MetadataSourceError as exc:
+        raise SourceConfigurationConflictError(unavailable) from exc
+
+    result = await save_source_policy(
+        session,
+        MetadataSource.GCD_LOCAL,
+        SourcePolicyWrite(
+            revision=policy.revision,
+            enabled=True,
+            priority=policy.priority,
+            domain_priorities=policy.domain_priorities,
+            settings=SourceSettings(database_path=previous.path),
+        ),
+    )
+    # A file can change while waiting for the policy lock. Check only its attributes
+    # here and never hold the writer waiting indefinitely for a stalled mount.
+    check = asyncio.create_task(_mounted_state(previous))
+    done, _ = await asyncio.wait({check}, timeout=1)
+    if not done or check.result() != "matches":
+        raise SourceConfigurationConflictError(unavailable)
+    await activate_snapshot(session, previous)
+    return result
 
 
 async def activate_snapshot(session: AsyncSession, candidate: GcdSnapshot) -> None:

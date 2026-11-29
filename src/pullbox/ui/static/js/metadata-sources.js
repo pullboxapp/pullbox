@@ -3,6 +3,7 @@ function gcdLocalSettings(seed, csrf) {
     gcdBase: seed, gcdPath: seed?.settings?.database_path || '', gcdBusy: false,
     gcdError: '', gcdMessage: '', gcdController: null, gcdAlive: true,
     gcdCatalogRows: [], gcdCatalogError: false, gcdCatalogGeneration: 0,
+    gcdRestoring: false,
     init() { this.loadCatalogs(); },
     async loadCatalogs() {
       const generation = ++this.gcdCatalogGeneration;
@@ -20,7 +21,7 @@ function gcdLocalSettings(seed, csrf) {
         if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
         this.gcdCatalogRows = [['current', 'Last validated catalog'], ['previous', 'Previous catalog']]
           .filter(([key]) => data[key])
-          .map(([key, label]) => ({...data[key], label, stateLabel: states[data[key].file_state]}));
+          .map(([key, label]) => ({...data[key], key, label, revision: data.revision, stateLabel: states[data[key].file_state]}));
         this.gcdCatalogError = false;
       } catch (_) {
         if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
@@ -33,6 +34,7 @@ function gcdLocalSettings(seed, csrf) {
       const policy = detail?.policies?.find(item => item.source === 'gcd_local');
       if (policy && this.gcdBase?.revision === detail.previousRevisions?.gcd_local) {
         this.gcdBase = JSON.parse(JSON.stringify(policy));
+        this.loadCatalogs();
       }
     },
     async reloadGcd() {
@@ -51,38 +53,49 @@ function gcdLocalSettings(seed, csrf) {
         if (this.gcdAlive) this.gcdError = 'Could not load GCD settings. Your draft is kept; retry.';
       } finally { this.gcdBusy = false; }
     },
-    async saveGcd(enabled) {
+    canRestore(catalog) {
+      return catalog.key === 'previous' && catalog.file_state === 'matches' && this.gcdBase?.enabled
+        && catalog.revision === this.gcdBase.revision && this.gcdPath.trim() === this.gcdBase.settings.database_path;
+    },
+    async saveGcd(enabled, restore = null) {
       if (this.gcdBusy) return;
+      if (restore && !this.canRestore(restore)) return;
       const base = this.gcdBase;
+      this.gcdRestoring = Boolean(restore);
       this.gcdBusy = true; this.gcdError = ''; this.gcdMessage = '';
       this.gcdController = new AbortController();
       const timeout = setTimeout(() => this.gcdController?.abort(), 310000);
       try {
-        const response = await fetch('/api/v1/metadata/sources/gcd_local', {
-          method: 'PUT', signal: this.gcdController.signal,
+        const url = '/api/v1/metadata/sources/gcd_local' + (restore ? '/catalogs/restore' : '');
+        const response = await fetch(url, {
+          method: restore ? 'POST' : 'PUT', signal: this.gcdController.signal,
           headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
-          body: JSON.stringify({revision: base.revision, enabled, priority: base.priority,
+          body: JSON.stringify(restore ? {revision: restore.revision, previous_sha256: restore.sha256}
+            : {revision: base.revision, enabled, priority: base.priority,
             domain_priorities: base.domain_priorities,
             settings: enabled ? {database_path: this.gcdPath.trim()} : base.settings}),
         });
         const data = await response.json();
         if (!this.gcdAlive) return;
         if (!response.ok) {
-          this.gcdError = response.status === 409
+          this.gcdError = !restore && response.status === 409
             ? 'GCD settings changed in another session. Load saved GCD settings before retrying.'
             : typeof data.detail === 'string' ? data.detail : 'GCD validation failed. Check the dump and retry.';
           return;
         }
         this.gcdBase = data;
         this.gcdPath = data.settings.database_path || '';
-        this.gcdMessage = enabled ? 'GCD is enabled. You can search, preview and add series.' : 'GCD is disabled. The database and its saved path are unchanged.';
+        this.gcdMessage = restore ? 'Previous catalog restored. GCD Local searches now use ' + restore.file_name + '.'
+          : enabled ? 'GCD is enabled. You can search, preview and add series.' : 'GCD is disabled. The database and its saved path are unchanged.';
         window.dispatchEvent(new CustomEvent('metadata-credentials-updated', {
           detail: {source: 'gcd_local', previousRevision: base.revision, policy: data},
         }));
       } catch (_) {
-        if (this.gcdAlive) this.gcdError = 'Validation stopped or the connection was lost. Load saved GCD settings to confirm the current source before retrying.';
+        if (this.gcdAlive) this.gcdError = restore
+          ? 'Could not confirm the restore. Load saved GCD settings to see which catalog is active before retrying.'
+          : 'Validation stopped or the connection was lost. Load saved GCD settings to confirm the current source before retrying.';
       } finally {
-        clearTimeout(timeout); this.gcdController = null; this.gcdBusy = false;
+        clearTimeout(timeout); this.gcdController = null; this.gcdBusy = false; this.gcdRestoring = false;
         if (this.gcdAlive) this.loadCatalogs();
       }
     },

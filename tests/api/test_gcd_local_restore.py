@@ -1,0 +1,162 @@
+"""Re-selecting a previously validated catalog changes settings, not the dump files."""
+
+import asyncio
+import hashlib
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.services import gcd_local_activation
+from tests.api.test_gcd_local import URL, activate, gcd_dump, search
+from tests.api.test_gcd_local_catalog_status import STATUS, _revision
+from tests.api.test_metadata_sources_api import csrf, policy
+
+pytest_plugins = ["conftest_security"]
+RESTORE = STATUS + "/restore"
+
+
+async def two_catalogs(client, tmp_path):
+    first, second = (gcd_dump(tmp_path / name) for name in ("first.db", "second.db"))
+    with closing(sqlite3.connect(second)) as db, db:
+        db.execute(
+            "UPDATE gcd_series SET name='Replacement', sort_name='Replacement' WHERE id=2999"
+        )
+    revision = await _revision(client)
+    for path in (first, second):
+        response = await activate(client, path, revision)
+        assert response.status_code == 200, response.text
+        revision = response.json()["revision"]
+    return (
+        first,
+        second,
+        {"revision": revision, "previous_sha256": hashlib.sha256(first.read_bytes()).hexdigest()},
+    )
+
+
+async def test_restore_swaps_catalogs_and_search_without_touching_dump_files(
+    authenticated_client, tmp_path
+):
+    client = authenticated_client
+    first, second, body = await two_catalogs(client, tmp_path)
+
+    def evidence():
+        return [
+            (p.stat().st_ino, p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest())
+            for p in (first, second)
+        ]
+
+    files = evidence()
+    assert (await search(client)).json()["results"] == []
+    history = (await client.get(STATUS)).json()
+    restored = await client.post(RESTORE, json=body, headers=csrf(client))
+    assert restored.status_code == 200, restored.text
+    assert history["revision"] == body["revision"]
+    assert restored.json()["revision"] == body["revision"] + 1
+    assert restored.json()["settings"]["database_path"] == str(first)
+    assert restored.json()["priority"] == 5
+    assert (await search(client)).json()["results"][0]["external_id"] == "2999"
+    updated = (await client.get(STATUS)).json()
+    assert updated["current"] == history["previous"] and updated["previous"] == history["current"]
+    assert (await client.post(RESTORE, json=body, headers=csrf(client))).status_code == 409
+    assert (await client.get(STATUS)).json() == updated
+    assert evidence() == files
+
+
+@pytest.mark.parametrize(
+    "condition", ["missing", "changed", "symlink", "stale", "wrong-fingerprint", "disabled"]
+)
+async def test_invalid_restore_preserves_saved_policy_and_catalogs(
+    authenticated_client, tmp_path, condition
+):
+    client = authenticated_client
+    first, second, body = await two_catalogs(client, tmp_path)
+    if condition == "missing":
+        first.unlink()
+    elif condition == "changed":
+        with closing(sqlite3.connect(first)) as db, db:
+            db.execute("UPDATE gcd_series SET year_began=2000")
+    elif condition == "symlink":
+        first.rename(tmp_path / "moved.db")
+        first.symlink_to(second)
+    elif condition == "stale":
+        assert (await activate(client, second, body["revision"])).status_code == 200
+    elif condition == "wrong-fingerprint":
+        body["previous_sha256"] = "0" * 64
+    else:
+        disabled = await client.put(
+            URL,
+            json=policy(
+                revision=body["revision"], enabled=False, settings={"database_path": str(second)}
+            ),
+            headers=csrf(client),
+        )
+        body["revision"] = disabled.json()["revision"]
+    history = (await client.get(STATUS)).json()
+    response = await client.post(RESTORE, json=body, headers=csrf(client))
+    assert response.status_code == 409, response.text
+    assert str(tmp_path) not in response.text
+    assert (await client.get(STATUS)).json() == history
+
+
+async def test_restore_requires_operator_csrf_and_never_accepts_client_paths(
+    authenticated_client, unauthenticated_client, sec_api_key
+):
+    body = {"revision": 0, "previous_sha256": "a" * 64}
+    assert (
+        await unauthenticated_client.post(RESTORE, json=body, headers={"X-API-Key": sec_api_key})
+    ).status_code in {401, 403}
+    assert (await authenticated_client.post(RESTORE, json=body)).status_code == 403
+    for key in ("path", "credential"):
+        assert (
+            await authenticated_client.post(
+                RESTORE, json={**body, key: "unexpected"}, headers=csrf(authenticated_client)
+            )
+        ).status_code == 422
+
+
+@pytest.mark.parametrize("race", ["catalog_removed", "source_reconfigured", "slow_final_check"])
+async def test_restore_preflight_is_not_authority_to_overwrite_later_changes(
+    authenticated_client, tmp_path, monkeypatch, race
+):
+    client = authenticated_client
+    first, second, body = await two_catalogs(client, tmp_path)
+    expected_revision = body["revision"]
+    if race == "slow_final_check":
+        release = asyncio.Event()
+        checked = asyncio.Event()
+
+        async def wait_for_mount(_snapshot):
+            await release.wait()
+            checked.set()
+            return "matches"
+
+        monkeypatch.setattr(gcd_local_activation, "_mounted_state", wait_for_mount)
+    else:
+        check = GcdLocalSource.check
+
+        async def check_then_change(source):
+            await check(source)
+            if source.snapshot.path == str(first):
+                if race == "catalog_removed":
+                    first.unlink()
+                else:
+                    assert (await activate(client, second, body["revision"])).status_code == 200
+
+        monkeypatch.setattr(GcdLocalSource, "check", check_then_change)
+        if race == "source_reconfigured":
+            expected_revision += 1
+    try:
+        response = await asyncio.wait_for(
+            client.post(RESTORE, json=body, headers=csrf(client)), timeout=5
+        )
+        assert response.status_code == 409, response.text
+    finally:
+        if race == "slow_final_check":
+            release.set()
+            await asyncio.wait_for(checked.wait(), timeout=2)
+    history = (await client.get(STATUS)).json()
+    assert history["revision"] == expected_revision
+    assert history["current"]["file_name"] == second.name
+    assert history["previous"]["file_name"] == first.name

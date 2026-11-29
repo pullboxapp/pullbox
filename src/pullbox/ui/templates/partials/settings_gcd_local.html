@@ -23,11 +23,16 @@
             <div><dt class="inline">File modified at validation:</dt> <dd class="inline" x-text="new Date(catalog.modified_at).toLocaleString()"></dd></div>
             <div><dt class="inline">Saved SHA-256:</dt> <dd class="inline break-all font-mono" x-text="catalog.sha256"></dd></div>
           </dl>
+          <div x-show="catalog.key === 'previous' && catalog.file_state === 'matches'" class="space-y-1">
+            <button type="button" class="btn-ghost" @click="saveGcd(true, catalog)"
+                    :disabled="gcdBusy || !canRestore(catalog)">Restore previous catalog</button>
+            <p class="text-sm text-pb-text-sec" x-show="!gcdBusy && !canRestore(catalog)">Load saved GCD settings before restoring. This discards any unsaved path.</p>
+          </div>
         </div>
       </template>
       <p class="text-sm text-pb-text-sec" x-show="gcdCatalogError" x-cloak>Catalog details unavailable. Load saved GCD settings to retry.</p>
       <div x-show="gcdBusy" x-cloak>
-        <p id="gcd-validation-label" class="text-sm text-pb-text-sec">Checking the database. Large dumps may take several minutes; no percentage is available for SQLite's integrity check.</p>
+        <p id="gcd-validation-label" class="text-sm text-pb-text-sec" x-text="gcdRestoring ? 'Checking the previous catalog before switching.' : 'Checking the database. Large dumps may take several minutes; no percentage is available for SQLite\'s integrity check.'"></p>
         <div class="app-progress">
           <div class="app-progress-track">
             <div class="app-progress-fill app-progress-fill--interactive animate-pulse" style="width: 35%"
@@ -46,7 +51,7 @@
       <div class="settings-footer-actions ml-auto justify-end">
         <button type="button" class="btn-ghost" :disabled="gcdBusy" @click="reloadGcd()">Load saved GCD settings</button>
         <button type="button" class="btn-ghost" :disabled="gcdBusy || !gcdBase?.enabled" @click="saveGcd(false)">Disable GCD</button>
-        <button type="button" class="btn-ghost" x-show="gcdBusy" x-cloak @click="cancelGcd()">Cancel validation</button>
+        <button type="button" class="btn-ghost" x-show="gcdBusy && !gcdRestoring" x-cloak @click="cancelGcd()">Cancel validation</button>
         <button type="submit" class="btn-primary" :disabled="gcdBusy || !gcdPath.trim()" :aria-busy="gcdBusy">Validate and enable GCD</button>
       </div>
     {% endcall %}

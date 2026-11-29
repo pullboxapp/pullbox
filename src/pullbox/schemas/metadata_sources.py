@@ -69,8 +69,15 @@ class GcdCatalogRead(BaseModel):
 
 
 class GcdCatalogHistory(BaseModel):
+    revision: int
     current: GcdCatalogRead | None
     previous: GcdCatalogRead | None
+
+
+class GcdCatalogRestore(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0, lt=2**63, strict=True)
+    previous_sha256: str = Field(pattern=r"^[0-9a-f]{64}$", max_length=64)
 
 
 class SourceSettings(BaseModel):

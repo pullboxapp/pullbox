@@ -245,6 +245,19 @@ read-only or runtime-managed inside Pullbox.
 - Health checks, diagnostics, logs, backups, and audit trail.
 - Server-rendered UI with HTMX, Alpine.js, and Tailwind CSS.
 
+### Change the GCD Local catalog
+
+On a v2 build, mount the old and new GCD SQLite dumps **read-only at different
+paths**. In **Settings > Metadata > GCD local database**, enter the new path
+and choose **Validate and enable GCD**. A failed validation leaves the saved
+catalog unchanged.
+
+To switch back, find the old filename under **Previous catalog** and select
+**Restore previous catalog**. This changes which dump GCD Local searches; it
+doesn't rewrite either dump, your library metadata, or any comics. If the
+previous file is missing or changed, restore its mount or validate the
+replacement explicitly. Pullbox does not keep a backup copy of the dump.
+
 ### Read in series or Story Arc order
 
 On a v2 build, choose **Read series** on the series page or **Read story arc**

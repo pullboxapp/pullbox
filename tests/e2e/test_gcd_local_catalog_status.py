@@ -34,6 +34,8 @@ def test_saved_catalog_survives_invalid_candidate_and_reports_missing_mount(
     expect(current).to_contain_text(hashlib.sha256(second.read_bytes()).hexdigest()[:12])
     expect(current).to_contain_text("File matches")
     field.fill(str(tmp_path / "not-a-dump.db"))
+    restore = previous.get_by_role("button", name="Restore previous catalog")
+    expect(restore).to_be_disabled()
     validate.click()
     expect(card.get_by_role("alert")).to_contain_text("cannot be read")
     expect(current).to_contain_text(second.name)
@@ -46,3 +48,36 @@ def test_saved_catalog_survives_invalid_candidate_and_reports_missing_mount(
     assert_no_axe_violations(
         page, name="gcd-local-catalog-status", include=["[data-testid='gcd-local-access']"]
     )
+    # Another operator disables GCD after this page reviewed the saved dump.
+    sources = page.request.get(seeded_server + "/api/v1/metadata/sources").json()
+    policy = next(row for row in sources if row["source"] == "gcd_local")
+    disabled = page.request.put(
+        seeded_server + "/api/v1/metadata/sources/gcd_local",
+        headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+        data={
+            "revision": policy["revision"],
+            "enabled": False,
+            "priority": policy["priority"],
+            "domain_priorities": policy["domain_priorities"],
+            "settings": policy["settings"],
+        },
+    )
+    assert disabled.ok
+    restore.click()
+    expect(card.get_by_role("alert")).to_contain_text("Load saved GCD settings")
+    expect(field).to_have_value(str(second))
+    # Re-enable the same current path and remove it again to exercise actual recovery.
+    gcd_dump(second)
+    page.reload()
+    validate.click()
+    expect(card.get_by_role("status")).to_contain_text("GCD is enabled")
+    second.unlink()
+    page.reload()
+    expect(current).to_contain_text("File missing")
+    restore.click(timeout=3000)
+    expect(card.get_by_role("status")).to_contain_text("Previous catalog restored")
+    expect(field).to_have_value(str(first))
+    page.reload()
+    expect(current).to_contain_text(first.name)
+    expect(previous).to_contain_text("File missing")
+    expect(restore).not_to_be_visible()

@@ -16,6 +16,15 @@ Revalidating the same path updates its evidence without discarding the other
 catalog. To keep an older dump available, mount the replacement at a separate
 path; Pullbox does not back up the file itself.
 
+**Restore previous catalog** selects only a server-recorded previous dump.
+The operator supplies the displayed policy revision and SHA-256, never a path.
+Restore requires an enabled source, a read-only catalog query against the
+saved file identity, and one final attribute check after obtaining the policy
+lock. A change, unreadable mount, or stale revision leaves the current
+selection untouched. Success rotates the two descriptors and advances the
+source revision without changing the original validation timestamps, source
+priority, comic files, or the dumps.
+
 ## Structured Creator Credits
 
 Exact issue reads and issue-list pages now preserve the optional official
