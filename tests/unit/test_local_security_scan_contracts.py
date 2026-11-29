@@ -244,8 +244,8 @@ def test_temporary_ci_inventory_requires_current_review(
     date = bins / "date"
     date.write_text(f"#!/bin/sh\necho {day}\n")
     date.chmod(0o755)
-    runtime = "12b99f729cdcf34f78402e3f61b2fe3df63f4099416e8e5212e411631e288151"
-    builder = "4da8a545683aa049dcdf29c373e9eae24448efccee92eac78a8ced38487e2c32"
+    runtime = "814e5be216d2488f8df21303580f18d05273068841f0de5e1676e215c074ac5d"
+    builder = "7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
     docker = bins / "docker"
     docker.write_text(
         '#!/bin/sh\ncase "$4" in\n'
