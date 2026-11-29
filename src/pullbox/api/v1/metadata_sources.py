@@ -16,6 +16,7 @@ from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.gcd_thumbnail import ThumbnailCache, fetch_thumbnail
 from pullbox.schemas.metadata_sources import (
     DeferredMetadataRead,
+    GcdCatalogHistory,
     GcdSignInRequest,
     MetadataFetch,
     MetadataPage,
@@ -40,7 +41,11 @@ from pullbox.schemas.metadata_sources import (
     StoryArcPreviewRead,
 )
 from pullbox.schemas.pagination import PaginatedResponse
-from pullbox.services.gcd_local_activation import activate_snapshot, validate_for_request
+from pullbox.services.gcd_local_activation import (
+    activate_snapshot,
+    catalog_history,
+    validate_for_request,
+)
 from pullbox.services.gcd_sign_in import sign_in_gcd
 from pullbox.services.metadata_account_admission import account_key
 from pullbox.services.metadata_arc_preview import preview_source_arc
@@ -269,6 +274,14 @@ async def sources(
     session: DbSession, _user: InteractiveOperatorUser, settings: Settings
 ) -> list[SourceDescriptor]:
     return await source_status(session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)
+
+
+@router.get("/sources/gcd_local/catalogs", response_model=GcdCatalogHistory)
+async def gcd_catalogs(session: DbSession, _user: InteractiveOperatorUser) -> GcdCatalogHistory:
+    policies = await read_source_policies(session)
+    return await catalog_history(
+        session, enabled=next(p.enabled for p in policies if p.source is MetadataSource.GCD_LOCAL)
+    )
 
 
 @router.get("/retries", response_model=PaginatedResponse[DeferredMetadataRead])

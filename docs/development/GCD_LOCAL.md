@@ -7,6 +7,15 @@ Settings > Metadata validates a candidate before replacing the active snapshot.
 Reads retain signature checks, query-only connections, cancellation, and the
 existing five-second disk-operation budget.
 
+Settings shows the last validated catalog and, when available, the previous
+catalog at a different path. Each entry includes its filename, byte size,
+validation and modification times, and saved SHA-256. Opening Settings checks
+file attributes, not the contents: it does not reopen SQLite, recompute the
+checksum, or change provider health. Disabled sources skip the file check.
+Revalidating the same path updates its evidence without discarding the other
+catalog. To keep an older dump available, mount the replacement at a separate
+path; Pullbox does not back up the file itself.
+
 ## Structured Creator Credits
 
 Exact issue reads and issue-list pages now preserve the optional official

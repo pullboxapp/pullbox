@@ -56,6 +56,23 @@ class SourceStatus(enum.StrEnum):
     NOT_MODIFIED = "not_modified"
 
 
+GcdCatalogFileState = Literal["matches", "changed", "missing", "unavailable", "not_checked"]
+
+
+class GcdCatalogRead(BaseModel):
+    file_name: str
+    sha256: str
+    size_bytes: int
+    validated_at: datetime
+    modified_at: datetime
+    file_state: GcdCatalogFileState
+
+
+class GcdCatalogHistory(BaseModel):
+    current: GcdCatalogRead | None
+    previous: GcdCatalogRead | None
+
+
 class SourceSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     database_path: str | None = Field(default=None, min_length=1, max_length=4096)

@@ -2,6 +2,31 @@ function gcdLocalSettings(seed, csrf) {
   return {
     gcdBase: seed, gcdPath: seed?.settings?.database_path || '', gcdBusy: false,
     gcdError: '', gcdMessage: '', gcdController: null, gcdAlive: true,
+    gcdCatalogRows: [], gcdCatalogError: false, gcdCatalogGeneration: 0,
+    init() { this.loadCatalogs(); },
+    async loadCatalogs() {
+      const generation = ++this.gcdCatalogGeneration;
+      const states = {
+        matches: 'File matches the size and file attributes recorded at validation.',
+        changed: 'File changed since validation. Validate the mounted dump again before using it.',
+        missing: 'File missing. Check the mount or validate a replacement.',
+        unavailable: 'File could not be checked. Check the mount and reload saved settings.',
+        not_checked: 'File not checked while GCD is disabled.',
+      };
+      try {
+        const response = await fetch('/api/v1/metadata/sources/gcd_local/catalogs', {cache: 'no-store'});
+        if (!response.ok) throw new Error('load');
+        const data = await response.json();
+        if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
+        this.gcdCatalogRows = [['current', 'Last validated catalog'], ['previous', 'Previous catalog']]
+          .filter(([key]) => data[key])
+          .map(([key, label]) => ({...data[key], label, stateLabel: states[data[key].file_state]}));
+        this.gcdCatalogError = false;
+      } catch (_) {
+        if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
+        this.gcdCatalogRows = []; this.gcdCatalogError = true;
+      }
+    },
     destroy() { this.gcdAlive = false; this.gcdController?.abort(); },
     cancelGcd() { this.gcdController?.abort(); },
     prioritiesUpdated(detail) {
@@ -21,6 +46,7 @@ function gcdLocalSettings(seed, csrf) {
         this.gcdBase = data.find(item => item.source === 'gcd_local');
         this.gcdPath = this.gcdBase?.settings?.database_path || '';
         this.gcdError = ''; this.gcdMessage = '';
+        this.loadCatalogs();
       } catch (_) {
         if (this.gcdAlive) this.gcdError = 'Could not load GCD settings. Your draft is kept; retry.';
       } finally { this.gcdBusy = false; }
@@ -57,6 +83,7 @@ function gcdLocalSettings(seed, csrf) {
         if (this.gcdAlive) this.gcdError = 'Validation stopped or the connection was lost. Load saved GCD settings to confirm the current source before retrying.';
       } finally {
         clearTimeout(timeout); this.gcdController = null; this.gcdBusy = false;
+        if (this.gcdAlive) this.loadCatalogs();
       }
     },
   };
