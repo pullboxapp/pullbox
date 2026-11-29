@@ -41,6 +41,7 @@ from pullbox.services.import_misplaced_source_cleanup import (
     MisplacedSourceCleanupAction,
     count_misplaced_source_cleanup_files,
 )
+from pullbox.services.import_orphans import active_orphan_clause
 from pullbox.services.import_safety_diagnostics import (
     ImportSafetyCategory,
     import_safety_category_label,
@@ -245,23 +246,28 @@ async def _count_series_status(
     )
 
 
-async def _load_file_status_counts(session: AsyncSession, job_id: int) -> dict[str, int]:
-    file_status_counts: dict[str, int] = {}
-    for file_status in ImportedFileStatus:
-        count = int(
-            (
-                await session.execute(
-                    select(func.count(ImportedFile.id)).where(
-                        ImportedFile.import_job_id == job_id,
-                        ImportedFile.status == file_status,
-                    )
-                )
-            ).scalar_one()
-            or 0
+async def _load_file_outcomes(
+    session: AsyncSession, job_id: int
+) -> tuple[dict[str, int], dict[str, int]]:
+    rows = await session.execute(
+        select(
+            ImportedFile.status,
+            func.count(),
+            func.count().filter(ImportedFile.match_method == "metron_id"),
+            func.count().filter(ImportedFile.match_method == "gcd_id"),
         )
-        if count > 0:
-            file_status_counts[file_status.value] = count
-    return file_status_counts
+        .where(ImportedFile.import_job_id == job_id)
+        .group_by(ImportedFile.status)
+    )
+    counts: dict[str, int] = {}
+    imported_by_provider_id: dict[str, int] = {}
+    for status, count, metron, gcd in rows:
+        counts[status.value] = count
+        if status is ImportedFileStatus.IMPORTED:
+            imported_by_provider_id = {
+                name: total for name, total in (("Metron", metron), ("GCD", gcd)) if total
+            }
+    return counts, imported_by_provider_id
 
 
 async def _load_files_for_status(
@@ -918,29 +924,14 @@ async def load_import_results_context(
     failed_count = await _count_series_status(session, job_id, ImportSeriesStatus.FAILED)
     duplicate_count = await _count_series_status(session, job_id, ImportSeriesStatus.DUPLICATE)
     no_match_count = await _count_series_status(session, job_id, ImportSeriesStatus.NO_MATCH)
-    recovery_pending_count = await _count_series_status(
-        session,
-        job_id,
-        ImportSeriesStatus.RECOVERY_PENDING,
-    )
-    imported_issue_recovery_count = int(
-        (
-            await session.execute(
-                select(func.count(ImportedSeries.id)).where(
-                    ImportedSeries.import_job_id == job_id,
-                    ImportedSeries.status == ImportSeriesStatus.IMPORTED,
-                    select(ImportedFile.id)
-                    .where(
-                        ImportedFile.import_series_id == ImportedSeries.id,
-                        ImportedFile.status == ImportedFileStatus.NO_MATCH,
-                    )
-                    .exists(),
-                )
-            )
-        ).scalar_one()
+    unmatched_queue_count = int(
+        await session.scalar(
+            select(func.count(ImportedSeries.id))
+            .join(ImportJob, ImportJob.id == ImportedSeries.import_job_id)
+            .where(ImportedSeries.import_job_id == job_id, active_orphan_clause())
+        )
         or 0
     )
-    unmatched_queue_count = no_match_count + recovery_pending_count + imported_issue_recovery_count
 
     failed_series: list[ImportedSeries] = []
     if failed_count > 0:
@@ -952,7 +943,7 @@ async def load_import_results_context(
         )
         failed_series = list(result.scalars().all())
 
-    file_status_counts = await _load_file_status_counts(session, job_id)
+    file_status_counts, imported_by_provider_id = await _load_file_outcomes(session, job_id)
     files_imported = max(
         file_status_counts.get(ImportedFileStatus.IMPORTED.value, 0),
         job.total_files_imported or 0,
@@ -1130,6 +1121,7 @@ async def load_import_results_context(
         "failed_series": failed_series,
         "files_total": files_total,
         "files_imported": files_imported,
+        "imported_by_provider_id": imported_by_provider_id,
         "files_matched": files_matched,
         "files_duplicate": files_duplicate,
         "files_already_owned": files_already_owned,

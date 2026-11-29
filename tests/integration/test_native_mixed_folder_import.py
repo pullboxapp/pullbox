@@ -134,6 +134,17 @@ async def test_mixed_native_folder_groups_imports_and_rolls_back_without_claimin
     destinations = [Path(file.file_path) for file in placed]
     assert all(path.is_file() for path in destinations)
     assert files[unknown].matched_issue_id is None
+    from pullbox.ui.import_results_context import load_import_results_context
+
+    summary = await load_import_results_context(db_session, job, include_clean_library=False)
+    expected = [
+        ("Metron" if ns == IdentityNamespace.METRON else "GCD")
+        for ns in (first_namespace, second_namespace)
+    ]
+    assert summary["imported_by_provider_id"] == {
+        label: expected.count(label) for label in expected
+    }
+    assert summary["files_imported"] == 2 and summary["unmatched_queue_count"] == 1
     assert await service.rollback_import(db_session, job.id)
     await db_session.refresh(first_issue)
     await db_session.refresh(second_issue)

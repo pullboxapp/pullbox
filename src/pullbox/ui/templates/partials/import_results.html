@@ -249,7 +249,7 @@
             <div class="stat-card">
               <p class="stat-card-kicker">Duplicates</p>
               <p class="stat-card-value">{{ duplicate_count }}</p>
-              <p class="stat-card-copy">Existing library series reviewed for wanted-only merge opportunities.</p>
+              <p class="stat-card-copy">Series already in your library.</p>
             </div>
           </div>
         </div>
@@ -262,6 +262,9 @@
               <p class="stat-card-kicker">Imported</p>
               <p class="stat-card-value text-pb-success">{{ files_imported }}</p>
               <p class="stat-card-copy">Files successfully placed into the library.</p>
+              {% if imported_by_provider_id %}
+              <p class="stat-card-copy" data-testid="import-results-provider-matches">Files matched using verified series IDs ({% for provider, count in imported_by_provider_id.items() %}{{ provider }}: {{ "{:,}".format(count) }}{{ ", " if not loop.last }}{% endfor %}).</p>
+              {% endif %}
             </div>
             <div class="stat-card">
               <p class="stat-card-kicker">Matched</p>

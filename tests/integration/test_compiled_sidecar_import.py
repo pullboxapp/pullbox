@@ -113,6 +113,11 @@ async def test_compiled_series_imports_from_verified_issue_identity(
     await db_session.refresh(row)
     assert row.status == ImportedFileStatus.IMPORTED
     assert (await db_session.scalars(select(LibraryFile))).one().issue_id == issue.id
+    from pullbox.ui.import_results_context import load_import_results_context
+
+    summary = await load_import_results_context(db_session, job, include_clean_library=False)
+    label = "Metron" if namespace == IdentityNamespace.METRON else "GCD"
+    assert summary["imported_by_provider_id"] == {label: 1}
     repeat = await service.create_job(
         db_session,
         ImportJobCreate(

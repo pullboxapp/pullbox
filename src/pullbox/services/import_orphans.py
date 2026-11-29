@@ -371,7 +371,7 @@ def _active_issue_recovery_clause() -> ColumnElement[bool]:
     )
 
 
-def _active_orphan_clause() -> ColumnElement[bool]:
+def active_orphan_clause() -> ColumnElement[bool]:
     """Return the combined query clause for all active unmatched follow-up rows."""
     return or_(
         ImportedSeries.status.in_(_ACTIVE_ORPHAN_STATUSES),
@@ -667,7 +667,7 @@ def _orphaned_series_query(*, job_id: int | None = None) -> Select[ImportedSerie
         sa_select(ImportedSeries)
         .join(ImportJob, ImportedSeries.import_job_id == ImportJob.id)
         .where(
-            _active_orphan_clause(),
+            active_orphan_clause(),
             ImportJob.status == ImportJobStatus.COMPLETED,
         )
     )

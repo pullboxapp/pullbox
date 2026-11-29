@@ -7,6 +7,13 @@ identities already saved in Pullbox. The local series and issue do not need
 ComicVine IDs. Matching uses saved identities, not title similarity or a live
 provider request, and does not create or attach provider links.
 
+In Step 5, **Imported** breaks down files placed using verified Metron or GCD
+series IDs. The issue ID can come from a different source. Skipped files,
+already-owned issues and manual assignments do not contribute to that breakdown.
+**Deferred Follow-up** counts unresolved series groups, including existing
+series that still need issue matches. Follow-up shows the source of the series
+metadata when the scan recorded one; that label alone does not verify a match.
+
 ### Non-ZIP Archive Evidence
 
 CBR, CB7, and CBT scans and source rechecks now retain the same normalized

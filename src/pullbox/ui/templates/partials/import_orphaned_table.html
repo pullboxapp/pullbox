@@ -73,6 +73,9 @@
                 <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
                   <span class="block truncate" data-tooltip-measure>{{ display_title }}</span>
                 </span>
+                {% set evidence = item.diagnostics.get('metron_import') if item.diagnostics is mapping else none %}
+                {% set source_label = {'metron': 'Metron', 'gcd': 'GCD'}.get(evidence.primary_source) if evidence is mapping and evidence.primary_source is string else none %}
+                {% if source_label %}<span class="downloads-muted-text block">Series metadata: {{ source_label }}</span>{% endif %}
                 <span class="downloads-mono-cell mt-1 block sm:hidden">
                   {{ item.raw_publisher or "Unknown publisher" }}
                 </span>

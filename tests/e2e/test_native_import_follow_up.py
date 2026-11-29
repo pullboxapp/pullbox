@@ -20,18 +20,20 @@ from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.services.import_deferred_recovery_execution import prepare_deferred_recovery
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
+from tests.e2e.test_metron_import_review import browser_identity_offset
 from tests.integration.test_metron_folder_import import _archive, _service, _setup
 
 pytestmark = pytest.mark.e2e
 
 
-async def _seed(root, namespace, theme):
+async def _seed(root, namespace, theme, browser_name):
     from pullbox.core.library_policy import load_library_ingest_policy
     from pullbox.database import get_session_factory
     from pullbox.services.import_policy_snapshot import apply_ingest_policy_to_import_job
 
     base = (
         71000000
+        + browser_identity_offset(browser_name)
         + ["light", "dark", "tron"].index(theme) * 10000
         + ["metron", "gcd"].index(namespace) * 1000
     )
@@ -104,17 +106,26 @@ async def _execute_and_check(job_id, issue_id, comic, original):
 @pytest.mark.parametrize("namespace", ["metron", "gcd"])
 @pytest.mark.parametrize("theme", ["light", "dark", "tron"])
 def test_native_follow_up_uses_confirmed_existing_recheck_action(
-    authed_page, seeded_server, tmp_path, monkeypatch, namespace, theme
+    authed_page, seeded_server, tmp_path, monkeypatch, namespace, theme, browser_name
 ):
     from pullbox.api.v1 import import_completed_cleanup
 
-    job_id, issue_id, comic, original = _run_async_blocking(_seed(tmp_path, namespace, theme))
+    job_id, issue_id, comic, original = _run_async_blocking(
+        _seed(tmp_path, namespace, theme, browser_name)
+    )
     queued = []
     # Observe the real authenticated enqueue, then run its services deterministically.
     monkeypatch.setattr(import_completed_cleanup, "trigger_import_execute", queued.append)
     page = authed_page
     page.add_init_script(f"localStorage.setItem('pullbox-theme', '{theme}')")
-    page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job_id}")
+    results_url = f"{seeded_server}/import?tab=collection&resume_job_id={job_id}&resume_step=5"
+    label = {"metron": "Metron", "gcd": "GCD"}[namespace]
+    page.goto(results_url)
+    expect(page.get_by_test_id("import-results-provider-matches")).to_have_count(0)
+    page.get_by_role("link", name="Review follow-up").click()
+    expect(page.get_by_test_id("import-orphaned-table")).to_contain_text(
+        f"Series metadata: {label}"
+    )
     action = page.get_by_test_id("import-cleanup-apply-recheck_deferred_files")
     expect(action).to_be_visible()
     action.click()
@@ -145,3 +156,8 @@ def test_native_follow_up_uses_confirmed_existing_recheck_action(
     progress = page.get_by_test_id("import-collection-progress")
     expect(progress.locator('[x-text="stats.total_files_imported || 0"]')).to_have_text("1")
     expect(progress.locator('[x-text="stats.series_imported || 0"]')).to_have_text("0")
+    page.goto(results_url)
+    expect(page.get_by_test_id("import-results-provider-matches")).to_have_text(
+        f"Files matched using verified series IDs ({label}: 1)."
+    )
+    assert comic.read_bytes() == original
