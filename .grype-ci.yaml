@@ -1,0 +1,312 @@
+# Docker Hardened Images Python 3.14 on Debian 13.
+# Approved by Adam Hernandez on 2026-11-28 for shared CI only.
+# Re-review by 2026-11-30 or the next base-image refresh, whichever comes first.
+# Accepted risk, NOT fixes or false-positive claims. No deployment or release is authorized.
+# All other High/Critical findings and changed package versions remain blocking.
+# Debian trixie listed each advisory as open. Native dependency reachability remains unproven.
+# The reviewed arm64 image had 50 distinct High matches and zero Critical.
+# The XML-fixed image matched the reviewed inventory. OpenSSL fix status and the glibc revision changed.
+# The application rejects internal DTDs on legacy Expat inputs; this does not patch Expat.
+# Explicit fix-state means a newly available package fix cannot match these rules.
+
+ignore:
+  - vulnerability: CVE-2026-102010
+    fix-state: wont-fix
+    package:
+      name: '^gcc-14-base$'
+      version: 14.2.0-19+deb13u0+dhi9
+      type: deb
+  - vulnerability: CVE-2026-95619
+    fix-state: wont-fix
+    package:
+      name: '^gcc-14-base$'
+      version: 14.2.0-19+deb13u0+dhi9
+      type: deb
+  - vulnerability: CVE-2026-84243
+    fix-state: wont-fix
+    package:
+      name: '^libc6$'
+      version: 2.41-12+deb13u5+dhi1
+      type: deb
+  - vulnerability: CVE-2026-113351
+    fix-state: wont-fix
+    package:
+      name: '^libexpat1$'
+      version: 2.9.0-1~deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-115506
+    fix-state: wont-fix
+    package:
+      name: '^libexpat1$'
+      version: 2.9.0-1~deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-117610
+    fix-state: not-fixed
+    package:
+      name: '^libexpat1$'
+      version: 2.9.0-1~deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-118370
+    fix-state: not-fixed
+    package:
+      name: '^libexpat1$'
+      version: 2.9.0-1~deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-102010
+    fix-state: wont-fix
+    package:
+      name: '^libgcc-s1$'
+      version: 14.2.0-19+deb13u0+dhi9
+      type: deb
+  - vulnerability: CVE-2026-95619
+    fix-state: wont-fix
+    package:
+      name: '^libgcc-s1$'
+      version: 14.2.0-19+deb13u0+dhi9
+      type: deb
+  - vulnerability: CVE-2025-69720
+    fix-state: wont-fix
+    package:
+      name: '^libncursesw6$'
+      version: 6.5+20250216-2+deb13u0+dhi5
+      type: deb
+  - vulnerability: CVE-2026-119373
+    fix-state: wont-fix
+    package:
+      name: '^libsqlite3-0$'
+      version: 3.46.1-7+deb13u2+dhi4
+      type: deb
+  - vulnerability: CVE-2026-119374
+    fix-state: wont-fix
+    package:
+      name: '^libsqlite3-0$'
+      version: 3.46.1-7+deb13u2+dhi4
+      type: deb
+  - vulnerability: CVE-2026-119379
+    fix-state: wont-fix
+    package:
+      name: '^libsqlite3-0$'
+      version: 3.46.1-7+deb13u2+dhi4
+      type: deb
+  - vulnerability: CVE-2026-107493
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-107494
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-107496
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-121482
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-124709
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-84786
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-88823
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-95691
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-95692
+    fix-state: wont-fix
+    package:
+      name: '^libssl3t64$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-102010
+    fix-state: wont-fix
+    package:
+      name: '^libstdc\+\+6$'
+      version: 14.2.0-19+deb13u0+dhi9
+      type: deb
+  - vulnerability: CVE-2026-95619
+    fix-state: wont-fix
+    package:
+      name: '^libstdc\+\+6$'
+      version: 14.2.0-19+deb13u0+dhi9
+      type: deb
+  - vulnerability: CVE-2025-69720
+    fix-state: wont-fix
+    package:
+      name: '^libtinfo6$'
+      version: 6.5+20250216-2+deb13u0+dhi5
+      type: deb
+  - vulnerability: CVE-2026-76642
+    fix-state: wont-fix
+    package:
+      name: '^libuuid1$'
+      version: 2.41.5-0+deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-78408
+    fix-state: wont-fix
+    package:
+      name: '^libuuid1$'
+      version: 2.41.5-0+deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-78409
+    fix-state: wont-fix
+    package:
+      name: '^libuuid1$'
+      version: 2.41.5-0+deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-78410
+    fix-state: wont-fix
+    package:
+      name: '^libuuid1$'
+      version: 2.41.5-0+deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2025-69720
+    fix-state: wont-fix
+    package:
+      name: '^ncurses-base$'
+      version: 6.5+20250216-2+deb13u0+dhi5
+      type: deb
+  - vulnerability: CVE-2025-69720
+    fix-state: wont-fix
+    package:
+      name: '^ncurses-bin$'
+      version: 6.5+20250216-2+deb13u0+dhi5
+      type: deb
+  - vulnerability: CVE-2026-107493
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-107494
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-107496
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-121482
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-124709
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-84786
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-88823
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-95691
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-95692
+    fix-state: wont-fix
+    package:
+      name: '^openssl$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-107493
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-107494
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-107496
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-121482
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-124709
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-84786
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-88823
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-95691
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-95692
+    fix-state: wont-fix
+    package:
+      name: '^openssl-provider-legacy$'
+      version: 3.5.9-1~deb13u1+dhi2
+      type: deb
+  - vulnerability: CVE-2026-137992
+    fix-state: not-fixed
+    package:
+      name: '^libexpat1$'
+      version: 2.9.0-1~deb13u1+dhi3
+      type: deb

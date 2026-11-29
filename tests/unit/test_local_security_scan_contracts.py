@@ -117,13 +117,14 @@ def test_docker_security_runs_before_smoke_and_stops_on_failure(
 
     commands = Path(env["SCAN_TRACE"]).read_text().splitlines()
     runtime = "docker run --rm -i --entrypoint python pullbox:local -"
-    scan = "grype docker:pullbox:local --config .grype.yaml --fail-on high --output table"
+    scan = "grype docker:pullbox:local --config .grype-ci.yaml --fail-on high --output table"
     assert runtime in commands
     if failure == "RUNTIME_STATUS":
         assert commands[-1] == runtime
         assert scan not in commands
     else:
         assert commands.index(runtime) < commands.index(scan)
+        assert commands.index("bash scripts/check_ci_grype_review.sh") < commands.index(scan)
     assert (result.returncode == 0) == (failure is None)
     assert (commands[-1] == "smoke-started") == (failure is None)
 
@@ -144,13 +145,23 @@ def test_local_and_remote_scanners_share_pins_and_blocking_policy() -> None:
             assert scan["grype-version"] == "v0.110.0"
             assert scan["fail-build"] is True
             assert scan["severity-cutoff"] == "high"
-            assert scan["config"] == ".grype.yaml"
+            if name == "docker-validate.yml":
+                assert scan["config"] == ".grype-ci.yaml"
+                steps = [s for job in workflow["jobs"].values() for s in job.get("steps", [])]
+                guard = next(
+                    i
+                    for i, s in enumerate(steps)
+                    if s.get("run") == "bash scripts/check_ci_grype_review.sh"
+                )
+                assert guard < next(i for i, s in enumerate(steps) if s.get("with") is scan)
+            else:
+                assert scan["config"] == ".grype.yaml"
     makefile = (ROOT / "Makefile").read_text()
     assert 'bash scripts/run_secret_scans.sh "$(GITLEAKS)" "$(SECRET_SCAN_BASE)"' in makefile
 
 
 def test_grype_exceptions_match_the_reviewed_november_inventory() -> None:
-    config_text = (ROOT / ".grype.yaml").read_text()
+    config_text = (ROOT / ".grype-ci.yaml").read_text()
     config = yaml.safe_load(config_text)
     expected = (
         {
@@ -158,10 +169,10 @@ def test_grype_exceptions_match_the_reviewed_november_inventory() -> None:
             for cve in ("CVE-2026-102010", "CVE-2026-95619")
             for name in ("gcc-14-base", "libgcc-s1", "libstdc++6")
         }
-        | {("CVE-2026-84243", "libc6", "2.41-12+deb13u5+dhi0")}
+        | {("CVE-2026-84243", "libc6", "2.41-12+deb13u5+dhi1")}
         | {
             (f"CVE-2026-{num}", "libexpat1", "2.9.0-1~deb13u1+dhi3")
-            for num in (113351, 115506, 117610, 118370)
+            for num in (113351, 115506, 117610, 118370, 137992)
         }
         | {
             (f"CVE-2026-{num}", "libsqlite3-0", "3.46.1-7+deb13u2+dhi4")
@@ -182,7 +193,7 @@ def test_grype_exceptions_match_the_reviewed_november_inventory() -> None:
         }
     )
     entries = config["ignore"]
-    assert len(entries) == len(expected) == 49
+    assert len(entries) == len(expected) == 50
     assert {
         (entry["vulnerability"], entry["package"]["name"], entry["package"]["version"])
         for entry in entries
@@ -201,15 +212,61 @@ def test_grype_exceptions_match_the_reviewed_november_inventory() -> None:
         assert not re.search(pattern, name + "-dev")
         if name == "libstdc++6":
             assert not re.search(pattern, "libstdcc6")
-    assert "Approved by Adam Hernandez on 2026-11-26 for shared CI only" in config_text
+    assert "Approved by Adam Hernandez on 2026-11-28 for shared CI only" in config_text
     assert "Re-review by 2026-11-30 or the next base-image refresh" in config_text
     assert "Accepted risk, NOT fixes or false-positive claims" in config_text
     assert "dependency reachability remains unproven" in config_text
 
 
 def test_obsolete_container_exceptions_do_not_hide_regressions() -> None:
-    config = yaml.safe_load((ROOT / ".grype.yaml").read_text())
+    config = yaml.safe_load((ROOT / ".grype-ci.yaml").read_text())
     for entry in config["ignore"]:
         pattern = entry["package"]["name"]
         for name in ("python", "libexpat1-dev", "libssl-dev", "libc6-dev", "zlib1g", "zlib1g-dev"):
             assert not re.search(pattern, name)
+
+
+@pytest.mark.parametrize(
+    ("day", "changed", "allowed"),
+    [
+        ("2026-11-30", "", True),
+        ("2026-12-01", "", False),
+        ("2026-11-28", "runtime", False),
+        ("2026-11-28", "builder", False),
+        ("2026-11-28", "dockerfile", False),
+    ],
+)
+def test_temporary_ci_inventory_requires_current_review(
+    tmp_path: Path, day: str, changed: str, allowed: bool
+) -> None:
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    date = bins / "date"
+    date.write_text(f"#!/bin/sh\necho {day}\n")
+    date.chmod(0o755)
+    runtime = "12b99f729cdcf34f78402e3f61b2fe3df63f4099416e8e5212e411631e288151"
+    builder = "4da8a545683aa049dcdf29c373e9eae24448efccee92eac78a8ced38487e2c32"
+    docker = bins / "docker"
+    docker.write_text(
+        '#!/bin/sh\ncase "$4" in\n'
+        f" *-dev) echo sha256:{'0' * 64 if changed == 'builder' else builder};;\n"
+        f" *) echo sha256:{'0' * 64 if changed == 'runtime' else runtime};;\nesac\n"
+    )
+    docker.chmod(0o755)
+    (tmp_path / "docker").mkdir()
+    dockerfile = (ROOT / "docker/Dockerfile").read_text()
+    if changed == "dockerfile":
+        dockerfile += "\nFROM different-base\n"
+    (tmp_path / "docker/Dockerfile").write_text(dockerfile)
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, str(ROOT / "scripts/check_ci_grype_review.sh")],
+        cwd=tmp_path,
+        env={"PATH": f"{bins}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert (result.returncode == 0) is allowed, result.stderr

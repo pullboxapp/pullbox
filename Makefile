@@ -293,7 +293,8 @@ docker-security-check: docker-build-check ## Verify runtime security and run the
 	docker run --rm -i --entrypoint python pullbox:local - < scripts/verify_container_security_runtime.py
 	@echo "\033[36m──── Container Vulnerability Scan ────\033[0m"
 	@bash scripts/install_ci_tool.sh grype "$(TOOLS_DIR)"
-	$(GRYPE) docker:pullbox:local --config .grype.yaml --fail-on high --output table
+	@bash scripts/check_ci_grype_review.sh
+	$(GRYPE) docker:pullbox:local --config .grype-ci.yaml --fail-on high --output table
 
 docker-smoke: docker-security-check ## Run Docker smoke tests after runtime security and Grype checks
 	@echo "\033[36m──── Start Container ────\033[0m"

@@ -195,7 +195,7 @@ Key gates:
   base, fetch it and set `SECRET_SCAN_BASE=origin/main` (or the intended ref).
   A missing base fails the gate; current uncommitted files are also scanned.
 - `make docker-smoke` first runs the same container security runtime script,
-  pinned Grype version, `.grype.yaml`, and blocking High cutoff as Docker CI.
+  pinned Grype version, `.grype-ci.yaml`, and blocking High cutoff as Docker CI.
   Local architecture, cached base layers, and vulnerability DB freshness may
   differ from hosted CI, so a local pass does not replace the remote gate.
 - Set `DOCKER_SMOKE_KEEP_ON_FAILURE=1` when a failure must stop before smoke

@@ -752,12 +752,14 @@ default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; 
   subsets before parsing their declarations. A bare or external-only doctype
   is accepted without retrieving the external document. The bounded paired
   metadata editor continues to reject all doctypes.
-- `.grype.yaml` limits reviewed container exceptions to exact package versions;
-  the Grype High-severity gate remains blocking.
+- Local and hosted validation use `.grype-ci.yaml` with exact package versions
+  and fix states. Its temporary review expires after November 30, 2026 UTC, or
+  if a reviewed base manifest changes. Publication still uses `.grype.yaml`:
+  a CI exception is not authorization to deploy or publish an image.
 - Local `make ci-full` scans both current files and the PR commit range with
   Gitleaks, then runs the container runtime and blocking Grype checks before
   Docker smoke tests. Grype is version-pinned in both local installation and
-  Docker workflows; exceptions are shared, not separate local bypasses.
+  Docker workflows; local validation has no private scanner bypass.
 - GitHub Actions are SHA-pinned with version comments.
 - Workflows define explicit default permissions and per-job permissions.
 - `.github/dependabot.yml` covers `pip`, `github-actions`, `docker`, and `npm`.

@@ -169,6 +169,9 @@ jobs:
           docker run --rm -i --entrypoint python pullbox:validate - \
             < scripts/verify_container_security_runtime.py
 
+      - name: Check temporary CI exception scope
+        run: bash scripts/check_ci_grype_review.sh
+
       - name: Run Grype scan
         uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
         with:
@@ -177,7 +180,7 @@ jobs:
           fail-build: true
           severity-cutoff: high
           output-format: table
-          config: .grype.yaml
+          config: .grype-ci.yaml
 
       - name: Verify packaged static assets
         run: |
