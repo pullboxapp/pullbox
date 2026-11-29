@@ -27,6 +27,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services.cover_resolver import resolve_covers_dir
+from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_catalog_checkpoints import save_full_catalog_checkpoint
@@ -161,6 +162,7 @@ async def source_series_refresh_transaction(
     except BaseException:
         await session.rollback()
         raise
+    await refresh_existing_catalog_activity(session, series_id)
     if cover_url:
         await refresh_series_artwork(session, series_id, cover_url, covers)
 

@@ -13787,6 +13787,10 @@ function appShell() {
     },
 
     activityStateLabel: function (operation) {
+      if (operation && operation.group_key === "import_metadata") {
+        if (operation.state === "completed" && operation.attention_required) return "Needs review";
+        if (operation.state === "retrying") return "Waiting to retry";
+      }
       var labels = {
         queued: "Queued",
         running: "Working",

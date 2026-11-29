@@ -175,6 +175,12 @@ once even if several import groups contributed files. Catalogs awaiting a
 background update or automatic retry stay out of this list. Opening Follow-up
 does not contact a provider, rerun the import or write a comic.
 
+In Background activity, **Needs review** means the background work finished,
+but the series still has an incomplete issue list. **View** opens that import's
+Follow-up. A successful series refresh clears its notice; an unsuccessful
+refresh leaves it available. **Waiting to retry** means Pullbox will retry a
+provider request automatically, not that you need to start another import.
+
 Available recovery actions are intentionally narrow:
 
 A later task or optional Story Arc failure does not hide these actions after

@@ -15,6 +15,10 @@ from pullbox.config import get_settings
 from pullbox.core.exceptions import ProviderError
 from pullbox.core.library_root_resolution import preferred_managed_root_id
 from pullbox.models.series import IssueCatalogState, Series
+from pullbox.services.import_catalog_outcomes import (
+    RETRYABLE_ERROR_PREFIX,
+    retryable_catalog_error_filter,
+)
 from pullbox.services.import_metadata_priority import catalog_metadata_work
 from pullbox.services.import_metadata_progress import (
     catalog_hydration_import_job_ids,
@@ -25,13 +29,11 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-    from sqlalchemy.sql.elements import ColumnElement
 
 logger = structlog.get_logger(__name__)
 
 COMICVINE_BULK_BATCH_SIZE = 100
 CATALOG_HYDRATION_RETRY_DELAY = timedelta(hours=2)
-_RETRYABLE_ERROR_PREFIX = "Retryable ComicVine hydration failure: "
 
 catalog_hydration_tasks: set[asyncio.Task[None]] = set()
 catalog_hydration_retry_tasks: set[asyncio.Task[None]] = set()
@@ -68,7 +70,7 @@ def _is_retryable_provider_error(exc: Exception) -> bool:
 def _is_retryable_error_text(error: str | None) -> bool:
     normalized = (error or "").casefold()
     return bool(
-        normalized.startswith(_RETRYABLE_ERROR_PREFIX.casefold())
+        normalized.startswith(RETRYABLE_ERROR_PREFIX.casefold())
         or "http 420" in normalized
         or "http 429" in normalized
         or "rate limit" in normalized
@@ -202,7 +204,7 @@ async def _run_pending_catalog_hydration(
     pending = await load_pending_catalog_hydration(session_factory, limit=limit)
     recovered = 0
 
-    job_ids = await catalog_hydration_import_job_ids(session_factory)
+    job_ids = await catalog_hydration_import_job_ids(session_factory, include_retries=True)
     async with (
         catalog_metadata_work(len(pending)) as priority,
         track_import_metadata_progress(session_factory, job_ids=job_ids),
@@ -460,16 +462,6 @@ async def _run_planned_catalog_hydration_batch(
     return recovered
 
 
-def retryable_catalog_error_filter() -> ColumnElement[bool]:
-    """Stored failures the catalog worker can retry without an operator."""
-    return or_(
-        Series.issue_catalog_error.startswith(_RETRYABLE_ERROR_PREFIX),
-        Series.issue_catalog_error.ilike("%HTTP 420%"),
-        Series.issue_catalog_error.ilike("%HTTP 429%"),
-        Series.issue_catalog_error.ilike("%rate limit%"),
-    )
-
-
 async def load_pending_catalog_hydration(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -482,7 +474,7 @@ async def load_pending_catalog_hydration(
             sa_select(Series.id)
             .where(
                 Series.issue_catalog_state == IssueCatalogState.HYDRATING,
-                Series.issue_catalog_error.startswith(_RETRYABLE_ERROR_PREFIX),
+                Series.issue_catalog_error.startswith(RETRYABLE_ERROR_PREFIX),
                 Series.issue_catalog_last_checked_at.isnot(None),
                 Series.issue_catalog_last_checked_at > retry_cutoff,
             )
@@ -525,7 +517,7 @@ async def load_catalog_hydration_retry_delay(
         paused_at = await session.scalar(
             sa_select(func.min(Series.issue_catalog_last_checked_at)).where(
                 Series.issue_catalog_state == IssueCatalogState.HYDRATING,
-                Series.issue_catalog_error.startswith(_RETRYABLE_ERROR_PREFIX),
+                Series.issue_catalog_error.startswith(RETRYABLE_ERROR_PREFIX),
                 Series.issue_catalog_last_checked_at.isnot(None),
                 Series.issue_catalog_last_checked_at > retry_cutoff,
             )
@@ -686,7 +678,7 @@ async def mark_catalog_hydration_deferred(
             .where(Series.id.in_(series_ids))
             .values(
                 issue_catalog_state=IssueCatalogState.HYDRATING,
-                issue_catalog_error=f"{_RETRYABLE_ERROR_PREFIX}{error}",
+                issue_catalog_error=f"{RETRYABLE_ERROR_PREFIX}{error}",
                 issue_catalog_last_synced_at=None,
                 issue_catalog_last_checked_at=datetime.now(UTC),
             )

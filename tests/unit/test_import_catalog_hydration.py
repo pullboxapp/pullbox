@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from sqlalchemy import select as sa_select
-from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from pullbox.core.exceptions import ProviderError
 from pullbox.models.import_job import (
@@ -32,6 +33,21 @@ from pullbox.services.import_catalog_hydration import (
 )
 from pullbox.services.metadata_service import MetadataService
 from pullbox.services.series_service import SeriesService
+from tests.sqlite_schema import create_test_schema
+
+
+@pytest.fixture
+async def hydration_db(tmp_path):
+    # Progress and recovery commit independently, as they do on a real library.
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'recovery.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+            await create_test_schema(conn)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            yield session
+    finally:
+        await engine.dispose()
 
 
 class CatalogHydrationSeriesServiceStub:
@@ -288,9 +304,10 @@ async def test_run_pending_catalog_hydration_chunks_provider_batches(
 
 
 async def test_retryable_provider_failure_pauses_hydration_without_failing_backlog(
-    db_session,
+    hydration_db,
     monkeypatch,
 ) -> None:
+    db_session = hydration_db
     series_rows = [
         Series(
             title=f"Rate limited {comicvine_id}",
@@ -301,6 +318,22 @@ async def test_retryable_provider_failure_pauses_hydration_without_failing_backl
         for comicvine_id in (6301, 6302, 6303)
     ]
     db_session.add_all(series_rows)
+    job = ImportJob(
+        source_path="/imports",
+        source_type=ImportSourceType.FILESYSTEM,
+        status=ImportJobStatus.COMPLETED,
+    )
+    db_session.add(job)
+    await db_session.flush()
+    for item in series_rows:
+        db_session.add(
+            ImportedSeries(
+                import_job_id=job.id,
+                series_id=item.id,
+                status=ImportSeriesStatus.IMPORTED,
+                raw_series_name=item.title,
+            )
+        )
     await db_session.commit()
     session_factory = async_sessionmaker(
         db_session.bind,
@@ -328,6 +361,11 @@ async def test_retryable_provider_failure_pauses_hydration_without_failing_backl
     assert series_rows[2].issue_catalog_last_checked_at is None
 
     assert await hydration_module.load_pending_catalog_hydration(session_factory) == []
+    notice = (await db_session.scalars(sa_select(OperationProgress))).one()
+    assert notice.state == OperationProgressState.RETRYING
+    assert not notice.attention_required
+    assert notice.detail_snapshot["catalogs_retrying"] == 2
+    assert notice.detail_snapshot["pending"] == 3
 
 
 async def test_scheduled_catalog_hydration_resumes_after_provider_cooldown(
@@ -694,7 +732,9 @@ async def test_mark_catalog_hydration_failed_sets_retryable_state(db_session) ->
     assert series.issue_catalog_last_checked_at is None
 
 
-async def test_restart_catalog_hydration_publishes_one_import_summary(db_session) -> None:
+@pytest.mark.parametrize("retry", [False, True])
+async def test_restart_catalog_hydration_publishes_one_import_summary(hydration_db, retry) -> None:
+    db_session = hydration_db
     job = ImportJob(
         source_path="/imports",
         source_type=ImportSourceType.MYLAR3,
@@ -704,7 +744,8 @@ async def test_restart_catalog_hydration_publishes_one_import_summary(db_session
         title="Imported",
         sort_title="imported",
         comicvine_id=4001,
-        issue_catalog_state=IssueCatalogState.HYDRATING,
+        issue_catalog_state=IssueCatalogState.FAILED if retry else IssueCatalogState.HYDRATING,
+        issue_catalog_error="HTTP 429" if retry else None,
     )
     db_session.add_all([job, series])
     await db_session.flush()

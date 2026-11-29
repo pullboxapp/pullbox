@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 
 from pullbox.models.import_job import (
     ImportedFile,
@@ -16,14 +16,18 @@ from pullbox.models.import_job import (
     ImportedSeries,
     ImportJob,
     ImportJobStatus,
+    ImportSeriesStatus,
 )
 from pullbox.models.operation_progress import (
     OperationProgress,
     OperationProgressState,
     OperationProgressTone,
     OperationProgressType,
+    OperationProgressVisibility,
 )
 from pullbox.models.series import IssueCatalogState, Series
+from pullbox.services.import_catalog_outcomes import catalog_outcome
+from pullbox.services.import_job_execution_progress import progress_session_factory_for_runtime
 from pullbox.services.operation_progress import (
     OperationProgressMeasure,
     OperationProgressUpdate,
@@ -69,6 +73,9 @@ class _MetadataActivity:
                     if existing is not None and (
                         existing.state == update.state
                         and existing.message == update.message
+                        and existing.detail_url == update.detail_url
+                        and existing.attention_required == update.attention_required
+                        and existing.visibility == update.visibility
                         and existing.overall_current == update.overall.current
                         and existing.overall_total == update.overall.total
                     ):
@@ -127,6 +134,7 @@ async def catalog_hydration_import_job_ids(
     factory: async_sessionmaker[AsyncSession],
     *,
     series_id: int | None = None,
+    include_retries: bool = False,
 ) -> list[int]:
     """Find import owners without expanding large series lists into SQL parameters."""
     try:
@@ -140,6 +148,12 @@ async def catalog_hydration_import_job_ids(
             )
             if series_id is not None:
                 statement = statement.where(Series.id == series_id)
+            elif include_retries:
+                statement = statement.where(
+                    ImportedSeries.status == ImportSeriesStatus.IMPORTED,
+                    Series.comicvine_id.is_not(None),
+                    catalog_outcome().in_(("pending", "retry")),
+                )
             else:
                 statement = statement.where(
                     Series.issue_catalog_state == IssueCatalogState.HYDRATING
@@ -149,6 +163,40 @@ async def catalog_hydration_import_job_ids(
         # Activity ownership is observability only and cannot block real metadata work.
         logger.exception("import_metadata_owner_lookup_failed", series_id=series_id)
         return []
+
+
+async def refresh_existing_catalog_activity(session: AsyncSession, series_id: int) -> None:
+    """Update existing import notices only, after an explicit series refresh commits."""
+    try:
+        factory = progress_session_factory_for_runtime(session)
+        if factory is None:
+            return
+        async with factory() as reader:
+            owners = await reader.scalars(
+                select(ImportedSeries.import_job_id)
+                .join(
+                    OperationProgress,
+                    OperationProgress.operation_key
+                    == "metadata:" + cast(ImportedSeries.import_job_id, String),
+                )
+                .where(
+                    ImportedSeries.series_id == series_id,
+                    ImportedSeries.status == ImportSeriesStatus.IMPORTED,
+                    OperationProgress.operation_type == OperationProgressType.IMPORT,
+                    OperationProgress.group_key == "import_metadata",
+                    OperationProgress.state != OperationProgressState.CANCELLED,
+                    (OperationProgress.state != OperationProgressState.COMPLETED)
+                    | OperationProgress.attention_required.is_(True),
+                )
+                .distinct()
+            )
+            job_ids = owners.all()
+        for job_id in job_ids:
+            activity = _activities.get((asyncio.get_running_loop(), job_id))
+            await (activity or _MetadataActivity(factory, job_id)).refresh()
+    except Exception:
+        # Metadata is already committed; reporting must not make its refresh fail.
+        logger.exception("import_catalog_notice_refresh_failed", series_id=series_id)
 
 
 async def build_import_metadata_progress(
@@ -183,18 +231,22 @@ async def build_import_metadata_progress(
             group_key="import_metadata",
         )
 
-    series_ids = select(ImportedSeries.series_id).where(ImportedSeries.import_job_id == job_id)
+    series_ids = select(ImportedSeries.series_id).where(
+        ImportedSeries.import_job_id == job_id,
+        ImportedSeries.status == ImportSeriesStatus.IMPORTED,
+    )
+    outcome = catalog_outcome().label("catalog_outcome")
     catalog_rows = await session.execute(
-        select(Series.issue_catalog_state, Series.metadata_source, func.count())
-        .where(Series.id.in_(series_ids), Series.comicvine_id.isnot(None))
-        .group_by(Series.issue_catalog_state, Series.metadata_source)
+        select(outcome, Series.metadata_source, func.count())
+        .where(Series.id.in_(series_ids))
+        .group_by(outcome, Series.metadata_source)
     )
     catalog_groups = list(catalog_rows.all())
-    catalogs: dict[IssueCatalogState, int] = {}
+    catalogs: dict[str, int] = {}
     profile_done = 0
     for catalog_state, metadata_source, count in catalog_groups:
         catalogs[catalog_state] = catalogs.get(catalog_state, 0) + count
-        if metadata_source == "comicvine" or catalog_state == IssueCatalogState.COMPLETE:
+        if metadata_source == "comicvine" or catalog_state == "complete":
             profile_done += count
     status = ImportedFile.diagnostics["comicinfo_enrichment"]["status"].as_string()
     file_rows = await session.execute(
@@ -212,14 +264,19 @@ async def build_import_metadata_progress(
     total = catalog_total + file_total
     if not total:
         return None
-    catalog_done = catalogs.get(IssueCatalogState.COMPLETE, 0)
+    catalog_done = catalogs.get("complete", 0)
     file_done = files.get("complete", 0)
-    failed = catalogs.get(IssueCatalogState.FAILED, 0) + files.get("failed", 0)
-    finished = catalog_done + file_done + failed
+    failed = catalogs.get("failed", 0) + files.get("failed", 0)
+    partial = catalogs.get("partial", 0)
+    retry = catalogs.get("retry", 0)
+    finished = catalog_done + file_done + failed + partial
     pending = total - finished
     state = OperationProgressState.RUNNING
     tone = OperationProgressTone.INFO
-    attention = False
+    manual = bool(partial or failed)
+    attention = manual and job.archived_at is None
+    visibility = OperationProgressVisibility.PROMINENT
+    detail_url = f"/import?tab=follow-up&job_id={job_id}" if attention else "/import?tab=history"
     summary = (
         f"Series details: {profile_done:,} of {catalog_total:,}. "
         f"Issue catalogs: {catalog_done:,} of {catalog_total:,}. "
@@ -227,13 +284,17 @@ async def build_import_metadata_progress(
     )
     if not pending:
         state = OperationProgressState.FAILED if failed else OperationProgressState.COMPLETED
-        tone = OperationProgressTone.WARNING if failed else OperationProgressTone.SUCCESS
-        attention = bool(failed)
+        tone = OperationProgressTone.WARNING if manual else OperationProgressTone.SUCCESS
         summary = (
             f"Metadata sync finished with {failed:,} failed updates. "
             if failed
-            else "Metadata sync complete. "
+            else ("Background updates finished. " if partial else "Metadata sync complete. ")
         ) + summary
+    elif retry and (not running or pending == retry):
+        state = OperationProgressState.RETRYING
+        visibility = OperationProgressVisibility.PASSIVE
+        lists = "issue list" if retry == 1 else "issue lists"
+        summary = f"Waiting for an automatic retry on {retry:,} {lists}. " + summary
     elif not running:
         state = OperationProgressState.PAUSED
         tone = OperationProgressTone.WARNING
@@ -241,6 +302,16 @@ async def build_import_metadata_progress(
         summary = "Metadata sync paused. Check import logs for provider or file errors. " + summary
     else:
         summary = "Syncing metadata in the background. " + summary
+    if partial:
+        action = (
+            "Open Follow-up to refresh metadata."
+            if job.archived_at is None
+            else "Refresh metadata from the series page."
+        )
+        status_text = (
+            "has an incomplete issue list" if partial == 1 else "have incomplete issue lists"
+        )
+        summary = f"{partial:,} series {status_text}. {action} " + summary
     return OperationProgressUpdate(
         operation_type=OperationProgressType.IMPORT,
         operation_key=key,
@@ -251,7 +322,8 @@ async def build_import_metadata_progress(
         message=summary,
         source_label=f"Import #{job_id}",
         group_key="import_metadata",
-        detail_url="/import?tab=history",
+        detail_url=detail_url,
+        visibility=visibility,
         tone=tone,
         attention_required=attention,
         overall=OperationProgressMeasure(current=finished, total=total, unit="updates"),
@@ -261,6 +333,8 @@ async def build_import_metadata_progress(
             "profiles_total": catalog_total,
             "catalogs_complete": catalog_done,
             "catalogs_total": catalog_total,
+            "catalogs_partial": partial,
+            "catalogs_retrying": retry,
             "files_complete": file_done,
             "files_total": file_total,
             "failed": failed,

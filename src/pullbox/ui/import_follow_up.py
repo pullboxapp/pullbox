@@ -18,10 +18,10 @@ from pullbox.models.import_job import (
 from pullbox.models.series import Series
 from pullbox.models.story_arc import ImportedStoryArcStatus
 from pullbox.models.story_arc_import import ImportedStoryArc
+from pullbox.services.import_catalog_outcomes import catalog_outcome
 from pullbox.services.import_metadata_follow_up import failed_metadata_write_filter
 from pullbox.ui.import_catalog_follow_up import (
     MANUAL_CATALOG_OUTCOMES,
-    catalog_outcome,
     catalog_review_page,
 )
 from pullbox.ui.import_orphaned_routes import load_import_orphaned_context

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import case, func, select
+from sqlalchemy import func, select
 
 from pullbox.models.import_job import ImportedSeries, ImportSeriesStatus
 from pullbox.models.series import IssueCatalogState, Series
-from pullbox.services.import_catalog_hydration import retryable_catalog_error_filter
+from pullbox.services.import_catalog_outcomes import catalog_outcome
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,22 +17,6 @@ if TYPE_CHECKING:
 
 _PAGE_SIZE = 25
 MANUAL_CATALOG_OUTCOMES = ("partial", "failed")
-
-
-def catalog_outcome() -> ColumnElement[str]:
-    state = Series.issue_catalog_state
-    return case(
-        (state == IssueCatalogState.PARTIAL, "partial"),
-        (
-            state.in_([IssueCatalogState.HYDRATING, IssueCatalogState.FAILED])
-            & Series.comicvine_id.is_not(None)
-            & retryable_catalog_error_filter(),
-            "retry",
-        ),
-        (state == IssueCatalogState.FAILED, "failed"),
-        (state == IssueCatalogState.HYDRATING, "pending"),
-        else_="complete",
-    )
 
 
 def _imported_catalogs(job_id: int) -> ColumnElement[bool]:
