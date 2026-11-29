@@ -23,7 +23,11 @@ from pullbox.schemas.metadata_sources import (
     StoryArcDiscoveryRead,
 )
 from pullbox.services.catalog.contract import CatalogError
-from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
+from pullbox.services.metadata_discovery import (
+    MetadataSourceError,
+    MetadataSourceRegistry,
+    group_series_matches,
+)
 from pullbox.services.metadata_search_cache import MetadataSearchCache, discovery_cache_key
 from pullbox.services.provider_artwork import allowed_artwork_url
 
@@ -182,11 +186,16 @@ async def search_snapshot(
                 invalid[MetadataSource.GCD_LOCAL] = SourceStatus.INVALID_CONFIG
         return invalid
 
+    # Cache independent candidates only when a local source needs a final freshness check.
+    recheck = (local_selected and generation != "unreadable") or (
+        gcd_runtime is not None and gcd_generation != "unreadable"
+    )
+
     async def load() -> SeriesDiscoveryRead:
         search = registry.discover if query.search_mode == "preview" else registry.discover_all
-        return await search(query, recheck_catalogs=recheck_catalogs)
+        return await search(query, keep_source_rows=recheck)
 
-    return await cache.get(
+    snapshot = await cache.get(
         discovery_cache_key(
             query,
             runtime,
@@ -197,6 +206,7 @@ async def search_snapshot(
         load,
         cache_result=cacheable,
     )
+    return group_series_matches(snapshot, invalid=await recheck_catalogs()) if recheck else snapshot
 
 
 async def format_source_series_results(

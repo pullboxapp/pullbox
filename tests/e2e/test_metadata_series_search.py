@@ -17,8 +17,9 @@ from tests.e2e.test_source_series_add import preview
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize("on_cache_hit", [False, True], ids=["search", "reload"])
 def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
-    authed_page, seeded_server, tmp_path, monkeypatch
+    authed_page, seeded_server, tmp_path, monkeypatch, on_cache_hit
 ):
     from pullbox.providers.metadata import sources
     from pullbox.providers.metadata.gcd_local import GcdLocalSource
@@ -48,7 +49,8 @@ def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
         result = await local_search(self, query, offset)
         assert "2999" in {row.external_id for row in result.results}
         calls.append(local)
-        path.rename(path.with_suffix(".retired"))
+        if not on_cache_hit:
+            path.rename(path.with_suffix(".retired"))
         return result
 
     monkeypatch.setattr(GcdLocalSource, "search", replaced)
@@ -86,6 +88,17 @@ def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
     )
     page.goto(f"{seeded_server}/series/add?q=Swamp+Thing")
     card = page.get_by_test_id("add-series-result-card")
+    if on_cache_hit:
+        expect(card.get_by_test_id("add-series-result-title")).to_have_text("Swamp Thing (1985)")
+        original_token = GcdLocalSource.cache_token
+
+        async def retire_after_key(self):
+            token = await original_token(self)
+            path.rename(path.with_suffix(".retired"))
+            return token
+
+        monkeypatch.setattr(GcdLocalSource, "cache_token", retire_after_key)
+        page.reload()
     expect(card).to_have_count(1)
     expect(card.get_by_test_id("add-series-result-title")).to_have_text("Swamp Thing from the API")
     expect(page.get_by_test_id("add-series-source-outcomes")).to_contain_text(

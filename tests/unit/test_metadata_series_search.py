@@ -24,9 +24,9 @@ from pullbox.ui import metadata_series_search as search
     [(Source.COMICVINE_LOCAL, Source.COMICVINE_API), (Source.GCD_LOCAL, Source.GCD_API_V2)],
 )
 @pytest.mark.parametrize("mode", ["preview", "full"])
-@pytest.mark.parametrize("changed", [True, False])
+@pytest.mark.parametrize("replacement", ["during_search", "on_cache_hit", "never"])
 async def test_preferred_local_and_api_match_retain_the_actual_winning_payload(
-    monkeypatch, tmp_path, local, api, mode, changed
+    monkeypatch, tmp_path, local, api, mode, replacement
 ):
     from pullbox.providers.metadata.gcd_local_database import validate_candidate
     from tests.api.test_gcd_local import gcd_dump
@@ -37,7 +37,7 @@ async def test_preferred_local_and_api_match_retain_the_actual_winning_payload(
 
     async def fetch(self, source, query, semaphore, deadline, handle=None):
         reads.append(source)
-        if changed and path and source is local:
+        if replacement == "during_search" and path and source is local:
             path.rename(path.with_suffix(".retired"))
         rows = [
             ProviderSeriesRead(
@@ -51,9 +51,11 @@ async def test_preferred_local_and_api_match_retain_the_actual_winning_payload(
         return SourcePage(rows), SourceOutcome(source=source, status=SourceStatus.OK)
 
     monkeypatch.setattr(search.MetadataSourceRegistry, "_run", fetch)
-    token = AsyncMock(side_effect=["before", "after" if changed else "before"])
     if local is Source.COMICVINE_LOCAL:
-        monkeypatch.setattr(search, "catalog_search_cache_token", token)
+        tokens = ["before", "after" if replacement == "during_search" else "before"]
+        if replacement == "on_cache_hit":
+            tokens += ["before", "after"]
+        monkeypatch.setattr(search, "catalog_search_cache_token", AsyncMock(side_effect=tokens))
     runtime = [
         SourceRuntime(
             default_policy(source).model_copy(update={"enabled": True, "priority": rank}),
@@ -61,12 +63,22 @@ async def test_preferred_local_and_api_match_retain_the_actual_winning_payload(
         )
         for rank, source in enumerate((local, api))
     ]
-    result = await search.search_snapshot(
-        SeriesDiscoveryQuery(query="Example", search_mode=mode),
-        runtime,
-        MetadataSearchCache(),
-        gcd_api_enabled=True,
-    )
+    cache = MetadataSearchCache()
+    query = SeriesDiscoveryQuery(query="Example", search_mode=mode)
+    result = await search.search_snapshot(query, runtime, cache, gcd_api_enabled=True)
+    if replacement == "on_cache_hit":
+        assert result.results[0].source is local and result.results[0].also_from == [api]
+        if path is not None:
+            original_token = search.GcdLocalSource.cache_token
+
+            async def retire_after_key(self):
+                token = await original_token(self)
+                path.rename(path.with_suffix(".retired"))
+                return token
+
+            monkeypatch.setattr(search.GcdLocalSource, "cache_token", retire_after_key)
+        result = await search.search_snapshot(query, runtime, cache, gcd_api_enabled=True)
+    changed = replacement != "never"
     assert sorted(reads) == sorted([local, api])
     assert {row.external_id for row in result.results} == (
         {"42", "44"} if changed else {"42", "43", "44"}
