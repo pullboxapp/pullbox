@@ -116,7 +116,7 @@
           type="button"
           data-testid="import-results-rollback-action"
           :disabled="rollingBack"
-          @click="rollbackImport()"
+          @click="rollbackImport({{ (job.file_handling_mode == 'in_place')|tojson }})"
           class="btn-warning btn-sm inline-flex items-center gap-2"
         >
           <svg x-show="rollingBack" class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -266,7 +266,7 @@
             <div class="stat-card">
               <p class="stat-card-kicker">Imported</p>
               <p class="stat-card-value text-pb-success">{{ files_imported }}</p>
-              <p class="stat-card-copy">Files successfully placed into the library.</p>
+              <p class="stat-card-copy">{{ "Files registered in their original locations. No copies were made." if job.file_handling_mode == 'in_place' else "Files successfully placed into the library." }}</p>
               {% if imported_by_provider_id %}
               <p class="stat-card-copy" data-testid="import-results-provider-matches">Files matched using verified series IDs ({% for provider, count in imported_by_provider_id.items() %}{{ provider }}: {{ "{:,}".format(count) }}{{ ", " if not loop.last }}{% endfor %}).</p>
               {% endif %}

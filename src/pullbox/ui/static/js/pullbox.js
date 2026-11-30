@@ -8637,6 +8637,17 @@ function importReviewData(configOrDefaultRootId, maybeJobId) {
   };
 }
 
+function confirmImportRollback(keepInPlace) {
+  return pbConfirm({
+    title: "Rollback import",
+    message: keepInPlace
+      ? "Undo this import in Pullbox? Your original files stay in place. Pullbox removes the file registrations made by this import."
+      : "Undo this import in Pullbox? Rollback can remove managed copies created by this import.",
+    confirmText: "Start rollback",
+    destructive: true,
+  });
+}
+
 function importResultsData(config) {
   var cfg = config || {};
 
@@ -9188,18 +9199,12 @@ function importResultsData(config) {
       }
     },
 
-    rollbackImport: async function () {
+    rollbackImport: async function (keepInPlace) {
       if (!this.jobId || this.rollingBack || !this.canRollback) {
         return;
       }
 
-      var confirmed = await pbConfirm({
-        title: "Rollback import",
-        message:
-          "This will undo the import and reopen review once rollback finishes. Continue?",
-        confirmText: "Start rollback",
-        destructive: true,
-      });
+      var confirmed = await confirmImportRollback(keepInPlace);
       if (!confirmed) {
         return;
       }
@@ -16747,14 +16752,8 @@ function importHistoryPage(config) {
       }
     },
 
-    rollbackJob: async function (jobId) {
-      var confirmed = await pbConfirm({
-        title: "Rollback import",
-        message:
-          "This will undo the import and reopen the collection workspace while rollback runs.",
-        confirmText: "Start rollback",
-        destructive: true,
-      });
+    rollbackJob: async function (jobId, keepInPlace) {
+      var confirmed = await confirmImportRollback(keepInPlace);
       if (!confirmed) {
         return;
       }

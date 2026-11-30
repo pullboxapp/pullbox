@@ -71,6 +71,11 @@ own series identity; a missing annual must not disappear in copy mode or become
 an ordinary numbered issue. Keep-in-place reference-root checks still apply
 independently of discovery.
 
+With **Keep files in place**, Step 4 registers the existing comics rather than
+copying them. The **Imported** count in Step 5 counts those registrations.
+Rolling back from Results or History removes registrations made by that import;
+it does not delete the referenced comics or change the Mylar database.
+
 Steps 2 and 3 report available file records separately from missing references.
 Every unresolved missing reference remains visible in the dedicated Missing
 references lane, including when the same series has ready files in another lane.

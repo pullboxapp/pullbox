@@ -68,12 +68,12 @@ def source_comic(incoming):
     return comic
 
 
-def import_with_review(page, url, incoming, monkeypatch):
+def import_with_review(page, url, incoming, monkeypatch, *, keep_in_place=False):
     wizard = ImportPage(page, url)
     wizard.goto()
-    wizard.source_filesystem_card.click()
+    (wizard.source_mylar3_card if keep_in_place else wizard.source_filesystem_card).click()
     wizard.source_path_input.fill(str(incoming))
-    wizard.file_handling_managed.click()
+    (wizard.file_handling_in_place if keep_in_place else wizard.file_handling_managed).click()
     with page.expect_response("**/api/v1/import") as created:
         wizard.start_scan_button.click()
     assert created.value.ok, created.value.text()
@@ -101,6 +101,10 @@ def import_with_review(page, url, incoming, monkeypatch):
             ).click()
         assert confirmed.value.ok, confirmed.value.text()
         expect(background).to_be_visible()
+        if keep_in_place:
+            expect(
+                page.get_by_test_id("import-background-notice").filter(visible=True)
+            ).to_contain_text("registering your existing files")
     finally:
         release.set()
     expect(page.get_by_role("heading", name="Import complete", exact=True)).to_be_visible(
@@ -112,10 +116,9 @@ def import_with_review(page, url, incoming, monkeypatch):
     return job_id
 
 
-def test_copy_comicvine_local_issue_while_metron_is_unavailable(
-    authed_page, upgraded_library, tmp_path, monkeypatch, provider_clock
-):
-    url, (database, legacy_folder, legacy) = upgraded_library
+@pytest.fixture
+def offline_batman(authed_page, upgraded_library, tmp_path, monkeypatch, provider_clock):
+    url, (database, _, _) = upgraded_library
     reader = installed_reader(tmp_path)
     shutil.copytree(reader.root, database.parent / "data" / "catalog", dirs_exist_ok=True)
     with closing(sqlite3.connect(database)) as db, db:
@@ -137,6 +140,36 @@ def test_copy_comicvine_local_issue_while_metron_is_unavailable(
     monkeypatch.setattr(ComicVineProvider, "_request", unexpected_cv)
     page = authed_page
     series = add_local_batman(page, url)
+    yield series
+    page.goto(url + "/series/add?q=Batman")
+    notices = page.get_by_test_id("add-series-source-outcomes")
+    expect(notices).to_contain_text("Metron: request timed out; try again in 300 seconds.")
+    assert remote_queries == [("/api/series/", "Dark Knight")]
+    assert not cv_requests
+
+
+def rollback_import(page, job_id, *, keep_in_place=False):
+    page.get_by_role("button", name="Rollback import", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Rollback import")
+    expect(dialog).to_contain_text(
+        "Your original files stay in place"
+        if keep_in_place
+        else "managed copies created by this import"
+    )
+    with page.expect_response(f"**/import/{job_id}/rollback") as rollback:
+        dialog.get_by_role("button", name="Start rollback", exact=True).click()
+    assert rollback.value.ok, rollback.value.text()
+    expect(page.get_by_role("button", name="View import history", exact=True)).to_be_visible(
+        timeout=20000
+    )
+
+
+def test_copy_comicvine_local_issue_while_metron_is_unavailable(
+    authed_page, upgraded_library, tmp_path, monkeypatch, offline_batman
+):
+    url, (database, legacy_folder, legacy) = upgraded_library
+    page = authed_page
+    series = offline_batman
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
         target, previous_status = db.execute(
             "SELECT id,status FROM issues WHERE series_id=? AND comicvine_id=100", (series["id"],)
@@ -166,13 +199,7 @@ def test_copy_comicvine_local_issue_while_metron_is_unavailable(
     with ZipFile(placed) as archive:
         assert archive.read("001.png") == archive.read("002.png") == _TEST_COVER_PNG
 
-    page.get_by_role("button", name="Rollback import", exact=True).click()
-    with page.expect_response(f"**/import/{job_id}/rollback") as rollback:
-        page.get_by_role("button", name="Start rollback", exact=True).click()
-    assert rollback.value.ok, rollback.value.text()
-    expect(page.get_by_role("button", name="View import history", exact=True)).to_be_visible(
-        timeout=20000
-    )
+    rollback_import(page, job_id)
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
         assert db.execute("SELECT status FROM issues WHERE id=?", (target,)).fetchone() == (
             previous_status,
@@ -183,8 +210,3 @@ def test_copy_comicvine_local_issue_while_metron_is_unavailable(
     assert not placed.exists()
     assert comic.read_bytes() == original
     assert legacy_snapshot(database, legacy_folder) == legacy
-    page.goto(url + "/series/add?q=Batman")
-    notices = page.get_by_test_id("add-series-source-outcomes")
-    expect(notices).to_contain_text("Metron: request timed out; try again in 300 seconds.")
-    assert remote_queries == [("/api/series/", "Dark Knight")]
-    assert not cv_requests
