@@ -270,7 +270,11 @@ async def publish_operation_progress(
     )
     existing.detail_snapshot = dict(update.detail_snapshot)
     existing.started_at = update.started_at or existing.started_at or now
-    existing.completed_at = now if update.state.is_terminal else None
+    if not update.state.is_terminal:
+        existing.completed_at = None
+    elif previous_state != update.state or existing.completed_at is None:
+        # A repeated terminal observation is not a new completion for the activity popover.
+        existing.completed_at = now
     existing.last_event_at = now
 
     if update.item is None:

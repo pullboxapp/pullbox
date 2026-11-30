@@ -940,6 +940,12 @@ task registry. The scheduler runs recurring jobs for search, downloads,
 metadata refresh, health checks, imports, backups, dashboard refresh, blocklist
 cleanup, and related operational work.
 
+The header shows recent completions for 15 seconds from the transition to a
+terminal state, not from the last client callback. Repeated reports update the
+operation without restarting that window. A real retry that returns to active
+work gets a new window when it finishes. Failures that need attention remain
+visible until dismissed; dismissing a notification does not change the download.
+
 Exclusive scheduled maintenance reserves admission in memory, outside database
 stats writes. It waits at most five seconds for other tasks, then releases its
 reservation and schedules a retry after 60 seconds if work is still active.
