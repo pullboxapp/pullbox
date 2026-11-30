@@ -18,13 +18,13 @@
           </fieldset>
           <p class="text-sm text-pb-text-sec" x-show="busy" role="status">Preparing your request...</p>
           <div x-show="report && report.job" class="space-y-3">
-            <p class="text-sm text-pb-text" role="status" x-text="active() ? (report.mode === 'preview' ? 'Checking comic files...' : 'Updating approved files...') : summary()"></p>
+            <p class="text-sm text-pb-text" role="status" x-text="statusText()"></p>
             <div class="app-progress">
-              <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{'is-indeterminate': report && report.job && report.job.percent === null}" :style="report && report.job && report.job.percent !== null ? 'width: ' + report.job.percent + '%' : ''" role="progressbar" aria-label="Comic metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="report && report.job ? report.job.percent : null"></div></div>
+              <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{'is-indeterminate': active() && !paused() && report.job.percent === null}" :style="report && report.job && report.job.percent !== null ? 'width: ' + report.job.percent + '%' : ''" role="progressbar" aria-label="Comic metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="report && report.job ? report.job.percent : null"></div></div>
               <span class="app-progress-value" x-text="report && report.job && report.job.percent !== null ? Math.round(report.job.percent) + '%' : ''"></span>
             </div>
-            <p class="text-sm text-pb-text-sec" x-show="active()">You can close this window. Work continues in Background activity and Utilities. Cancelling stops unfinished files; completed files stay updated.</p>
-            <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="report && report.job && report.job.state === 'PAUSED'">Resume in Utilities</a>
+            <p class="text-sm text-pb-text-sec" x-show="active() && !paused()">You can close this window. Work continues in Background activity and Utilities. Cancelling stops unfinished files; completed files stay updated.</p>
+            <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="paused()">View in Utilities</a>
             <p class="text-sm text-pb-warning" x-show="report && !active() && report.mode === 'preview' && !approved">Preview again before updating files.</p>
             <div class="flex flex-wrap gap-2" x-show="ready() && (report.ready_ids || []).length">
               <button type="button" class="btn-ghost btn-sm" @click="selected = report.ready_ids.slice()">Select all ready files</button>
@@ -71,7 +71,8 @@
         </div>
         <footer class="modal-footer shrink-0 flex-wrap">
           <button type="button" class="btn-ghost" @click="close()">Close</button>
-          <button type="button" class="btn-ghost" @click="cancel()" x-show="active()" :disabled="busy || (report && report.job && report.job.state === 'CANCELLING')">Cancel unfinished files</button>
+          <button type="button" class="btn-ghost" @click="control('cancel')" x-show="active()" :disabled="busy || (report && report.job && report.job.state === 'CANCELLING')">Cancel unfinished files</button>
+          <button type="button" class="btn-primary" @click="control('resume')" x-show="paused()" :disabled="busy" x-text="report?.mode === 'preview' ? 'Resume preview' : 'Resume update'"></button>
           <button type="button" class="btn-ghost" @click="preview()" x-show="!active()" :disabled="busy || !fields.length">Preview comic files</button>
           <button type="button" class="btn-primary" @click="retry()" x-show="report && report.retryable && !active()" :disabled="busy">Retry unfinished files</button>
           <button type="button" class="btn-primary" @click="write()" x-show="ready()" :disabled="busy || !selected.length" x-text="'Update ' + selected.length + ' selected file' + (selected.length === 1 ? '' : 's')"></button>

@@ -27,6 +27,14 @@ function seriesMetadataPropagation(seriesId) {
     },
     close() { this.open = false; if (this.trigger && this.trigger.isConnected) this.trigger.focus({preventScroll:true}); },
     active() { return !!this.report && this.report.job && !["COMPLETED","FAILED","CANCELLED"].includes(this.report.job.state); },
+    paused() { return this.report?.job?.state === "PAUSED"; },
+    statusText() {
+      if (this.paused()) return this.report.mode === "preview"
+        ? "Preview paused. Resume to finish checking files." : "Update paused. Resume to finish the approved files.";
+      if (!this.active()) return this.summary();
+      if (this.report.job.state === "CANCELLING") return "Cancelling unfinished files...";
+      return this.report.mode === "preview" ? "Checking comic files..." : "Updating approved files...";
+    },
     ready() { return this.report && this.report.mode === "preview" && !this.active() && this.approved; },
     invalidate() { this.approved = false; },
     editSeriesMetadata() {
@@ -51,7 +59,7 @@ function seriesMetadataPropagation(seriesId) {
         this.report = data.job ? data : null;
         if (data.job && (!previous || previous.id !== data.job.id)) {
           this.fields = data.fields || []; this.selected = data.ready_ids || []; this.approved = data.mode === "preview";
-        } else if (data.job && data.mode === "preview" && previous && ["QUEUED","RUNNING","CANCELLING"].includes(previous.state)) {
+        } else if (data.job && data.mode === "preview" && previous && ["QUEUED","RUNNING","PAUSED","CANCELLING"].includes(previous.state)) {
           this.selected = data.ready_ids || [];
         }
       } catch (error) { if (!this.disposed && generation === this.generation) this.error = error.message; }
@@ -71,10 +79,10 @@ function seriesMetadataPropagation(seriesId) {
     preview() { if (this.fields.length) return this.start("preview", {fields:this.fields}); },
     write() { if (this.ready() && this.selected.length) return this.start("write", {job_id:this.report.job.id, issue_ids:this.selected}); },
     retry() { if (this.report && this.report.retryable) return this.start("retry", {job_id:this.report.job.id}); },
-    async cancel() {
-      if (this.busy || !this.active()) return;
+    async control(action) {
+      if (this.busy || !this.active() || (action === "resume" && !this.paused())) return;
       this.busy = true; this.error = "";
-      try { await this.request("/api/v1/utilities/jobs/" + this.report.job.id + "/cancel", {}); await this.load(); }
+      try { await this.request("/api/v1/utilities/jobs/" + this.report.job.id + "/" + action, {}); await this.load(); }
       catch (error) { this.error = error.message; }
       finally { this.busy = false; }
     },
