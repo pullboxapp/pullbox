@@ -283,6 +283,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On What's New, completing **Find & Add** returns keyboard focus to the
+  release you chose, even when several editions show an **Added** link.
+
 - What's New keeps the rest of the week visible when an older feed lists an
   edition without its series details. The edition link still works, and
   Pullbox no longer offers an unusable Find & Add or Watch confirmation.

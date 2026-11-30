@@ -57,7 +57,15 @@ def seed_legacy_week_with_missing_series():
         "series": None,
         "locg_url": "https://leagueofcomicgeeks.com/comic/260002/other-edition-1",
     }
-    _run_async_blocking(_seed_whats_new_current_week([named, sparse]))
+    previous = {
+        **named,
+        "locg_issue_id": 260000,
+        "title": "Atlas Deluxe #0",
+        "display_title": "Atlas Deluxe #0",
+        "issue_number": "0",
+        "locg_url": "https://leagueofcomicgeeks.com/comic/260000/atlas-deluxe-0",
+    }
+    _run_async_blocking(_seed_whats_new_current_week([previous, named, sparse]))
     return sparse["locg_url"]
 
 
@@ -109,9 +117,12 @@ def install_responses(page, *, existing=False, active_watch_id=None, can_link=Tr
     return selection
 
 
-def test_explicit_inline_search_preview_add_preserves_release_table(release_page, seeded_server):
+@pytest.mark.parametrize("can_link", [True, False], ids=["linked", "no-release-link"])
+def test_explicit_inline_search_preview_add_preserves_release_table(
+    release_page, seeded_server, can_link
+):
     page = release_page
-    selection = install_responses(page)
+    selection = install_responses(page, can_link=can_link)
     adds = []
 
     def add(route):
@@ -145,7 +156,13 @@ def test_explicit_inline_search_preview_add_preserves_release_table(release_page
         }
     ]
     expect(table).to_have_attribute("data-checkpoint", "unchanged")
-    expect(page.get_by_test_id("whats-new-local-series")).to_have_attribute("href", "/series/91")
+    link = page.get_by_test_id("whats-new-local-series")
+    if can_link:
+        expect(link).to_have_attribute("href", "/series/91")
+        expect(link).to_be_focused()
+    else:
+        expect(link).to_have_count(0)
+        expect(trigger).to_be_focused()
     assert page.url == f"{seeded_server}/whats-new"
 
 
@@ -257,14 +274,15 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     edition_url = seed_legacy_week_with_missing_series()
     page.goto(f"{seeded_server}/whats-new")
     rows = page.get_by_test_id("whats-new-release-row")
-    expect(rows).to_have_count(2)
+    expect(rows).to_have_count(3)
     partial = rows.filter(has_text="Other edition #1")
     expect(partial.get_by_role("link", name="Other edition #1")).to_have_attribute(
         "href", edition_url
     )
     expect(partial.get_by_role("button")).to_have_count(0)
     expect(partial).to_contain_text("Series details unavailable")
-    rows.filter(has_text="Atlas Deluxe").get_by_role("button", name="Find & Add").click()
+    row = rows.filter(has_text="Atlas Deluxe #1")
+    row.get_by_role("button", name="Find & Add").press("Enter")
     finder = page.get_by_test_id("whats-new-find-dialog")
     recheck = finder.get_by_role("button", name="Recheck library")
     expect(recheck).to_be_focused()
@@ -331,8 +349,11 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     request.addfinalizer(cleanup)
     sidecar = json.loads((Path(record["path"]) / "series.json").read_bytes())
     assert sidecar["pullbox"]["snapshot"]["values"]["title"] == "Batman"
+    expect(
+        rows.filter(has_text="Atlas Deluxe #0").get_by_test_id("whats-new-local-series")
+    ).to_have_attribute("href", f"/series/{record['id']}")
+    expect(row.get_by_test_id("whats-new-local-series")).to_be_focused()
     page.reload()
-    row = page.get_by_test_id("whats-new-release-row").filter(has_text="Atlas Deluxe")
     expect(row.get_by_test_id("whats-new-local-series")).to_have_attribute(
         "href", f"/series/{record['id']}"
     )

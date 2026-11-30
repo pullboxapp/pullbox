@@ -408,8 +408,7 @@ function whatsNewFindAdd() {
             .catch(() => { this.watchFeedback = 'Series added. Reload the Pull List to see its saved state.'; });
           return;
         }
-        const focus = this.$root.querySelector('[data-testid="whats-new-local-series"]') || this.releaseTrigger;
-        focus?.isConnected && focus.focus({ preventScroll: true });
+        if (this.releaseTrigger?.isConnected) this.releaseTrigger.focus({ preventScroll: true });
       }
     },
 
@@ -427,7 +426,12 @@ function whatsNewFindAdd() {
     },
 
     afterSeriesAdded(data) {
+      const cell = this.releaseTrigger?.closest('[data-discovery-series]');
       this.patchAddedRelease(data, this.releaseContext.locg_series_id);
+      // The same series can appear more than once. Follow only the control we replaced.
+      if (cell?.isConnected && !this.releaseTrigger.isConnected) {
+        this.releaseTrigger = cell.querySelector('[data-testid="whats-new-local-series"]');
+      }
       this.releaseCompleted = true;
     },
 
