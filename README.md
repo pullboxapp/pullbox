@@ -252,6 +252,10 @@ paths**. In **Settings > Metadata > GCD local database**, enter the new path
 and choose **Validate and enable GCD**. A failed validation leaves the saved
 catalog unchanged.
 
+After fixing a mount, choose **Refresh catalog status** to recheck the saved
+files without switching catalogs or discarding a replacement path you've typed.
+This checks file attributes; it does not recompute the saved SHA-256.
+
 To switch back, find the old filename under **Previous catalog** and select
 **Restore previous catalog**. This changes which dump GCD Local searches; it
 doesn't rewrite either dump, your library metadata, or any comics. If the
@@ -301,6 +305,11 @@ connection** in the **Metadata sources** list. Signing in already tests the
 token; Pullbox does not save your GCD password. Visible GCD API results in
 **Add Series** show a representative issue cover when available. No extra flag
 is needed. GCD Local remains offline and does not request these thumbnails.
+
+The [Grand Comics Database](https://www.comics.org/) licenses its metadata
+under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) unless
+otherwise noted. That license does not cover the thumbnails: rights to the
+cover images remain with their respective copyright holders.
 
 In **Add Story Arc**, GCD API can find an arc even when it cannot return its
 issue list. Choose **Preview with GCD Local** to review the issues in your

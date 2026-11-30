@@ -23,8 +23,8 @@
       {% endcall %}
     </div>
     <div class="px-5 pb-4 space-y-3">
-      <p class="text-sm text-pb-text-sec">Search checks up to 100 series candidates. Use a specific title and year to narrow the results. In Add Series, a result shows a thumbnail when GCD has a cover for its first listed non-variant issue.</p>
-      <p class="text-sm text-pb-text-sec">Metadata from the <a class="text-pb-interactive underline" href="https://www.comics.org/" target="_blank" rel="noopener noreferrer">Grand Comics Database</a> is licensed separately from Pullbox.</p>
+      <p class="text-sm text-pb-text-sec">Search checks up to 100 series candidates. Use a specific title and year to narrow the results. In Add Series, a result shows a thumbnail when GCD has a cover for its first listed non-variant issue. Cover images belong to their respective copyright holders.</p>
+      {% include "partials/gcd_metadata_credit.html" %}
       <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error" x-cloak></p>
       <p role="status" class="text-sm" :class="dirty ? 'text-pb-text-sec' : 'text-pb-success'"
          x-show="!busy && !error && (dirty || message)" x-cloak

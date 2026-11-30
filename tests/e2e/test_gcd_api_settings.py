@@ -606,6 +606,13 @@ def test_gcd_access_uses_standard_buttons_and_accessible_layout(gcd_page, theme,
         expect(page.locator("html")).to_have_attribute("data-theme", resolved)
     card = page.get_by_test_id("gcd-api-access")
     expect(card).to_be_visible()
+    expect(card.get_by_role("link", name="Grand Comics Database", exact=True)).to_have_attribute(
+        "href", "https://www.comics.org/"
+    )
+    expect(card.get_by_role("link", name="CC BY-SA 4.0", exact=True)).to_have_attribute(
+        "href", "https://creativecommons.org/licenses/by-sa/4.0/"
+    )
+    expect(card).to_contain_text("Cover images belong to their respective copyright holders.")
     card.get_by_text("Sign in with GCD instead", exact=True).click()
     assert "btn-primary" in card.get_by_role(
         "button", name="Sign in and enable GCD", exact=True

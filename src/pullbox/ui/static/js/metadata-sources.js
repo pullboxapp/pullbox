@@ -3,19 +3,24 @@ function gcdLocalSettings(seed, csrf) {
     gcdBase: seed, gcdPath: seed?.settings?.database_path || '', gcdBusy: false,
     gcdError: '', gcdMessage: '', gcdController: null, gcdAlive: true,
     gcdCatalogRows: [], gcdCatalogError: false, gcdCatalogGeneration: 0,
+    gcdCatalogChecking: false, gcdCatalogNotice: '',
     gcdRestoring: false,
     init() { this.loadCatalogs(); },
-    async loadCatalogs() {
+    async loadCatalogs(announce = false) {
       const generation = ++this.gcdCatalogGeneration;
+      this.gcdCatalogChecking = true;
+      this.gcdCatalogNotice = '';
       const states = {
         matches: 'File matches the size and file attributes recorded at validation.',
         changed: 'File changed since validation. Validate the mounted dump again before using it.',
         missing: 'File missing. Check the mount or validate a replacement.',
-        unavailable: 'File could not be checked. Check the mount and reload saved settings.',
+        unavailable: 'File could not be checked. Check the mount and refresh catalog status.',
         not_checked: 'File not checked while GCD is disabled.',
       };
       try {
-        const response = await fetch('/api/v1/metadata/sources/gcd_local/catalogs', {cache: 'no-store'});
+        const response = await fetch('/api/v1/metadata/sources/gcd_local/catalogs', {
+          cache: 'no-store', signal: AbortSignal.timeout(15000),
+        });
         if (!response.ok) throw new Error('load');
         const data = await response.json();
         if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
@@ -23,9 +28,12 @@ function gcdLocalSettings(seed, csrf) {
           .filter(([key]) => data[key])
           .map(([key, label]) => ({...data[key], key, label, revision: data.revision, stateLabel: states[data[key].file_state]}));
         this.gcdCatalogError = false;
+        if (announce) this.gcdCatalogNotice = 'Catalog status refreshed.';
       } catch (_) {
         if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
         this.gcdCatalogRows = []; this.gcdCatalogError = true;
+      } finally {
+        if (this.gcdAlive && generation === this.gcdCatalogGeneration) this.gcdCatalogChecking = false;
       }
     },
     destroy() { this.gcdAlive = false; this.gcdController?.abort(); },
