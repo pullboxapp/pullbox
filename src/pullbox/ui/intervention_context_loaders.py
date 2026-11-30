@@ -11,6 +11,7 @@ from pullbox.models.indexer import IndexerConfig
 from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
+from pullbox.services.direct_pack_review import legacy_pack_review_rows
 from pullbox.ui.intervention_filter_helpers import (
     INTERVENTION_REASON_LABELS,
     build_intervention_item_meta,
@@ -180,6 +181,13 @@ async def load_intervention_queue_context(
         pending_match.id: build_intervention_item_meta(pending_match)
         for pending_match in pending_matches
     }
+    if lane == "recovery":
+        for row_id in await legacy_pack_review_rows(session, pending_matches):
+            item_meta[row_id].update(
+                pack_recovery=True,
+                metadata_recovery=False,
+                recovery_summary="Recheck the retained pack; no new download is needed",
+            )
 
     return {
         "tab": "queue",

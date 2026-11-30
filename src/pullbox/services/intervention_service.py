@@ -42,6 +42,7 @@ from pullbox.services.direct_artifact_quarantine import (
     DirectArtifactValidationError,
     validate_direct_resource_approval,
 )
+from pullbox.services.direct_pack_review import requires_retained_pack
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -479,7 +480,7 @@ class InterventionService:
                 )
 
         initial_source = None
-        if attempt.failure_code in RECOVERABLE_PACK_FAILURES:
+        if requires_retained_pack(attempt):
             selected = [item for item in attempt.artifact_attempts if item.is_selected]
             if (
                 len(selected) != 1
@@ -493,6 +494,17 @@ class InterventionService:
                         "correct issue file. No new download was started."
                     ),
                 )
+        elif (
+            attempt.failure_code == "direct_metadata_review_required"
+            and not is_pack_ownership_failure(attempt)
+        ):
+            raise DirectArtifactValidationError(
+                code="direct_metadata_review_required",
+                message=(
+                    "This file needs individual metadata review. Refresh Recovery and "
+                    "choose Review metadata. No new download was queued."
+                ),
+            )
         if not attempt.artifact_attempts:
             if attempt.failure_class is DirectArtifactFailureClass.SAFETY:
                 raise ValueError("Safety recovery requires a retained artifact, not a new download")

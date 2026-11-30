@@ -213,8 +213,10 @@
                         <button type="button" class="btn-ghost btn-sm mt-2" @click="$dispatch('review-direct-metadata', { pendingId: {{ pm.id }} })">Recheck replacement</button>
                         {% endif %}
                         {% if meta.pack_recovery %}
+                        {% if meta.pack_review_reason and meta.pack_review_reason != meta.recovery_summary %}
                         <div class="mt-2 text-sm text-pb-text-sec">{{ meta.pack_review_reason }}</div>
-                        <div class="mt-2 text-sm text-pb-text-sec">No new download is needed. After correcting the issue match or pack contents, Retry import rechecks the retained pack. You can also choose the correct file using manual import on the issue page. Existing owned and skipped issues are not replaced automatically.</div>
+                        {% endif %}
+                        <div class="mt-2 text-sm text-pb-text-sec">No new download is needed. After correcting the issue match or pack contents, Retry import rechecks the retained pack. To import a member separately, open that member's issue page and choose Import File. Existing owned and skipped siblings stay untouched.</div>
                         {% endif %}
                         {% if meta.size_recovery %}
                         <div class="mt-2 text-sm text-pb-text-sec">{{ meta.size_review_reason }}</div>

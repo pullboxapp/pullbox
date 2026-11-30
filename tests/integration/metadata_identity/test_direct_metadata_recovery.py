@@ -21,6 +21,7 @@ from pullbox.models.pending_match import PendingMatch
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
+from pullbox.services.direct_artifact_quarantine import DirectArtifactValidationError
 from pullbox.services.direct_metadata_recovery import (
     prepare_direct_metadata_recovery,
     run_direct_metadata_recovery,
@@ -865,6 +866,14 @@ async def test_generic_route_retry_never_redownloads_metadata_failure(identity_p
                 session, pending_id
             )
     planner.assert_not_called()
+
+    runner = AsyncMock()
+    async with factory() as session:
+        with pytest.raises(DirectArtifactValidationError, match="metadata"):
+            await InterventionService(direct_runner_getter=lambda: runner).approve_match(
+                session, pending_id
+            )
+    runner.dispatch.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("paired_download_setting")

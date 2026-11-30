@@ -18,6 +18,7 @@ RECOVERABLE_PACK_FAILURES = frozenset(
         "direct_pack_incomplete",
         "direct_pack_series_invalid",
         "direct_pack_ownership_changed",
+        "direct_pack_member_metadata",
     }
 )
 PACK_FULFILLED_MESSAGE = (

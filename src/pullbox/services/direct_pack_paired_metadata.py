@@ -14,6 +14,7 @@ import structlog
 from sqlalchemy import select
 
 from pullbox.core.file_publication import publish_file_without_overwrite
+from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.library_file_ownership import build_file_identity_signature
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectArtifactAttempt
 from pullbox.models.download import DownloadHistory
@@ -140,15 +141,30 @@ async def stage_direct_pack_metadata(
                     )
                 root = Path(plan.root_path)
                 directories = await asyncio.to_thread(_directories, root / "pack-stage.cbz", root)
-                staged = await stack.enter_async_context(
-                    stage_manual_metadata(
-                        plan,
-                        item.source_path,
-                        root,
-                        allow_resource_safety_exception=allow_resource_safety_exception,
-                        cancellation_check=cancellation_check,
+                try:
+                    staged = await stack.enter_async_context(
+                        stage_manual_metadata(
+                            plan,
+                            item.source_path,
+                            root,
+                            allow_resource_safety_exception=allow_resource_safety_exception,
+                            cancellation_check=cancellation_check,
+                        )
                     )
-                )
+                except ArchiveMetadataStagingError as exc:
+                    if str(exc) != "metadata_conflict":
+                        raise
+                    number = item.issue.issue_number_text or format_issue_number(
+                        item.issue.issue_number
+                    )
+                    raise DirectArtifactPackError(
+                        code="direct_pack_member_metadata",
+                        message=(
+                            f"Metadata for issue #{number} could not be reconciled. "
+                            "No pack issues were imported. Correct the issue metadata or the "
+                            "member in the retained pack, then retry import."
+                        ),
+                    ) from exc
                 staged_members[item.issue_id] = StagedPackMember(
                     plan, staged, source_pack, signature, directories, cancellation_check
                 )

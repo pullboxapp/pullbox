@@ -30,6 +30,7 @@ from pullbox.models.download import DownloadHistory
 from pullbox.models.issue import IssueStatus
 from pullbox.models.library import FileFormat
 from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.models.pending_match import PendingMatch
 from pullbox.services import (
     direct_acquisition_executor,
     direct_artifact_post_processing,
@@ -363,8 +364,10 @@ async def test_second_member_metadata_conflict_publishes_nothing_and_preserves_p
         assert await session.scalar(select(LibraryFile)) is None
         assert (await session.scalar(select(DownloadHistory))).imported_at is None
         attempt = await session.get(DirectAcquisitionAttempt, attempt_id)
-        assert attempt.failure_code == "direct_metadata_review_required"
-        assert "metadata" in attempt.error_message.lower()
+        assert attempt.failure_code == "direct_pack_member_metadata"
+        pending = await session.scalar(select(PendingMatch))
+        assert pending.match_details["failure_code"] == attempt.failure_code
+        assert "#6" in pending.match_details["pack_review_reason"]
         for issue_id, status in zip(
             issue_ids, (IssueStatus.DOWNLOADING, IssueStatus.WANTED), strict=True
         ):
