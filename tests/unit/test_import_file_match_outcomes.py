@@ -429,8 +429,12 @@ def test_apply_unmatched_file_outcome_marks_duplicate_informational_only() -> No
     assert event.name == "import_duplicate_file_informational_only"
 
 
-@pytest.mark.parametrize("native_conflict", [False, True])
-def test_apply_unmatched_file_outcome_applies_single_owned_shortcut(native_conflict: bool) -> None:
+@pytest.mark.parametrize(
+    "conflict_type", [None, "mylar_native_identity_conflict", "paired_comicvine_identity_conflict"]
+)
+def test_apply_unmatched_file_outcome_applies_single_owned_shortcut(
+    conflict_type: str | None,
+) -> None:
     issue = Issue(
         id=9,
         issue_number=1.0,
@@ -455,17 +459,17 @@ def test_apply_unmatched_file_outcome_applies_single_owned_shortcut(native_confl
         duplicate_merge_profile=profile,
         metadata_conflict={
             "kind": "metadata_conflict",
-            "conflict_type": "mylar_native_identity_conflict",
+            "conflict_type": conflict_type,
         }
-        if native_conflict
+        if conflict_type
         else None,
     )
 
-    if native_conflict:
+    if conflict_type:
         assert imp_file.status == ImportedFileStatus.NO_MATCH
         assert not imp_file.include_in_import
         assert imp_file.matched_issue_id is None
-        assert imp_file.diagnostics["conflict_type"] == "mylar_native_identity_conflict"
+        assert imp_file.diagnostics["conflict_type"] == conflict_type
         return
 
     assert imp_file.status == ImportedFileStatus.ALREADY_OWNED

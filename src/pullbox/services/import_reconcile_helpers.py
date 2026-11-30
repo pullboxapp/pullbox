@@ -19,6 +19,7 @@ from pullbox.services.import_file_match_targets import (
 )
 from pullbox.services.import_file_preparation import format_comicinfo_issue_number
 from pullbox.services.import_recovery_identity import conflicts_with_review_series
+from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -244,11 +245,8 @@ def apply_reconcile_decisions(
             }
             continue
 
-        if imp_file.diagnostics.get("conflict_type") == "mylar_native_identity_conflict":
-            raise ValidationError(
-                "Correct the conflicting provider link or source metadata, then recheck "
-                "this Mylar file before choosing an issue. You can skip it for now."
-            )
+        if message := RECHECK_IDENTITY_MESSAGES.get(str(imp_file.diagnostics.get("conflict_type"))):
+            raise ValidationError(message)
 
         if decision.action == "provisional":
             provisional_issue_number = provisional_issue_number_by_file_id.get(imp_file.id)

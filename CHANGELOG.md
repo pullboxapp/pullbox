@@ -283,6 +283,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Folder import no longer marks a comic as matched when its ComicInfo.xml and
+  ComicVine-primary MetronInfo.xml name different ComicVine series or issues.
+  Correct the source and choose **Recheck source**, or **Skip this file**.
+
 - On What's New, completing **Find & Add** returns keyboard focus to the
   release you chose, even when several editions show an **Added** link.
 

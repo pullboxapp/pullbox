@@ -178,6 +178,82 @@ async def test_metron_only_folder_imports_to_verified_local_issue(
     assert len((await db_session.scalars(select(LibraryFile))).all()) == 1
 
 
+@pytest.mark.parametrize("conflicting_kind", ["issue", "series"])
+async def test_paired_comicvine_disagreement_holds_only_that_file(
+    db_session: AsyncSession, tmp_path: Path, conflicting_kind: str
+) -> None:
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from pullbox.core.exceptions import ValidationError
+    from pullbox.services.import_review_file_assignment import assign_review_file
+    from pullbox.services.import_review_source_actions import (
+        process_source_action,
+        queue_source_action,
+    )
+
+    root, series, clean_issue = await _setup(db_session, tmp_path)
+    series.comicvine_id, clean_issue.comicvine_id = 500, 603
+    db_session.add(Issue(series_id=series.id, issue_number=4, comicvine_id=604))
+    await db_session.commit()
+    source = tmp_path / "source"
+    folder = source / "Harbor Lights (2024) [cv-500]"
+    originals = {}
+    for number in (3, 4):
+        path = folder / f"Harbor Lights {number:03}.cbz"
+        cv_issue = 600 + number
+        originals[path] = _archive(
+            path,
+            primary="Comic Vine",
+            number=str(number),
+            issue_id=str(999 if number == 4 and conflicting_kind == "issue" else cv_issue),
+            series_id=str(888 if number == 4 and conflicting_kind == "series" else 500),
+            extra=(
+                f"<ComicInfo><Series>Harbor Lights</Series><Number>{number}</Number>"
+                "<Notes>[cv_vol_id:500]</Notes>"
+                f"<Web>https://comicvine.gamespot.com/issue/4000-{cv_issue}/</Web></ComicInfo>"
+            ),
+        )
+    service = _service()
+    job = await service.create_job(
+        db_session,
+        ImportJobCreate(
+            source_path=str(source), source_type="filesystem", target_library_root_id=root.id
+        ),
+    )
+    await service.start_scan(db_session, job.id)
+    clean, held = (
+        await db_session.scalars(select(ImportedFile).order_by(ImportedFile.file_name))
+    ).all()
+    assert clean.status == ImportedFileStatus.MATCHED and clean.matched_issue_id == clean_issue.id
+    assert held.status == ImportedFileStatus.NO_MATCH
+    assert held.matched_issue_id is None and held.matched_issue_cv_id is None
+    assert not held.include_in_import
+    assert held.diagnostics["kind"] == "metadata_conflict"
+    assert "ComicInfo.xml" in held.diagnostics["rejection_reason"]
+    assert "MetronInfo.xml" in held.diagnostics["rejection_reason"]
+    expected_ids = ["604", "999"] if conflicting_kind == "issue" else ["500", "888"]
+    assert held.diagnostics["identity_conflicts"] == [
+        {"field": f"comicvine_{conflicting_kind}_id", "ids": expected_ids}
+    ]
+    with pytest.raises(ValidationError, match="recheck the source"):
+        await assign_review_file(
+            db_session, job.id, held.id, cv_id=500, issue_cv_id=604, metadata_service=AsyncMock()
+        )
+    await queue_source_action(db_session, job.id, held.id)
+    await db_session.commit()
+    parent = await process_source_action(
+        async_sessionmaker(db_session.bind, expire_on_commit=False), job.id, held.id
+    )
+    assert parent == held.import_series_id
+    await db_session.refresh(held)
+    await service.rematch_imported_series_files(db_session, job.id, parent)
+    assert held.status == ImportedFileStatus.NO_MATCH
+    assert not held.include_in_import and held.matched_issue_id is None
+    assert held.diagnostics["kind"] == "metadata_conflict"
+    assert all(path.read_bytes() == original for path, original in originals.items())
+    assert await db_session.scalar(select(LibraryFile.id)) is None
+
+
 async def test_comicvine_primary_paired_archive_keeps_existing_import_path(
     db_session: AsyncSession, tmp_path: Path
 ) -> None:

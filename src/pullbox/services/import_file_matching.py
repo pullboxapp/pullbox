@@ -32,6 +32,7 @@ from pullbox.models.import_job import (
     ImportJob,
     ImportJobStatus,
     ImportSeriesStatus,
+    ImportSourceType,
 )
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
@@ -101,6 +102,7 @@ from pullbox.services.import_workflow_state import (
     SCAN_PROGRESS_FILE_MATCH_START,
     emit_live_progress,
 )
+from pullbox.services.import_xml_identity_conflict import paired_comicvine_conflict
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -1605,6 +1607,10 @@ async def run_import_file_matching(
                     time.monotonic() - file_evaluation_started_at
                 ) * 1000
 
+            if job.source_type == ImportSourceType.FILESYSTEM:
+                xml_conflict = paired_comicvine_conflict(file_metron_evidence(imp_file))
+                if xml_conflict is not None:
+                    match_candidate, metadata_conflict = None, xml_conflict
             if match_candidate is not None:
                 native_conflict = mylar_native_conflict(
                     imp_file,

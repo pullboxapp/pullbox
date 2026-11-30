@@ -154,6 +154,11 @@ synthetic identities only in a disposable database.
 - Competing exact identities and issue-number disagreements block the match.
   Unknown descriptive XML fields remain diagnostic data rather than erasing a
   valid identity. Malformed or unsafe XML does not become a trusted match.
+- Folder import also checks ComicVine-primary paired XML before accepting an
+  automatic issue match. If the two documents name competing ComicVine IDs
+  for the same series or issue, Step 3 keeps the file unmatched. Correct the
+  source and choose **Recheck source**, or **Skip this file**. A folder name
+  or an already-owned single issue cannot settle a disagreement in that file.
 - Lettered issue numbers remain distinct, including when their numeric portions
   are equal. A missing Number can match only through verified exact issue IDs.
 - Execution rechecks provider links. Existing source-signature, archive safety,

@@ -44,6 +44,7 @@ from pullbox.services.import_review_scope import review_scope
 from pullbox.services.import_safety_diagnostics import normalize_import_safety_diagnostics
 from pullbox.services.import_source_metadata import source_metadata_for_import_file
 from pullbox.services.import_story_arc_resolution import refresh_story_arc_entries_for_import_files
+from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 from pullbox.services.operation_progress import (
     OperationProgressMeasure,
     OperationProgressUpdate,
@@ -175,12 +176,12 @@ async def queue_source_action(
     category = normalize_import_safety_diagnostics(
         dict((file.diagnostics or {}).get("safety_block") or {})
     )["category"]
-    native_conflict = (
+    identity_recheck = (
         action == "recheck"
         and file.status is ImportedFileStatus.NO_MATCH
-        and file.diagnostics.get("conflict_type") == "mylar_native_identity_conflict"
+        and file.diagnostics.get("conflict_type") in RECHECK_IDENTITY_MESSAGES
     )
-    if not native_conflict and (
+    if not identity_recheck and (
         file.status is not ImportedFileStatus.SAFETY_BLOCKED or category not in RECHECK_CATEGORIES
     ):
         raise ValidationError(

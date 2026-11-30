@@ -24,6 +24,7 @@ from pullbox.services.import_counters import recompute_file_counters, recompute_
 from pullbox.services.import_metron_matching import file_metron_evidence, uses_metron_identity
 from pullbox.services.import_review_scope import review_scope
 from pullbox.services.import_story_arc_resolution import refresh_story_arc_entries_for_import_files
+from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -274,11 +275,8 @@ async def apply_review_file_assignment(
 
 def require_legacy_assignment(parent: ImportedSeries, file: ImportedFile) -> None:
     """Native identity review must not fall through the ComicVine-only picker."""
-    if file.diagnostics.get("conflict_type") == "mylar_native_identity_conflict":
-        raise ValidationError(
-            "Correct the conflicting provider link or source metadata, then recheck "
-            "this Mylar file before choosing an issue. You can skip it for now."
-        )
+    if message := RECHECK_IDENTITY_MESSAGES.get(str(file.diagnostics.get("conflict_type"))):
+        raise ValidationError(message)
     if (
         parent.diagnostics.get("manual_library_series")
         or parent.diagnostics.get("metron_import")
