@@ -1109,7 +1109,7 @@
   .add-series-results-shell {
     position: relative;
   }
-  body:has(#add-series-local-preview:not([hidden])) :is(.add-series-header-metrics .series-registry-gauges, #page-footer-dock) {
+  body:has(.pending-local-matches:not([hidden])) :is(.add-series-header-metrics .series-registry-gauges, #page-footer-dock) {
     visibility: hidden;
   }
   .add-series-results-loading {

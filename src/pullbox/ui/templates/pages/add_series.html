@@ -118,7 +118,7 @@
   </form>
 
   {% if local_preview_available %}
-    <div id="add-series-local-preview" x-data="pendingLocalSeriesMatches()" hidden></div>
+    <div class="pending-local-matches" x-data="pendingLocalMatches('add-series-search-form', '/htmx/series/local-preview')" hidden></div>
   {% endif %}
   {% include "partials/add_series_results.html" %}
 

@@ -77,12 +77,14 @@ function metadataSeriesCover(config = {}) {
   };
 }
 
-function pendingLocalSeriesMatches() {
+function pendingLocalMatches(formId, localPath) {
   let cleanup;
   return {
     init() {
       const slot = this.$el;
-      const form = document.getElementById('add-series-search-form');
+      const form = document.getElementById(formId);
+      const targetSelector = form.getAttribute('hx-target');
+      const searchPath = new URL(form.action).pathname;
       const listeners = new AbortController();
       let pendingSearch;
       let clearCurrent = () => {};
@@ -94,22 +96,25 @@ function pendingLocalSeriesMatches() {
       document.addEventListener('htmx:beforeHistorySave', reset, { signal: listeners.signal });
       document.addEventListener('htmx:beforeRequest', event => {
         const { xhr, target, pathInfo } = event.detail;
-        if (target?.id !== 'add-series-results') return;
+        if (!target?.matches(targetSelector)) return;
         reset();
         // The submitted form and the full-search link encode the same search differently.
         const url = new URL(pathInfo.finalRequestPath, window.location.href);
-        if (url.origin !== window.location.origin || url.pathname !== '/series/add') return;
+        if (url.origin !== window.location.origin || url.pathname !== searchPath) return;
         const params = url.searchParams;
         const q = (params.get('q') || '').trim();
         if (q.length < 2 || (params.get('source') || 'all') !== 'all' || params.has('page')) return;
-        const local = new URLSearchParams({ q, sort: params.get('sort') || 'relevance' });
-        if (params.get('search_mode') !== 'preview') local.set('submitted', 'true');
+        const local = new URLSearchParams({ q });
+        if (form.elements.sort) {
+          local.set('sort', params.get('sort') || 'relevance');
+          if (params.get('search_mode') !== 'preview') local.set('submitted', 'true');
+        }
         pendingSearch = xhr;
         const holder = document.createElement('div');
         const timer = setTimeout(async () => {
           slot.replaceChildren(holder);
           try {
-            await htmx.ajax('GET', '/htmx/series/local-preview?' + local, {
+            await htmx.ajax('GET', localPath + '?' + local, {
               source: holder, target: holder, swap: 'innerHTML',
             });
           } catch (_) { return; } // The combined search owns all final outcomes.
@@ -132,7 +137,8 @@ function pendingLocalSeriesMatches() {
         clearCurrent = clear;
         xhr.addEventListener('loadend', clear, { once: true });
       }, { signal: listeners.signal });
-      cleanup = () => { listeners.abort(); reset(); };
+      // A search belonging to the discarded page must not push a later history entry.
+      cleanup = () => { listeners.abort(); pendingSearch?.abort(); reset(); };
     },
     destroy() { cleanup?.(); },
   };

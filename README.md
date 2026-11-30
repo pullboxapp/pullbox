@@ -322,7 +322,12 @@ under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) unless
 otherwise noted. That license does not cover the thumbnails: rights to the
 cover images remain with their respective copyright holders.
 
-In **Add Story Arc**, GCD API can find an arc even when it cannot return its
+In **Add Story Arc**, search **All enabled sources** to see matches from
+GCD Local while online sources are still searching. You can open **Preview
+members** on a local match immediately. That preview keeps the local issue
+list and your reading-order choices even if another source finds the same title.
+
+GCD API can find an arc even when it cannot return its
 issue list. Choose **Preview with GCD Local** to review the issues in your
 local dump, or **Set up GCD Local** if you don't have one configured. The
 reading order comes from that dump, not the API. Previewing does not add

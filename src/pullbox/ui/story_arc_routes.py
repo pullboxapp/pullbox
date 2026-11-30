@@ -24,7 +24,7 @@ from pullbox.api.deps import (  # noqa: TC001 - FastAPI resolves route annotatio
 )
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError, ValidationError
-from pullbox.core.metadata_identity import MetadataSource  # noqa: TC001
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.story_arc_naming import (
     DEFAULT_STORY_ARC_FILE_TEMPLATE,
     DEFAULT_STORY_ARC_FOLDER_TEMPLATE,
@@ -604,9 +604,29 @@ async def story_arc_add(
     template = (
         "partials/story_arc_add_results_bundle.html"
         if request.headers.get("HX-Request")
+        and request.headers.get("HX-History-Restore-Request") != "true"
         else "pages/story_arc_add.html"
     )
     return _templates().TemplateResponse(request, template, context)
+
+
+@router.get("/htmx/story-arcs/local-preview", response_class=HTMLResponse, include_in_schema=False)
+async def local_story_arc_preview(
+    request: Request,
+    _user: AuthenticatedUser,
+    session: DbSession,
+    q: Annotated[str, Query(min_length=2, max_length=200)],
+) -> Response:
+    context = await arc_search_context(
+        request,
+        session,
+        q=q,
+        page=1,
+        source=MetadataSource.GCD_LOCAL,
+        base_url="/story-arcs/add",
+        pending_local=True,
+    )
+    return _templates().TemplateResponse(request, "partials/story_arc_local_matches.html", context)
 
 
 @router.post("/story-arcs", include_in_schema=False)

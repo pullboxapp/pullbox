@@ -1,0 +1,6 @@
+{% if results %}
+  <section data-testid="story-arc-local-matches" class="add-series-results-shell space-y-3">
+    <p class="inline-alert inline-alert-info" role="status">You can open a local arc now. Other sources are still searching.</p>
+    {% with result_prefix="pending-" %}{% include "partials/story_arc_catalog_results.html" %}{% endwith %}
+  </section>
+{% endif %}

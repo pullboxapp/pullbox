@@ -1,8 +1,7 @@
 {% from "components/comicvine_result_cover.html" import comicvine_result_cover %}
 {% from "components/comicvine_result_card.html" import comicvine_result_card, comicvine_in_library_badge %}
-{% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
-<div data-testid="story-arc-catalog-results" class="space-y-3">
-  {{ comicvine_search_loading("story-arc-preview-loading", "story-arc-preview-loading", label="Loading story arc members") }}
+{% set prefix = result_prefix|default("") %}
+<div data-testid="{{ prefix }}story-arc-catalog-results" data-story-arc-list class="space-y-3">
   {% for message in source_notices|default([]) %}
     <p role="status" class="text-sm text-pb-text-sec">{{ message }}</p>
   {% endfor %}
@@ -23,7 +22,7 @@
       {% for result in results %}
         <li>
         {% set library_href = "/story-arcs/" ~ result.existing_id if result.existing_id else none %}
-        {% call(slot) comicvine_result_card(result.dom_id|default("cv-story-arc-result-" ~ result.metadata.provider_id), "story-arc-result-card", is_static=result.existing_id) %}
+        {% call(slot) comicvine_result_card(prefix ~ result.dom_id|default("cv-story-arc-result-" ~ result.metadata.provider_id), "story-arc-result-card", is_static=result.existing_id) %}
           {% if slot == "cover" %}
             {{ comicvine_result_cover(result.metadata.cover_url, result.metadata.title, href=library_href, link_testid="story-arc-existing-cover-link" if library_href else none) }}
           {% elif slot == "details" %}
@@ -48,7 +47,8 @@
             {% else %}
               <a href="{{ result.preview_url|default('/story-arcs/catalog/' ~ result.metadata.provider_id) }}" class="btn-primary btn-sm add-series-result-add" aria-label="Preview members of {{ result.metadata.title }}"
                  data-story-arc-preview hx-indicator="#story-arc-preview-loading"
-                 hx-sync="closest [data-testid='story-arc-catalog-results']:drop">Preview members</a>
+                 {% if prefix %}data-pending-arc-query="{{ query }}"{% endif %}
+                 hx-sync="closest [data-story-arc-list]:drop">Preview members</a>
             {% endif %}
           {% endif %}
         {% endcall %}

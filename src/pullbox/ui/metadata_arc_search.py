@@ -37,11 +37,15 @@ async def arc_search_context(
     page: int,
     source: MetadataSource | None,
     base_url: str,
+    pending_local: bool = False,
 ) -> dict[str, object]:
     flag = get_settings().metadata_gcd_api_v2_enabled
     runtime = await load_source_runtime(session, gcd_api_enabled=flag)
     descriptors = describe_source_policies([item.policy for item in runtime], gcd_api_enabled=flag)
     capable = [row for row in descriptors if SourceCapability.STORY_ARC_SEARCH in row.capabilities]
+    available = {row.source for row in capable if row.enabled and row.availability is None}
+    if pending_local and source is not MetadataSource.GCD_LOCAL:
+        raise ValueError("Only GCD Local can supply the pending Story Arc results.")
     selected = [source] if source is not None else [row.source for row in capable if row.enabled]
     query = q.strip()
     snapshot = StoryArcDiscoveryRead(results=[], sources=[])
@@ -67,17 +71,21 @@ async def arc_search_context(
             except MetadataSourceError:
                 generation = "unreadable"
         try:
-            snapshot = await _request_search_cache(request).get_arcs(
-                discovery_cache_key(
-                    search,
-                    runtime,
-                    catalog_generation=None,
-                    gcd_api_enabled=flag,
-                    gcd_generation=generation,
-                ),
-                lambda: collect_arc_candidates(registry, search),
-                cache_result=generation != "unreadable",
-            )
+            if pending_local:
+                # Do not paginate or cache a single page as a complete catalog search.
+                snapshot = await registry.discover_arcs(search)
+            else:
+                snapshot = await _request_search_cache(request).get_arcs(
+                    discovery_cache_key(
+                        search,
+                        runtime,
+                        catalog_generation=None,
+                        gcd_api_enabled=flag,
+                        gcd_generation=generation,
+                    ),
+                    lambda: collect_arc_candidates(registry, search),
+                    cache_result=generation != "unreadable",
+                )
             if gcd_runtime is not None:
                 status = SourceStatus.INVALID_CONFIG
                 try:
@@ -137,6 +145,7 @@ async def arc_search_context(
         )
     params = {"q": query, **({"source": source.value} if source else {})}
     return {
+        "local_preview_available": MetadataSource.GCD_LOCAL in available and len(available) > 1,
         "query": query,
         "catalog_query": query,
         "results": results,

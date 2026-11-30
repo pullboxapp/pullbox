@@ -192,3 +192,14 @@ function storyArcPreviewFooter() {
     goToPage(page) { this.$dispatch('story-arc-preview-page', { page }); },
   };
 }
+
+// An early preview can navigate before the search request pushes its results URL.
+document.addEventListener('htmx:beforeHistoryUpdate', ({ detail }) => {
+  const trigger = detail.requestConfig?.triggeringEvent?.target;
+  const query = trigger?.closest?.('[data-pending-arc-query]')?.dataset.pendingArcQuery;
+  if (!query || detail.history?.type !== 'push' || location.pathname !== '/story-arcs/add') return;
+  const current = new URLSearchParams(location.search);
+  if (current.get('q')?.trim() === query && !current.get('source') && !current.has('page')) return;
+  const search = new URLSearchParams({ q: query });
+  history.pushState(history.state, '', '/story-arcs/add?' + search);
+});

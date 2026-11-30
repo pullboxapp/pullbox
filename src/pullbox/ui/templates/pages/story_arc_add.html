@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "components/search_field.html" import search_field %}
 {% from "components/dropdown_select.html" import dropdown_select %}
+{% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
 
 {% block title %}Add Story Arc — {{ instance_name() }}{% endblock %}
 {% block page_title %}Add Story Arc{% endblock %}
@@ -61,7 +62,13 @@
     </div>
   </form>
 
-  {% include "partials/story_arc_add_results.html" %}
+  <div class="relative">
+    {{ comicvine_search_loading("story-arc-preview-loading", "story-arc-preview-loading", label="Loading story arc members") }}
+    {% if local_preview_available %}
+      <div class="pending-local-matches" x-data="pendingLocalMatches('story-arc-catalog-search', '/htmx/story-arcs/local-preview')" hidden></div>
+    {% endif %}
+    {% include "partials/story_arc_add_results.html" %}
+  </div>
 
   {% if story_arc_manual_create_enabled %}
     {% include "partials/story_arc_manual_create.html" %}
