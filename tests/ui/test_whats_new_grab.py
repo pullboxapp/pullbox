@@ -12,16 +12,23 @@ from pullbox.models.client import DownloadClientConfig
 from pullbox.models.download import DownloadClientType
 from pullbox.models.indexer import IndexerConfig, IndexerType
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.whats_new import WhatsNewReleaseCache
+from pullbox.services.whats_new_grab import cache_fingerprint
 from tests.api.test_whats_new_grab_api import selected_release  # noqa: F401
 from tests.ui.test_whats_new_issue_state import actions_enabled  # noqa: F401
 
 pytest_plugins = ["conftest_security"]
 
 
-async def test_confirmed_missing_release_opens_shared_picker(
-    authenticated_client, sec_db, selected_release
+@pytest.mark.parametrize("series_details", [True, False])
+async def test_confirmed_missing_release_opens_shared_picker_only_with_series_details(
+    authenticated_client, sec_db, selected_release, series_details, monkeypatch
 ):
     async with sec_db.begin() as session:
+        if not series_details:
+            row = await session.get(WhatsNewReleaseCache, selected_release.cache_id)
+            row.payload = {**row.payload, "issues": [{**row.payload["issues"][0], "series": None}]}
+            selected_release.fingerprint = cache_fingerprint(row.payload)
         session.add_all(
             [
                 IndexerConfig(
@@ -38,6 +45,20 @@ async def test_confirmed_missing_release_opens_shared_picker(
             ]
         )
     response = await authenticated_client.get("/whats-new")
+    if not series_details:
+        assert response.status_code == 200
+        assert 'data-testid="whats-new-local-series"' in response.text
+        assert 'data-testid="whats-new-local-issue"' in response.text
+        assert 'data-testid="whats-new-grab"' not in response.text
+        search = AsyncMock()
+        monkeypatch.setattr(issues, "_run_issue_search", search)
+        result = await authenticated_client.get(
+            f"/htmx/issues/{selected_release.issue_id}/search-results",
+            params={"release_selection": selected_release.model_dump_json()},
+        )
+        assert result.status_code == 409
+        search.assert_not_awaited()
+        return
     assert 'data-testid="whats-new-grab"' in response.text, "missing release has no inline Grab"
     assert 'data-testid="issue-search-modal"' in response.text
     button = re.search(

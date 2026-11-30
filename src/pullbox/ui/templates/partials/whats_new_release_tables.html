@@ -143,7 +143,7 @@
                 <div class="mt-1 flex flex-wrap items-center justify-end gap-2">
                   <span data-testid="whats-new-issue-state" class="badge {{ 'badge-success' if release.local_issue.state == 'owned' else 'badge-muted' }}">{{ release.local_issue.label }}</span>
                   {% if release.local_issue.issue_id %}
-                  <a data-testid="whats-new-local-issue" class="btn-ghost btn-sm whitespace-nowrap" href="/issues/{{ release.local_issue.issue_id }}" aria-label="View issue {{ release.issue_number }} of {{ release.series.title }}">View issue</a>
+                  <a data-testid="whats-new-local-issue" class="btn-ghost btn-sm whitespace-nowrap" href="/issues/{{ release.local_issue.issue_id }}" aria-label="View issue {{ release.issue_number }}{% if release.series and release.series.title %} of {{ release.series.title }}{% endif %}">View issue</a>
                   {% endif %}
                   {% if release.grab_selection %}
                   <button type="button" class="btn-primary btn-sm" data-testid="whats-new-grab"
@@ -168,7 +168,7 @@
                   {% endif %}
                 </span>
               {% elif not release.local_series %}
-                <span class="text-pb-text-dim">Release details unavailable</span>
+                <span class="text-pb-text-dim">{{ 'Series details unavailable' if not release.series or not release.series.title else 'Release details unavailable' }}</span>
               {% endif %}
             </td>
             {% endif %}

@@ -168,7 +168,7 @@ class WhatsNewIssueSummary(BaseModel):
     community_rating: float | None = None
     community_counts: WhatsNewCommunityCounts = Field(default_factory=WhatsNewCommunityCounts)
     publisher: WhatsNewPublisherSummary
-    series: WhatsNewSeriesSummary
+    series: WhatsNewSeriesSummary | None
 
 
 class WhatsNewCacheMetadata(BaseModel):

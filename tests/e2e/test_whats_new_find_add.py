@@ -14,7 +14,7 @@ from pullbox.config import PullboxSettings, get_settings
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_source_series_add import preview
-from tests.e2e.test_whats_new_page import _seed_whats_new_current_week
+from tests.e2e.test_whats_new_page import _release_summary, _seed_whats_new_current_week
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
 from tests.e2e.whats_new_upgrade import upgraded_library as upgraded_library
@@ -35,6 +35,30 @@ def release_page(authed_page, seeded_server, monkeypatch, request):
     _run_async_blocking(_seed_whats_new_current_week())
     yield authed_page
     get_settings.cache_clear()
+
+
+def seed_legacy_week_with_missing_series():
+    named = _release_summary(
+        locg_issue_id=260001,
+        display_title="Atlas Deluxe #1",
+        series_title="Atlas Deluxe",
+        series_id=960001,
+        publisher_name="Zenith Press",
+        publisher_id=501,
+        price=4.99,
+        issue_number="1",
+    )
+    sparse = {
+        **named,
+        "title": "Other edition #1",
+        "display_title": "Other edition #1",
+        "locg_issue_id": 260002,
+        "locg_series_id": 960002,
+        "series": None,
+        "locg_url": "https://leagueofcomicgeeks.com/comic/260002/other-edition-1",
+    }
+    _run_async_blocking(_seed_whats_new_current_week([named, sparse]))
+    return sparse["locg_url"]
 
 
 def install_responses(page, *, existing=False, active_watch_id=None, can_link=True):
@@ -230,8 +254,17 @@ def test_real_local_find_preview_add_link_reload_and_paused_status(
     assert policies.ok
     optional = {"metron_api", "gcd_local", "gcd_api_v2"}
     assert {row["source"] for row in policies.json() if not row["enabled"]} >= optional
+    edition_url = seed_legacy_week_with_missing_series()
     page.goto(f"{seeded_server}/whats-new")
-    page.get_by_test_id("whats-new-find-add").first.click()
+    rows = page.get_by_test_id("whats-new-release-row")
+    expect(rows).to_have_count(2)
+    partial = rows.filter(has_text="Other edition #1")
+    expect(partial.get_by_role("link", name="Other edition #1")).to_have_attribute(
+        "href", edition_url
+    )
+    expect(partial.get_by_role("button")).to_have_count(0)
+    expect(partial).to_contain_text("Series details unavailable")
+    rows.filter(has_text="Atlas Deluxe").get_by_role("button", name="Find & Add").click()
     finder = page.get_by_test_id("whats-new-find-dialog")
     recheck = finder.get_by_role("button", name="Recheck library")
     expect(recheck).to_be_focused()

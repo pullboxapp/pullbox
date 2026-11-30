@@ -26,6 +26,7 @@ from pullbox.services.whats_new_actions import (
     local_release_series,
     positive_id,
     release_series_id,
+    selectable_release_id,
     series_published_as_of,
 )
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
@@ -263,7 +264,7 @@ async def _decorate_release_actions(
         for release in payload.get("issues", []):
             release["discovery_cache_id"] = model["cache_id"]
             release["discovery_fingerprint"] = model["discovery_fingerprint"]
-            release["discovery_release_id"] = positive_id(release.get("locg_issue_id"))
+            release["discovery_release_id"] = selectable_release_id(release)
             try:
                 release["discovery_series_id"] = release_series_id(release)
             except WhatsNewSelectionError:
@@ -299,7 +300,12 @@ async def _decorate_release_actions(
     offers = await release_offers(session, evidence, unresolved - native.keys() - watches.keys())
     for release, issue_state in zip(releases, issue_states, strict=True):
         release["local_issue"] = issue_state
-        if can_grab and issue_state and issue_state.state is ReleaseIssueStatus.MISSING:
+        if (
+            release["discovery_release_id"]
+            and can_grab
+            and issue_state
+            and issue_state.state is ReleaseIssueStatus.MISSING
+        ):
             release["grab_selection"] = {
                 "cache_id": release["discovery_cache_id"],
                 "release_id": int(release["discovery_release_id"]),

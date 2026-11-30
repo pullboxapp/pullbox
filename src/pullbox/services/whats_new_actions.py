@@ -69,6 +69,15 @@ def release_series_id(release: dict[str, object]) -> str | None:
     return nested_id or direct_id
 
 
+def selectable_release_id(release: dict[str, object]) -> str | None:
+    """A release can be listed and linked to its edition without a series to review."""
+    series = release.get("series")
+    title = series.get("title") if isinstance(series, dict) else None
+    if not isinstance(title, str) or not title.strip():
+        return None
+    return positive_id(release.get("locg_issue_id"))
+
+
 def series_published_as_of(series: object, as_of: date) -> bool:
     """Publication describes the series, not the selected issue's store date."""
     return (
@@ -131,7 +140,7 @@ async def load_release_selection(
     for release, group_date in matches:
         series = release.get("series")
         publisher = release.get("publisher")
-        if not isinstance(series, dict) or not isinstance(series.get("title"), str):
+        if not isinstance(series, dict) or not selectable_release_id(release):
             raise WhatsNewSelectionError("This release has no series title. Recheck releases.")
         year = series.get("start_year")
         contexts.append(
@@ -191,7 +200,7 @@ def available_release_series_ids(payload: dict[str, object], *, as_of: date) -> 
     """Observed release dates invite confirmation, not proof of provider identity."""
     available = set()
     for release, group_date in _release_rows(payload):
-        if not positive_id(release.get("locg_issue_id")):
+        if not selectable_release_id(release):
             continue
         observed_date = _release_date(release.get("store_date") or group_date)
         if observed_date is None or observed_date > as_of:
@@ -222,7 +231,7 @@ def watched_release_id(payload: dict[str, object], identity: str) -> int | None:
             raise WhatsNewSelectionError(
                 "This release has conflicting series IDs. Refresh What's New and try again."
             )
-        if identifier := positive_id(release.get("locg_issue_id")):
+        if identifier := selectable_release_id(release):
             return int(identifier)
     return None
 

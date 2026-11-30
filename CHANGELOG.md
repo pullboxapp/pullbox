@@ -283,6 +283,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- What's New keeps the rest of the week visible when an older feed lists an
+  edition without its series details. The edition link still works, and
+  Pullbox no longer offers an unusable Find & Add or Watch confirmation.
+
 - In **Add Series**, if no default library folder is available, **Configure
   library roots** opens Settings without closing the preview. Set a writable
   folder as the default, then choose **Retry preview** to keep the selected

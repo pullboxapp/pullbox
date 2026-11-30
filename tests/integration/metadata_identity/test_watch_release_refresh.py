@@ -15,6 +15,9 @@ from pullbox.models import (
     SeriesInterest,
     SeriesInterestState,
 )
+from pullbox.models.airdcpp import AirDcppAcquisition
+from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
+from pullbox.models.download import DownloadHistory
 from pullbox.models.issue import IssueStatus
 from pullbox.schemas.whats_new import WhatsNewWatchRequest
 from pullbox.services.series_interest import cancel_watch, save_watch
@@ -194,11 +197,23 @@ async def test_available_release_requires_confirmation_without_creating_series(
         assert interest.state is SeriesInterestState.NEEDS_CONFIRMATION
         assert interest.resolved_series_id is None
         assert await session.scalar(select(func.count()).select_from(Series)) == 0
+        for model in (DownloadHistory, DirectAcquisitionAttempt, AirDcppAcquisition):
+            assert await session.scalar(select(func.count()).select_from(model)) == 0
     assert not any((tmp_path / "root").iterdir())
 
 
 @pytest.mark.parametrize(
-    "case", ["future", "absent", "invalid_date", "conflicting_id", "no_id", "other_id", "no_issue"]
+    "case",
+    [
+        "future",
+        "absent",
+        "invalid_date",
+        "conflicting_id",
+        "no_id",
+        "other_id",
+        "no_issue",
+        "no_series",
+    ],
 )
 async def test_unavailable_or_invalid_observations_leave_watch_unchanged(
     identity_probe_db, tmp_path, watch_refresh_enabled, case
@@ -220,6 +235,8 @@ async def test_unavailable_or_invalid_observations_leave_watch_unchanged(
         release["series"] = {**release["series"], "locg_series_id": 999999}
     elif case == "no_issue":
         release["locg_issue_id"] = True
+    elif case == "no_series":
+        release["series"] = None
     await run_whats_new_refresh(
         session_factory=factory, client=ReleaseClient([] if case == "absent" else [release])
     )

@@ -15,8 +15,11 @@ must corroborate all supplied IDs; Pullbox rechecks the release and destination
 before saving. Repeat clicks do not create duplicate series. The selected
 release ID is discovery evidence, never a canonical issue ID.
 
-**Find & Add** remains available when evidence is sparse or changes. An
-active Watch retains its own destination and confirmation workflow.
+**Find & Add** remains available when the feed names the series but omits
+provider IDs. If the series record itself is missing, the edition is still
+listed. Existing verified library links remain usable, but the row cannot
+start a series action or a Grab. Such a row alone does not move a saved Watch
+to **Needs confirmation**.
 
 An existing series can show **Tracked** or **Paused** without a saved LOCG
 link: a fresh release feed must agree with a verified ComicVine, Metron or

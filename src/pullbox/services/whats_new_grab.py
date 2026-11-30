@@ -21,6 +21,7 @@ from pullbox.services.whats_new_actions import (
     local_release_series,
     positive_id,
     release_series_id,
+    selectable_release_id,
 )
 from pullbox.services.whats_new_issue_state import (
     ReleaseIssueState,
@@ -78,6 +79,8 @@ async def validate_issue_selection(
     ]
     if not selected:
         raise WhatsNewSelectionError("This release was removed. Reload What's New.")
+    if not all(selectable_release_id(release) for release in selected):
+        raise WhatsNewSelectionError("This release has no series details. Recheck releases.")
     source = selected[0]
     identity = release_series_id(source)
     if not identity:
