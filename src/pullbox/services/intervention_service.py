@@ -288,6 +288,8 @@ class InterventionService:
         self,
         session: AsyncSession,
         attempt: DirectAcquisitionAttempt,
+        *,
+        compared_fields: dict[str, dict[str, str]] | None = None,
     ) -> PendingMatch:
         """Create or reopen an intervention row for a failed direct attempt."""
         locator = f"pullbox-direct://attempt/{attempt.id}"
@@ -326,6 +328,10 @@ class InterventionService:
         safety_review = (attempt.plan_snapshot or {}).get("safety_review")
         if isinstance(safety_review, dict):
             details["safety_block"] = dict(safety_review)
+        details.pop("pack_compared_fields", None)
+        details.pop("pack_review_reason", None)
+        if attempt.failure_code == "direct_pack_member_metadata" and compared_fields:
+            details["pack_compared_fields"] = compared_fields
         if attempt.failure_code in RECOVERABLE_PACK_FAILURES:
             details["pack_review_reason"] = attempt.error_message
         if pending_match is None:

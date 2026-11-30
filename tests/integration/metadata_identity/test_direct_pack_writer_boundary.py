@@ -336,10 +336,19 @@ async def test_direct_pack_later_member_failure_preserves_existing_atomic_cleanu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("writer_flags", [(False, True), (True, True)], indirect=True)
+@pytest.mark.parametrize(
+    ("file_title", "display_title"),
+    [
+        ("Wrong series", "Wrong series"),
+        ("https://example.invalid/?token=private-example", "(value omitted)"),
+    ],
+)
 async def test_second_member_metadata_conflict_publishes_nothing_and_preserves_pack(
     identity_probe_db: IdentityProbeDatabase,
     tmp_path: Path,
     writer_flags: tuple[bool, bool],
+    file_title: str,
+    display_title: str,
 ) -> None:
     _, factory, _ = identity_probe_db
     attempt_id, artifact_id, issue_ids, source = await seed_two_member_pack(factory, tmp_path)
@@ -350,7 +359,7 @@ async def test_second_member_metadata_conflict_publishes_nothing_and_preserves_p
         comic.writestr("page.jpg", old.read("page.jpg"))
         comic.writestr(
             "ComicInfo.xml",
-            "<ComicInfo><Series>Wrong series</Series><Number>6</Number></ComicInfo>",
+            f"<ComicInfo><Series>{file_title}</Series><Number>6</Number></ComicInfo>",
         )
     with ZipFile(source, "w") as pack:
         pack.writestr("Canonical series #5.cbz", first)
@@ -368,6 +377,12 @@ async def test_second_member_metadata_conflict_publishes_nothing_and_preserves_p
         pending = await session.scalar(select(PendingMatch))
         assert pending.match_details["failure_code"] == attempt.failure_code
         assert "#6" in pending.match_details["pack_review_reason"]
+        assert pending.match_details["pack_compared_fields"]["Series title"] == {
+            "Library": "Canonical series",
+            "ComicInfo.xml": display_title,
+        }
+        assert file_title not in attempt.error_message
+        assert "private-example" not in str(pending.match_details)
         for issue_id, status in zip(
             issue_ids, (IssueStatus.DOWNLOADING, IssueStatus.WANTED), strict=True
         ):

@@ -703,7 +703,9 @@ class DirectAcquisitionExecutor:
                         )
                         return _result(attempt, artifact)
                     attempt, artifact = await _load_attempt(session, acquisition_id, artifact_id)
-                await InterventionService().create_direct_attempt_intervention(session, attempt)
+                await InterventionService().create_direct_attempt_intervention(
+                    session, attempt, compared_fields=exc.compared_fields
+                )
                 await session.commit()
             else:
                 transition_artifact(artifact, DirectArtifactState.FAILED, at=self._now())

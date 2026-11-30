@@ -216,6 +216,21 @@
                         {% if meta.pack_review_reason and meta.pack_review_reason != meta.recovery_summary %}
                         <div class="mt-2 text-sm text-pb-text-sec">{{ meta.pack_review_reason }}</div>
                         {% endif %}
+                        {% if details.get('failure_code') == 'direct_pack_member_metadata' and details.get('pack_compared_fields') %}
+                        <div class="mt-3 text-sm" role="group" aria-label="Metadata at last import check">
+                          <p class="font-semibold">Metadata at last import check</p>
+                          <dl class="mt-2 space-y-2">
+                            {% for field, sources in details.pack_compared_fields.items() %}
+                            <div>
+                              <dt class="font-medium">{{ field }}</dt>
+                              {% for source, value in sources.items() %}
+                              <dd class="break-words text-pb-text-sec">{{ source }}: {{ value }}</dd>
+                              {% endfor %}
+                            </div>
+                            {% endfor %}
+                          </dl>
+                        </div>
+                        {% endif %}
                         <div class="mt-2 text-sm text-pb-text-sec">No new download is needed. After correcting the issue match or pack contents, Retry import rechecks the retained pack. To import a member separately, open that member's issue page and choose Import File. Existing owned and skipped siblings stay untouched.</div>
                         {% endif %}
                         {% if meta.size_recovery %}

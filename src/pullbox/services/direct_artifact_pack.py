@@ -29,9 +29,12 @@ PACK_FULFILLED_MESSAGE = (
 class DirectArtifactPackError(RuntimeError):
     """A stable, user-facing direct-pack post-processing failure."""
 
-    def __init__(self, *, code: str, message: str) -> None:
+    def __init__(
+        self, *, code: str, message: str, compared_fields: dict[str, dict[str, str]] | None = None
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.compared_fields = compared_fields
 
 
 def is_separable_issue_pack(source_path: Path) -> bool:

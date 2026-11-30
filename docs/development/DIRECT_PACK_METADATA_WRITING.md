@@ -32,6 +32,15 @@ Older entries with the exact pre-registration diagnostic and multi-issue coverag
 also support a recheck; a single-file copy marker excludes that path. This is
 a retry of current evidence, not an override or a per-member XML field editor.
 
+For a CBZ member with a comparable catalog field, expanding Recovery shows
+**Metadata at last import check**, for example, Library: 5 and ComicInfo.xml: 7
+for the series issue count. These are saved observations, not choices. Opening
+the row does not inspect the archive or start a download. Each failed recheck
+replaces the previous comparison; older entries have none until rechecked.
+Descriptions, credits, and private XML fields are not copied into this display.
+Identity and schema failures still block; non-ZIP members are not decompressed
+a second time just to add an explanation.
+
 ## Safety And Cancellation
 
 Allow-once size approval must match the exact downloaded pack signature. It

@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from sqlalchemy import select
 
+from pullbox.core.archive_format import archive_format
 from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.library_file_ownership import build_file_identity_signature
+from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectArtifactAttempt
 from pullbox.models.download import DownloadHistory
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
@@ -42,6 +44,55 @@ if TYPE_CHECKING:
     from pullbox.utilities.executors.archive_subprocess import ControlCheck
 
 logger = structlog.get_logger(__name__)
+_DISPLAY_FIELDS = frozenset(
+    {
+        "series.title",
+        "series.sort_title",
+        "series.publisher",
+        "series.language",
+        "series.year_start",
+        "series.volume",
+        "series.series_type",
+        "series.issue_count",
+        "issue.title",
+        "issue.page_count",
+        "issue.cover_date",
+        "issue.store_date",
+    }
+)
+
+
+async def _compared_fields(plan: ManualMetadataPlan, source: Path) -> dict[str, dict[str, str]]:
+    """Describe only catalog fields; never copy raw XML, notes, URLs or approvals."""
+    from pullbox.services.manual_import_metadata_review import preview_manual_import_metadata
+
+    try:
+        # ZIP permits direct access to the bounded XML entries. Do not rescan a
+        # solid archive or convert a PDF to produce optional diagnostic text.
+        if await asyncio.to_thread(archive_format, source) != "cbz":
+            return {}
+        review = await preview_manual_import_metadata(plan, source, {})
+        fields = {}
+        for conflict in review.preview.conflicts:
+            if conflict.key not in _DISPLAY_FIELDS:
+                continue
+            options: dict[str, str] = {}
+            for option in conflict.options:
+                value = option.value
+                if "://" in value or "<" in value or ">" in value:
+                    value = "(value omitted)"
+                else:
+                    value = sanitize_log_string(value)
+                    if len(value) > 160:
+                        value = value[:157] + "..."
+                options["Library" if option.source == "library" else option.source] = value
+            if options:
+                fields[conflict.label] = options
+        return fields
+    except Exception as exc:
+        # Supplemental evidence must never turn review into a failed download.
+        logger.debug("pack_metadata_comparison_unavailable", error_type=type(exc).__name__)
+        return {}
 
 
 @dataclass
@@ -154,11 +205,15 @@ async def stage_direct_pack_metadata(
                 except ArchiveMetadataStagingError as exc:
                     if str(exc) != "metadata_conflict":
                         raise
+                    await cancellation_check()
+                    compared_fields = await _compared_fields(plan, item.source_path)
+                    await cancellation_check()
                     number = item.issue.issue_number_text or format_issue_number(
                         item.issue.issue_number
                     )
                     raise DirectArtifactPackError(
                         code="direct_pack_member_metadata",
+                        compared_fields=compared_fields,
                         message=(
                             f"Metadata for issue #{number} could not be reconciled. "
                             "No pack issues were imported. Correct the issue metadata or the "

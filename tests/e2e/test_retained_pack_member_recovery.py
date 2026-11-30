@@ -116,6 +116,12 @@ def test_retry_retained_pack_after_original_worker_exits(authed_page, seeded_ser
         page.get_by_role("cell").filter(has_text="Metadata for issue #5 could not be reconciled.")
     ).to_be_visible()
     expect(page.get_by_role("button", name="Review metadata")).to_have_count(0)
+    comparison = page.get_by_role("group", name="Metadata at last import check")
+    page.get_by_role("button", name="Toggle details").click()
+    expect(comparison.get_by_text("Series issue count", exact=True)).to_be_visible()
+    expect(comparison.get_by_text("Library: 5", exact=True)).to_be_visible()
+    expect(comparison.get_by_text("ComicInfo.xml: 7", exact=True)).to_be_visible()
+    expect(comparison.get_by_text("MetronInfo.xml:")).to_have_count(0)
 
     async def restore_pre_upgrade_failure():
         async with factory.begin() as db:
@@ -145,6 +151,8 @@ def test_retry_retained_pack_after_original_worker_exits(authed_page, seeded_ser
     page.reload()
     expect(page.get_by_role("button", name="Retry import")).to_be_visible()
     expect(page.get_by_role("button", name="Review metadata")).to_have_count(0)
+    page.get_by_role("button", name="Toggle details").click()
+    expect(comparison).to_have_count(0)
     page.get_by_role("button", name="Retry import").click()
     expect(
         page.get_by_text(
@@ -172,6 +180,8 @@ def test_retry_retained_pack_after_original_worker_exits(authed_page, seeded_ser
         page.get_by_role("cell").filter(has_text="Metadata for issue #5 could not be reconciled.")
     ).to_be_visible()
     _run_async_blocking(correct_catalog())
+    page.get_by_role("button", name="Toggle details").click()
+    expect(comparison.get_by_text("Library: 5", exact=True)).to_be_visible()
     page.get_by_role("button", name="Retry import").click()
 
     async def completed():
