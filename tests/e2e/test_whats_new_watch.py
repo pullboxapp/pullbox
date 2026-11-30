@@ -527,6 +527,12 @@ def test_missing_watched_release_does_not_search_for_another_series(watch_page, 
     assert not searches
     page.reload()
     expect(watched).to_be_visible()
+    watched.get_by_role("button", name="Find & Add", exact=True).click()
+    finder.get_by_role("link", name="Open What's New").click()
+    expect(page).to_have_url(f"{seeded_server}/whats-new")
+    expect(page.get_by_test_id("whats-new-toolbar")).to_be_visible()
+    expect(page.get_by_test_id("whats-new-empty-state")).to_be_visible()
+    assert not searches
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("monitor", 320)])

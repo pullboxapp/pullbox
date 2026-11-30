@@ -85,6 +85,17 @@ async def test_whats_new_page_renders_empty_shell(
     assert "No release data has been cached yet." in response.text
 
 
+async def test_history_restore_returns_whole_release_workspace(authenticated_client) -> None:
+    response = await authenticated_client.get(
+        "/whats-new?per_page=100",
+        headers={"HX-Request": "true", "HX-History-Restore-Request": "true"},
+    )
+    assert response.status_code == 200
+    assert 'data-testid="whats-new-page"' in response.text
+    assert 'data-testid="whats-new-toolbar"' in response.text
+    assert 'data-testid="whats-new-per-page-select"' in response.text
+
+
 @pytest.mark.asyncio
 async def test_whats_new_page_renders_latest_cached_current_week(
     authenticated_client,

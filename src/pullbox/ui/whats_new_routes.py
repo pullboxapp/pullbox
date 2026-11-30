@@ -217,7 +217,10 @@ async def whats_new_page(
         upcoming_week_nav=upcoming_week_nav,
         whats_new_actions_enabled=actions_enabled,
     )
-    if request.headers.get("HX-Request") == "true":
+    if (
+        request.headers.get("HX-Request") == "true"
+        and request.headers.get("HX-History-Restore-Request") != "true"
+    ):
         return _templates().TemplateResponse(
             request,
             "partials/whats_new_results_bundle.html",

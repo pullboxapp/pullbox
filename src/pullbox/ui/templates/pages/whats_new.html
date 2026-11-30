@@ -14,6 +14,7 @@
 {% set active_cache = current_week.cache if active_window == "current" and current_week else upcoming.cache if active_window == "upcoming" and upcoming else none %}
 <div
   data-testid="whats-new-page"
+  hx-history="false"
   class="series-page-shell"
   x-data="{
     {% if whats_new_actions_enabled %}...whatsNewFindAdd(),{% endif %}
