@@ -345,20 +345,30 @@ class NZBGetClient:
 # ---------------------------------------------------------------------------
 
 
+def _reported_bytes(item: dict[str, Any], field: str) -> int | None:
+    """Read split unsigned words into a storable signed 64-bit byte count."""
+    hi, lo = item.get(f"{field}Hi"), item.get(f"{field}Lo")
+    if type(hi) is int and type(lo) is int and 0 <= hi < 2**31 and 0 <= lo < 2**32:
+        return (hi << 32) | lo
+    mib = item.get(f"{field}MB")
+    if isinstance(mib, (int, float)) and not isinstance(mib, bool) and 0 <= mib < 2**43:
+        return int(mib * 1024 * 1024)
+    return None
+
+
 def _map_group(group: dict[str, Any]) -> DownloadStatus:
     """Map an NZBGet queue group to a DownloadStatus DTO."""
     raw_status = group.get("Status", "")
     state = _map_group_status(raw_status)
 
-    file_size_mb = group.get("FileSizeMB", 0.0)
-    downloaded_mb = group.get("DownloadedSizeMB", 0.0)
-    size_bytes = int(file_size_mb * 1024 * 1024)
+    size_bytes = _reported_bytes(group, "FileSize")
+    downloaded_bytes = _reported_bytes(group, "DownloadedSize")
 
     # Progress: for PP phases, pin to 1.0
     if raw_status in _PP_PHASES:
         progress = 1.0
-    elif file_size_mb > 0:
-        progress = downloaded_mb / file_size_mb
+    elif size_bytes and downloaded_bytes is not None:
+        progress = min(1.0, downloaded_bytes / size_bytes)
     else:
         progress = 0.0
 
@@ -392,8 +402,7 @@ def _map_history(item: dict[str, Any]) -> DownloadStatus:
     raw_status = item.get("Status", "")
     state = _map_history_status(raw_status)
 
-    file_size_mb = item.get("FileSizeMB", 0.0)
-    size_bytes = int(file_size_mb * 1024 * 1024)
+    size_bytes = _reported_bytes(item, "FileSize")
 
     progress = 1.0 if state == "completed" else 0.0
 

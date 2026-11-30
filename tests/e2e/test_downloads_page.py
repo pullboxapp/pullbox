@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from playwright.sync_api import expect
 
+from pullbox.providers.download.nzbget import NZBGetClient
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import run_htmx_ajax_and_wait, wait_for_htmx
 from tests.e2e.pages.downloads import DownloadsPage
@@ -84,6 +85,41 @@ def _run_downloads_history_poll_tick(page) -> None:  # type: ignore[no-untyped-d
 
 class TestDownloadsPage:
     """Behavior-first E2E checks for the downloads shell."""
+
+    def test_small_nzbget_download_displays_known_size_after_refresh(
+        self, authed_page, seeded_server: str, monkeypatch
+    ) -> None:  # type: ignore[no-untyped-def]
+        client = NZBGetClient(url="http://nzbget.invalid", username="unused", password="unused")
+        rpc = AsyncMock(
+            return_value=[
+                {
+                    "NZBID": 60,
+                    "Status": "DOWNLOADING",
+                    "FileSizeMB": 0,
+                    "FileSizeHi": 0,
+                    "FileSizeLo": 524288,
+                    "DownloadedSizeMB": 0,
+                    "DownloadedSizeHi": 0,
+                    "DownloadedSizeLo": 131072,
+                }
+            ]
+        )
+        monkeypatch.setattr(client, "_call", rpc)
+        progress = AsyncMock(return_value={})
+        monkeypatch.setattr("pullbox.ui.routes._load_download_progress_map", progress)
+        DownloadsPage(authed_page, seeded_server).goto()
+        table = authed_page.get_by_test_id("downloads-queue-active-table")
+        size = table.get_by_test_id("downloads-queue-item-size")
+        expect(size).to_have_text("100.0 MB")
+
+        async def live_progress(_session, queue_items, **_kwargs):  # type: ignore[no-untyped-def]
+            status = await client.get_download_status("60")
+            return {item.id: status for item in queue_items}
+
+        progress.side_effect = live_progress
+        authed_page.evaluate("htmx.trigger(document.body, 'downloads:refresh')")
+        expect(size).to_have_text("512.0 KB")
+        expect(table.get_by_test_id("downloads-queue-item-progress-label")).to_have_text("25%")
 
     @pytest.mark.parametrize("theme", ["light", "dark", "tron"])
     def test_active_download_size_is_visible_and_refreshes(

@@ -575,6 +575,46 @@ class TestPostProcessingPhases:
 class TestSizeAndSpeedEdgeCases:
     """Edge cases for size, speed, and ETA mapping."""
 
+    @pytest.mark.parametrize("history", [False, True], ids=["queue", "history"])
+    @pytest.mark.parametrize(
+        ("total", "received"),
+        [(512 * 1024, 128 * 1024), (2**32 + 123, 2**31 + 61)],
+    )
+    async def test_exact_byte_pairs_take_precedence_over_rounded_mib(
+        self, total: int, received: int, history: bool
+    ) -> None:
+        client = _make_client()
+        item = {
+            "NZBID": 60,
+            "Status": "SUCCESS/ALL" if history else "DOWNLOADING",
+            "FileSizeHi": total >> 32,
+            "FileSizeLo": total & 0xFFFFFFFF,
+            "DownloadedSizeHi": received >> 32,
+            "DownloadedSizeLo": received & 0xFFFFFFFF,
+            "FileSizeMB": total // 2**20,
+            "DownloadedSizeMB": received // 2**20,
+        }
+        with patch.object(client, "_call", new_callable=AsyncMock) as call:
+            call.side_effect = [[], [item]] if history else [[item]]
+            result = await client.get_download_status("60")
+        assert result.size_bytes == total
+        assert result.progress == (1.0 if history else pytest.approx(received / total))
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"FileSizeLo": 9},
+            {"FileSizeLo": True, "FileSizeHi": 0},
+            {"FileSizeHi": -1, "FileSizeLo": 9},
+        ],
+    )
+    async def test_invalid_exact_pair_keeps_mib_fallback(self, fields: dict[str, int]) -> None:
+        client = _make_client()
+        item = {"NZBID": 61, "Status": "DOWNLOADING", "FileSizeMB": 2, **fields}
+        with patch.object(client, "_call", new_callable=AsyncMock, return_value=[item]):
+            result = await client.get_download_status("61")
+        assert result.size_bytes == 2 * 1024 * 1024
+
     async def test_file_size_zero(self) -> None:
         """FileSizeMB=0 for tiny NZBs → size_bytes=0, not None."""
         client = _make_client()
