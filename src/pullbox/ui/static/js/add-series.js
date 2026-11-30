@@ -336,6 +336,10 @@ function addSeries(config = {}) {
           if (this.disposed) return;
           this.addError = err.message;
           this.adding = false;
+          this.sourceRevision = null;
+          this.catalogReview = null;
+          this.folderPreview = '';
+          this.selectedFolderPreview = '';
           this.previewReady = false;
           this.previewFailed = true;
         });

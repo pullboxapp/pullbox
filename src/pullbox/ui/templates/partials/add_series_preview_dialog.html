@@ -115,7 +115,7 @@
           <div
             data-testid="add-series-folder-preview"
             class="add-series-modal-preview"
-            x-text="folderPreview || 'Folder preview unavailable until a root is selected.'"
+            x-text="folderPreview || (libraryRootId ? 'Retry the preview to confirm the folder.' : 'Folder preview unavailable until a root is selected.')"
           ></div>
           {% if offer_initial_sidecar|default(false) %}
           <label x-show="!sidecarReviewId" class="flex items-center gap-2 text-sm text-pb-text">
