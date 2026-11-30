@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
 from pydantic import TypeAdapter
-from sqlalchemy import select
+from sqlalchemy import false, select
 
 from pullbox.core.archive import ArchiveError
 from pullbox.core.archive_metadata import (
@@ -23,7 +23,7 @@ from pullbox.core.archive_metadata import (
 )
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
 from pullbox.models import LibraryFile
-from pullbox.models.archive_metadata_publication import PublicationState
+from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.models.library_conversion import LibraryConversion
 from pullbox.schemas.issue_file_metadata import (
     FileMetadataChange,
@@ -93,6 +93,14 @@ def repairable_metadata_field_error(exc: ArchiveMetadataRenderError) -> bool:
         "label_override_changed",
         "publisher_required",
     } or (exc.code == "unsupported_content" and exc.field in {"StoryArc", "StoryArcNumber"})
+
+
+PROPAGATION_REVIEW_MESSAGE = (
+    "Pullbox could not verify this comic after an interrupted metadata update. "
+    "The file was left unchanged and is blocked from further updates. "
+    "Open Review issue to check its Library File path. "
+    "Use Preview comic files to continue with other issues."
+)
 
 
 def file_metadata_error(exc: BaseException) -> str:
@@ -307,6 +315,8 @@ def file_metadata_error(exc: BaseException) -> str:
         return (
             "The registered comic file is unavailable. Restore or reconcile it, then preview again."
         )
+    if code == "propagation_publication_review":
+        return PROPAGATION_REVIEW_MESSAGE
     if code in {"publication_busy", "publication_review"}:
         return (
             "A previous file operation needs review. "
@@ -356,15 +366,28 @@ async def prepare_file_metadata(
     """Release the clean read transaction before archive I/O; never fetch providers."""
     if session.new or session.dirty or session.deleted:
         raise ArchiveMetadataBindingError("pending_session_changes")
-    ids = list(
-        await session.scalars(
-            select(LibraryFile.id).where(LibraryFile.issue_id == issue_id).limit(2)
+    held = (
+        select(ArchiveMetadataPublication.id)
+        .where(
+            ArchiveMetadataPublication.active_file_id == LibraryFile.id,
+            ArchiveMetadataPublication.state == PublicationState.REVIEW,
         )
+        .exists()
+        if propagation_fields is not None
+        else false()
     )
-    if len(ids) != 1:
+    files_for_issue = (
+        await session.execute(
+            select(LibraryFile.id, held).where(LibraryFile.issue_id == issue_id).limit(2)
+        )
+    ).all()
+    if len(files_for_issue) != 1:
         raise ArchiveMetadataBindingError("target_missing")
+    file_id, awaiting_review = files_for_issue[0]
+    if awaiting_review:
+        raise ArchivePublicationError("propagation_publication_review")
     binding = await read_archive_metadata_binding(
-        session, ids[0], expected_issue_id=issue_id, allow_conversion_source=True
+        session, file_id, expected_issue_id=issue_id, allow_conversion_source=True
     )
     if expected_series_id is not None and binding.metadata.series.local_id != expected_series_id:
         raise ArchiveMetadataRenderError("approval_changed")
@@ -372,13 +395,13 @@ async def prepare_file_metadata(
         editor is not None or propagation_fields is not None
     ) and not binding.file_path.casefold().endswith((".cbz", ".zip")):
         raise ArchiveMetadataBindingError("editor_conversion_required")
-    await _require_no_import_owner(session, ids[0])
+    await _require_no_import_owner(session, file_id)
     from pullbox.core.file_safety import get_archive_size_limit_bytes
 
     limit = await get_archive_size_limit_bytes(session)
     from pullbox.services.direct_metadata_approval import read_direct_metadata_approval
 
-    direct_approval = await read_direct_metadata_approval(session, ids[0])
+    direct_approval = await read_direct_metadata_approval(session, file_id)
     if approved_resource_limit is not None:
         limit = max(limit, approved_resource_limit)
     await session.commit()

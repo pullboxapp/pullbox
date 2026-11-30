@@ -115,6 +115,29 @@ async def test_unconfirmed_prior_outcome_requests_new_preview_instead_of_replayi
             await approved_plan(session, 9, job.id, None, retry=True)
 
 
+async def test_unverified_file_blocks_old_batch_retry_without_blaming_siblings(sec_db):
+    async with sec_db.begin() as session:
+        job = await record(session, write_config(3), ["written", None, None])
+        job.state = JobState.FAILED
+        job.error_message = "Could not verify the file"
+        await session.execute(
+            update(UtilityJobItem)
+            .where(UtilityJobItem.job_id == job.id, UtilityJobItem.item_index == 1)
+            .values(after_state='{"outcome":"publication_review"}', error_message=job.error_message)
+        )
+        await session.execute(
+            update(UtilityJobItem)
+            .where(UtilityJobItem.job_id == job.id, UtilityJobItem.item_index == 2)
+            .values(state=ItemState.IN_PROGRESS, error_message=None)
+        )
+        report = await job_details(session, job, 1)
+        assert not report["retryable"]
+        assert report["counts"] == {"written": 1, "attention": 1, "unfinished": 1}
+        assert [r["reason"] for r in report["targets"]] == ["", job.error_message, ""]
+        with pytest.raises(ValueError, match="Preview comic files"):
+            await approved_plan(session, 9, job.id, None, retry=True)
+
+
 @pytest.mark.parametrize("mode", ["write", "preview"])
 async def test_cancel_before_dispatch_lists_the_scope_but_only_retries_approved_writes(
     sec_db, mode

@@ -19,6 +19,7 @@ from pullbox.utilities.models import JobType
 from tests.e2e.test_series_propagation_retry import paired_series as paired_series
 from tests.e2e.test_series_propagation_retry import signature
 from tests.e2e.test_series_sidecar_recovery import managed_series as managed_series
+from tests.integration.postgres_import_workload import _comic
 
 pytestmark = pytest.mark.e2e
 _INTERRUPTED = 72
@@ -159,3 +160,57 @@ def test_resuming_a_preview_restores_choices_but_never_approves_a_write(
     expect(dialog.get_by_role("checkbox", name="Update Issue 1", exact=True)).to_be_checked()
     expect(dialog.get_by_role("checkbox", name="Update Issue 2", exact=True)).to_be_checked()
     assert [signature(p) for p in [*paths, sidecar]] == before
+
+
+def test_changed_file_after_restart_can_be_reviewed_and_left_out_of_the_next_write(
+    authed_page, seeded_server, paired_series, monkeypatch
+):
+    import pullbox.api.v1.series_metadata_links as api
+
+    series_id, sidecar, paths, ids = paired_series
+    page = authed_page
+    url = f"{seeded_server}/series/{series_id}"
+    endpoint = f"{seeded_server}/api/v1/series/{series_id}/metadata-propagation"
+    page.goto(url)
+    opener = page.get_by_role("button", name="Update comic metadata", exact=True)
+    opener.click()
+    dialog = page.get_by_role("dialog", name="Update series comic metadata")
+    preview = dialog.get_by_role("button", name="Preview comic files")
+    dialog.get_by_label("Series name", exact=True).check()
+    preview.click()
+    dialog.get_by_role("checkbox", name="Update Issue 2", exact=True).uncheck(timeout=20000)
+    with monkeypatch.context() as held:
+        held.setattr(api, "_schedule_dispatch", lambda manager: None)
+        dialog.get_by_role("button", name="Update 1 selected file", exact=True).click()
+        expect(dialog.get_by_text("Updating approved files...", exact=True)).to_be_visible()
+        _run_worker(ids[0], "after_replace")
+        external = paths[0].with_name("external replacement.cbz")
+        _comic(external, "1", series="External replacement", colors=("green", "red"))
+        external.replace(paths[0])
+        preserved = [signature(p) for p in [*paths, sidecar]]
+        _run_worker(ids[0], "recover")
+    report = page.request.get(endpoint + "/job").json()
+    assert report["job"]["state"] == "FAILED"
+    assert report["counts"] == {"attention": 1} and not report["retryable"]
+    assert report["targets"][0]["issue_id"] == ids[0]
+    page.reload()
+    opener.click()
+    row = dialog.get_by_role("article").filter(has_text="Issue 1")
+    expect(row).to_contain_text("left unchanged")
+    expect(dialog.get_by_role("button", name="Retry unfinished files")).to_be_hidden()
+    row.get_by_role("link", name="Review issue").click()
+    expect(page).to_have_url(f"{seeded_server}/issues/{ids[0]}")
+    expect(page.get_by_test_id("issue-library-file-path-panel")).to_contain_text(str(paths[0]))
+    assert [signature(p) for p in [*paths, sidecar]] == preserved
+    page.goto(url)
+    opener.click()
+    preview.click()
+    expect(dialog.get_by_role("checkbox", name="Update Issue 2", exact=True)).to_be_checked(
+        timeout=20000
+    )
+    expect(row).to_contain_text("left unchanged")
+    expect(row.get_by_role("checkbox")).to_have_count(0)
+    dialog.get_by_role("button", name="Update 1 selected file", exact=True).click()
+    expect(dialog.get_by_role("status").filter(has_text="1 updated")).to_be_visible(timeout=20000)
+    after = [signature(p) for p in [*paths, sidecar]]
+    assert after[0] == preserved[0] and after[1] != preserved[1] and after[2:] == preserved[2:]

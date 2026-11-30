@@ -12,14 +12,24 @@ from sqlalchemy import JSON, Text, case, cast, func, select, type_coerce
 from sqlalchemy.exc import DBAPIError
 
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
-from pullbox.services.archive_metadata_publication import load_archive_publication
-from pullbox.services.issue_file_metadata import file_metadata_error, recover_file_metadata
+from pullbox.services.archive_metadata_publication import (
+    ArchivePublicationError,
+    load_archive_publication,
+)
+from pullbox.services.issue_file_metadata import (
+    PROPAGATION_REVIEW_MESSAGE,
+    file_metadata_error,
+    recover_file_metadata,
+)
 from pullbox.services.native_file_metadata import recover_native_file_metadata
+from pullbox.services.series_metadata_propagation import PUBLICATION_REVIEW, interrupted_write_item
 from pullbox.services.utility_operation_progress import project_utility_operation_progress
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from pullbox.services.archive_metadata_publication import ArchivePublicationReceipt
 
 logger = structlog.get_logger(__name__)
 _INLINE_JOB_CONFIG_LIMIT = 65536
@@ -165,6 +175,24 @@ async def _recover_native_metadata_jobs(factory: async_sessionmaker[AsyncSession
                         await project_utility_operation_progress(session, job)
 
 
+async def _record_held_series_item(
+    session: AsyncSession, job: UtilityJob, receipt: ArchivePublicationReceipt
+) -> None:
+    item = await interrupted_write_item(session, job, receipt)
+    if item is None:
+        return
+    item.state = ItemState.FAILED
+    item.error_message = PROPAGATION_REVIEW_MESSAGE
+    item.after_state = json.dumps({"outcome": PUBLICATION_REVIEW})
+    item.completed_at = item.completed_at or datetime.now(UTC).isoformat()
+    await session.flush()
+    job.failed_items = await session.scalar(
+        select(func.count())
+        .select_from(UtilityJobItem)
+        .where(UtilityJobItem.job_id == job.id, UtilityJobItem.state == ItemState.FAILED)
+    )
+
+
 async def recover_file_metadata_jobs(factory: async_sessionmaker[AsyncSession]) -> None:
     await _recover_native_metadata_jobs(factory)
     cursor = 0
@@ -222,6 +250,12 @@ async def recover_file_metadata_jobs(factory: async_sessionmaker[AsyncSession]) 
                 async with factory.begin() as session:
                     job = await session.get(UtilityJob, receipt.plan.metadata_job_id)
                     if job is not None and job.job_type == JobType.FILE_METADATA:
+                        if (
+                            receipt.plan.propagation_fields
+                            and isinstance(exc, ArchivePublicationError)
+                            and exc.code == PUBLICATION_REVIEW
+                        ):
+                            await _record_held_series_item(session, job, receipt)
                         job.state = JobState.FAILED
                         job.error_message = file_metadata_error(exc)
                         await project_utility_operation_progress(session, job)

@@ -9,6 +9,7 @@ import pytest
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
+from pullbox.services.issue_file_metadata_recovery import recover_file_metadata_jobs
 from pullbox.services.series_metadata_editor import prepare_series_editor, save_series_editor
 from pullbox.utilities.executors.file_metadata import FileMetadataExecutor
 from pullbox.utilities.job_queue import JobQueueManager
@@ -92,6 +93,84 @@ async def test_preview_then_selected_write_preserves_canonical_and_pages(
         await queue.dispatch_next()
         report = (await authenticated_client.get(endpoint + "/job")).json()
         assert report["counts"]["current"] == 1, report
+
+
+async def test_changed_publication_requires_review_before_retry_without_replaying(
+    authenticated_client, sec_db, tmp_path, queue, monkeypatch
+):
+    from dataclasses import replace
+    from uuid import UUID, uuid4
+
+    from sqlalchemy import select
+
+    from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
+    from pullbox.services import issue_file_metadata
+    from pullbox.services.archive_metadata_publication import load_archive_publication
+    from pullbox.services.series_metadata_propagation import interrupted_write_item
+    from pullbox.utilities.models import UtilityJob
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        series_id = plan.target.binding.metadata.series.local_id
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/series/{series_id}/metadata-propagation"
+        headers = csrf(authenticated_client)
+        response = await authenticated_client.post(
+            endpoint + "/preview", json={"fields": ["title"]}, headers=headers
+        )
+        assert response.status_code == 202
+        await queue.dispatch_next()
+        preview = (await authenticated_client.get(endpoint + "/job")).json()
+        assert preview["ready_ids"] == [issue_id]
+        response = await authenticated_client.post(
+            endpoint + "/write",
+            json={"job_id": preview["job"]["id"], "issue_ids": [issue_id]},
+            headers=headers,
+        )
+        assert response.status_code == 202
+        external = path.with_name("external.cbz")
+        with ZipFile(external, "w") as comic:
+            comic.writestr("external.jpg", b"replacement page")
+        expected = external.read_bytes(), external.stat().st_ino, external.stat().st_mtime_ns
+        publish = issue_file_metadata.publish_archive_publication
+
+        async def lose_result(session, operation):
+            await publish(session, operation)
+            external.replace(path)
+            raise OSError("Interrupted before commit")
+
+        monkeypatch.setattr(issue_file_metadata, "publish_archive_publication", lose_result)
+        await queue.dispatch_next()
+        report = (await authenticated_client.get(endpoint + "/job")).json()
+        job_id = report["job"]["id"]
+        assert report["counts"] == {"attention": 1} and not report["retryable"]
+        assert "left unchanged" in report["targets"][0]["reason"]
+        async with sec_db() as session:
+            operation_id = await session.scalar(
+                select(ArchiveMetadataPublication.operation_id).where(
+                    ArchiveMetadataPublication.active_file_id == plan.target.binding.library_file_id
+                )
+            )
+            receipt = await load_archive_publication(session, UUID(operation_id))
+            job = await session.get(UtilityJob, job_id)
+            item = await interrupted_write_item(session, job, receipt)
+            assert item is not None
+            assert (
+                await interrupted_write_item(session, job, replace(receipt, operation_id=uuid4()))
+                is None
+            )
+            item.before_state = '{"target_index":false}'
+            assert await interrupted_write_item(session, job, receipt) is None
+            await session.rollback()
+        for _ in range(2):
+            await recover_file_metadata_jobs(sec_db)
+            async with sec_db() as session:
+                assert (await session.get(UtilityJob, job_id)).failed_items == 1
+        retry = await authenticated_client.post(
+            endpoint + "/retry", json={"job_id": job_id}, headers=headers
+        )
+        assert retry.status_code == 409 and "Preview comic files" in retry.text
+        assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == expected
 
 
 async def test_saved_total_volumes_reaches_only_an_explicitly_approved_comic(

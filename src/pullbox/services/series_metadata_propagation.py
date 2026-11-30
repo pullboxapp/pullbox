@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from sqlalchemy import JSON, Text, case, cast, select, type_coerce
@@ -22,7 +22,11 @@ from pullbox.services.metadata_series_refresh_state import (
 from pullbox.services.series_metadata_propagation_preview import stable_propagation_evidence
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
+if TYPE_CHECKING:
+    from pullbox.services.archive_metadata_publication import ArchivePublicationReceipt
+
 KEY = "series_propagation"
+PUBLICATION_REVIEW = "publication_review"
 
 
 def read_plan(config: dict[str, Any]) -> PropagationPlan:
@@ -105,6 +109,57 @@ async def job_items(session: AsyncSession, job: UtilityJob) -> list[UtilityJobIt
     )
 
 
+async def interrupted_write_item(
+    session: AsyncSession, job: UtilityJob, receipt: "ArchivePublicationReceipt"
+) -> UtilityJobItem | None:
+    """Retries retain the publication UUID; worker item IDs are unrelated."""
+    try:
+        plan = read_plan(json.loads(job.config))
+    except (ValueError, TypeError):
+        return None
+    bound = receipt.plan.target.binding.metadata
+    if (
+        receipt.plan.metadata_job_id != job.id
+        or plan.mode != "write"
+        or plan.series_id != bound.series.local_id
+        or plan.fields != receipt.plan.propagation_fields
+    ):
+        return None
+    for index, target in enumerate(plan.targets):
+        if (
+            target.operation_id == receipt.operation_id.hex
+            and target.issue_id == bound.issues[0].local_id
+        ):
+            rows = (
+                await session.scalars(
+                    select(UtilityJobItem)
+                    .where(
+                        UtilityJobItem.job_id == job.id,
+                        UtilityJobItem.item_index == index,
+                        UtilityJobItem.operation == "series_propagation",
+                        UtilityJobItem.state.in_(
+                            (ItemState.IN_PROGRESS, ItemState.FAILED, ItemState.PENDING)
+                        ),
+                    )
+                    .limit(2)
+                )
+            ).all()
+            if len(rows) != 1:
+                return None
+            try:
+                before = json.loads(rows[0].before_state or "{}")
+            except ValueError:
+                return None
+            if (
+                isinstance(before, dict)
+                and type(before.get("target_index")) is int
+                and before["target_index"] == index
+            ):
+                return rows[0]
+            return None
+    return None
+
+
 def _cancelled_before_dispatch(job: UtilityJob, item_count: int) -> bool:
     # Missing rows alone are not proof that a worker never handled these files.
     return (
@@ -145,6 +200,8 @@ async def approved_plan(
         before = json.loads(item.before_state or "{}")
         original = plan.targets[before["target_index"]]
         if retry:
+            if isinstance(data, dict) and data.get("outcome") == PUBLICATION_REVIEW:
+                raise ValueError("A file needs review. Preview comic files to update other issues.")
             if item.state != "COMPLETED":
                 targets.append(original)
             else:
@@ -208,6 +265,15 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
     for item in items:
         target = plan.targets[item.target_index]
         outcome = item.outcome or ("attention" if item.error_message else item.state.lower())
+        if item.outcome == PUBLICATION_REVIEW:
+            outcome = "attention"
+        elif (
+            job.state == JobState.FAILED
+            and not item.outcome
+            and not item.error_message
+            and item.state in {ItemState.PENDING, ItemState.IN_PROGRESS}
+        ):
+            outcome = "unfinished"
         if (
             job.state == JobState.CANCELLED
             and item.state == ItemState.PENDING
@@ -259,6 +325,7 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
         "ready_ids": ready_ids,
         "retryable": plan.mode == "write"
         and job.is_terminal
+        and not any(i.outcome == PUBLICATION_REVIEW for i in items)
         and (unstarted or any(i.state != "COMPLETED" for i in items)),
     }
 

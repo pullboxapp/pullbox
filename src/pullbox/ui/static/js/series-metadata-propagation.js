@@ -46,8 +46,9 @@ function seriesMetadataPropagation(seriesId) {
     count(key) { return this.report && this.report.counts ? this.report.counts[key] || 0 : 0; },
     summary() {
       const cancelled = this.count("cancelled") ? "; " + this.count("cancelled") + " cancelled" : "";
+      const unfinished = this.count("unfinished") ? "; " + this.count("unfinished") + " not finished" : "";
       return (this.report && this.report.mode === "write" ? this.count("written") + " updated; " + this.count("current") + " already current; " + this.count("attention") + " need attention" :
-        this.count("ready") + " ready; " + this.count("current") + " already current; " + this.count("attention") + " need attention") + cancelled;
+        this.count("ready") + " ready; " + this.count("current") + " already current; " + this.count("attention") + " need attention") + cancelled + unfinished;
     },
     toggle(id) { this.selected = this.selected.includes(id) ? this.selected.filter(value => value !== id) : this.selected.concat([id]); },
     async load() {
@@ -87,7 +88,7 @@ function seriesMetadataPropagation(seriesId) {
       finally { this.busy = false; }
     },
     async turnPage(delta) { this.page += delta; await this.load(); },
-    label(outcome) { return {ready:"Ready to update", current:"Already current", written:"Updated", attention:"Needs attention", cancelled:"Cancelled", pending:"Pending", running:"Working"}[outcome] || outcome; },
+    label(outcome) { return {ready:"Ready to update", current:"Already current", written:"Updated", attention:"Needs attention", unfinished:"Not finished", cancelled:"Cancelled", pending:"Pending", running:"Working"}[outcome] || outcome; },
     escape(event) { if (this.open) { event.preventDefault(); event.stopPropagation(); this.close(); } },
     trapFocus(event) {
       if (!this.open) return;

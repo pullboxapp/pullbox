@@ -19,6 +19,10 @@ The modal may be closed while work continues in Background activity and Utilitie
 If a restart pauses the job, reopen **Update comic metadata** and choose
 **Resume preview** or **Resume update**. Resuming uses the same job and selection.
 Finishing a preview still requires a separate confirmation before any write.
+If recovery cannot verify a published file, **Review issue** opens that issue's
+Library File information. The old batch cannot be retried. Use **Preview comic
+files** to select other ready issues; the unverified comic is left out and its
+file reservation is retained. Reviewing it does not accept a replacement.
 Cancellation stops unfinished work; a published file finishes journal accounting.
 If you cancel before the worker starts, the dialog lists the cancelled issues
 even after refresh. **Retry unfinished files** retries only the original write
