@@ -219,7 +219,10 @@ class MetadataSourceRegistry:
                 if attempt.blocked is not None:
                     return SourcePage([]), attempt.blocked
                 page, outcome = await self._run_admitted(source, query, deadline, handle, attempt)
-                attempt.outcome = outcome
+                # Keep an explicit provider hint on a connection check; searches and
+                # checks without a hint advertise the wait committed by account_request.
+                has_check_hint = query is None and outcome.retry_after_seconds is not None
+                attempt.outcome = outcome.model_copy() if has_check_hint else outcome
                 return page, outcome
         except TimeoutError:
             return SourcePage([]), SourceOutcome(source=source, status=SourceStatus.TIMEOUT)

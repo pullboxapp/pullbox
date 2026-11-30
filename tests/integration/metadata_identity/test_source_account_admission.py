@@ -96,6 +96,21 @@ async def test_first_search_timeout_reports_the_committed_account_wait(accounts)
     assert remote.calls == [0]
 
 
+async def test_provider_check_without_retry_hint_leaves_search_on_saved_hold(accounts):
+    _, factory = accounts
+    remote = ReadAdapter(error=MetadataSourceError(SourceStatus.TIMEOUT))
+    registry = await reader(factory, remote)
+    current = await registry.check(remote.source, retry_authentication=True)
+    assert current.status is SourceStatus.TIMEOUT
+    assert current.retry_after_seconds is not None and 0 < current.retry_after_seconds <= 300
+
+    query = SeriesDiscoveryQuery(query="Example", sources=[remote.source])
+    held = (await registry.discover(query)).sources[0]
+    assert held.status is SourceStatus.TIMEOUT
+    assert held.retry_after_seconds is not None and 0 < held.retry_after_seconds <= 300
+    assert remote.closed == 1 and remote.calls == []
+
+
 @pytest.mark.parametrize("search", [True, False])
 async def test_metron_operation_deadline_does_not_hold_healthy_account(accounts, search):
     _, factory = accounts
