@@ -117,6 +117,19 @@ async def test_completed_empty_search_with_an_optional_disabled_source_still_off
     assert "No matches returned" in response.text
     assert "Try the exact title" in response.text
     assert "No metadata source completed" not in response.text
+    assert "ComicVine API: disabled" not in response.text
+
+
+async def test_all_sources_disabled_points_to_settings_not_an_outage(
+    authenticated_client, discovery
+):
+    discovery[0].return_value = SeriesDiscoveryRead(
+        results=[], sources=[SourceOutcome(source=Source.METRON_API, status=SourceStatus.DISABLED)]
+    )
+    response = await authenticated_client.get("/series/add?q=Example")
+    assert "No search sources are enabled. Enable a source in Metadata settings." in response.text
+    assert "No metadata source completed" not in response.text
+    assert "No matches returned" not in response.text
 
 
 async def test_short_query_does_not_claim_a_completed_search(authenticated_client, discovery):

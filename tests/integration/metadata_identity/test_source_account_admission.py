@@ -81,6 +81,21 @@ async def test_search_failure_is_shared_with_exact_reads_but_local_source_still_
     assert remote.calls == [0], "Search and catalog reads must share the same account guard"
 
 
+async def test_first_search_timeout_reports_the_committed_account_wait(accounts):
+    _, factory = accounts
+    remote = ReadAdapter(error=MetadataSourceError(SourceStatus.TIMEOUT))
+    query = SeriesDiscoveryQuery(query="Example", sources=[remote.source])
+    first = (await (await reader(factory, remote)).discover(query)).sources[0]
+    assert first.status is SourceStatus.TIMEOUT
+    assert first.retry_after_seconds is not None and 0 < first.retry_after_seconds <= 300
+    second = (await (await reader(factory, remote)).discover(query)).sources[0]
+    assert (
+        second.retry_after_seconds is not None
+        and 0 < second.retry_after_seconds <= first.retry_after_seconds
+    )
+    assert remote.calls == [0]
+
+
 @pytest.mark.parametrize("search", [True, False])
 async def test_metron_operation_deadline_does_not_hold_healthy_account(accounts, search):
     _, factory = accounts
@@ -283,6 +298,9 @@ async def test_stale_probe_outcome_cannot_clear_or_restore_newer_state(accounts)
     await runtime.account_admission.finish(runtime, newer)
     obsolete.outcome = SourceOutcome(source=adapter.source, status=SourceStatus.OK)
     await runtime.account_admission.finish(runtime, obsolete)
+    obsolete.outcome = SourceOutcome(source=adapter.source, status=SourceStatus.TIMEOUT)
+    await runtime.account_admission.finish(runtime, obsolete)
+    assert obsolete.outcome.retry_after_seconds is None, "A losing update cannot promise a retry"
     async with factory() as session:
         assert (await session.scalar(select(Account))).status == "authentication_failed"
 

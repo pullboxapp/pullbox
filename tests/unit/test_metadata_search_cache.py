@@ -55,8 +55,10 @@ async def test_snapshot_reuse_does_not_share_mutable_results_or_outcomes():
     assert second.sources[0].status is SourceStatus.OK
 
 
-async def test_metron_retry_message_is_not_frozen_in_a_search_snapshot():
+@pytest.mark.parametrize("source", [Source.METRON_API, Source.COMICVINE_API])
+async def test_account_retry_message_is_not_frozen_in_a_search_snapshot(source):
     paused = result(SourceStatus.RATE_LIMITED, rows=False)
+    paused.sources[0].source = source
     paused.sources[0].retry_after_seconds = 3
     load = AsyncMock(side_effect=[paused, result()])
     cache = MetadataSearchCache()

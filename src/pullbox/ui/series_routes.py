@@ -704,6 +704,15 @@ async def load_add_series_search_context(
         )
         base_context["search_performed"] = True
         base_context["is_preview_search"] = preview_mode
+        if source is None and allowed_sources is None:
+            disabled = {SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED}
+            enabled_outcomes = [item for item in snapshot.sources if item.status not in disabled]
+            if not enabled_outcomes and not snapshot.results:
+                base_context["search_error"] = (
+                    "No search sources are enabled. Enable a source in Metadata settings."
+                )
+                return base_context
+            snapshot = snapshot.model_copy(update={"sources": enabled_outcomes})
         base_context["search_source_messages"] = source_messages(snapshot)
         if not snapshot.results and not any(
             outcome.status in {SourceStatus.EMPTY, SourceStatus.OK} for outcome in snapshot.sources

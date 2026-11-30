@@ -118,7 +118,8 @@ class MetadataSearchCache:
         # Account admission already prevents requests during a cooldown. Reusing
         # its snapshot would freeze the countdown or outlive a short local wait.
         if any(
-            source.source is MetadataSource.METRON_API and source.retry_after_seconds
+            source.source in {MetadataSource.METRON_API, MetadataSource.COMICVINE_API}
+            and source.retry_after_seconds
             for source in result.sources
         ):
             cache_result = False

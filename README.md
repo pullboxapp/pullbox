@@ -299,6 +299,10 @@ choose **Validate and enable GCD**. Set the source priority, then use **Add
 Series** to search the enabled sources and preview a result. Searching and
 previewing do not add a series or rewrite files. No writer flags are required.
 
+If Metron times out, you can still preview and add a result from GCD Local
+without waiting. To look for Metron's edition instead, search again after the
+wait shown next to Metron. A matching title alone doesn't link the two editions.
+
 On stable v2, open **Settings > Metadata > GCD API v2 access**. The API
 doesn't require a local dump. It starts disabled, and opening Settings does
 not contact GCD. On edge, first set `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`
