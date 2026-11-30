@@ -532,6 +532,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
         ),
         ("/story-arcs", ("GET",), "story_arc_list", "story_arc_list"),
         ("/story-arcs/add", ("GET",), "story_arc_add", "story_arc_add"),
+        (
+            "/htmx/story-arcs/local-preview",
+            ("GET",),
+            "local_story_arc_preview",
+            "local_story_arc_preview",
+        ),
         ("/story-arcs", ("POST",), "story_arc_create", "story_arc_create"),
         (
             "/story-arcs/{story_arc_id}",
@@ -684,6 +690,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             "story_arc_member_file_sharing",
         ),
         ("/story-arcs/{story_arc_id}/delete", ("POST",), "story_arc_delete", "story_arc_delete"),
+        (
+            "/htmx/series/local-preview",
+            ("GET",),
+            "htmx_local_series_preview",
+            "htmx_local_series_preview",
+        ),
         ("/htmx/series/search", ("GET",), "htmx_search_series", "htmx_search_series"),
         ("/issues/{issue_id}", ("GET",), "issue_detail", "issue_detail"),
         (
