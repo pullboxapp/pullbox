@@ -609,6 +609,7 @@ async def load_add_series_search_context(
     source: MetadataSource | None = None,
     cache: MetadataSearchCache | None = None,
     allowed_sources: tuple[MetadataSource, ...] | None = None,
+    explicit_local_query: bool = False,
 ) -> dict[str, object]:
     if source is not None and allowed_sources is not None and source not in allowed_sources:
         raise ValueError("The selected source is outside this search scope.")
@@ -672,7 +673,10 @@ async def load_add_series_search_context(
 
     parsed_query = parse_comicvine_series_query(normalized_query)
     preview_mode = search_mode == _ADD_SERIES_PREVIEW_MODE
-    if preview_mode and not _is_add_series_preview_query_ready(parsed_query.title_query):
+    typed_preview = preview_mode and not (
+        explicit_local_query and allowed_sources == _LOCAL_SERIES_SOURCES
+    )
+    if typed_preview and not _is_add_series_preview_query_ready(parsed_query.title_query):
         return base_context
 
     search_params = {"q": normalized_query, "sort": normalized_sort}
@@ -802,6 +806,7 @@ async def htmx_local_series_preview(
     session: DbSession,
     q: str = Query(min_length=2),
     sort: str | None = Query(None),
+    submitted: bool = Query(False),
 ) -> Response:
     """Return actionable local matches without starting another remote search."""
     context = await load_add_series_search_context(
@@ -810,6 +815,7 @@ async def htmx_local_series_preview(
         sort,
         search_mode="preview",
         allowed_sources=_LOCAL_SERIES_SOURCES,
+        explicit_local_query=submitted,
         cache=_request_search_cache(request),
     )
     return _templates().TemplateResponse(request, "partials/add_series_local_preview.html", context)

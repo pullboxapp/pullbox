@@ -93,21 +93,27 @@ function pendingLocalSeriesMatches() {
       }, { signal: listeners.signal });
       document.addEventListener('htmx:beforeHistorySave', reset, { signal: listeners.signal });
       document.addEventListener('htmx:beforeRequest', event => {
-        const { xhr, target, requestConfig } = event.detail;
+        const { xhr, target, pathInfo } = event.detail;
         if (target?.id !== 'add-series-results') return;
         reset();
-        const { q, source, sort, search_mode: mode } = requestConfig.parameters;
-        if (mode !== 'preview' || source !== 'all' || !q?.trim()) return;
+        // The submitted form and the full-search link encode the same search differently.
+        const url = new URL(pathInfo.finalRequestPath, window.location.href);
+        if (url.origin !== window.location.origin || url.pathname !== '/series/add') return;
+        const params = url.searchParams;
+        const q = (params.get('q') || '').trim();
+        if (q.length < 2 || (params.get('source') || 'all') !== 'all' || params.has('page')) return;
+        const local = new URLSearchParams({ q, sort: params.get('sort') || 'relevance' });
+        if (params.get('search_mode') !== 'preview') local.set('submitted', 'true');
         pendingSearch = xhr;
         const holder = document.createElement('div');
         const timer = setTimeout(async () => {
           slot.replaceChildren(holder);
           try {
-            await htmx.ajax('GET', '/htmx/series/local-preview?' + new URLSearchParams({ q, sort }), {
+            await htmx.ajax('GET', '/htmx/series/local-preview?' + local, {
               source: holder, target: holder, swap: 'innerHTML',
             });
           } catch (_) { return; } // The combined search owns all final outcomes.
-          if (!holder.isConnected || !holder.querySelector('section') || form.elements.q.value !== q) return;
+          if (!holder.isConnected || !holder.querySelector('section') || form.elements.q.value.trim() !== q) return;
           slot.hidden = false;
           target.hidden = true;
         }, 200);

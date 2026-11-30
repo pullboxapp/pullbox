@@ -106,6 +106,27 @@ async def test_pending_preview_does_not_announce_an_empty_final_result(
     assert response.text.strip() == ""
 
 
+async def test_short_local_title_waits_for_explicit_submit_and_reads_only_one_page(
+    authenticated_client, discovery
+):
+    full, quick = discovery
+    quick.return_value = SeriesDiscoveryRead(
+        results=[candidate(Source.GCD_LOCAL, 42, "It")],
+        sources=[SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.OK)],
+    )
+    url = "/htmx/series/local-preview?q=It"
+    typed = await authenticated_client.get(url)
+    assert typed.status_code == 200 and not typed.text.strip()
+    quick.assert_not_awaited()
+    submitted = await authenticated_client.get(url + "&submitted=true")
+    assert submitted.status_code == 200
+    assert 'data-series-source="gcd_local"' in submitted.text
+    query = quick.await_args.args[0]
+    assert set(query.sources) == {Source.GCD_LOCAL, Source.COMICVINE_LOCAL}
+    assert query.limit_per_source == 20 and query.search_mode == "preview"
+    full.assert_not_awaited()
+
+
 @pytest.mark.parametrize("mode", ["preview", "full"])
 @pytest.mark.parametrize(
     ("status", "reason"),

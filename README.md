@@ -299,8 +299,9 @@ choose **Validate and enable GCD**. Set the source priority, then use **Add
 Series** to search the enabled sources and preview a result. Searching and
 previewing do not add a series or rewrite files. No writer flags are required.
 
-When you type a title with **All enabled sources** selected, you can open a
-local match while online sources are still searching. Their results update the
+With **All enabled sources** selected, you can open a local match while online
+sources are still searching, whether you type for a quick preview, press Enter,
+or select **Search all results**. The combined results update the
 list without changing an open preview. If Metron times out, you can still add
 the GCD Local edition, or search again after the wait shown next to Metron.
 A matching title alone doesn't link the two editions.
