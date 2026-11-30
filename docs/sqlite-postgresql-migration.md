@@ -4,9 +4,28 @@ Already have a SQLite library? This guide preserves it. For a brand-new,
 empty library use the [fresh PostgreSQL install](postgresql-fresh-install.md)
 instead.
 
-Start with the read-only source and destination checks below. A disposable
-rehearsal or a retained **offline staging copy** is a separate, explicit action.
-None of these commands switches your running library.
+**Choose how far to go.** Changing the database URL does not migrate a library.
+Start with a rehearsal; stop there if you only want to find out whether your
+library can transfer.
+
+1. **Try a copy without switching.** [Check a source backup](#check-the-source)
+   and [rehearse a copy](#rehearse-a-copy). The rehearsal creates and removes
+   its own disposable database. If you have a destination in mind, you can
+   separately [check that it is empty and suitable](#check-the-destination).
+2. **Prepare for a real switch.** Plan downtime. [Check that the Docker source
+   is offline](#check-whether-the-docker-source-is-offline), [capture it](#capture-the-offline-sqlite-snapshot)
+   and [restore the configuration backup](#back-up-and-rehearse-restoring-the-configuration).
+   On a fresh target, use the [deployment-bound staging command](#check-the-intended-deployment-without-starting-it)
+   from the start, with both the first-start token and source capture report.
+   Review the library during staging and [verify the key and comic files](#check-the-key-and-comic-files).
+   A [stage saved only for inspection](#keep-an-offline-staging-copy) cannot
+   be reopened and turned into a cutover target. Keep SQLite stopped.
+3. **Switch only after approval.** [Recheck the stopped source](#recheck-the-stopped-source-against-the-reviewed-target),
+   [approve the intended deployment](#approve-and-check-the-intended-deployment),
+   then [start the reviewed library](#start-the-reviewed-postgresql-library).
+   Once that cutover commits, PostgreSQL is authoritative even if startup
+   fails. Use [PostgreSQL recovery](#back-up-and-restore-a-postgresql-library);
+   do not point the app back at stale SQLite.
 
 **First-start checks.** In a disposable trial, sign in with a migrated account,
 open a known owned issue and its Story Arc, and check **System > About** for

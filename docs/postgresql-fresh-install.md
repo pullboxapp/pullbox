@@ -11,6 +11,9 @@ The example creates separate, project-scoped volumes for the database, app
 state, comics, downloads and imports; it does not mount your current library.
 The database administrator and Pullbox use different credentials.
 
+Use the Compose instructions below for the packaged installation. To run
+Pullbox as a process on your host, skip to [Install from source](#install-from-source).
+
 ## Prepare the stack
 
 1. Create a **new private directory** outside your existing stack and copy the
@@ -94,3 +97,73 @@ For the asyncpg connection, supply `PGSSLMODE=verify-full` and
 not disable verification to work around a hostname or CA mismatch. See
 [PostgreSQL TLS verification](https://www.postgresql.org/docs/18/libpq-ssl.html)
 and the [asyncpg connection reference](https://magicstack.github.io/asyncpg/current/api/index.html#connection).
+
+## Install from source
+
+Use this path for a **fresh library only**, on a POSIX host with Python 3.14
+and PostgreSQL 16 or 18. Docker is not required. The packaged image also
+includes helpers for archive and PDF handling; installing the Python package
+alone does not install those programs.
+
+1. Have your database administrator provision a **new, empty UTF-8 database**
+   owned by a dedicated login without superuser, create-role or create-database
+   privileges. The example below uses the role and database name `pullbox`.
+   Do not point these commands at an existing library or an offline migration stage.
+2. As the unprivileged OS account that will run Pullbox, open a shell in a clean
+   copy of the **matching v2 release source**, containing `pyproject.toml` and
+   `alembic/alembic.ini`. Keep this tree: the Python wheel alone does not
+   contain the migration directory. Create a **new** private state directory
+   outside the source tree. If it already exists or any command fails, stop.
+
+   ```sh
+   umask 077
+   export PB_HOME="$HOME/pullbox-v2"
+   mkdir -m 700 "$PB_HOME" &&
+     python3.14 -m venv "$PB_HOME/venv" &&
+     "$PB_HOME/venv/bin/python" -m pip install '.[postgres]' &&
+     "$PB_HOME/venv/bin/python" -m pip check
+   ```
+
+3. Using a private editor or your secret manager, create `$PB_HOME/pgpass`
+   with mode `600`. Its line is `host:port:database:username:password`;
+   the first four fields must match your database URL. Keep the password
+   out of the URL, shell history and logs. In that same shell, export the
+   settings below, adjusting the database address and unused web port. For
+   a remote database use its certificate hostname, append `?ssl=verify-full`
+   to the URL and set `PGSSLROOTCERT` to the trusted CA file. Keep this
+   environment for the running service as well as the migration commands;
+   a source-tree `.env` file alone does not configure Alembic.
+
+   ```sh
+   export PGPASSFILE="$PB_HOME/pgpass"
+   export PULLBOX_DB_URL='postgresql+asyncpg://pullbox@127.0.0.1:5432/pullbox'
+   export PULLBOX_DATA_DIR="$PB_HOME/data" PULLBOX_LIBRARY_ROOT="$PB_HOME/comics"
+   export PULLBOX_LOGS_DIR="$PB_HOME/data/logs" PULLBOX_TEMP_DIR="$PB_HOME/data/tmp"
+   export PULLBOX_BACKUP_DIR="$PB_HOME/data/backups" PULLBOX_COVERS_DIR="$PB_HOME/comics/.covers"
+   export PULLBOX_BIND_ADDRESS=127.0.0.1 PULLBOX_PORT=8585
+   export PULLBOX_BASE_URL="http://127.0.0.1:$PULLBOX_PORT"
+   mkdir -p "$PULLBOX_LOGS_DIR" "$PULLBOX_TEMP_DIR" "$PULLBOX_BACKUP_DIR" "$PULLBOX_COVERS_DIR"
+   ```
+
+4. From the release source directory, check the empty destination **before**
+   creating tables. The check reads the URL on standard input. If it refuses
+   the target, do not skip it, delete existing data, or stamp the database.
+
+   ```sh
+   printf '%s\n' "${PULLBOX_DB_URL:?}" |
+     "$PB_HOME/venv/bin/python" -m pullbox.cli migration-check-target --url-stdin &&
+     "$PB_HOME/venv/bin/python" -m alembic -c alembic/alembic.ini upgrade head &&
+     "$PB_HOME/venv/bin/python" -m alembic -c alembic/alembic.ini current &&
+     "$PB_HOME/venv/bin/python" -m alembic -c alembic/alembic.ini heads
+   ```
+
+5. Confirm `current` and `heads` report the same single revision. Start the
+   app with `"$PB_HOME/venv/bin/python" -m pullbox`, open `PULLBOX_BASE_URL`,
+   create your Pullbox account and sign in. **System > About > Database** should
+   show PostgreSQL and its version. Restart only the app, with the same account,
+   environment and paths; sign in again without repeating setup or the empty-target
+   check. If setup reappears, stop and check the connection and state directory.
+
+Back up PostgreSQL **and** the matching state and media, including the key
+in `config.xml` or your configured secret. Follow the
+[PostgreSQL backup and restore procedure](sqlite-postgresql-migration.md#back-up-and-restore-a-postgresql-library).
