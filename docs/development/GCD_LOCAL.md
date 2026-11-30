@@ -19,6 +19,14 @@ When activating a third path, Pullbox prefers the outgoing catalog as the restor
 choice if it still matches. If it cannot be verified and the earlier saved file
 still matches, Pullbox keeps that earlier file as the restore choice instead.
 
+During replacement, other tabs continue searching the active dump. Normal
+activation checks the candidate's file attributes again under the policy lock;
+it does not repeat the full hash there. If the file changed, the mount cannot
+be checked promptly, or a disconnect has been observed before activation, the
+transaction leaves the old source revision and history in place. Cancelling
+is not an undo for a switch already committed. After losing a response, use
+**Load saved GCD settings** to see which path is active.
+
 **Restore previous catalog** selects only a server-recorded previous dump.
 The operator supplies the displayed policy revision and SHA-256, never a path.
 Restore requires an enabled source, a read-only catalog query against the

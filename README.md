@@ -252,6 +252,10 @@ paths**. In **Settings > Metadata > GCD local database**, enter the new path
 and choose **Validate and enable GCD**. A failed validation leaves the saved
 catalog unchanged.
 
+You can keep searching in **Add Series** during validation. Searches use the
+current catalog until the replacement is accepted. If you cancel or lose the
+connection, use **Load saved GCD settings** to confirm which path is active.
+
 After fixing a mount, choose **Refresh catalog status** to recheck the saved
 files without switching catalogs or discarding a replacement path you've typed.
 This checks file attributes; it does not recompute the saved SHA-256.

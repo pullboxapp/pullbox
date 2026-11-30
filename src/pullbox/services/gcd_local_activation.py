@@ -1,7 +1,6 @@
 """Atomic GCD activation; validation runs before the application write transaction."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,17 +39,13 @@ ACTIVE_KEY = "metadata.gcd_local.active"
 PREVIOUS_KEY = "metadata.gcd_local.previous"
 
 
-async def validate_for_request(
-    path: str | None, disconnected: Callable[[], Awaitable[bool]]
-) -> GcdSnapshot:
+async def validate_for_request(path: str | None, disconnect: asyncio.Future[None]) -> GcdSnapshot:
     task = asyncio.create_task(validate_candidate(path))
     try:
-        while True:
-            done, _ = await asyncio.wait({task}, timeout=0.25)
-            if await disconnected():
-                raise GcdDatabaseError("GCD validation cancelled. Saved settings are unchanged.")
-            if done:
-                return await task
+        await asyncio.wait((task, disconnect), return_when=asyncio.FIRST_COMPLETED)
+        if disconnect.done():
+            raise GcdDatabaseError("GCD validation cancelled. Saved settings are unchanged.")
+        return await task
     finally:
         if not task.done():
             task.cancel()
@@ -193,6 +188,25 @@ async def restore_previous_catalog(
         raise SourceConfigurationConflictError(unavailable)
     await activate_snapshot(session, previous)
     return result
+
+
+async def activate_validated_candidate(
+    session: AsyncSession,
+    candidate: GcdSnapshot,
+    *,
+    keep_previous: bool,
+    disconnect: asyncio.Future[None],
+) -> None:
+    """Recheck after the settings lock; the caller rolls back the policy on failure."""
+    if await _bounded_mounted_state(candidate) != "matches":
+        raise GcdDatabaseError(
+            "The candidate file changed or could not be checked. "
+            "Check its mount and permissions. Validate the candidate again. "
+            "Saved settings are unchanged."
+        )
+    if disconnect.done():
+        raise GcdDatabaseError("GCD validation cancelled. Saved settings are unchanged.")
+    await activate_snapshot(session, candidate, keep_previous=keep_previous)
 
 
 async def activate_snapshot(

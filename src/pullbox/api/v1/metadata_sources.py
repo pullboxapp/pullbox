@@ -1,5 +1,6 @@
 """Metadata source configuration, discovery and explicit connection checks."""
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -43,7 +44,7 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.gcd_local_activation import (
-    activate_snapshot,
+    activate_validated_candidate,
     catalog_history,
     keep_usable_previous,
     restore_previous_catalog,
@@ -445,6 +446,13 @@ async def save_source(
     return await _save_source(source, body, request, session, user.id, settings)
 
 
+async def _wait_for_gcd_disconnect(request: Request) -> None:
+    # The JSON body is already parsed. Keep one receiver pending: polling can miss
+    # the disconnect while it is being relayed through the HTTP middleware.
+    while (await request.receive())["type"] != "http.disconnect":
+        continue
+
+
 async def _save_source(
     source: MetadataSource,
     body: SourcePolicyWrite,
@@ -453,15 +461,15 @@ async def _save_source(
     user_id: int,
     settings: Settings,
 ) -> SourcePolicyRead:
+    disconnect = None
     try:
         candidate = None
         keep_previous = False
         if source is MetadataSource.GCD_LOCAL and body.enabled:
+            disconnect = asyncio.create_task(_wait_for_gcd_disconnect(request))
             await _require_source_revision(session, source, body.revision)
             await session.rollback()
-            candidate = await validate_for_request(
-                body.settings.database_path, request.is_disconnected
-            )
+            candidate = await validate_for_request(body.settings.database_path, disconnect)
             keep_previous = await keep_usable_previous(session, candidate)
             # Prove the semantic joins, not just table names, before activation.
             await GcdLocalSource(candidate).check()
@@ -469,7 +477,13 @@ async def _save_source(
             session, source, body, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
         )
         if candidate is not None:
-            await activate_snapshot(session, candidate, keep_previous=keep_previous)
+            assert disconnect is not None
+            await activate_validated_candidate(
+                session,
+                candidate,
+                keep_previous=keep_previous,
+                disconnect=disconnect,
+            )
     except SourceConfigurationConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -480,6 +494,10 @@ async def _save_source(
             "The GCD database could not pass its catalog read check. "
             "Validate a current official dump.",
         ) from exc
+    finally:
+        if disconnect is not None:
+            disconnect.cancel()
+            await asyncio.gather(disconnect, return_exceptions=True)
     logger.info(
         "metadata_source_policy_updated",
         source=source.value,

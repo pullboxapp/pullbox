@@ -35,6 +35,49 @@ async def two_catalogs(client, tmp_path):
     )
 
 
+@pytest.mark.parametrize("interruption", ["file_changed", "disconnected"])
+async def test_candidate_must_still_be_valid_when_the_settings_lock_is_acquired(
+    authenticated_client, tmp_path, monkeypatch, interruption
+):
+    from pullbox.api.v1 import metadata_sources
+
+    client = authenticated_client
+    _, active, body = await two_catalogs(client, tmp_path)
+    candidate = gcd_dump(tmp_path / "candidate.db")
+    history = (await client.get(STATUS)).json()
+    saved_policy = metadata_sources.save_source_policy
+    locked = asyncio.Event()
+    observed = asyncio.Event()
+
+    async def interrupt(*args, **kwargs):
+        result = await saved_policy(*args, **kwargs)
+        locked.set()
+        if interruption == "file_changed":
+            candidate.touch()
+        else:
+            await asyncio.wait_for(observed.wait(), timeout=2)
+        return result
+
+    async def disconnected_after_lock(_request):
+        await locked.wait()
+        observed.set()
+
+    monkeypatch.setattr(metadata_sources, "save_source_policy", interrupt)
+    if interruption == "disconnected":
+        monkeypatch.setattr(metadata_sources, "_wait_for_gcd_disconnect", disconnected_after_lock)
+    response = await activate(client, candidate, body["revision"])
+    assert locked.is_set() and response.status_code == 400, response.text
+    assert str(tmp_path) not in response.text
+    assert (await client.get(STATUS)).json() == history
+    policy_row = next(
+        r
+        for r in (await client.get("/api/v1/metadata/sources")).json()
+        if r["source"] == "gcd_local"
+    )
+    assert policy_row["settings"]["database_path"] == str(active)
+    assert (await search(client, "Replacement")).json()["results"][0]["external_id"] == "2999"
+
+
 @pytest.mark.parametrize("outgoing", ["missing", "changed", "healthy", "both_missing"])
 async def test_replacement_keeps_the_last_usable_restore_choice(
     authenticated_client, tmp_path, outgoing
