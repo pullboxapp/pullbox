@@ -7,7 +7,11 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Protocol
 
 from pullbox.config import get_settings
-from pullbox.services.series_interest import reconcile_tracked_watches, request_watch_confirmation
+from pullbox.services.series_interest import (
+    has_active_watches,
+    reconcile_tracked_watches,
+    request_watch_confirmation,
+)
 from pullbox.services.whats_new_actions import (
     available_release_series_ids,
     published_watch_evidence,
@@ -58,11 +62,13 @@ class WhatsNewRefreshService:
         upcoming_payload = await self.client.get_upcoming()
         store_date = _payload_store_date(current_payload)
 
-        actions_enabled = get_settings().metadata_whats_new_actions_enabled
+        check_watches = (
+            get_settings().metadata_whats_new_actions_enabled and await has_active_watches(session)
+        )
         observed = datetime.now(UTC).date()
         published = (
             published_watch_evidence(current_payload, upcoming_payload, as_of=observed)
-            if actions_enabled
+            if check_watches
             else {}
         )
         if published:
@@ -79,7 +85,7 @@ class WhatsNewRefreshService:
             else ()
         )
 
-        if actions_enabled:
+        if check_watches:
             as_of = date.today()
             available = available_release_series_ids(current_payload, as_of=as_of)
             available.update(available_release_series_ids(upcoming_payload, as_of=as_of))

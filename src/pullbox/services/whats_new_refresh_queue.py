@@ -96,6 +96,7 @@ async def refresh_whats_new_cache_if_needed(
 
     from pullbox.config import get_settings
     from pullbox.database import get_session_factory
+    from pullbox.services.series_interest import has_active_watches
     from pullbox.services.whats_new_actions import published_watch_evidence
     from pullbox.services.whats_new_cache_service import WhatsNewCacheService
     from pullbox.services.whats_new_refresh_service import WhatsNewRefreshService
@@ -112,6 +113,7 @@ async def refresh_whats_new_cache_if_needed(
             and current
             and upcoming
             and get_settings().metadata_whats_new_actions_enabled
+            and await has_active_watches(session)
         ):
             observed = datetime.now(UTC).date()
             evidence = published_watch_evidence(current.payload, upcoming.payload, as_of=observed)

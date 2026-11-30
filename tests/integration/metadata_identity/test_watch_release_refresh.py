@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import func, select
@@ -20,8 +21,14 @@ from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
 from pullbox.models.download import DownloadHistory
 from pullbox.models.issue import IssueStatus
 from pullbox.schemas.whats_new import WhatsNewWatchRequest
+from pullbox.services import whats_new_actions
 from pullbox.services.series_interest import cancel_watch, save_watch
-from pullbox.services.whats_new_refresh_queue import run_whats_new_refresh
+from pullbox.services.whats_new_cache_service import WhatsNewCacheService
+from pullbox.services.whats_new_refresh_queue import (
+    refresh_whats_new_cache_if_needed,
+    run_whats_new_refresh,
+)
+from pullbox.services.whats_new_refresh_service import WhatsNewRefreshService
 from tests.integration.metadata_identity.test_series_interest import prepare
 from tests.ui.test_whats_new_ui_routes import _issue_summary
 
@@ -60,6 +67,67 @@ async def saved_watch(factory, tmp_path):
             session, WhatsNewWatchRequest(selection=contexts[0].selection), actor
         )
         return interest.id, actor
+
+
+@pytest.mark.parametrize(
+    "history", [None, SeriesInterestState.CANCELLED, SeriesInterestState.PROMOTED]
+)
+@pytest.mark.parametrize("startup", [False, True], ids=["refresh", "fresh-startup"])
+async def test_no_active_watch_skips_release_evidence_not_cache(
+    identity_probe_db, tmp_path, watch_refresh_enabled, monkeypatch, history, startup
+):
+    _, factory, _ = identity_probe_db
+    if history:
+        interest_id, _ = await saved_watch(factory, tmp_path)
+        async with factory.begin() as session:
+            (await session.get(SeriesInterest, interest_id)).state = history
+    today = date.today()
+    weeks = [
+        {
+            "store_date": (today + timedelta(weeks=week)).isoformat(),
+            "count": 123,
+            "issues": [{"locg_issue_id": 1 + week * 123 + i} for i in range(123)],
+        }
+        for week in range(6)
+    ]
+    current, upcoming = weeks[0], {"weeks": weeks[1:]}
+    client = AsyncMock(spec=ReleaseClient)
+    client.get_current_week.return_value = current
+    client.get_upcoming.return_value = upcoming
+    visits = 0
+    release_rows = whats_new_actions._release_rows
+
+    def count_visits(payload):
+        nonlocal visits
+        for row in release_rows(payload):
+            visits += 1
+            yield row
+
+    monkeypatch.setattr(whats_new_actions, "_release_rows", count_visits)
+    cache = WhatsNewCacheService()
+    if startup:
+        async with factory.begin() as session:
+            await cache.upsert_current_week(session, store_date=today, payload=current)
+            await cache.upsert_upcoming(session, payload=upcoming)
+        startup_result = await refresh_whats_new_cache_if_needed(
+            session_factory=factory, client=client
+        )
+        assert startup_result.reason == "fresh"
+        client.get_current_week.assert_not_awaited()
+        client.get_upcoming.assert_not_awaited()
+    else:
+        async with factory.begin() as session:
+            result = await WhatsNewRefreshService(client=client).refresh(session)
+        assert (result.current_week_count, result.upcoming_release_count) == (123, 615)
+        assert result.watch_adds == ()
+    async with factory() as session:
+        assert (await cache.get_latest_current_week(session)).payload == current
+        assert (await cache.get_upcoming(session)).payload == upcoming
+        assert (await session.scalars(select(SeriesInterest.state))).all() == (
+            [history] if history else []
+        )
+        assert await session.scalar(select(func.count()).select_from(Series)) == 0
+    assert visits == 0
 
 
 @pytest.mark.parametrize(
