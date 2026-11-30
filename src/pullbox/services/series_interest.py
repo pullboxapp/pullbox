@@ -198,14 +198,13 @@ async def cancel_watch(session: AsyncSession, interest_id: int, actor: int) -> S
     return interest
 
 
-async def has_active_watches(session: AsyncSession) -> bool:
-    """Check for actionable Watch intents without loading the watch list."""
-    return (
-        await session.scalar(
-            select(SeriesInterest.id).where(SeriesInterest.state.in_(ACTIVE_STATES)).limit(1)
-        )
-        is not None
-    )
+async def active_watch_series_ids(
+    session: AsyncSession, *, watching_only: bool = False
+) -> set[str]:
+    """Read only the source identities eligible for this refresh."""
+    states = (SeriesInterestState.WATCHING,) if watching_only else ACTIVE_STATES
+    query = select(SeriesInterest.source_series_id).where(SeriesInterest.state.in_(states))
+    return set(await session.scalars(query))
 
 
 async def active_watches(

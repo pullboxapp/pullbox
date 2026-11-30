@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -196,22 +196,17 @@ def _release_rows(payload: dict[str, object]) -> Iterator[tuple[dict[str, object
                 yield release, group_date
 
 
-def available_release_series_ids(payload: dict[str, object], *, as_of: date) -> set[str]:
+def _available_release_series_id(
+    release: dict[str, object], group_date: object, as_of: date
+) -> str | None:
     """Observed release dates invite confirmation, not proof of provider identity."""
-    available = set()
-    for release, group_date in _release_rows(payload):
-        if not selectable_release_id(release):
-            continue
-        observed_date = _release_date(release.get("store_date") or group_date)
-        if observed_date is None or observed_date > as_of:
-            continue
-        try:
-            identity = release_series_id(release)
-        except WhatsNewSelectionError:
-            continue
-        if identity:
-            available.add(identity)
-    return available
+    observed_date = _release_date(release.get("store_date") or group_date)
+    if observed_date is None or observed_date > as_of or not selectable_release_id(release):
+        return None
+    try:
+        return release_series_id(release)
+    except WhatsNewSelectionError:
+        return None
 
 
 def watched_release_id(payload: dict[str, object], identity: str) -> int | None:
@@ -241,17 +236,28 @@ class ReleaseSeriesEvidence:
     claims: dict[str, dict[IdentityNamespace, str]]
     published: set[str]
     series_by_native_id: dict[tuple[IdentityNamespace, str], str]
+    available_by_date: set[str] = field(default_factory=set)
+
+    @property
+    def published_claims(self) -> dict[str, dict[IdentityNamespace, str]]:
+        return {key: self.claims[key] for key in self.published}
 
 
-def release_series_evidence(*payloads: dict[str, object], as_of: date) -> ReleaseSeriesEvidence:
+def release_series_evidence(
+    *payloads: dict[str, object],
+    as_of: date,
+    series_ids: set[str] | None = None,
+    available_as_of: date | None = None,
+) -> ReleaseSeriesEvidence:
     """Identity and publication are separate facts; neither comes from a title or store date."""
     evidence: dict[str, dict[IdentityNamespace, str]] = {}
     disputed: set[str] = set()
     not_published: set[str] = set()
     issue_owners: dict[str, str] = {}
     provider_owners: dict[tuple[IdentityNamespace, str], str] = {}
+    available: set[str] = set()
     for payload in payloads:
-        for release, _ in _release_rows(payload):
+        for release, group_date in _release_rows(payload):
             series = release.get("series")
             direct = positive_id(release.get("locg_series_id"))
             if not isinstance(series, dict):
@@ -259,6 +265,16 @@ def release_series_evidence(*payloads: dict[str, object], as_of: date) -> Releas
                     disputed.add(direct)
                 continue
             nested = positive_id(series.get("locg_series_id")) or ""
+            if (
+                available_as_of is not None
+                and (series_ids is None or (nested or direct) in series_ids)
+                and (
+                    available_id := _available_release_series_id(
+                        release, group_date, available_as_of
+                    )
+                )
+            ):
+                available.add(available_id)
             if not nested or (release.get("locg_series_id") is not None and direct != nested):
                 disputed.add(nested)
                 if direct:
@@ -268,21 +284,27 @@ def release_series_evidence(*payloads: dict[str, object], as_of: date) -> Releas
                 disputed.update((other, nested))
             if not issue:
                 disputed.add(nested)
-            if not series_published_as_of(series, as_of):
+            selected = series_ids is None or nested in series_ids
+            if selected and not series_published_as_of(series, as_of):
                 not_published.add(nested)
-            claims = evidence.setdefault(nested, {})
+            claims = evidence.setdefault(nested, {}) if selected else None
             for namespace in (
                 IdentityNamespace.COMICVINE,
                 IdentityNamespace.METRON,
                 IdentityNamespace.GCD,
             ):
                 value = series.get(f"{namespace.value}_series_id")
-                if value is not None and (
-                    type(value) is not int
-                    or not 0 < value < 2**63
-                    or claims.setdefault(namespace, str(value)) != str(value)
+                if (
+                    claims is not None
+                    and value is not None
+                    and (
+                        type(value) is not int
+                        or not 0 < value < 2**63
+                        or claims.setdefault(namespace, str(value)) != str(value)
+                    )
                 ):
                     disputed.add(nested)
+                # Even an unwatched series can invalidate a watched provider identity.
                 if type(value) is int and 0 < value < 2**63:
                     owner = provider_owners.setdefault((namespace, str(value)), nested)
                     if owner != nested:
@@ -291,14 +313,9 @@ def release_series_evidence(*payloads: dict[str, object], as_of: date) -> Releas
     consistent = {
         identity: claims for identity, claims in evidence.items() if identity not in disputed
     }
-    return ReleaseSeriesEvidence(consistent, consistent.keys() - not_published, provider_owners)
-
-
-def published_watch_evidence(
-    *payloads: dict[str, object], as_of: date
-) -> dict[str, dict[IdentityNamespace, str]]:
-    evidence = release_series_evidence(*payloads, as_of=as_of)
-    return {key: claims for key, claims in evidence.claims.items() if key in evidence.published}
+    return ReleaseSeriesEvidence(
+        consistent, consistent.keys() - not_published, provider_owners, available
+    )
 
 
 async def validate_release_selection(

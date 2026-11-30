@@ -8,14 +8,11 @@ from typing import TYPE_CHECKING, Protocol
 
 from pullbox.config import get_settings
 from pullbox.services.series_interest import (
-    has_active_watches,
+    active_watch_series_ids,
     reconcile_tracked_watches,
     request_watch_confirmation,
 )
-from pullbox.services.whats_new_actions import (
-    available_release_series_ids,
-    published_watch_evidence,
-)
+from pullbox.services.whats_new_actions import release_series_evidence
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
 from pullbox.services.whats_new_data_client import PullboxDataClientError, WhatsNewDataClient
 from pullbox.services.whats_new_watch_add import WatchAdd, pending_adds
@@ -62,15 +59,24 @@ class WhatsNewRefreshService:
         upcoming_payload = await self.client.get_upcoming()
         store_date = _payload_store_date(current_payload)
 
-        check_watches = (
-            get_settings().metadata_whats_new_actions_enabled and await has_active_watches(session)
+        watch_ids = (
+            await active_watch_series_ids(session)
+            if get_settings().metadata_whats_new_actions_enabled
+            else set()
         )
         observed = datetime.now(UTC).date()
-        published = (
-            published_watch_evidence(current_payload, upcoming_payload, as_of=observed)
-            if check_watches
-            else {}
+        evidence = (
+            release_series_evidence(
+                current_payload,
+                upcoming_payload,
+                series_ids=watch_ids,
+                as_of=observed,
+                available_as_of=date.today(),
+            )
+            if watch_ids
+            else None
         )
+        published = evidence.published_claims if evidence else {}
         if published:
             await reconcile_tracked_watches(session, published)
         await self.cache.upsert_current_week(
@@ -85,11 +91,8 @@ class WhatsNewRefreshService:
             else ()
         )
 
-        if check_watches:
-            as_of = date.today()
-            available = available_release_series_ids(current_payload, as_of=as_of)
-            available.update(available_release_series_ids(upcoming_payload, as_of=as_of))
-            available.update(published)
+        if evidence:
+            available = evidence.available_by_date | published.keys()
             available.difference_update(job.locg for job in jobs)
             await request_watch_confirmation(session, available)
 

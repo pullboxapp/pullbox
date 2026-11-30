@@ -96,8 +96,8 @@ async def refresh_whats_new_cache_if_needed(
 
     from pullbox.config import get_settings
     from pullbox.database import get_session_factory
-    from pullbox.services.series_interest import has_active_watches
-    from pullbox.services.whats_new_actions import published_watch_evidence
+    from pullbox.services.series_interest import active_watch_series_ids
+    from pullbox.services.whats_new_actions import release_series_evidence
     from pullbox.services.whats_new_cache_service import WhatsNewCacheService
     from pullbox.services.whats_new_refresh_service import WhatsNewRefreshService
     from pullbox.services.whats_new_watch_add import finish_watch_adds, pending_adds
@@ -113,12 +113,18 @@ async def refresh_whats_new_cache_if_needed(
             and current
             and upcoming
             and get_settings().metadata_whats_new_actions_enabled
-            and await has_active_watches(session)
+            and (watch_ids := await active_watch_series_ids(session, watching_only=True))
         ):
             observed = datetime.now(UTC).date()
-            evidence = published_watch_evidence(current.payload, upcoming.payload, as_of=observed)
+            evidence = release_series_evidence(
+                current.payload, upcoming.payload, as_of=observed, series_ids=watch_ids
+            )
             if await pending_adds(
-                session, evidence, observed, upcoming.fetched_at, interrupted_only=True
+                session,
+                evidence.published_claims,
+                observed,
+                upcoming.fetched_at,
+                interrupted_only=True,
             ):
                 # Cached evidence can request a new observation, never authorize a stale Add.
                 reason = "pending_watch"

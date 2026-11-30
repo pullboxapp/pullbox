@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from pullbox.config import get_settings
 from pullbox.models import (
@@ -69,12 +69,27 @@ async def saved_watch(factory, tmp_path):
         return interest.id, actor
 
 
+@pytest.fixture
+def evidence_visits(monkeypatch):
+    visits = 0
+    release_rows = whats_new_actions._release_rows
+
+    def count_visits(payload):
+        nonlocal visits
+        for row in release_rows(payload):
+            visits += 1
+            yield row
+
+    monkeypatch.setattr(whats_new_actions, "_release_rows", count_visits)
+    return lambda: visits
+
+
 @pytest.mark.parametrize(
     "history", [None, SeriesInterestState.CANCELLED, SeriesInterestState.PROMOTED]
 )
 @pytest.mark.parametrize("startup", [False, True], ids=["refresh", "fresh-startup"])
 async def test_no_active_watch_skips_release_evidence_not_cache(
-    identity_probe_db, tmp_path, watch_refresh_enabled, monkeypatch, history, startup
+    identity_probe_db, tmp_path, watch_refresh_enabled, evidence_visits, history, startup
 ):
     _, factory, _ = identity_probe_db
     if history:
@@ -94,16 +109,6 @@ async def test_no_active_watch_skips_release_evidence_not_cache(
     client = AsyncMock(spec=ReleaseClient)
     client.get_current_week.return_value = current
     client.get_upcoming.return_value = upcoming
-    visits = 0
-    release_rows = whats_new_actions._release_rows
-
-    def count_visits(payload):
-        nonlocal visits
-        for row in release_rows(payload):
-            visits += 1
-            yield row
-
-    monkeypatch.setattr(whats_new_actions, "_release_rows", count_visits)
     cache = WhatsNewCacheService()
     if startup:
         async with factory.begin() as session:
@@ -127,7 +132,67 @@ async def test_no_active_watch_skips_release_evidence_not_cache(
             [history] if history else []
         )
         assert await session.scalar(select(func.count()).select_from(Series)) == 0
-    assert visits == 0
+    assert evidence_visits() == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["published", "available_by_date", "provider_collision", "issue_collision", "unique_provider"],
+)
+async def test_refresh_confirms_only_watched_ids_in_large_feed(
+    identity_probe_db, tmp_path, watch_refresh_enabled, evidence_visits, case
+):
+    engine, factory, _ = identity_probe_db
+    interest_id, _ = await saved_watch(factory, tmp_path)
+    today = date.today().isoformat()
+    observed = datetime.now(UTC).date().isoformat()
+    base = _issue_summary()
+    releases = []
+    for offset in range(738):
+        sid = base["locg_series_id"] + offset
+        series = dict(base["series"], locg_series_id=sid)
+        if offset or case != "available_by_date":
+            series.update(publication_state="published", publication_as_of=observed)
+        if (
+            offset == 0 and case in {"provider_collision", "issue_collision", "unique_provider"}
+        ) or (offset == 737 and case == "provider_collision"):
+            series["metron_series_id"] = 998
+        releases.append(
+            dict(
+                base, series=series, locg_series_id=sid, locg_issue_id=1 + offset, store_date=today
+            )
+        )
+    if case == "issue_collision":
+        releases[-1]["locg_issue_id"] = releases[0]["locg_issue_id"]
+    client = AsyncMock(spec=ReleaseClient)
+    client.get_current_week.return_value = {"store_date": today, "issues": releases[:123]}
+    client.get_upcoming.return_value = {
+        "weeks": [{"issues": releases[i : i + 123]} for i in range(123, 738, 123)]
+    }
+    updated_ids = []
+    feed_ids = {str(row["locg_series_id"]) for row in releases}
+
+    def observe_update(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().lower().startswith("update series_interests "):
+            updated_ids.extend(value for value in parameters if value in feed_ids)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", observe_update)
+    try:
+        async with factory.begin() as session:
+            result = await WhatsNewRefreshService(client=client).refresh(session)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", observe_update)
+    async with factory() as session:
+        watch = await session.get(SeriesInterest, interest_id)
+        if case == "unique_provider":
+            assert watch.state is SeriesInterestState.WATCHING
+            assert [job.locg for job in result.watch_adds] == [watch.source_series_id]
+            assert not updated_ids
+        else:
+            assert watch.state is SeriesInterestState.NEEDS_CONFIRMATION
+            assert result.watch_adds == ()
+            assert updated_ids == [watch.source_series_id]
+    assert evidence_visits() == len(releases)
 
 
 @pytest.mark.parametrize(
