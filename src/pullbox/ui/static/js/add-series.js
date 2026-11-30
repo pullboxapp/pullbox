@@ -77,6 +77,61 @@ function metadataSeriesCover(config = {}) {
   };
 }
 
+function pendingLocalSeriesMatches() {
+  let cleanup;
+  return {
+    init() {
+      const slot = this.$el;
+      const form = document.getElementById('add-series-search-form');
+      const listeners = new AbortController();
+      let pendingSearch;
+      let clearCurrent = () => {};
+      const reset = () => clearCurrent();
+      form.addEventListener('input', () => {
+        pendingSearch?.abort();
+        reset();
+      }, { signal: listeners.signal });
+      document.addEventListener('htmx:beforeHistorySave', reset, { signal: listeners.signal });
+      document.addEventListener('htmx:beforeRequest', event => {
+        const { xhr, target, requestConfig } = event.detail;
+        if (target?.id !== 'add-series-results') return;
+        reset();
+        const { q, source, sort, search_mode: mode } = requestConfig.parameters;
+        if (mode !== 'preview' || source !== 'all' || !q?.trim()) return;
+        pendingSearch = xhr;
+        const holder = document.createElement('div');
+        const timer = setTimeout(async () => {
+          slot.replaceChildren(holder);
+          try {
+            await htmx.ajax('GET', '/htmx/series/local-preview?' + new URLSearchParams({ q, sort }), {
+              source: holder, target: holder, swap: 'innerHTML',
+            });
+          } catch (_) { return; } // The combined search owns all final outcomes.
+          if (!holder.isConnected || !holder.querySelector('section') || form.elements.q.value !== q) return;
+          slot.hidden = false;
+          target.hidden = true;
+        }, 200);
+        const clear = () => {
+          if (clearCurrent !== clear) return;
+          clearCurrent = () => {};
+          pendingSearch = null;
+          clearTimeout(timer);
+          if (holder.isConnected) {
+            htmx.trigger(holder, 'htmx:abort');
+            holder.remove();
+          }
+          slot.hidden = true;
+          target.hidden = false;
+        };
+        clearCurrent = clear;
+        xhr.addEventListener('loadend', clear, { once: true });
+      }, { signal: listeners.signal });
+      cleanup = () => { listeners.abort(); reset(); };
+    },
+    destroy() { cleanup?.(); },
+  };
+}
+
 function addSeries(config = {}) {
   return {
     showModal: false,

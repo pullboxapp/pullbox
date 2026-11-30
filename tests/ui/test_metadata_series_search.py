@@ -69,6 +69,43 @@ async def test_add_page_displays_source_control_partial_results_and_source_bound
     discovery[1].assert_not_awaited()
 
 
+async def test_pending_preview_requires_login(unauthenticated_client, sec_user, discovery):
+    response = await unauthenticated_client.get(
+        "/htmx/series/local-preview?q=Example", headers={"HX-Request": "true"}
+    )
+    assert response.status_code == 401
+    discovery[1].assert_not_awaited()
+
+
+async def test_pending_preview_cannot_select_remote_sources(authenticated_client, discovery):
+    full, quick = discovery
+    quick.return_value = SeriesDiscoveryRead(
+        results=[candidate(Source.GCD_LOCAL, 42, "Local match")],
+        sources=[SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.OK)],
+    )
+    response = await authenticated_client.get(
+        "/htmx/series/local-preview?q=Example&source=metron_api&search_mode=full&page=2"
+    )
+    assert response.status_code == 200
+    assert 'data-series-source="gcd_local"' in response.text
+    assert "hx-swap-oob" not in response.text
+    query = quick.await_args.args[0]
+    assert set(query.sources) == {Source.COMICVINE_LOCAL, Source.GCD_LOCAL}
+    assert query.search_mode == "preview"
+    full.assert_not_awaited()
+
+
+async def test_pending_preview_does_not_announce_an_empty_final_result(
+    authenticated_client, discovery
+):
+    discovery[1].return_value = SeriesDiscoveryRead(
+        results=[], sources=[SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.EMPTY)]
+    )
+    response = await authenticated_client.get("/htmx/series/local-preview?q=Example")
+    assert response.status_code == 200
+    assert response.text.strip() == ""
+
+
 @pytest.mark.parametrize("mode", ["preview", "full"])
 @pytest.mark.parametrize(
     ("status", "reason"),

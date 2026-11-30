@@ -15,7 +15,7 @@
 
 {% set library_href = "/series/" ~ result_library_series_id if result_card_is_add and result_already_added and result_library_series_id else none %}
 {% set card_testid = "import-collection-cv-result-" ~ result_id if result_card_is_import_override else "import-orphaned-cv-result-" ~ result_id if result_card_is_orphaned else "add-series-result-card" %}
-{% call(slot) comicvine_result_card(r.dom_id if result_card_is_add else "cv-result-" ~ result_id, card_testid, is_static=result_card_is_add and result_already_added) %}
+{% call(slot) comicvine_result_card(result_card_prefix|default("") ~ r.dom_id if result_card_is_add else "cv-result-" ~ result_id, card_testid, is_static=result_card_is_add and result_already_added) %}
 {% if slot == "cover" %}
   {{ comicvine_result_cover(r.cover_url, result_title, href=library_href, link_testid="add-series-existing-cover-link" if library_href else none,
     series_id=result_id if result_card_is_add and r.source in ('metron_api', 'gcd_api_v2') and not r.cover_url else none,

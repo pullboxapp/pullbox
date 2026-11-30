@@ -117,6 +117,9 @@
     </div>
   </form>
 
+  {% if local_preview_available %}
+    <div id="add-series-local-preview" x-data="pendingLocalSeriesMatches()" hidden></div>
+  {% endif %}
   {% include "partials/add_series_results.html" %}
 
   {% with offer_initial_sidecar=true, offer_root_setup=true %}{% include "partials/add_series_preview_dialog.html" %}{% endwith %}

@@ -57,6 +57,7 @@ _GRID_EAGER_COVER_COUNT = 18
 _GRID_HIGH_PRIORITY_COVER_COUNT = 12
 _GRID_SYNC_DECODE_COVER_COUNT = 18
 _ADD_SERIES_PREVIEW_MODE = "preview"
+_LOCAL_SERIES_SOURCES = (MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL)
 _ADD_SERIES_BROAD_QUERY_TOKENS = {"a", "an", "the"}
 _GetTemplates = Callable[[], Jinja2Templates]
 _BuildContext = Callable[..., dict[str, object]]
@@ -628,7 +629,16 @@ async def load_add_series_search_context(
         )
     ) or 0
 
+    searchable = {
+        item.source
+        for item in descriptors
+        if item.enabled
+        and item.availability is None
+        and SourceCapability.SERIES_SEARCH in item.capabilities
+    }
     base_context: dict[str, object] = {
+        "local_preview_available": bool(searchable.intersection(_LOCAL_SERIES_SOURCES))
+        and bool(searchable.difference(_LOCAL_SERIES_SOURCES)),
         "local_catalog": source is MetadataSource.COMICVINE_LOCAL,
         "search_source": source.value if source else "all",
         "search_source_label": SOURCE_LABELS[source] if source else "metadata sources",
@@ -783,6 +793,26 @@ async def load_add_series_search_context(
         }
     )
     return base_context
+
+
+@htmx_router.get("/htmx/series/local-preview", response_class=HTMLResponse, include_in_schema=False)
+async def htmx_local_series_preview(
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    q: str = Query(min_length=2),
+    sort: str | None = Query(None),
+) -> Response:
+    """Return actionable local matches without starting another remote search."""
+    context = await load_add_series_search_context(
+        session,
+        q,
+        sort,
+        search_mode="preview",
+        allowed_sources=_LOCAL_SERIES_SOURCES,
+        cache=_request_search_cache(request),
+    )
+    return _templates().TemplateResponse(request, "partials/add_series_local_preview.html", context)
 
 
 @htmx_router.get("/htmx/series/search", response_class=HTMLResponse, include_in_schema=False)
