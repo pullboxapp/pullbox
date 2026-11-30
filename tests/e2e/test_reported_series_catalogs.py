@@ -89,8 +89,10 @@ def test_stale_count_can_retry_incomplete_add_then_open_both_issues(
         return {"number_of_total_results": 0, "results": []}
 
     monkeypatch.setattr(ComicVineProvider, "_request", no_comicvine_results)
-    page.goto(f"{url}/series/add?q=The+Doom+Patrol")
+    # The visible thumbnail reads the issue list before the Add dialog opens.
     listing["count"] = 3
+    with page.expect_response("**/api/v1/metadata/series/issues"):
+        page.goto(f"{url}/series/add?q=The+Doom+Patrol")
     page.locator('[data-add-series-trigger="true"][data-series-source="metron_api"]').click()
     dialog = page.get_by_test_id("add-series-dialog")
     button = dialog.get_by_role("button", name="Add series", exact=True)
