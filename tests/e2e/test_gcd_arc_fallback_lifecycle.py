@@ -12,6 +12,7 @@ from sqlalchemy import select
 from pullbox.database import get_session_factory
 from pullbox.models.story_arc import IssueStoryArc, StoryArc
 from tests.e2e.conftest import _run_async_blocking, _running_live_server
+from tests.e2e.story_arc_timeout_helpers import observe_preview_deadline
 from tests.e2e.test_gcd_api_arcs import enable
 from tests.e2e.test_gcd_api_arcs import gcd_arc_wire as _gcd_arc_wire
 from tests.e2e.test_gcd_api_settings import gcd_flag as _gcd_flag
@@ -74,12 +75,30 @@ def test_local_fallback_add_and_refresh_preserve_review(
     validate_dump(page, first)
     gcd_arc_wire["failure"] = True
     page.goto(f"{seeded_server}/story-arcs/add?q=Civil+War&source=gcd_api_v2")
+    # Keep the new link in the visible-before-settle window for keyboard activation.
+    settle_delay = page.evaluate("htmx.config.defaultSettleDelay")
+    page.evaluate("htmx.config.defaultSettleDelay = 2000")
     page.get_by_role("link", name="Preview members of Civil War", exact=True).click()
     fallback = page.get_by_role("link", name="Preview with GCD Local")
     expect(fallback).to_be_visible()
     calls_before = gcd_arc_wire["calls"].copy()
     assert "/api/v2/story-arcs/4/issues/" in calls_before
     gcd_arc_wire["detail_unavailable"] = True
+    observe_preview_deadline(page)
+    page.route("**/story-arcs/catalog/gcd_local/4", lambda route: None)
+    page.evaluate("delay => { htmx.config.defaultSettleDelay = delay; }", settle_delay)
+    expect(
+        page.locator(".htmx-settling").get_by_role("link", name="Preview with GCD Local")
+    ).to_be_visible()
+    fallback.press("Enter")
+    expect(page.get_by_text("Loading story arc members", exact=True)).to_be_visible()
+    assert page.evaluate("window.previewReadDeadlines") == [150000]
+    expect(
+        page.get_by_text("Loading Story Arc members timed out. Try the preview again.")
+    ).to_be_visible()
+    expect(fallback).to_be_visible()
+    assert gcd_arc_wire["calls"] == calls_before
+    page.unroute("**/story-arcs/catalog/gcd_local/4")
     fallback.click()
     form = page.get_by_test_id("story-arc-catalog-add-form")
     expect(form.locator("[data-provider-issue-id]")).to_have_count(3)

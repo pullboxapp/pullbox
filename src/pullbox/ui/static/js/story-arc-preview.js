@@ -1,5 +1,29 @@
 /* The complete bounded preview stays local: paging never refetches a source
  * or drops order/skip choices for members on another page. */
+// Allow the catalog's 120-second provider budget plus time to deliver the response.
+const STORY_ARC_PREVIEW_READ_TIMEOUT_MS = 150000;
+
+// A keyboard click can reach a freshly swapped link before HTMX's settle step.
+document.addEventListener('click', (event) => {
+  const link = event.target.closest?.('a[data-story-arc-preview]');
+  if (link && _isPrimaryUnmodifiedClick(event)) window.htmx?.process(link);
+}, true);
+
+document.addEventListener('htmx:configRequest', ({detail}) => {
+  if (detail.verb === 'get' && detail.elt?.matches('a[data-story-arc-preview]')) {
+    detail.timeout = STORY_ARC_PREVIEW_READ_TIMEOUT_MS;
+  }
+});
+
+for (const [event, message] of [
+  ['htmx:timeout', 'Loading Story Arc members timed out. Try the preview again.'],
+  ['htmx:sendError', 'Could not load story arc members. Try the preview again.'],
+]) {
+  document.addEventListener(event, ({detail}) => {
+    if (detail.elt?.matches('a[data-story-arc-preview]')) showToast({message, level: 'error'});
+  });
+}
+
 function storyArcPreview() {
   return {
     members: [], page: 1, perPage: '25', ready: false,
@@ -141,7 +165,7 @@ function storyArcPreview() {
       this.notice = '';
       const controller = new AbortController();
       this.controller = controller;
-      const timeout = setTimeout(() => controller.abort(), 120000);
+      const timeout = setTimeout(() => controller.abort(), body ? 120000 : STORY_ARC_PREVIEW_READ_TIMEOUT_MS);
       try {
         const response = await fetch(this.endpoint, {
           method: body ? 'POST' : 'GET', body, credentials: 'same-origin', cache: 'no-store',

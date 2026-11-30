@@ -381,6 +381,12 @@ post-commit events. Source-aware Story Arc search, complete command snapshots,
 Add/refresh UI and scheduled membership refresh use the same registry and
 existing catalog ownership, placement and reading-order services.
 
+Story Arc member preview reads allow 150 seconds in the browser: the catalog
+can use 120 seconds, and rendering and response delivery need time too.
+A stalled read returns control to the user. Retrying from the preview keeps the
+current reading order and skip choices. Neither a read nor its timeout adds
+an arc or resubmits the Add command.
+
 Normalized remote detail and issue-page reads reuse `metadata_provider_cache`
 through `services/metadata_read_cache.py`. Keys bind source, policy revision,
 operation, external ID and page; credentials are never cache key material.
