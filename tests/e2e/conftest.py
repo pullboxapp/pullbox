@@ -1150,10 +1150,11 @@ def _running_live_server(
     base_url = f"http://127.0.0.1:{port}"
 
     # Create a temp directory for the test database
-    tmp_dir = tempfile.mkdtemp(prefix="pullbox-e2e-")
-    db_path = Path(tmp_dir) / "e2e_test.db"
+    # The app-owned catalog rejects symlink ancestors, including macOS's /var alias.
+    tmp_dir = Path(tempfile.mkdtemp(prefix="pullbox-e2e-")).resolve(strict=True)
+    db_path = tmp_dir / "e2e_test.db"
     db_url = f"sqlite+aiosqlite:///{db_path}"
-    data_dir = Path(tmp_dir) / "data"
+    data_dir = tmp_dir / "data"
     logs_dir = data_dir / "logs"
     covers_dir = data_dir / "covers"
     temp_dir = data_dir / "tmp"

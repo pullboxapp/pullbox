@@ -18,6 +18,8 @@
   {% if progress_mode|default("scan") == "import" %}
   <section
     data-testid="import-background-notice"
+    x-show="jobStatus === 'importing' && !completed && !failed"
+    x-cloak
     class="rounded-xl border border-pb-info/40 bg-pb-info/10 px-4 py-4"
     aria-labelledby="import-background-notice-title"
   >
