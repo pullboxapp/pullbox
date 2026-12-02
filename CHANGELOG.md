@@ -283,6 +283,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If the connection drops while saving Metron settings, **Load saved Metron
+  settings** shows what was saved without resending your token or resetting
+  the source-priority form.
+
 - Folder import no longer offers a tagged file as ready, or as a competing
   copy, when its ComicVine volume or issue number disagrees with the saved
   library issue. Step 3 shows the two values: correct the metadata and

@@ -299,6 +299,11 @@ choose **Validate and enable GCD**. Set the source priority, then use **Add
 Series** to search the enabled sources and preview a result. Searching and
 previewing do not add a series or rewrite files. No writer flags are required.
 
+After **Save Metron settings**, use **Test connection** on the Metron row in
+**Metadata sources**. It checks the saved token, not one still in the form.
+If Pullbox cannot confirm a save, choose **Load saved Metron settings** to
+check what was saved before entering the token again.
+
 With **All enabled sources** selected, you can open a local match while online
 sources are still searching, whether you type for a quick preview, press Enter,
 or select **Search all results**. The combined results update the

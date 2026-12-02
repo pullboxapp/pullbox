@@ -156,6 +156,80 @@ def test_metron_stale_save_requires_explicit_reload_without_overwriting_priority
     assert priority.value.status == 409
 
 
+@pytest.mark.parametrize(
+    "action,committed", [("enable", True), ("enable", False), ("disable", True), ("remove", True)]
+)
+def test_lost_metron_save_can_be_checked_without_a_second_write(metron_page, action, committed):
+    page = metron_page
+    card = page.get_by_test_id("metron-access")
+    enabled = card.get_by_label("Enable Metron")
+    token = card.get_by_label("Metron API token", exact=True)
+    submit = card.get_by_role("button", name="Save Metron settings", exact=True)
+    check = page.get_by_role("button", name="Test Metron", exact=True)
+    if action != "enable":
+        enabled.check()
+        token.fill(TOKEN)
+        save_metron(page)
+    if action == "enable":
+        enabled.check()
+        token.fill(TOKEN)
+    else:
+        enabled.uncheck()
+        if action == "remove":
+            card.get_by_label("Remove saved token").check()
+    order = page.get_by_test_id("metadata-order-global")
+    order.locator('[data-order-direction="down"]').first.click()
+    draft = order.locator("[data-source-label]").all_text_contents()
+    writes, checks = [], []
+
+    def lose_reply(route):
+        writes.append(route.request.method)
+        if committed:
+            assert route.fetch().ok
+        route.abort()
+
+    page.route("**/api/v1/metadata/sources/metron_api", lose_reply)
+    page.on("request", lambda req: checks.append(req.url) if req.url.endswith("/test") else None)
+    submit.click()
+    expect(card.get_by_role("alert")).to_contain_text("Load saved Metron settings")
+    expect(submit).to_be_disabled()
+    reload = card.get_by_role("button", name="Load saved Metron settings", exact=True)
+    page.route("**/api/v1/metadata/sources", lambda route: route.abort(), times=1)
+    reload.click()
+    expect(card.get_by_role("alert")).to_contain_text("Could not load")
+    expect(submit).to_be_disabled()
+    reload.click()
+    expect(card.get_by_role("alert")).to_be_hidden()
+    expect(token).to_have_value("")
+    expect(enabled).to_be_checked(checked=action == "enable" and committed)
+    has_token = (committed and action == "enable") or action == "disable"
+    expect(
+        card.get_by_text("A token is saved." if has_token else "No token is saved.", exact=True)
+    ).to_be_visible()
+    expect(check).to_be_enabled(enabled=action == "enable" and committed)
+    expect(order.locator("[data-source-label]")).to_have_text(draft)
+    assert writes == ["PUT"] and not checks
+
+
+def test_rejected_metron_save_can_be_corrected_without_a_readback(metron_page):
+    page = metron_page
+    card = page.get_by_test_id("metron-access")
+    token = card.get_by_label("Metron API token", exact=True)
+    submit = card.get_by_role("button", name="Save Metron settings", exact=True)
+    page.route(
+        "**/api/v1/metadata/sources/metron_api",
+        lambda route: route.fulfill(status=422, json={"detail": TOKEN}),
+        times=1,
+    )
+    token.fill(TOKEN)
+    submit.click()
+    expect(card.get_by_role("alert")).to_contain_text("Could not save")
+    expect(card.get_by_role("button", name="Load saved Metron settings")).to_be_hidden()
+    assert TOKEN not in card.inner_text()
+    token.fill(TOKEN + "-corrected")
+    assert save_metron(page).json()["credential_configured"]
+
+
 def test_metron_errors_are_safe_and_pending_controls_stay_mounted(metron_page):
     page = metron_page
     card = page.get_by_test_id("metron-access")
@@ -168,9 +242,13 @@ def test_metron_errors_are_safe_and_pending_controls_stay_mounted(metron_page):
         ),
     )
     card.get_by_role("button", name="Save Metron settings", exact=True).click()
-    expect(card.get_by_role("alert")).to_contain_text("Could not save")
+    expect(card.get_by_role("alert")).to_contain_text("Could not confirm the save")
     assert TOKEN not in card.inner_text()
     expect(card.get_by_label("Metron API token", exact=True)).to_have_value(TOKEN)
+    expect(card.get_by_role("button", name="Save Metron settings", exact=True)).to_be_disabled()
+    card.get_by_role("button", name="Load saved Metron settings").click()
+    expect(card.get_by_label("Metron API token", exact=True)).to_have_value("")
+    card.get_by_label("Metron API token", exact=True).fill(TOKEN)
     page.evaluate("""() => {
       const original = window.fetch.bind(window);
       window.fetch = (url, options) => url.endsWith('/api/v1/metadata/sources/metron_api')

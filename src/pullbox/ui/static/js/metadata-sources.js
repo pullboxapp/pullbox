@@ -294,7 +294,7 @@ function metadataSourceSettings(seed, csrf) {
       this.metronError = ''; this.metronMessage = ''; this.metronConflict = false;
     },
     async saveMetron() {
-      if (this.busy || !this.metronDirty) return;
+      if (this.busy || this.metronConflict || !this.metronDirty) return;
       this.metronError = ''; this.metronMessage = '';
       if (this.metronEnabled && this.metronClear) {
         this.metronError = 'Disable Metron before removing its saved token.';
@@ -326,6 +326,10 @@ function metadataSourceSettings(seed, csrf) {
           this.metronError = 'Metron settings changed in another session. Your draft is kept. Load saved Metron settings before trying again.';
           return;
         }
+        if ([400, 401, 403, 404, 405, 422, 429].includes(response.status)) {
+          this.metronError = 'Could not save Metron settings. Your draft is kept; check the settings and retry.';
+          return;
+        }
         if (!response.ok) throw new Error('save');
         const policy = response.data;
         const current = this.sources.find(item => item.source === 'metron_api');
@@ -340,7 +344,10 @@ function metadataSourceSettings(seed, csrf) {
         this.healthMessage = '';
         this.metronMessage = 'Metron settings saved. Connection checks use this saved configuration.';
       } catch (_) {
-        if (this.alive) this.metronError = 'Could not save Metron settings. Your draft is kept; check the connection and retry.';
+        if (this.alive) {
+          this.metronConflict = true;
+          this.metronError = 'Could not confirm the save. Load saved Metron settings before retrying.';
+        }
       } finally { this.metronSaving = false; this.flushHealthRefresh(); }
     },
     async reloadMetron() {
@@ -352,6 +359,7 @@ function metadataSourceSettings(seed, csrf) {
         if (!this.alive) return;
         this.sources = response.data;
         this.acceptMetron(response.data.find(item => item.source === 'metron_api'));
+        this.healthMessage = '';
       } catch (_) {
         if (this.alive) this.metronError = 'Could not load Metron settings. Your draft is kept; check the connection and retry.';
       } finally { this.metronSaving = false; this.flushHealthRefresh(); }
