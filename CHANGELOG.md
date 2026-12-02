@@ -290,6 +290,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Collection Import now flags an archive whose compressed ComicInfo.xml or
+  MetronInfo.xml cannot be decoded and continues scanning the remaining comics.
+
 - **Recheck source** no longer reopens ComicInfo.xml on CBR, CB7 or CBT comics
   to compare the file with its folder. CBT filenames now keep their series
   name without the extension, so issue clues in page names work the same way

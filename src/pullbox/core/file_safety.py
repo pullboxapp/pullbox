@@ -11,6 +11,7 @@ Security → File Safety page in the UI.
 from __future__ import annotations
 
 import zipfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -492,7 +493,7 @@ def inspect_zip_archive_safety(
                             error=str(exc),
                         )
                         comicinfo_error = "comicinfo_unreadable"
-    except (zipfile.BadZipFile, OSError) as exc:
+    except (zipfile.BadZipFile, zlib.error, OSError) as exc:
         logger.warning(
             "archive_inspection_failed",
             path=str(archive_path),

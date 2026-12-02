@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import zipfile
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -152,6 +153,40 @@ async def test_content_inspection_reuses_zip_inventory(db_session, tmp_path, mon
     discovered = _discovered_series(str(path))
     await validate_discovered_files_safety(db_session, [discovered])
     assert discovered.files[0].metadata_diagnostics["content_inspection"]["page_count"] == 2
+
+
+@pytest.mark.parametrize("document", ["MetronInfo.xml", "ComicInfo.xml"])
+async def test_metadata_decoder_failure_blocks_only_its_archive(
+    db_session, tmp_path, monkeypatch, document
+):
+    bad, good = (tmp_path / f"Batman {n:03}.cbz" for n in (1, 2))
+    member_name = f"metadata/{document}"
+    for path in (bad, good):
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("1.jpg", b"page one")
+            archive.writestr("2.jpg", b"page two")
+            if path == bad:
+                archive.writestr(member_name, b"<metadata/>")
+            else:
+                archive.writestr("ComicInfo.xml", b"<ComicInfo><Number>2</Number></ComicInfo>")
+    originals = [path.read_bytes() for path in (bad, good)]
+    read = zipfile.ZipExtFile.read
+
+    def read_member(stream, size=-1):
+        if stream.name == member_name:
+            raise zlib.error("invalid compressed metadata")
+        return read(stream, size)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", read_member)
+    discovered = _discovered_series(str(bad), str(good))
+    await validate_discovered_files_safety(db_session, [discovered], worker_count=1)
+
+    damaged, healthy = (file.metadata_diagnostics for file in discovered.files)
+    assert damaged["file_safety"]["code"] == "archive_inspection_failed"
+    assert damaged["file_safety"]["overrideable"] is False
+    assert "file_safety" not in healthy
+    assert healthy["metron_import"]["number"] == "2"
+    assert [path.read_bytes() for path in (bad, good)] == originals
 
 
 async def test_page_name_matching_stays_off_event_loop(db_session, tmp_path, monkeypatch):
