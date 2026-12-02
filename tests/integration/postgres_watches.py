@@ -3,8 +3,6 @@
 import json
 from datetime import UTC, datetime
 
-from playwright.async_api import expect
-
 
 def seed(db):
     db.execute("UPDATE library_roots SET is_default_managed_destination=true WHERE id=77")
@@ -52,6 +50,8 @@ def seed(db):
 
 
 async def exercise(page):
+    from playwright.async_api import expect
+
     await page.goto("/pull-list")
     rows = page.get_by_test_id("pull-list-watch-row")
     await expect(rows).to_have_count(2)
