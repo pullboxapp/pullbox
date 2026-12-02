@@ -262,6 +262,7 @@ async def preview_library_series(
             pages=pages,
             follow_up=follow_up,
         ),
+        headers={"HX-Reswap": "innerHTML settle:0ms"},
     )
 
 
@@ -381,7 +382,7 @@ async def search_library_series(
                 "rootLabel": f"{root['path']} - {root['name']}" if root else "",
             },
         ),
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "no-store", "HX-Reswap": "innerHTML settle:0ms"},
     )
 
 

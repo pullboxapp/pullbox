@@ -212,9 +212,14 @@ def test_find_native_series_then_explicitly_recover_files(
         search_modal = page.get_by_test_id("import-library-series-search")
         expect(search_modal.get_by_role("dialog", name="Search Metron / GCD")).to_be_visible()
         assert not searches
+        # A visible button must handle its first activation even on a slow HTMX settle.
+        prior_settle = page.evaluate("htmx.config.defaultSettleDelay")
+        page.evaluate("htmx.config.defaultSettleDelay = 30000")
         search_modal.get_by_role("button", name="Back to library choices", exact=True).click()
         expect(choices).to_be_visible()
-        choices.get_by_role("button", name="Search Metron / GCD", exact=True).click()
+        choices.get_by_role("button", name="Search Metron / GCD", exact=True).press("Enter")
+        expect(search_modal.get_by_role("searchbox")).to_be_visible()
+        page.evaluate("delay => { htmx.config.defaultSettleDelay = delay }", prior_settle)
         search_modal.get_by_role("searchbox").fill("Follow-up Lights")
         search_modal.get_by_role("button", name="Search sources", exact=True).click()
         search_modal.get_by_role("button", name="Preview & add", exact=True).click()
