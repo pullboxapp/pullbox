@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. The provider starts disabled. Enter a
   production token or use **Sign in with GCD instead**. Saved beta tokens are
   not reused. GCD Local and existing library matches are unchanged.
+  When the deployment setting hides GCD API setup, Metadata settings explains
+  how to show it. Search and preview no longer report that GCD is unreleased.
   Selecting **Enable GCD API v2** no longer locks the sign-in form when no
   token has been entered.
   The access card marks unsaved edits, and a confirmed save updates **Test

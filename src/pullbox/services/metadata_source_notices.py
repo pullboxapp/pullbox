@@ -5,7 +5,7 @@ from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 
 _ACCESS = {
     SourceStatus.DISABLED: "disabled in Metadata settings",
-    SourceStatus.FEATURE_DISABLED: "not enabled for this release",
+    SourceStatus.FEATURE_DISABLED: "disabled by a deployment setting; see Metadata settings",
     SourceStatus.NOT_IMPLEMENTED: "not available yet",
     SourceStatus.UNCONFIGURED: "needs credentials in Metadata settings",
     SourceStatus.INVALID_CONFIG: "check its configuration in Metadata settings",

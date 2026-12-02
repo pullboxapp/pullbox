@@ -103,5 +103,5 @@ def test_add_gcd_series_while_metron_times_out(
     )
     assert queries == ["Swamp Thing"] * 2
     page.goto(url + "/series/add?q=Swamp+Thing&source=gcd_api_v2")
-    expect(notices).to_contain_text("GCD API: not enabled for this release.")
+    expect(notices).to_contain_text("GCD API: disabled by a deployment setting")
     assert legacy_snapshot(database, folder) == original

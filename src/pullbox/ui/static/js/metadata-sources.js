@@ -511,7 +511,7 @@ function metadataSourceSettings(seed, csrf) {
     },
     statusLabel(state) {
       return {
-        ok: 'Ready', empty: 'Ready', disabled: 'Disabled', feature_disabled: 'Not released yet',
+        ok: 'Ready', empty: 'Ready', disabled: 'Disabled', feature_disabled: 'Disabled by a deployment setting',
         not_implemented: 'Not available in this build', unconfigured: 'Not configured',
         invalid_configuration: 'Configuration needs attention', authentication_failed: 'Authentication required',
         rate_limited: 'Rate limited', timeout: 'Timed out', unavailable: 'Unavailable',

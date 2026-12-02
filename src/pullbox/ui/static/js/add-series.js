@@ -249,7 +249,7 @@ function addSeries(config = {}) {
     previewFailure(status, retryAfter) {
       const reasons = {
         disabled: 'This source is disabled. Enable it in Metadata settings, then retry.',
-        feature_disabled: 'This source is not available in this build.',
+        feature_disabled: 'This source is disabled by a deployment setting. See Metadata settings for setup instructions.',
         unconfigured: 'Configure this source in Metadata settings, then retry.',
         authentication_failed: 'Check this source\'s credentials in Metadata settings, then retry.',
         not_found: 'This series is no longer available from the selected source.',

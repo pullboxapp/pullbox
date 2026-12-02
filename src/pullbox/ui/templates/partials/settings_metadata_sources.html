@@ -60,6 +60,9 @@
         <div class="min-w-0 space-y-1">
           <p class="text-sm font-medium text-pb-text" x-text="labels[item.source]"></p>
           <p class="text-sm text-pb-text-sec" x-text="status(item)"></p>
+          <template x-if="item.source === 'gcd_api_v2' && item.availability === 'feature_disabled'">
+            <p class="text-sm text-pb-text-sec">To show GCD API setup here, set <code class="break-all">PULLBOX_METADATA_GCD_API_V2_ENABLED=true</code> in your deployment configuration and apply the change.</p>
+          </template>
           <p class="text-sm text-pb-text-sec" x-show="holdMessage(item)" x-text="holdMessage(item)"></p>
           <p class="text-sm text-pb-text-sec" x-show="item.deferred_series > 0" x-text="item.deferred_series + (item.deferred_series === 1 ? ' series has' : ' series have') + ' deferred metadata work.'"></p>
         </div>

@@ -632,6 +632,12 @@ def test_gcd_access_is_hidden_when_flag_is_disabled(authed_page, seeded_server, 
     try:
         SettingsPage(authed_page, seeded_server).goto("metadata")
         expect(authed_page.get_by_test_id("gcd-api-access")).to_have_count(0)
+        health = authed_page.get_by_test_id("metadata-source-health")
+        expect(health.get_by_text("Disabled by a deployment setting", exact=True)).to_be_visible()
+        expect(
+            health.get_by_text("PULLBOX_METADATA_GCD_API_V2_ENABLED=true", exact=False)
+        ).to_be_visible()
+        expect(health.get_by_role("button", name="Test GCD API v2")).to_be_disabled()
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
@@ -670,3 +676,30 @@ def test_stable_opt_out_gates_a_saved_connection_without_erasing_it(
     expect(card.get_by_text("A token is saved.", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Test GCD API v2", exact=True)).to_be_enabled()
     assert not sign_in_wire
+
+
+def test_open_gcd_result_explains_deployment_opt_out_on_preview(
+    gcd_page, seeded_server, sign_in_wire, monkeypatch
+):
+    page = gcd_page
+    card = page.get_by_test_id("gcd-api-access")
+    card.get_by_label("Enable GCD API v2", exact=True).check()
+    card.get_by_label("GCD API token", exact=True).fill(TOKEN)
+    assert save(page).ok
+    page.goto(seeded_server + "/series/add?q=Badrock&source=gcd_api_v2")
+    result = page.get_by_test_id("add-series-results-list").get_by_role(
+        "button", name="Add", exact=True
+    )
+    expect(result).to_have_attribute("data-series-source", "gcd_api_v2")
+    assert sign_in_wire
+    before = list(sign_in_wire)
+    with monkeypatch.context() as override:
+        override.setenv("PULLBOX_METADATA_GCD_API_V2_ENABLED", "false")
+        get_settings.cache_clear()
+        with page.expect_response("**/api/v1/metadata/series/preview"):
+            result.click()
+        dialog = page.get_by_test_id("add-series-dialog")
+        expect(dialog).to_contain_text("disabled by a deployment setting")
+        expect(dialog.get_by_role("button", name="Add series", exact=True)).to_be_disabled()
+        assert sign_in_wire == before
+    get_settings.cache_clear()
