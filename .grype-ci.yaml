@@ -1,11 +1,11 @@
 # Docker Hardened Images Python 3.14 on Debian 13.
-# Approved by Adam Hernandez on 2026-11-28 for shared CI only.
-# Re-review by 2026-11-30 or the next base-image refresh, whichever comes first.
+# Approved by Adam Hernandez on 2026-12-01 for shared CI only.
+# Re-review by 2026-12-08 or the next base-image refresh, whichever comes first.
 # Accepted risk, NOT fixes or false-positive claims. No deployment or release is authorized.
 # All other High/Critical findings and changed package versions remain blocking.
 # Debian trixie listed each advisory as open. Native dependency reachability remains unproven.
 # The reviewed arm64 image had 50 distinct High matches and zero Critical.
-# The XML-fixed image matched the reviewed inventory. OpenSSL fix status and the glibc revision changed.
+# The December 1 raw scan matched all 50 prior package, version and fix-state entries.
 # The application rejects internal DTDs on legacy Expat inputs; this does not patch Expat.
 # Explicit fix-state means a newly available package fix cannot match these rules.
 

@@ -160,7 +160,7 @@ def test_local_and_remote_scanners_share_pins_and_blocking_policy() -> None:
     assert 'bash scripts/run_secret_scans.sh "$(GITLEAKS)" "$(SECRET_SCAN_BASE)"' in makefile
 
 
-def test_grype_exceptions_match_the_reviewed_november_inventory() -> None:
+def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
     config_text = (ROOT / ".grype-ci.yaml").read_text()
     config = yaml.safe_load(config_text)
     expected = (
@@ -212,8 +212,8 @@ def test_grype_exceptions_match_the_reviewed_november_inventory() -> None:
         assert not re.search(pattern, name + "-dev")
         if name == "libstdc++6":
             assert not re.search(pattern, "libstdcc6")
-    assert "Approved by Adam Hernandez on 2026-11-28 for shared CI only" in config_text
-    assert "Re-review by 2026-11-30 or the next base-image refresh" in config_text
+    assert "Approved by Adam Hernandez on 2026-12-01 for shared CI only" in config_text
+    assert "Re-review by 2026-12-08 or the next base-image refresh" in config_text
     assert "Accepted risk, NOT fixes or false-positive claims" in config_text
     assert "dependency reachability remains unproven" in config_text
 
@@ -229,11 +229,11 @@ def test_obsolete_container_exceptions_do_not_hide_regressions() -> None:
 @pytest.mark.parametrize(
     ("day", "changed", "allowed"),
     [
-        ("2026-11-30", "", True),
-        ("2026-12-01", "", False),
-        ("2026-11-28", "runtime", False),
-        ("2026-11-28", "builder", False),
-        ("2026-11-28", "dockerfile", False),
+        ("2026-12-08", "", True),
+        ("2026-12-09", "", False),
+        ("2026-12-08", "runtime", False),
+        ("2026-12-08", "builder", False),
+        ("2026-12-08", "dockerfile", False),
     ],
 )
 def test_temporary_ci_inventory_requires_current_review(
@@ -270,3 +270,5 @@ def test_temporary_ci_inventory_requires_current_review(
         check=False,
     )
     assert (result.returncode == 0) is allowed, result.stderr
+    if changed:
+        assert "changed" in result.stderr

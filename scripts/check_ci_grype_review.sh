@@ -3,7 +3,7 @@
 set -euo pipefail
 export LC_ALL=C
 today="$(date -u +%F)"
-if [[ ! "$today" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ || "$today" > 2026-11-30 ]]; then
+if [[ ! "$today" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ || "$today" > 2026-12-08 ]]; then
     echo "Container CI exceptions expired. Re-scan without exceptions and review." >&2
     exit 1
 fi
