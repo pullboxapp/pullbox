@@ -4,7 +4,7 @@
     <div class="space-y-2">
       <h2 id="issue-metadata-heading" class="text-sm font-semibold text-pb-text">Metadata sources</h2>
       <p x-show="loading" class="text-sm text-pb-text-sec">Loading linked providers...</p>
-      <div class="flex flex-wrap items-center gap-2" x-cloak x-show="!loading">
+      <div class="flex flex-wrap items-center gap-2" x-cloak x-show="!loading && !linksUnavailable">
         <template x-for="identity in identities" :key="identity.namespace">
           <span class="pill pill-neutral" x-text="label(identity.namespace) + ' ' + identity.external_id + (identity.state === 'verified' ? ' · Linked' : ' · Needs review')"></span>
         </template>
@@ -12,15 +12,16 @@
       </div>
     </div>
     <div class="flex flex-wrap gap-2">
-      <button type="button" class="btn-ghost btn-sm" @click="openLink()" :disabled="loading || refreshing">Link provider</button>
-      <button type="button" class="btn-primary btn-sm" @click="refreshMetadata()" :disabled="loading || refreshing || !canRefresh">Refresh metadata</button>
+      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable || refreshing">Link provider</button>
+      <button type="button" class="btn-primary btn-sm" @click="refreshMetadata()" :disabled="loading || linksUnavailable || refreshing || !canRefresh">Refresh metadata</button>
     </div>
   </div>
-  <p class="text-sm text-pb-text-sec" role="status" x-show="syncing" x-cloak>Initial series metadata sync is in progress. Refresh will be available after it finishes.</p>
+  {% include "partials/metadata_links_read_error.html" %}
+  <p class="text-sm text-pb-text-sec" role="status" x-show="!linksUnavailable && syncing" x-cloak>Initial series metadata sync is in progress. Refresh will be available after it finishes.</p>
   <p class="text-sm text-pb-text-sec" role="status" x-show="refreshing" x-cloak>Refreshing this issue's metadata...</p>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
-  <details x-show="origins.length" x-cloak>
+  <details x-show="!linksUnavailable && origins.length" x-cloak>
     <summary class="text-sm font-semibold text-pb-text cursor-pointer">Field sources</summary>
     <dl class="mt-2 grid gap-2 sm:grid-cols-2">
       <template x-for="origin in origins" :key="origin.field"><div class="flex justify-between gap-3 text-sm"><dt class="text-pb-text-sec" x-text="origin.field.replaceAll('_', ' ')"></dt><dd class="text-pb-text" x-text="originLabel(origin)"></dd></div></template>

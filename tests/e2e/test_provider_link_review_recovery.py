@@ -80,8 +80,26 @@ def test_review_recovers_without_researching_or_linking_a_failed_match(
     provider_clock.elapsed = 61
     review.click()
     expect(dialog.get_by_role("alert")).to_be_hidden()
-    confirm.click()
+    confirms = []
+    endpoint = "/api/v1/series/27/metadata-links"
+    page.on(
+        "request",
+        lambda req: (
+            confirms.append(req.method) if req.url.endswith(endpoint + "/confirm") else None
+        ),
+    )
+    page.route("**" + endpoint, lambda route: route.abort(), times=1)
+    with page.expect_response("**" + endpoint + "/confirm") as saved:
+        confirm.click()
+    assert saved.value.ok
+    expect(card).to_contain_text("Provider linked.")
+    expect(card.get_by_role("alert")).to_contain_text("Could not load saved provider links.")
+    retry = card.get_by_role("button", name="Retry loading links")
+    expect(retry).to_be_focused()
+    expect(card.get_by_role("button", name="Link provider")).to_be_disabled()
+    retry.press("Enter")
     expect(card).to_contain_text("Metron 8")
+    assert confirms == ["POST"]
     assert calls["/api/series/"] == 1 and calls[series_detail] == 2
 
     card, dialog = open_provider("issue", "/issues/37", "Link issue metadata provider")
