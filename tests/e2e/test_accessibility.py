@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
+from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import wait_for_htmx
@@ -68,6 +71,28 @@ def test_authenticated_pages_have_no_wcag_aa_violations(
         include=["body"],
         exclude=["#toast-container", ".htmx-indicator"],
     )
+
+
+@pytest.mark.parametrize(
+    "selector,bound_name,fallback_name",
+    [
+        ("[data-testid='sidebar-collapse-toggle']", r"(Expand|Collapse) sidebar", "Toggle sidebar"),
+        (
+            "[aria-controls='header-activity-popover']",
+            r"Background activity.*",
+            "Background activity",
+        ),
+        ("[data-testid='header-theme-toggle']", r"Switch to (dark|light) mode", "Toggle theme"),
+    ],
+)
+def test_shell_icon_buttons_keep_names_without_bound_labels(
+    authed_page, seeded_server, selector, bound_name, fallback_name
+):
+    authed_page.goto(f"{seeded_server}/settings?tab=resolvers")
+    button = authed_page.locator(selector)
+    expect(button).to_have_accessible_name(re.compile(bound_name))
+    button.evaluate("element => element.removeAttribute('aria-label')")
+    expect(button).to_have_accessible_name(fallback_name)
 
 
 def test_header_add_menu_has_no_wcag_aa_violations(
