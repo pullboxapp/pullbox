@@ -430,7 +430,14 @@ def test_apply_unmatched_file_outcome_marks_duplicate_informational_only() -> No
 
 
 @pytest.mark.parametrize(
-    "conflict_type", [None, "mylar_native_identity_conflict", "paired_comicvine_identity_conflict"]
+    "conflict_type",
+    [
+        None,
+        "mylar_native_identity_conflict",
+        "paired_comicvine_identity_conflict",
+        "local_comicvine_identity_conflict",
+        "mixed_folder_comicvine_target_changed",
+    ],
 )
 def test_apply_unmatched_file_outcome_applies_single_owned_shortcut(
     conflict_type: str | None,

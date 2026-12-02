@@ -679,6 +679,15 @@ including its suffix. The importer checks this evidence again before placement.
 The folder name does not supply a missing ID, and matching does not select the
 file, contact a provider, or change the source. Unproven neighbors stay in review.
 
+Ordinary filesystem matching also compares an archive's embedded ComicVine
+issue ID, volume (when known), and exact designation against the saved issue
+before offering it as a match or a competing copy. For example, a matching
+issue ID does not turn a source tagged #4B into library #4A. Step 3 shows
+the differing values and offers **Recheck source** and **Skip this file**.
+A disagreement still present before placement prevents registering the file.
+These checks do not require a volume tag to verify the issue number and do
+not add requirements to recorded Mylar imports.
+
 Local browser import #50 tested a single folder containing generated Metron
 Superman: Red Son #1 and GCD Superman: Secret Identity #1 archives plus an
 untagged neighbor. The two native groups appeared independently under Ready,

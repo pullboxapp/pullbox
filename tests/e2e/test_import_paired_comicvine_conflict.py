@@ -19,25 +19,31 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("action", ["recheck", "skip"])
+@pytest.mark.parametrize("disagreement", ["paired_ids", "library_number"])
 def test_paired_ids_must_agree_before_recheck_can_match(
-    authed_page, seeded_server, tmp_path, browser_name, action
+    authed_page, seeded_server, tmp_path, browser_name, action, disagreement
 ):
     base = 87930000 + 100 * (action == "skip") + 1000 * (browser_name == "firefox")
+    if disagreement == "library_number":
+        base += 2000
     source = tmp_path / "source"
     title = f"Harbor Lights {base}"
     path = source / f"{title} (2024) [cv-{base}]" / "Harbor Lights 003.cbz"
 
-    def write_source(issue_id):
+    def write_source(*, corrected):
+        issue_id = base + (2 if disagreement == "paired_ids" and not corrected else 1)
+        number = "3b" if disagreement == "library_number" and not corrected else "3"
         return _archive(
             path,
             primary="Comic Vine",
             issue_id=str(issue_id),
             series_id=str(base),
-            extra=f"<ComicInfo><Series>{title}</Series><Number>3</Number><Notes>[cv_vol_id:{base}]</Notes>"
+            number=number,
+            extra=f"<ComicInfo><Series>{title}</Series><Number>{number}</Number><Notes>[cv_vol_id:{base}]</Notes>"
             f"<Web>https://comicvine.gamespot.com/issue/4000-{base + 1}/</Web></ComicInfo>",
         )
 
-    original = write_source(base + 2)
+    original = write_source(corrected=False)
 
     async def seed():
         async with get_session_factory()() as session:
@@ -83,12 +89,16 @@ def test_paired_ids_must_agree_before_recheck_can_match(
         '[data-testid="import-review-workspace-table"] button[aria-expanded="false"]'
     ).first.click()
     conflict = page.get_by_test_id("import-review-paired-identity-conflict")
-    expect(conflict).to_contain_text("ComicInfo.xml or MetronInfo.xml")
+    expect(conflict).to_contain_text(
+        "ComicInfo.xml or MetronInfo.xml"
+        if disagreement == "paired_ids"
+        else "as #3B; the library lists it as #3."
+    )
     expect(conflict.get_by_role("link")).to_have_count(0)
     if action == "skip":
         conflict.get_by_role("button", name="Skip this file").click()
     else:
-        original = write_source(base + 1)
+        original = write_source(corrected=True)
         conflict.get_by_role("button", name="Recheck source").click()
         dialog = page.get_by_role("dialog", name="Recheck recorded path")
         dialog.get_by_role("button", name="Recheck recorded path").click()

@@ -283,6 +283,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Folder import no longer offers a tagged file as ready, or as a competing
+  copy, when its ComicVine volume or issue number disagrees with the saved
+  library issue. Step 3 shows the two values: correct the metadata and
+  choose **Recheck source**, or **Skip this file**.
+
 - A folder containing Metron- or GCD-tagged comics can also match a ComicVine-tagged
   file to its existing library issue. Its own issue and series IDs must agree;
   neighboring files do not inherit the match. Nothing is selected automatically.

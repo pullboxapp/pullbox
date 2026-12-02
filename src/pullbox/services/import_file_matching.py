@@ -103,7 +103,10 @@ from pullbox.services.import_workflow_state import (
     SCAN_PROGRESS_FILE_MATCH_START,
     emit_live_progress,
 )
-from pullbox.services.import_xml_identity_conflict import paired_comicvine_conflict
+from pullbox.services.import_xml_identity_conflict import (
+    local_comicvine_conflict,
+    paired_comicvine_conflict,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -1609,7 +1612,15 @@ async def run_import_file_matching(
                 ) * 1000
 
             if job.source_type == ImportSourceType.FILESYSTEM:
-                xml_conflict = paired_comicvine_conflict(file_metron_evidence(imp_file))
+                evidence = file_metron_evidence(imp_file)
+                if match_candidate is not None:
+                    local_issue = match_candidate.matched_issue
+                else:
+                    target = target_index.cv_id_map.get(imp_file.comicvine_issue_id or 0)
+                    local_issue = target[3] if target else None
+                xml_conflict = paired_comicvine_conflict(evidence) or local_comicvine_conflict(
+                    evidence, target_index.existing_series, local_issue
+                )
                 if xml_conflict is not None:
                     match_candidate, metadata_conflict = None, xml_conflict
             if match_candidate is not None:

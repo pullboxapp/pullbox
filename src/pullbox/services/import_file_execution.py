@@ -65,7 +65,10 @@ from pullbox.services.import_file_resolution import (
 from pullbox.services.import_file_selection import set_review_file_selection
 from pullbox.services.import_folder_adoption import apply_import_series_folder_adoption
 from pullbox.services.import_job_actions import seed_action_sequence_cache
-from pullbox.services.import_metron_matching import revalidate_metron_import_target
+from pullbox.services.import_metron_matching import (
+    file_metron_evidence,
+    revalidate_metron_import_target,
+)
 from pullbox.services.import_mixed_comicvine import mixed_comicvine_target_conflict
 from pullbox.services.import_mylar_followup import recorded_mylar_series
 from pullbox.services.import_mylar_native_identity import mylar_placement_conflict
@@ -75,6 +78,7 @@ from pullbox.services.import_placement_recovery import (
 from pullbox.services.import_recovery_source import refresh_recovery_source
 from pullbox.services.import_referenced_sources import revalidate_mylar_in_place_file_root
 from pullbox.services.import_safety_diagnostics import build_import_safety_diagnostics
+from pullbox.services.import_xml_identity_conflict import local_comicvine_conflict
 from pullbox.utilities.settings import restore_file_from_utility_trash
 
 if TYPE_CHECKING:
@@ -1237,6 +1241,12 @@ async def process_import_series_files(
                 imp_file, resolved_issue.series, resolved_issue
             ):
                 raise ValidationError(str(mixed_conflict["rejection_reason"]))
+            if current_job.source_type == ImportSourceType.FILESYSTEM and (
+                cv_conflict := local_comicvine_conflict(
+                    file_metron_evidence(imp_file), resolved_issue.series, resolved_issue
+                )
+            ):
+                raise ValidationError(cv_conflict["rejection_reason"])
 
             confidence = _MATCH_CONFIDENCE_MAP.get(
                 imp_file.match_confidence or "", MatchConfidence.MEDIUM
