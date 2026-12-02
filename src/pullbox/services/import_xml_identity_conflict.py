@@ -4,6 +4,10 @@ from typing import Any
 
 PAIRED_CV_CONFLICT = "paired_comicvine_identity_conflict"
 RECHECK_IDENTITY_MESSAGES = {
+    "mixed_folder_comicvine_target_changed": (
+        "The library issue no longer agrees with this file's ComicVine series and issue IDs. "
+        "Check the source and library metadata, then rescan the folder, or skip this file."
+    ),
     "mylar_native_identity_conflict": (
         "Correct the conflicting provider link or source metadata, then recheck "
         "this Mylar file before choosing an issue. You can skip it for now."

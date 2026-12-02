@@ -66,6 +66,7 @@ from pullbox.services.import_file_selection import set_review_file_selection
 from pullbox.services.import_folder_adoption import apply_import_series_folder_adoption
 from pullbox.services.import_job_actions import seed_action_sequence_cache
 from pullbox.services.import_metron_matching import revalidate_metron_import_target
+from pullbox.services.import_mixed_comicvine import mixed_comicvine_target_conflict
 from pullbox.services.import_mylar_followup import recorded_mylar_series
 from pullbox.services.import_mylar_native_identity import mylar_placement_conflict
 from pullbox.services.import_placement_recovery import (
@@ -1232,6 +1233,10 @@ async def process_import_series_files(
                 placeholder_progress_live_only = False
                 continue
             await revalidate_metron_import_target(session, imp_file, resolved_issue)
+            if mixed_conflict := mixed_comicvine_target_conflict(
+                imp_file, resolved_issue.series, resolved_issue
+            ):
+                raise ValidationError(str(mixed_conflict["rejection_reason"]))
 
             confidence = _MATCH_CONFIDENCE_MAP.get(
                 imp_file.match_confidence or "", MatchConfidence.MEDIUM

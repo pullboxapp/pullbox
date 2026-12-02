@@ -672,6 +672,13 @@ embedded cross-identities must still agree with the local verified links.
 Mylar and folders without native identity evidence keep their existing paths.
 Scan totals count the resulting review groups across incremental batches.
 
+In that mixed-folder review, a ComicVine-tagged file can also match an existing
+library issue. Both the series and issue ID must come from the file and agree
+with the same local issue and parent. If supplied, the issue number must agree
+including its suffix. The importer checks this evidence again before placement.
+The folder name does not supply a missing ID, and matching does not select the
+file, contact a provider, or change the source. Unproven neighbors stay in review.
+
 Local browser import #50 tested a single folder containing generated Metron
 Superman: Red Son #1 and GCD Superman: Secret Identity #1 archives plus an
 untagged neighbor. The two native groups appeared independently under Ready,

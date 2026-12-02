@@ -77,6 +77,7 @@ from pullbox.services.import_metron_matching import (
     load_metron_issue_targets,
     metron_file_candidate,
 )
+from pullbox.services.import_mixed_comicvine import mixed_comicvine_target_conflict
 from pullbox.services.import_mylar_native_identity import (
     load_mylar_native_owners,
     mylar_native_conflict,
@@ -2164,6 +2165,11 @@ def _evaluate_file_match_candidate(
         imp_series=imp_series,
     )
     metadata_conflict: dict[str, Any] | None = None
+
+    if conflict := mixed_comicvine_target_conflict(
+        imp_file, target_series, match_candidate.matched_issue if match_candidate else None
+    ):
+        return None, conflict
 
     if match_candidate is not None:
         cached_issue = target_index.cached_issue_metadata.get(imp_file.comicvine_issue_id or 0)

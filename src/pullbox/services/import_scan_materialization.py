@@ -16,6 +16,7 @@ from pullbox.models.import_job import (
     ImportSourceType,
 )
 from pullbox.services.import_metron_matching import series_evidence, uses_metron_identity
+from pullbox.services.import_mixed_comicvine import separate_verified_comicvine_files
 from pullbox.services.import_native_grouping import (
     group_mylar_native_extras,
     group_native_folder_files,
@@ -82,6 +83,7 @@ async def materialize_discovered_scan_results(
             for discovered in discovered_list
             for group in group_native_folder_files(discovered)
         ]
+        discovered_list = await separate_verified_comicvine_files(session, discovered_list)
     elif job.source_type == ImportSourceType.MYLAR3:
         discovered_list = [
             group
