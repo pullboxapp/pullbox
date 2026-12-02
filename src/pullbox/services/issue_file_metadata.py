@@ -109,6 +109,11 @@ def file_metadata_error(exc: BaseException) -> str:
     if isinstance(exc, IssueMetadataEditError):
         return str(exc)
     code = getattr(exc, "code", "")
+    if code == "invalid_output" and getattr(exc, "field", "") == "credits":
+        return (
+            "MetronInfo.xml does not support a proposed creator role. Open Edit metadata "
+            "and review Creator credits. No role was replaced and no file was changed."
+        )
     if code == "invalid_input" and (name := getattr(exc, "field", "")) in {
         "ComicInfo",
         "MetronInfo",
@@ -566,7 +571,37 @@ def review_metadata_pair(
             reviewed_xml_fields=reviewed_xml_fields,
         )
     except ArchiveMetadataRenderError as exc:
-        # Only descriptive disagreements enter review; identity/schema guards still fail closed.
+        # A proposed credit can be corrected; never admit unsafe or invalid source XML.
+        if editor is not None and exc.code == "invalid_output" and exc.field == "credits":
+            from pullbox.core.metroninfo_schema import metron_credit_roles
+
+            credit_field = next(
+                (r for r in editor_fields if r.key == "issue.credits" and r.editable), None
+            )
+            invalid = next(
+                (
+                    role
+                    for credit in issue.values.credits or ()
+                    for role in credit.role.split(", ")
+                    if role and role.title() not in metron_credit_roles()
+                ),
+                None,
+            )
+            if credit_field is not None and invalid is not None:
+                note = (
+                    f"MetronInfo.xml does not support the creator role '{invalid}'. "
+                    "Select Creator credits to enter a supported role, or close without changes."
+                )
+                credit_field.differs = True
+                credit_field.supported_credit_roles = metron_credit_roles()
+                credit_field.reason = f"{note} {credit_field.reason}".strip()
+                conflicts = [c for c in conflicts if c.key != credit_field.key]
+                conflicts.append(
+                    FileMetadataConflict(
+                        key=credit_field.key, label=credit_field.label, options=[], note=note
+                    )
+                )
+                return series, issue, editor_fields, conflicts, shared_choices, None, editor
         if (
             editor is not None
             and exc.code == "invalid_price"

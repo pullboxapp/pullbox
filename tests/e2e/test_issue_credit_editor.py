@@ -4,6 +4,8 @@ import pytest
 from playwright.sync_api import expect
 
 from pullbox.database import get_session_factory
+from pullbox.schemas.metadata_credits import MetadataCredit
+from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
 from tests.e2e.conftest import _run_async_blocking
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_issue_tag_editor import source
@@ -60,3 +62,45 @@ def test_preview_additional_creator_from_existing_xml(
     ).to_be_visible()
     editor.get_by_role("button", name="Close", exact=True).click()
     assert (path.read_bytes(), path.stat().st_mtime_ns) == original
+
+
+def test_review_unsupported_library_credit_without_guessing_a_role(
+    authed_page, seeded_server, credit_issue
+):
+    page = authed_page
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    factory = get_session_factory()
+
+    async def set_credits(credits):
+        async with factory.begin() as session:
+            old = (await read_issue_credits(session, [issue])).get(issue, ())
+            await write_issue_credits(session, {issue: credits})
+        return old
+
+    _run_async_blocking(source(factory, plan, path, "", ""))
+    previous = _run_async_blocking(
+        set_credits((MetadataCredit(name="Creator", role="art director, writer"),))
+    )
+    original = path.read_bytes(), path.stat().st_mtime_ns
+    try:
+        page.goto(f"{seeded_server}/issues/{issue}")
+        page.get_by_role("button", name="Edit metadata", exact=True).click()
+        editor = page.get_by_role("dialog", name="Edit issue metadata")
+        field = editor.get_by_role("group", name="Creator credits", exact=True)
+        expect(field).to_contain_text("does not support the creator role 'art director'")
+        expect(editor.get_by_role("button", name="Apply selected changes")).to_be_disabled()
+        field.get_by_text("Supported creator roles", exact=True).press("Enter")
+        expect(field.get_by_text("Writer, Script,", exact=False)).to_be_visible()
+        field.get_by_label("Update Creator credits").check()
+        field.get_by_role("button", name="Value source for Creator credits").click()
+        page.get_by_role("option", name="Enter correction", exact=True).click()
+        draft = field.get_by_label("New Creator credits")
+        expect(draft).to_have_value("Creator | art director, writer")
+        draft.fill("Creator | other, writer")
+        editor.get_by_role("button", name="Update preview").click()
+        expect(editor.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+        editor.get_by_role("button", name="Close", exact=True).click()
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == original
+    finally:
+        _run_async_blocking(set_credits(previous))

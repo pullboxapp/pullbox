@@ -24,6 +24,51 @@ pytest_plugins = ["conftest_security"]
 sec_db = _sec_db
 
 
+async def test_unrepresentable_creator_role_can_be_reviewed_without_changing_the_comic(
+    authenticated_client, sec_db, tmp_path
+):
+    from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        stored = (MetadataCredit(name="Creator", role="art director, writer"),)
+        async with sec_db.begin() as session:
+            await write_issue_credits(session, {issue: stored})
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        base = f"/api/v1/issues/{issue}/metadata-editor"
+        headers = csrf(authenticated_client)
+        for edits in ({}, {"description": {"source": "custom", "value": "Reviewed summary"}}):
+            response = await authenticated_client.post(
+                base + "/preview", json={"edits": edits}, headers=headers
+            )
+            assert response.status_code == 200, response.text
+            review = response.json()
+            assert not review["ready"] and not review["changes"]
+            field = next(f for f in review["editor_fields"] if f["key"] == "issue.credits")
+            assert field["editable"] and field["differs"] and "art director" in field["reason"]
+            assert any(
+                c["key"] == "issue.credits" and not c["selected"] for c in review["conflicts"]
+            )
+            refused = await authenticated_client.post(
+                base + "/write",
+                json={"edits": edits, "review_key": review["review_key"]},
+                headers=headers,
+            )
+            assert refused.status_code == 409
+        corrected = {"credits": {"source": "custom", "value": "Creator | other, writer"}}
+        response = await authenticated_client.post(
+            base + "/preview", json={"edits": corrected}, headers=headers
+        )
+        assert response.status_code == 200 and response.json()["ready"]
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        async with sec_db() as session:
+            assert (await read_issue_credits(session, [issue]))[issue] == stored
+        assert (
+            await authenticated_client.get(f"/api/v1/issues/{issue}/file-metadata/job")
+        ).json() == {"job": None}
+
+
 async def test_editor_adds_a_credit_beside_an_identified_creator(
     authenticated_client, sec_db, tmp_path
 ):

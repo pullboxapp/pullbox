@@ -266,6 +266,7 @@ class IssueMetadataEditorField(BaseModel):
     primary_link_locked: bool = Field(default=False, exclude_if=lambda v: not v)
     reset_only: bool = Field(default=False, exclude_if=lambda v: not v)
     allowed_values: tuple[str, ...] = ()
+    supported_credit_roles: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
     options: list[IssueMetadataEditorOption] = Field(default_factory=list)
     overridden: bool = False
     differs: bool = False

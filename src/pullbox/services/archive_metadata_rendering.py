@@ -27,7 +27,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
 )
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
-from pullbox.core.metroninfo_schema import validate_metroninfo_xml
+from pullbox.core.metroninfo_schema import metron_credit_roles, validate_metroninfo_xml
 from pullbox.schemas.issue_file_metadata import SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import comicinfo_arcs
@@ -727,7 +727,10 @@ def _render_credits(
         if credit.role:
             roles = ET.SubElement(node, "Roles")
             for role in credit.role.split(", "):
-                ET.SubElement(roles, "Role").text = role.title()
+                label = role.title()
+                if label not in metron_credit_roles():
+                    raise ArchiveMetadataRenderError("invalid_output", "credits")
+                ET.SubElement(roles, "Role").text = label
 
 
 def _assert_container_replaceable(node: ET.Element, field: str) -> None:

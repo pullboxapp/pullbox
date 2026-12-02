@@ -24,6 +24,12 @@
     <p class="text-xs text-pb-text-sec" x-show="field.current_source_label" x-text="field.current_source_label ? 'Saved source: ' + field.current_source_label : ''"></p>
     <p class="text-sm text-pb-text whitespace-pre-wrap break-words max-h-32 overflow-y-auto" x-show="field.selected && !choicesDirty" x-text="'Approved preview: ' + (editorValueLabel(field, field.proposed) || 'Cleared')"></p>
     <p class="text-xs text-pb-text-sec" x-show="field.reason" x-text="field.reason"></p>
+    <template x-if="field.supported_credit_roles && field.supported_credit_roles.length">
+      <details class="text-sm text-pb-text">
+        <summary class="cursor-pointer font-semibold">Supported creator roles</summary>
+        <p class="mt-1 text-pb-text-sec" x-text="field.supported_credit_roles.join(', ')"></p>
+      </details>
+    </template>
     <template x-if="field.editable && editorDrafts[field.key]">
       <div class="space-y-2">
         <label class="flex items-center gap-2 text-sm text-pb-text">

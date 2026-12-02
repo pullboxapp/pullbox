@@ -4,6 +4,7 @@ from functools import lru_cache
 from importlib.resources import files
 
 from xmlschema import XMLResource, XMLSchema11
+from xmlschema.validators import XsdAtomicRestriction
 
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 
@@ -20,6 +21,15 @@ def _schema() -> XMLSchema11:
         use_cache=False,
         use_location_hints=False,
     )
+
+
+@lru_cache(maxsize=1)
+def metron_credit_roles() -> tuple[str, ...]:
+    """Read the same pinned role vocabulary for validation and editor guidance."""
+    kind = _schema().types["roleValues"]
+    if not isinstance(kind, XsdAtomicRestriction) or not kind.enumeration:
+        raise RuntimeError("Bundled MetronInfo schema has no creator role vocabulary.")
+    return tuple(str(value) for value in kind.enumeration)
 
 
 def validate_metroninfo_xml(payload: bytes | str) -> None:
