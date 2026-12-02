@@ -26,9 +26,10 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.usefixtures("unpaired_import")
-def test_copy_instead_rechecks_owned_target(authed_page, seeded_server, tmp_path):
+def test_copy_instead_rechecks_owned_target(authed_page, seeded_server, tmp_path, monkeypatch):
     factory = get_session_factory()
     issue, first, _ = _run_async_blocking(tagged_manual_source(factory, tmp_path, 2, "move"))
+    monkeypatch.setenv("HOME", str(first.parent.resolve()))
     members = write_tagged_download(tmp_path / "replacement.cbz", 12)
     second = nonzip_archive(first.with_suffix(".cb7"), list(members.items()))
     before = second.read_bytes(), second.stat().st_mtime_ns

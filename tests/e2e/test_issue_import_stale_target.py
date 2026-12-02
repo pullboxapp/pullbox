@@ -24,12 +24,10 @@ pytestmark = pytest.mark.e2e
 def pick(page, path):
     page.get_by_test_id("issue-action-import").click()
     picker = page.get_by_test_id("file-browser-modal")
+    home = picker.get_by_role("button", name="Home", exact=True)
+    expect(home).to_have_attribute("title", str(path.parent.resolve()))
+    home.click()
     entry = picker.get_by_test_id("file-browser-file-entry").get_by_text(path.name, exact=True)
-    if not entry.is_visible():
-        for part in path.parent.resolve().parts[1:]:
-            picker.get_by_test_id("file-browser-directory-entry").get_by_text(
-                part, exact=True
-            ).click()
     entry.click()
 
 
@@ -40,6 +38,7 @@ def test_wanted_tab_rechecks_current_file_before_replacement(
     get_settings.cache_clear()
     factory = get_session_factory()
     issue, first, _ = _run_async_blocking(tagged_manual_source(factory, tmp_path, 2, "copy"))
+    monkeypatch.setenv("HOME", str(first.parent.resolve()))
     members = write_tagged_download(tmp_path / "replacement.cbz", 12)
     second = nonzip_archive(first.with_suffix(".cb7"), list(members.items()))
     sources = [p.read_bytes() for p in (first, second)]
