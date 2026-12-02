@@ -69,6 +69,28 @@ async def test_add_page_displays_source_control_partial_results_and_source_bound
     discovery[1].assert_not_awaited()
 
 
+async def test_result_shows_provider_volume_and_distinguishes_zero_issues_from_unknown(
+    authenticated_client, discovery
+):
+    rows = []
+    for number, volume, count in ((42, "1", 0), (43, "2", 1), (44, None, None)):
+        row = candidate(Source.METRON_API, number, "Same title")
+        rows.append(row.model_copy(update={"volume": volume, "issue_count": count}))
+    discovery[0].return_value.results = rows
+    response = await authenticated_client.get("/series/add?q=Same+title&source=metron_api")
+    assert response.status_code == 200
+    for row, expected in zip(
+        rows, (("Volume 1", "0 issues"), ("Volume 2", "1 issue"), ()), strict=True
+    ):
+        card = response.text.split(f'id="metadata-result-metron-{row.external_id}"', 1)[1].split(
+            "</article>", 1
+        )[0]
+        for label in expected:
+            assert f">{label}</span>" in card
+        if not expected:
+            assert ">Volume " not in card and " issues</span>" not in card
+
+
 async def test_pending_preview_requires_login(unauthenticated_client, sec_user, discovery):
     response = await unauthenticated_client.get(
         "/htmx/series/local-preview?q=Example", headers={"HX-Request": "true"}

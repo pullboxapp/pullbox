@@ -50,7 +50,8 @@
         <div class="add-series-result-meta">
           {% if result_publisher %}<span>{{ result_publisher }}</span>{% endif %}
           {% if result_year %}<span>{{ result_year }}</span>{% endif %}
-          {% if result_issue_count %}<span>{{ result_issue_count }} issues</span>{% endif %}
+          {% if result_card_is_add and r.volume %}<span>Volume {{ r.volume }}</span>{% endif %}
+          {% if result_issue_count or (result_card_is_add and result_issue_count == 0) %}<span>{{ result_issue_count }} issue{% if result_issue_count != 1 %}s{% endif %}</span>{% endif %}
           {% if result_card_is_add %}
             {{ result_sources(r.source_label, r.also_from_labels) }}
             {% if result_cv_url %}
@@ -113,7 +114,7 @@
             data-series-title="{{ result_title }}"
             data-series-publisher="{{ result_publisher or '' }}"
             data-series-year="{{ result_year or '' }}"
-            data-series-issue-count="{{ result_issue_count or '' }}"
+            data-series-issue-count="{{ result_issue_count if result_issue_count is not none else '' }}"
             data-series-cover-url="{{ r.cover_url or '' }}"
             data-series-description="{{ (r.description|striptags|truncate(260)) if r.description else '' }}"
             data-series-folder-preview="{{ r.folder_preview or '' }}"

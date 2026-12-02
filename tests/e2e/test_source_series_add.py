@@ -101,6 +101,28 @@ def test_preview_then_add_sends_only_source_identity_revision_and_root(
     assert isinstance(adds[0]["library_root_id"], int)
 
 
+def test_dialog_shows_the_selected_providers_volume_without_reusing_it(authed_page, seeded_server):
+    page = authed_page
+
+    def respond(route):
+        identifier = route.request.post_data_json["external_id"]
+        payload = preview(identifier=identifier)
+        payload["series"]["data"]["volume"] = "3" if identifier == "42" else None
+        route.fulfill(json=payload)
+
+    page.route("**/api/v1/metadata/series/preview", respond)
+    page.goto(f"{seeded_server}/series/add")
+    dialog = page.get_by_test_id("add-series-dialog")
+    for identifier in ("42", "43"):
+        open_result(page, identifier=identifier)
+        expect(dialog.get_by_role("button", name="Add series", exact=True)).to_be_enabled()
+        if identifier == "42":
+            expect(dialog.get_by_text("Volume 3", exact=False)).to_be_visible()
+        else:
+            expect(dialog).not_to_contain_text("Volume 3")
+        dialog.get_by_role("button", name="Close add series dialog").click()
+
+
 def test_blocked_sidecar_offers_folder_review_not_another_add(authed_page, seeded_server):
     page = authed_page
     calls = []

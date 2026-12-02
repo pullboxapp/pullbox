@@ -166,6 +166,7 @@ function addSeries(config = {}) {
     selectedPublisher: '',
     selectedYear: null,
     selectedIssueCount: null,
+    selectedVolume: null,
     selectedCoverUrl: '',
     selectedDescription: '',
     selectedFolderPreview: '',
@@ -313,6 +314,7 @@ function addSeries(config = {}) {
         this.selectedTitle = profile.title;
         this.selectedPublisher = profile.publisher || '';
         this.selectedYear = profile.year_start || null;
+        this.selectedVolume = profile.volume ?? null;
         this.selectedIssueCount = profile.issue_count ?? null;
         this.selectedCoverUrl = safeSeriesCoverUrl(profile.image_url);
         if (data.issues?.status !== 'ok' || !data.issues.data ||
@@ -549,7 +551,7 @@ function selectResult(payload, sourceEl = null, targetComponent = null) {
   component.selectedTitle = resolvedPayload.title || '';
   component.selectedPublisher = resolvedPayload.publisher || '';
   component.selectedYear = resolvedPayload.year || null;
-  component.selectedIssueCount = resolvedPayload.issueCount || null;
+  component.selectedIssueCount = resolvedPayload.issueCount ?? null;
   component.selectedCoverUrl = safeSeriesCoverUrl(resolvedPayload.coverUrl);
   component.selectedDescription = resolvedPayload.description || '';
   component.selectedFolderPreview = resolvedPayload.folderPreview || '';
