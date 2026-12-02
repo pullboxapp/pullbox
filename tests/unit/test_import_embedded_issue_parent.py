@@ -174,6 +174,53 @@ async def test_issue_only_comicinfo_matches_parent_and_files(db_session):
     assert all(file.status == ImportedFileStatus.MATCHED for file in files)
 
 
+@pytest.mark.parametrize("method", ["folder_cv_id", "comicinfo_cv_id"])
+async def test_known_volume_verifies_issue_only_links_from_local_cache(db_session, method):
+    job, series, files = await _seed(
+        db_session, [101, 102, 103, 104], status=ImportSeriesStatus.MATCHED
+    )
+    series.cv_id, series.cv_title, series.cv_match_method = 177600, "1776", method
+    provider = LocalIdentityProvider(
+        {"101": _issue(101), "103": _issue(103, "888", 3), "104": _issue(104, number=5)}
+    )
+
+    await _service(job, provider)._run_file_matching(db_session, job)
+
+    assert [file.matched_issue_cv_id for file in files] == [101, None, None, None]
+    assert [file.status for file in files] == [
+        ImportedFileStatus.MATCHED,
+        ImportedFileStatus.NO_MATCH,
+        ImportedFileStatus.NO_MATCH,
+        ImportedFileStatus.NO_MATCH,
+    ]
+    assert files[-1].diagnostics["conflict_type"] == "comicinfo_issue_number_mismatch"
+    assert provider.batches == [["101", "102", "103", "104"]]
+
+
+@pytest.mark.parametrize("case", ["mylar", "untrusted", "disputed_sibling", "outage"])
+async def test_known_volume_does_not_promote_unproven_links(db_session, case):
+    ids = [101, 101] if case == "disputed_sibling" else [101]
+    job, series, files = await _seed(db_session, ids, status=ImportSeriesStatus.MATCHED)
+    series.cv_id, series.cv_title, series.cv_match_method = 177600, "1776", "folder_cv_id"
+    provider = LocalIdentityProvider({"101": _issue(101)})
+    if case == "mylar":
+        job.source_type = ImportSourceType.MYLAR3
+    elif case == "untrusted":
+        files[0].diagnostics = {"metadata_signals": {"comicvine_issue_id": "filename"}}
+    elif case == "disputed_sibling":
+        files[1].diagnostics = {**files[1].diagnostics, "comicvine_series_id": 999}
+    else:
+        provider.get_issue_batch_cached = AsyncMock(side_effect=CatalogError("offline"))
+
+    await _service(job, provider)._run_file_matching(db_session, job)
+
+    assert all(file.matched_issue_cv_id is None for file in files)
+    assert all(file.status == ImportedFileStatus.NO_MATCH for file in files)
+    assert provider.batches == []
+    if case == "outage":
+        provider.get_issue_batch_cached.assert_awaited_once_with(["101"])
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -300,20 +347,21 @@ async def test_issue_parent_requires_matching_cached_series_profile(db_session):
 
 
 @pytest.mark.parametrize(
-    "identity, expected_id",
+    "identity, expected_id, folder_has_cv_id",
     [
-        ("<Web>https://comicvine.gamespot.com/issue/4000-100/</Web>", 100),
-        ("<Notes>[cv_issue_id:100]</Notes>", 100),
-        ("<Notes>Scraped metadata from ComicVine [CVDB100].</Notes>", None),
+        ("<Web>https://comicvine.gamespot.com/issue/4000-100/</Web>", 100, False),
+        ("<Web>https://comicvine.gamespot.com/issue/4000-100/</Web>", 100, True),
+        ("<Notes>[cv_issue_id:100]</Notes>", 100, False),
+        ("<Notes>Scraped metadata from ComicVine [CVDB100].</Notes>", None, False),
     ],
 )
 async def test_real_cbz_scan_uses_embedded_issue_identity_without_changing_archive(
-    db_session, tmp_path, monkeypatch, identity, expected_id
+    db_session, tmp_path, monkeypatch, identity, expected_id, folder_has_cv_id
 ):
     reader = installed_reader(tmp_path)
     monkeypatch.setattr("pullbox.services.catalog.reader.get_catalog_reader", lambda: reader)
     source = tmp_path / "imports"
-    folder = source / "Batman (2016)"
+    folder = source / ("Batman (2016) [cv-10]" if folder_has_cv_id else "Batman (2016)")
     folder.mkdir(parents=True)
     comic = folder / "Batman 0.5 (2016).cbz"
     with zipfile.ZipFile(comic, "w") as archive:
@@ -347,9 +395,14 @@ async def test_real_cbz_scan_uses_embedded_issue_identity_without_changing_archi
     assert file.status == ImportedFileStatus.MATCHED
     assert file.matched_issue_cv_id == 100
     assert file.comicvine_issue_id == expected_id
-    assert item.diagnostics["reason"] == (
-        "comicinfo_issue_parent_verified" if expected_id else "local_catalog_title_year_verified"
-    )
+    if folder_has_cv_id:
+        assert item.cv_match_method == "folder_cv_id"
+    else:
+        assert item.diagnostics["reason"] == (
+            "comicinfo_issue_parent_verified"
+            if expected_id
+            else "local_catalog_title_year_verified"
+        )
     assert file.diagnostics.get("comicvine_series_id") is None
     assert remote.mock_calls == []
     assert hashlib.sha256(comic.read_bytes()).digest() == original

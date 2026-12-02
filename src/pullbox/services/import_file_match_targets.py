@@ -88,6 +88,7 @@ async def load_file_match_target_index(
     metadata_provider: MetadataProvider | None,
     files: list[ImportedFile] | None = None,
     series_file_count: int | None = None,
+    filesystem_scan: bool = False,
 ) -> FileMatchTargetIndex:
     """Load issue identity maps for a matched or duplicate imported series."""
     target_index = FileMatchTargetIndex()
@@ -134,6 +135,14 @@ async def load_file_match_target_index(
 
     trusted_source_index = _trusted_source_issue_target_index(imp_series, files or [])
     if trusted_source_index is not None:
+        if filesystem_scan and imp_series.cv_match_method in {"folder_cv_id", "comicinfo_cv_id"}:
+            missing = _unverified_comicinfo_links(files or [], trusted_source_index)
+            if missing:
+                cached = await _cached_embedded_issue_target_index(
+                    imp_series, missing, metadata_provider
+                )
+                trusted_source_index.cv_id_map.update(cached.cv_id_map)
+                trusted_source_index.cached_issue_metadata.update(cached.cached_issue_metadata)
         return trusted_source_index
 
     if imp_series.cv_id is not None and metadata_provider is not None:
@@ -187,6 +196,29 @@ async def load_file_match_target_index(
                 target_index.number_map[summary.issue_number] = entry
 
     return target_index
+
+
+def _unverified_comicinfo_links(
+    files: list[ImportedFile], index: FileMatchTargetIndex
+) -> list[ImportedFile]:
+    """Read only missing issue links; never lend a cache hit to a conflicting sibling."""
+    links = []
+    excluded = set()
+    for file in files:
+        issue_id = file.comicvine_issue_id
+        if issue_id is None or issue_id in index.cv_id_map:
+            continue
+        signals = (file.diagnostics or {}).get("metadata_signals")
+        if (
+            isinstance(signals, dict)
+            and signals.get("comicvine_issue_id") == "comicinfo"
+            and _trusted_issue_series_id(file) is None
+            and not _trusted_source_identity_conflicts(file)
+        ):
+            links.append(file)
+        else:
+            excluded.add(issue_id)
+    return [file for file in links if file.comicvine_issue_id not in excluded]
 
 
 async def _cached_embedded_issue_target_index(

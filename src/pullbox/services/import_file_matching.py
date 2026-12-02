@@ -7,6 +7,7 @@ import tempfile
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
+from functools import partial
 from inspect import isawaitable, iscoroutine
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -1200,6 +1201,10 @@ async def _load_file_page_target_index(
             progress_callback=progress_callback,
             emit_file_matching_progress=emit_file_matching_progress,
             raise_if_cancelled=raise_if_cancelled,
+            load_file_match_target_index=partial(
+                load_file_match_target_index,
+                filesystem_scan=job.source_type == ImportSourceType.FILESYSTEM,
+            ),
         )
     target_index.mylar_native_owners = await load_mylar_native_owners(session, files)
     _ensure_bounded_target_index(target_index)
@@ -1208,6 +1213,7 @@ async def _load_file_page_target_index(
 
 async def _reload_file_page_target_index_after_deferred_identity(
     session: AsyncSession,
+    job: ImportJob,
     imp_series: ImportedSeries,
     files: list[ImportedFile],
     *,
@@ -1230,6 +1236,7 @@ async def _reload_file_page_target_index_after_deferred_identity(
             metadata_provider=metadata_provider,
             files=files,
             series_file_count=series_file_count,
+            filesystem_scan=job.source_type == ImportSourceType.FILESYSTEM,
         )
     target_index.mylar_native_owners = await load_mylar_native_owners(session, files)
     _ensure_bounded_target_index(target_index)
@@ -1497,6 +1504,7 @@ async def run_import_file_matching(
                 ):
                     target_index = await _reload_file_page_target_index_after_deferred_identity(
                         session,
+                        job,
                         imp_series,
                         files,
                         series_file_count=stable_series_file_count,
@@ -1573,6 +1581,7 @@ async def run_import_file_matching(
                 ):
                     target_index = await _reload_file_page_target_index_after_deferred_identity(
                         session,
+                        job,
                         imp_series,
                         files,
                         series_file_count=stable_series_file_count,
