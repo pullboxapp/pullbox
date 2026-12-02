@@ -210,6 +210,50 @@ def test_gcd_result_artwork_is_local_and_optional(
     assert 0 < len(paths) < 20 and all(path.startswith(seeded_server) for path in paths)
 
 
+@pytest.mark.parametrize("metron_search", [Source.GCD_API_V2], indirect=True)
+def test_scrolling_past_queued_covers_defers_lookup_until_visible_again(
+    authed_page, seeded_server, metron_search
+):
+    page = authed_page
+    lookups = []
+    held = []
+
+    def thumbnail(route):
+        lookups.append(route.request.url.split("/thumbnail?")[0].rsplit("/", 1)[1])
+        if len(lookups) == 1:
+            held.append(route)
+        else:
+            route.fulfill(status=404)
+
+    pattern = "**/api/v1/metadata/gcd/series/*/thumbnail?*"
+    page.route(pattern, thumbnail)
+    with page.expect_request(pattern):
+        page.goto(
+            f"{seeded_server}/series/add?q=Scrolling+covers&source=gcd_api_v2&sort=title",
+            wait_until="domcontentloaded",
+        )
+    covers = page.get_by_test_id("add-series-result-card").locator("[data-cover-series-id]")
+    expect(covers).to_have_count(20)
+    first_lookup = lookups[0]
+    skipped = covers.first if first_lookup != "1" else covers.nth(1)
+    skipped_id = skipped.get_attribute("data-cover-series-id")
+    try:
+        expect(skipped).to_be_in_viewport()
+        covers.last.scroll_into_view_if_needed()
+        expect(covers.last).to_be_in_viewport()
+        expect(skipped).not_to_be_in_viewport()
+        assert lookups == [first_lookup]
+    finally:
+        held.pop().fulfill(status=404)
+    expect(covers.last).to_have_attribute("data-cover-state", "unavailable")
+    assert skipped_id not in lookups
+
+    skipped.scroll_into_view_if_needed()
+    expect(skipped).to_have_attribute("data-cover-state", "unavailable")
+    assert lookups.count(skipped_id) == 1
+    assert lookups.count(first_lookup) == 1
+
+
 def test_uninstalled_comicvine_catalog_points_to_download_not_credentials(
     authed_page, seeded_server
 ):

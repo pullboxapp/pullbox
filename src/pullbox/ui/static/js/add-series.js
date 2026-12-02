@@ -16,13 +16,11 @@ function safeSeriesCoverUrl(value) {
 function metadataSeriesCover(config = {}) {
   return {
     coverUrl: '', coverLoaded: false, coverState: 'pending',
-    coverDisposed: false, coverController: null, coverObserver: null,
+    coverDisposed: false, coverVisible: false, coverController: null, coverObserver: null,
     init() {
       this.coverObserver = new IntersectionObserver(entries => {
-        if (entries.some(entry => entry.isIntersecting)) {
-          this.coverObserver.disconnect();
-          this.queueSeriesCover(this);
-        }
+        this.coverVisible = entries[entries.length - 1].isIntersecting;
+        if (this.coverVisible) this.queueSeriesCover(this);
       });
       this.coverObserver.observe(this.$el);
     },
@@ -32,7 +30,8 @@ function metadataSeriesCover(config = {}) {
       this.coverController?.abort();
     },
     async loadCover() {
-      if (this.coverDisposed || !this.$el.isConnected) return;
+      if (this.coverDisposed || !this.coverVisible || !this.$el.isConnected) return;
+      this.coverObserver.disconnect();
       const controller = new AbortController();
       this.coverController = controller;
       const timeout = setTimeout(() => controller.abort(), 15000);
@@ -188,8 +187,11 @@ function addSeries(config = {}) {
     },
 
     queueSeriesCover(cover) {
-      this.coverQueue = this.coverQueue.filter(item => !item.coverDisposed && item.$el.isConnected);
-      if (this.coverQueue.length < 20) this.coverQueue.push(cover);
+      this.coverQueue = this.coverQueue.filter(item =>
+        item.coverVisible && !item.coverDisposed && item.$el.isConnected);
+      if (this.coverQueue.length < 20 && !this.coverQueue.some(item => item.$el === cover.$el)) {
+        this.coverQueue.push(cover);
+      }
       this.processSeriesCovers();
     },
 
