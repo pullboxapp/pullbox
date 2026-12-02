@@ -1141,13 +1141,19 @@ async def _reset_seeded_reader_state() -> None:
 # ── Server Fixtures ───────────────────────────────────────────────────
 
 
+class _LiveServerURL(str):
+    """Carry the server loop alongside its URL for fixtures using the app's DB pool."""
+
+    loop: asyncio.AbstractEventLoop
+
+
 @contextlib.contextmanager
 def _running_live_server(
     *, before_migration: Callable[[Path, Path], None] | None = None
-) -> Generator[str, None, None]:
+) -> Generator[_LiveServerURL, None, None]:
     """Start an isolated live server, optionally upgrading an existing test library."""
     port = _find_free_port()
-    base_url = f"http://127.0.0.1:{port}"
+    base_url = _LiveServerURL(f"http://127.0.0.1:{port}")
 
     # Create a temp directory for the test database
     # The app-owned catalog rejects symlink ancestors, including macOS's /var alias.
@@ -1238,6 +1244,7 @@ def _running_live_server(
 
     try:
         _wait_for_server(base_url, timeout=20.0)
+        base_url.loop = server.servers[0].get_loop()
         yield base_url
     finally:
         server.should_exit = True
@@ -1278,7 +1285,7 @@ def _running_live_server(
 
 
 @pytest.fixture(scope="module")
-def live_server() -> Generator[str, None, None]:
+def live_server() -> Generator[_LiveServerURL, None, None]:
     """Keep a module's real migrations, imports and library edits out of other modules."""
     with _running_live_server() as base_url:
         yield base_url
@@ -1365,7 +1372,7 @@ def first_run_server() -> Generator[str, None, None]:
 
 
 @pytest.fixture(scope="module")
-def seeded_server(live_server: str) -> Generator[str, None, None]:
+def seeded_server(live_server: _LiveServerURL) -> Generator[str, None, None]:
     """Seed the live server with test data (admin user, series, issues).
 
     Creates an admin user via the setup API endpoint, then adds
@@ -1398,8 +1405,16 @@ def seeded_server(live_server: str) -> Generator[str, None, None]:
     if login_resp.status_code != 200:
         raise RuntimeError(f"Login failed ({login_resp.status_code}): {login_resp.text}")
 
-    _run_async_blocking(_seed_series_library_data())
-    _run_async_blocking(_seed_usage_stats_choice())
+    async def seed() -> None:
+        await _seed_series_library_data()
+        await _seed_usage_stats_choice()
+
+    seeded = asyncio.run_coroutine_threadsafe(seed(), live_server.loop)
+    try:
+        seeded.result(timeout=30)
+    except TimeoutError:
+        seeded.cancel()
+        raise
 
     yield live_server
 
