@@ -288,6 +288,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Story Arc confirmation buttons now name the action instead of saying
+  **Confirm**. Removing an issue from the reading order says **Remove from arc**;
+  removing a managed arc file says **Move to Trash** or **Remove arc file**,
+  depending on your Trash setting.
+
 - On **Series Details** and **Issue Details**, a failed read no longer makes
   saved provider links look missing. **Retry loading links** checks the library
   again without repeating a link, refreshing metadata, or changing files.

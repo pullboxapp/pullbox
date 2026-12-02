@@ -63,7 +63,7 @@
                           <button
                             type="button"
                             class="btn-secondary btn-sm"
-                            @click="pbConfirm({ title: 'Reference identical artifact?', message: 'Pullbox will record this identical existing file as referenced. It remains user-owned, and the canonical library file will stay in place.', confirmLabel: 'Reference artifact' }).then((ok) => { if (ok) $el.form.requestSubmit() })"
+                            @click="pbConfirm({ title: 'Reference identical artifact?', message: 'Pullbox will record this identical existing file as referenced. It remains user-owned, and the canonical library file will stay in place.', confirmText: 'Reference artifact', destructive: false }).then((ok) => { if (ok) $el.form.requestSubmit() })"
                           >
                             Reference identical
                           </button>
@@ -183,7 +183,7 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm text-pb-error"
-                                @click="pbConfirm({ title: 'Remove this arc file?', message: '{% if placement_trash_enabled %}The arc copy or link will go to Trash.{% else %}Trash is off. The arc copy or link will be permanently removed.{% endif %} The original library comic will stay in place.', confirmLabel: '{{ 'Move to Trash' if placement_trash_enabled else 'Remove arc file' }}', danger: true }).then((ok) => { if (ok) $el.form.requestSubmit() })"
+                                @click="pbConfirm({ title: 'Remove this arc file?', message: '{% if placement_trash_enabled %}The arc copy or link will go to Trash.{% else %}Trash is off. The arc copy or link will be permanently removed.{% endif %} The original library comic will stay in place.', confirmText: '{{ 'Move to Trash' if placement_trash_enabled else 'Remove arc file' }}', destructive: true }).then((ok) => { if (ok) $el.form.requestSubmit() })"
                               >
                                 {{ 'Retry removal' if item.retry_trash else 'Remove managed copy' }}
                               </button>
@@ -198,7 +198,7 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm"
-                                @click="pbConfirm({ title: 'Forget referenced artifact?', message: 'Pullbox will remove only its placement record. The referenced user-owned artifact and canonical library file will stay in place.', confirmLabel: 'Forget reference' }).then((ok) => { if (ok) $el.form.requestSubmit() })"
+                                @click="pbConfirm({ title: 'Forget referenced artifact?', message: 'Pullbox will remove only its placement record. The referenced user-owned artifact and canonical library file will stay in place.', confirmText: 'Forget reference', destructive: true }).then((ok) => { if (ok) $el.form.requestSubmit() })"
                               >
                                 Forget reference
                               </button>

@@ -491,6 +491,35 @@ def test_reader_rechecks_damaged_chapter_before_an_explicit_jump(
     assert not damaged.exists()
 
 
+def test_arc_confirmations_name_the_action_and_cancel_without_submitting(
+    authed_page: Page, seeded_server: str, arc_reader: int
+) -> None:
+    page = authed_page
+    page.goto(f"{seeded_server}/story-arcs/{arc_reader}")
+    submissions = []
+    page.on("request", lambda req: submissions.append(req.url) if req.method == "POST" else None)
+    for opener, title, action in (
+        (
+            page.get_by_role("button", name="Archive Story Arc", exact=True),
+            "Archive Story Arc?",
+            "Archive",
+        ),
+        (
+            page.get_by_role("button", name=re.compile(r"^Remove issue .* from Story Arc$")).first,
+            "Remove issue from Story Arc?",
+            "Remove from arc",
+        ),
+    ):
+        opener.click()
+        dialog = page.get_by_role("dialog", name=title)
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+        expect(dialog.get_by_role("button", name=action, exact=True)).to_be_visible()
+        dialog.get_by_role("button", name="Cancel").press("Enter")
+        expect(dialog).to_be_hidden()
+        expect(opener).to_be_enabled()
+    assert not any(f"/story-arcs/{arc_reader}/" in url for url in submissions)
+
+
 @pytest.mark.parametrize("theme", ["light", "dark", "tron"])
 def test_review_arc_file_paths_before_deleting_or_cancelling(
     authed_page: Page, seeded_server: str, arc_reader: int, theme: str

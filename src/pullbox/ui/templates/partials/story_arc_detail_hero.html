@@ -135,7 +135,7 @@
               data-testid="story-arc-action-archive"
               class="btn-danger"
               aria-describedby="story-arc-archive-safety"
-              @click="pbConfirm({ title: 'Archive Story Arc?', message: 'Monitoring and automation will stop. Canonical issues and files will be preserved.', confirmLabel: 'Archive', danger: true }).then((ok) => { if (ok) $el.form.requestSubmit() })"
+              @click="pbConfirm({ title: 'Archive Story Arc?', message: 'Monitoring and automation will stop. Canonical issues and files will be preserved.', confirmText: 'Archive', destructive: true }).then((ok) => { if (ok) $el.form.requestSubmit() })"
             >
               Archive Story Arc
             </button>

@@ -1792,8 +1792,10 @@ class TestStoryArcManagementUI:
         if trash_enabled:
             assert "The arc copy or link will go to Trash." in preview.text
             assert "Retry removal" in preview.text
+            assert "confirmText: 'Move to Trash'" in preview.text
         else:
             assert "Trash is off. The arc copy or link will be permanently removed." in preview.text
+            assert "confirmText: 'Remove arc file'" in preview.text
         removed = await authenticated_client.post(
             f"/story-arcs/{ids['arc']}/placements/{placement_id}/remove",
             data={"confirm_managed_artifact_removal": "true"},
@@ -1962,6 +1964,22 @@ class TestStoryArcManagementUI:
             )
         assert preview.items[0].classification == "untracked_identical"
 
+        async def preview_actions() -> str:
+            response = await authenticated_client.post(
+                f"/story-arcs/{ids['arc']}/placement-policy/preview",
+                data={
+                    "mode": "copy",
+                    "expected_revision": ids["revision"],
+                    "target_library_root_id": ids["root"],
+                    "destination_root": ids["destination"],
+                },
+                headers=_csrf_header_for(authenticated_client),
+            )
+            assert response.status_code == 200
+            return response.text
+
+        assert "confirmText: 'Reference artifact'" in await preview_actions()
+
         adopted = await authenticated_client.post(
             f"/story-arcs/{ids['arc']}/memberships/{ids['membership']}/placement-sync",
             data={"adopt_identical_existing": "true"},
@@ -1982,6 +2000,7 @@ class TestStoryArcManagementUI:
                 session, int(ids["arc"]), limit=10, offset=0
             )
         assert preview.items[0].classification == "referenced_current"
+        assert "confirmText: 'Forget reference'" in await preview_actions()
 
         forgotten = await authenticated_client.post(
             f"/story-arcs/{ids['arc']}/placements/{placement_id}/remove",
