@@ -74,7 +74,19 @@ def test_local_fallback_add_and_refresh_preserve_review(
     page.goto(f"{seeded_server}/settings?tab=metadata")
     validate_dump(page, first)
     gcd_arc_wire["failure"] = True
+    page.set_viewport_size({"width": 320, "height": 820})
+    page.goto(f"{seeded_server}/story-arcs/add?q=Civil+War")
+    grouped = page.locator("#arc-result-gcd_local-4")
+    expect(
+        grouped.get_by_role("link", name="Preview members of Civil War [Marvel]")
+    ).to_have_attribute("href", "/story-arcs/catalog/gcd_local/4")
+    expect(grouped.get_by_text("Same catalog ID in GCD API", exact=True)).to_be_visible()
+    assert grouped.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    other = page.locator("#arc-result-gcd_local-5")
+    expect(other).to_contain_text("Civil War [Other publisher]")
+    expect(other).not_to_contain_text("Same catalog ID")
     page.goto(f"{seeded_server}/story-arcs/add?q=Civil+War&source=gcd_api_v2")
+    expect(page.get_by_test_id("story-arc-result-card")).not_to_contain_text("Same catalog ID")
     # Keep the new link in the visible-before-settle window for keyboard activation.
     settle_delay = page.evaluate("htmx.config.defaultSettleDelay")
     page.evaluate("htmx.config.defaultSettleDelay = 2000")

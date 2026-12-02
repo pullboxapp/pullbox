@@ -89,7 +89,13 @@ def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
     page.goto(f"{seeded_server}/series/add?q=Swamp+Thing")
     card = page.get_by_test_id("add-series-result-card")
     if on_cache_hit:
+        page.set_viewport_size({"width": 320, "height": 820})
         expect(card.get_by_test_id("add-series-result-title")).to_have_text("Swamp Thing (1985)")
+        expect(card.get_by_text("Same catalog ID in GCD API", exact=True)).to_be_visible()
+        assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        expect(card.get_by_role("button", name="Add", exact=True)).to_have_attribute(
+            "data-series-source", "gcd_local"
+        )
         original_token = GcdLocalSource.cache_token
 
         async def retire_after_key(self):
@@ -101,6 +107,7 @@ def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
         page.reload()
     expect(card).to_have_count(1)
     expect(card.get_by_test_id("add-series-result-title")).to_have_text("Swamp Thing from the API")
+    expect(card).not_to_contain_text("Same catalog ID")
     expect(page.get_by_test_id("add-series-source-outcomes")).to_contain_text(
         "GCD local: validate the GCD database path in Metadata settings."
     )

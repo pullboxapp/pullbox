@@ -1,5 +1,5 @@
 {% from "components/comicvine_result_cover.html" import comicvine_result_cover %}
-{% from "components/comicvine_result_card.html" import comicvine_result_card, comicvine_in_library_badge %}
+{% from "components/comicvine_result_card.html" import comicvine_result_card, comicvine_in_library_badge, result_sources %}
 {% set prefix = result_prefix|default("") %}
 <div data-testid="{{ prefix }}story-arc-catalog-results" data-story-arc-list class="space-y-3">
   {% for message in source_notices|default([]) %}
@@ -34,7 +34,7 @@
               {% endif %}
             </h3>
             <div class="add-series-result-meta">
-              {% if result.source_label %}<span>{{ result.source_label }}</span>{% endif %}
+              {{ result_sources(result.source_label, result.also_from_labels) }}
               {% if result.metadata.publisher %}<span>{{ result.metadata.publisher }}</span>{% endif %}
               {% if result.metadata.declared_issue_count is not none %}<span>{{ result.metadata.declared_issue_count }} issues</span>{% endif %}
             </div>

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Add Series** and **Add Story Arc** now show when another source returned
+  the same catalog ID. Preview still opens the result from your preferred source.
+
 - In **Edit metadata**, you can add a new creator without removing Metron IDs
   from the credits already in the comic. Keep the existing names and roles
   and add the new creator on a separate line.

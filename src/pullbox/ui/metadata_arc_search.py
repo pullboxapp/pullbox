@@ -139,6 +139,7 @@ async def arc_search_context(
                 },
                 "existing_id": owners.get((row.identity_namespace, row.external_id)),
                 "source_label": SOURCE_LABELS[row.source],
+                "also_from_labels": [SOURCE_LABELS[source] for source in row.also_from],
                 "dom_id": f"arc-result-{row.source.value}-{row.external_id}",
                 "preview_url": f"/story-arcs/catalog/{row.source.value}/{row.external_id}",
             }

@@ -1,5 +1,5 @@
 {% from "components/comicvine_result_cover.html" import comicvine_result_cover %}
-{% from "components/comicvine_result_card.html" import comicvine_result_card, comicvine_in_library_badge %}
+{% from "components/comicvine_result_card.html" import comicvine_result_card, comicvine_in_library_badge, result_sources %}
 {% set result_card_mode = result_card_mode|default("add") %}
 {% set result_card_is_add = result_card_mode == "add" %}
 {% set result_card_is_import_override = result_card_mode == "import_override" %}
@@ -52,7 +52,7 @@
           {% if result_year %}<span>{{ result_year }}</span>{% endif %}
           {% if result_issue_count %}<span>{{ result_issue_count }} issues</span>{% endif %}
           {% if result_card_is_add %}
-            <span class="pill pill-info">{{ r.source_label }}</span>
+            {{ result_sources(r.source_label, r.also_from_labels) }}
             {% if result_cv_url %}
               <a href="{{ result_cv_url }}" target="_blank" rel="noopener noreferrer" class="break-all text-pb-text-link hover:underline">{{ r.identity_namespace }} {{ result_id }}</a>
             {% else %}

@@ -251,6 +251,7 @@ async def format_source_series_results(
             {
                 **row.model_dump(mode="json"),
                 "source_label": SOURCE_LABELS[row.source],
+                "also_from_labels": [SOURCE_LABELS[source] for source in row.also_from],
                 "dom_id": f"metadata-result-{row.identity_namespace.value}-{row.external_id}",
                 "publisher_name": row.publisher,
                 "resource_url": _resource_url(row),
