@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,25 +10,68 @@ import structlog
 
 from pullbox.core.archive import ArchiveError, ArchiveReader
 from pullbox.core.archive_format import ARCHIVE_SUFFIXES, archive_format
+from pullbox.core.comicinfo import parse_comicinfo
 from pullbox.core.file_safety import FileSafetyError
 from pullbox.core.nested_comics import DEFAULT_LIMIT, inspect_nested_comic
 from pullbox.core.page_sources.base import canonical_page_names
+from pullbox.core.source_metadata import (
+    SourceMetadataExtractor,
+    archive_entry_issue_hint_from_names,
+)
 from pullbox.services.import_metron_matching import metron_import_evidence
 from pullbox.services.import_safety_diagnostics import build_import_safety_diagnostics
 
 if TYPE_CHECKING:
+    from pullbox.core.archive import ArchiveMember
+    from pullbox.core.archive_metadata import ArchiveMetadataFiles
     from pullbox.core.file_safety import FileSafetyInspection
 
 
 logger = structlog.get_logger(__name__)
 
 
+def _review_member_evidence(
+    path: Path, members: list[ArchiveMember], files: ArchiveMetadataFiles | None
+) -> dict[str, object]:
+    comic = files.comicinfo if files is not None else None
+    evidence: dict[str, object] = {
+        "member_index_scanned": True,
+        "comicinfo_entry_count": comic.entry_count if comic else 0,
+    }
+    if comic and comic.entry_count:
+        if comic.payload is not None and not comic.diagnostics:
+            evidence["comicinfo"] = asdict(
+                parse_comicinfo(comic.payload.decode("utf-8", errors="replace"))
+            )
+        else:
+            # A declined or ambiguous member is not permission to reopen it.
+            reason = comic.diagnostics[0].value if comic.diagnostics else "unreadable"
+            evidence["comicinfo_error"] = f"comicinfo_{reason}"
+    else:
+        filename = SourceMetadataExtractor().from_release_title(
+            path.name, source_path=str(path), folder_name=path.parent.name
+        )
+        hint = archive_entry_issue_hint_from_names(
+            [member.name for member in members if member.is_regular_file and not member.is_link],
+            expected_series_name=filename.series_name,
+        )
+        if hint is not None:
+            evidence["archive_entry_issue_hint"] = hint
+    return evidence
+
+
 def inspect_import_content(
-    path: Path, inspection: FileSafetyInspection, *, max_archive_size: int = DEFAULT_LIMIT
+    path: Path,
+    inspection: FileSafetyInspection,
+    *,
+    max_archive_size: int = DEFAULT_LIMIT,
+    review_member_evidence: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Reuse ZIP evidence; read bounded paired XML for other comic archives.
 
     PDF and EPUB are not image archives and must not use this page heuristic.
+    On recheck, fill the optional evidence mapping from this inspection so the
+    folder and embedded identities can be evaluated without reopening the file.
     Call from a worker thread, just like archive safety inspection.
     """
     if path.suffix.lower() not in {".cbz", ".cbr", ".cb7", ".cbt"}:
@@ -54,6 +98,8 @@ def inspect_import_content(
                 error_type=type(exc).__name__,
             )
             raise FileSafetyError("Archive inspection failed", details=[str(path)]) from exc
+        if review_member_evidence is not None:
+            review_member_evidence.update(_review_member_evidence(path, members, metadata_files))
         page_count = len(
             canonical_page_names(
                 [

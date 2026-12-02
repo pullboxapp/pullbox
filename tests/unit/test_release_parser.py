@@ -129,13 +129,16 @@ class TestParseReleaseTitle:
 
     # ── Parenthesis Format (10% of real data) ──────────────────────
 
-    def test_paren_format_with_extension(self) -> None:
-        r = parse_release_title("Saga 054 (2018) (Digital) (Zone-Empire).cbz")
+    @pytest.mark.parametrize(
+        ("suffix", "fmt"), [(".cbz", "cbz"), (".CBT", "cbt"), (".cbt [group]", "cbt")]
+    )
+    def test_paren_format_with_extension(self, suffix: str, fmt: str) -> None:
+        r = parse_release_title(f"Saga 054 (2018) (Digital) (Zone-Empire){suffix}")
         assert r is not None
         assert r.series_name == "Saga"
         assert r.issue_number == 54.0
         assert r.year == 2018
-        assert r.file_format == "cbz"
+        assert r.file_format == fmt
 
     def test_prog_issue_number_with_resolution_metadata(self) -> None:
         r = parse_release_title("2000AD prog 2483 (2026) (4320p) (juvecube).cbz")

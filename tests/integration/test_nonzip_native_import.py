@@ -178,6 +178,97 @@ def test_nonzip_source_recheck_keeps_fresh_native_identity(tmp_path, suffix, nam
 
 
 @pytest.mark.parametrize("suffix", [".cbr", ".cb7", ".cbt"])
+@pytest.mark.parametrize("tagged", [True, False], ids=["comicinfo", "page-hint"])
+def test_nonzip_recheck_reuses_members_for_embedded_and_folder_identity(tmp_path, suffix, tagged):
+    folder = tmp_path / "Hello Darkness"
+    folder.mkdir()
+    path = folder / f"Hello Darkness 020 (2026){suffix}"
+    members = [(f"Hello Darkness 021 (2026)-{i:03}.jpg", b"page") for i in range(8)]
+    if tagged:
+        members.append(
+            (
+                "ComicInfo.xml",
+                b"<ComicInfo><Number>20</Number><Web>https://comicvine.gamespot.com/series/4050-123/"
+                b"</Web></ComicInfo>",
+            )
+        )
+    nonzip_archive(path, members)
+    (folder / "cvinfo").write_text("https://comicvine.gamespot.com/other/4050-456/")
+    original = path.read_bytes()
+    signature = build_file_identity_signature(path)
+    base = SourceMetadataExtractor().from_path(path, include_archive_comicinfo=False)
+    with (
+        patch.object(
+            ArchiveReader, "read_file", autospec=True, side_effect=ArchiveReader.read_file
+        ) as read,
+        patch.object(
+            ArchiveReader, "list_files", autospec=True, side_effect=ArchiveReader.list_files
+        ) as listed,
+        patch.object(
+            ArchiveReader,
+            "read_metadata_files",
+            autospec=True,
+            side_effect=ArchiveReader.read_metadata_files,
+        ) as paired,
+    ):
+        fresh, content, current = inspect_review_source(
+            path,
+            base,
+            signature,
+            roots=[(tmp_path, tmp_path.resolve())],
+            block_dangerous=True,
+            max_archive_size=1048576,
+            accept_replaced_files=False,
+            sidecars={},
+        )
+    assert current == signature and path.read_bytes() == original
+    assert content["content_inspection"]["page_count"] == 8
+    assert fresh.comicvine_series_id == 456
+    assert fresh.diagnostics["embedded_identity"]["series_id"] == (123 if tagged else None)
+    if tagged:
+        assert fresh.diagnostics["identity_conflicts"] == [
+            {"field": "comicvine_series_id", "comicinfo": 123, "sidecar": 456}
+        ]
+    else:
+        assert (
+            fresh.issue_number == 20
+            and fresh.diagnostics["archive_entry_issue_hint"]["issue_number"] == 21
+        )
+    assert paired.call_count == int(tagged)
+    read.assert_not_called()
+    listed.assert_not_called()
+
+
+@pytest.mark.parametrize("suffix", [".cbr", ".cb7", ".cbt"])
+def test_nonzip_recheck_does_not_pick_an_identity_from_duplicate_comicinfo(tmp_path, suffix):
+    path = tmp_path / f"unidentified{suffix}"
+    members = [("001.jpg", b"first page"), ("002.jpg", b"second page")]
+    for folder, series_id in (("first", 123), ("second", 456)):
+        xml = f"<ComicInfo><Web>https://comicvine.gamespot.com/series/4050-{series_id}/</Web></ComicInfo>"
+        members.append((f"{folder}/ComicInfo.xml", xml.encode()))
+    nonzip_archive(path, members)
+    original = path.read_bytes()
+    signature = build_file_identity_signature(path)
+    base = SourceMetadataExtractor().from_path(path, include_archive_comicinfo=False)
+    fresh, content, current = inspect_review_source(
+        path,
+        base,
+        signature,
+        roots=[(tmp_path, tmp_path.resolve())],
+        block_dangerous=True,
+        max_archive_size=1048576,
+        accept_replaced_files=False,
+        sidecars={},
+    )
+    assert current == signature and path.read_bytes() == original
+    assert fresh.comicvine_series_id is None
+    assert fresh.diagnostics["embedded_identity"]["series_id"] is None
+    assert fresh.diagnostics["comicinfo_entry_count"] == 2
+    assert fresh.diagnostics["comicinfo_error"] == "comicinfo_duplicate_entries"
+    assert "duplicate_entries" in content["metron_import"]["problems"]
+
+
+@pytest.mark.parametrize("suffix", [".cbr", ".cb7", ".cbt"])
 def test_nonzip_metadata_read_failure_is_not_empty_success(tmp_path, suffix):
     path = tmp_path / f"unidentified{suffix}"
     original = native_archive(path)

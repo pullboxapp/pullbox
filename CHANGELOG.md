@@ -290,6 +290,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Recheck source** no longer reopens ComicInfo.xml on CBR, CB7 or CBT comics
+  to compare the file with its folder. CBT filenames now keep their series
+  name without the extension, so issue clues in page names work the same way
+  as in CBR and CB7 archives.
+
 - Story Arc confirmation buttons now name the action instead of saying
   **Confirm**. Removing an issue from the reading order says **Remove from arc**;
   removing a managed arc file says **Move to Trash** or **Remove arc file**,

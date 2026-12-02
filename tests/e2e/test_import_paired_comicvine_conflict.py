@@ -1,5 +1,7 @@
 """A disputed embedded ComicVine ID can be corrected or skipped in Step 3."""
 
+from zipfile import ZipFile
+
 import pytest
 from playwright.sync_api import expect
 from sqlalchemy import select
@@ -14,26 +16,32 @@ from pullbox.services.import_policy_snapshot import apply_ingest_policy_to_impor
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.pages.import_page import ImportPage
 from tests.integration.test_metron_folder_import import _archive, _service
+from tests.unit.test_nonzip_metadata_writing import nonzip_archive
 
 pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("action", ["recheck", "skip"])
-@pytest.mark.parametrize("disagreement", ["paired_ids", "library_number"])
+@pytest.mark.parametrize(
+    "disagreement,suffix",
+    [("paired_ids", ".cbz"), ("library_number", ".cbz"), ("paired_ids", ".cbt")],
+)
 def test_paired_ids_must_agree_before_recheck_can_match(
-    authed_page, seeded_server, tmp_path, browser_name, action, disagreement
+    authed_page, seeded_server, tmp_path, browser_name, action, disagreement, suffix
 ):
     base = 87930000 + 100 * (action == "skip") + 1000 * (browser_name == "firefox")
     if disagreement == "library_number":
         base += 2000
+    if suffix == ".cbt":
+        base += 4000
     source = tmp_path / "source"
     title = f"Harbor Lights {base}"
-    path = source / f"{title} (2024) [cv-{base}]" / "Harbor Lights 003.cbz"
+    path = source / f"{title} (2024) [cv-{base}]" / f"Harbor Lights 003{suffix}"
 
     def write_source(*, corrected):
         issue_id = base + (2 if disagreement == "paired_ids" and not corrected else 1)
         number = "3b" if disagreement == "library_number" and not corrected else "3"
-        return _archive(
+        original = _archive(
             path,
             primary="Comic Vine",
             issue_id=str(issue_id),
@@ -42,6 +50,12 @@ def test_paired_ids_must_agree_before_recheck_can_match(
             extra=f"<ComicInfo><Series>{title}</Series><Number>{number}</Number><Notes>[cv_vol_id:{base}]</Notes>"
             f"<Web>https://comicvine.gamespot.com/issue/4000-{base + 1}/</Web></ComicInfo>",
         )
+        if suffix == ".cbt":
+            with ZipFile(path) as archive:
+                members = [(name, archive.read(name)) for name in archive.namelist()]
+            nonzip_archive(path, members)
+            return path.read_bytes()
+        return original
 
     original = write_source(corrected=False)
 

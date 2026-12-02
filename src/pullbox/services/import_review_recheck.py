@@ -242,23 +242,27 @@ def inspect_review_source(
         inspection = run_safety_checks(
             path, block_dangerous=block_dangerous, max_archive_size=max_archive_size
         )
-        content = inspect_import_content(path, inspection, max_archive_size=max_archive_size)
+        nonzip_evidence: dict[str, object] = {}
+        content = inspect_import_content(
+            path,
+            inspection,
+            max_archive_size=max_archive_size,
+            review_member_evidence=nonzip_evidence,
+        )
         report = next((r for r in inspection.archives if r.archive_path == path), None)
-        if report is not None and report.metadata_files is not None:
-            from pullbox.services.import_metron_matching import metron_import_evidence
+        evidence: dict[str, Any] | None = nonzip_evidence or None
+        if report is not None:
+            if report.metadata_files is not None:
+                from pullbox.services.import_metron_matching import metron_import_evidence
 
-            content["metron_import"] = metron_import_evidence(report.metadata_files)
-        evidence = (
-            None
-            if report is None
-            else {
+                content["metron_import"] = metron_import_evidence(report.metadata_files)
+            evidence = {
                 "member_index_scanned": True,
                 "comicinfo_entry_count": report.comicinfo_entry_count,
                 "comicinfo": asdict(report.comicinfo) if report.comicinfo is not None else None,
                 "comicinfo_entry": report.comicinfo_entry,
                 "comicinfo_error": report.comicinfo_error,
             }
-        )
         fresh = _preserve_mylar_identity(
             base,
             extractor.from_path(

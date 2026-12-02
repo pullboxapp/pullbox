@@ -26,7 +26,7 @@ from pullbox.models.issue import IssueType
 # Constants
 # ---------------------------------------------------------------------------
 
-_COMIC_EXTENSIONS_RE = re.compile(r"\.(cbz|cbr|cb7|pdf|epub)$", re.IGNORECASE)
+_COMIC_EXTENSIONS_RE = re.compile(r"\.(cbz|cbr|cb7|cbt|pdf|epub)$", re.IGNORECASE)
 
 # Scan group heuristics — suffixes that identify scan/release groups
 _GROUP_SUFFIXES = re.compile(r"(?:-Empire|-DCP|-HD|Empire|DCP)\b", re.IGNORECASE)
@@ -373,7 +373,7 @@ def parse_release_title(
         # Extension may not be at end — torrent titles can have tracker tags
         # after it, e.g. "...Empire).cbr [ettv] ( Nem )".  Truncate at the
         # extension and discard everything after it.
-        mid_ext = re.search(r"\.(cbz|cbr|cb7|pdf|epub)\b", working, re.IGNORECASE)
+        mid_ext = re.search(r"\.(cbz|cbr|cb7|cbt|pdf|epub)\b", working, re.IGNORECASE)
         if mid_ext:
             file_format = mid_ext.group(1).lower()
             working = working[: mid_ext.start()].strip()
