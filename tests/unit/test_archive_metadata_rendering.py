@@ -769,6 +769,25 @@ def test_unknown_role_is_reviewable_not_silently_changed_to_other():
         render_archive_metadata(series, issue, files())
 
 
+def test_watchmen_gcd_illustrations_credit_survives_paired_edit():
+    series, issue = snapshots(
+        description="Reviewed summary",
+        credits=({"name": "Creator", "role": "cover, illustrations, inker, letterer, penciller"},),
+    )
+    pair = render_archive_metadata(series, issue, files())
+    validate_metroninfo_xml(pair.metroninfo)
+    assert {r.value for r in parse_metroninfo(pair.metroninfo).credits[0].roles} == {
+        "Cover",
+        "Illustrator",
+        "Inker",
+        "Letterer",
+        "Penciller",
+    }
+    parsed = reconcile_archive_metadata(files(pair.comicinfo.decode(), pair.metroninfo.decode()))
+    assert not parsed.differences
+    assert parsed.issue.credits == issue.values.credits
+
+
 def test_primary_cannot_be_selected_from_observed_ids():
     series, issue = snapshots()
     issue = issue.model_copy(update={"observed_identities": (METRON_ISSUE,)})
