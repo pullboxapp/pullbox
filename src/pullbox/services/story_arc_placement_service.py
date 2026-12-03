@@ -87,6 +87,10 @@ class StoryArcPlacementSafetyError(StoryArcPlacementError):
     """A root, path, source, or mode precondition failed closed."""
 
 
+class StoryArcRemovalPreflightError(StoryArcPlacementSafetyError):
+    """The target was refused before this attempt could touch Trash or unlink it."""
+
+
 class StoryArcPlacementCollisionError(StoryArcPlacementError):
     """A destination exists that Pullbox may not overwrite."""
 
@@ -1217,13 +1221,16 @@ def remove_managed_story_arc_placement(
                         target_path, True, trash.destination(target_path)
                     )
                 return StoryArcPlacementRemovalResult(target_path, removed=False)
-            actual_fingerprint = _fingerprint_target_at(
-                secure_parent,
-                target_path.name,
-                canonical_path=canonical_path,
-            )
+            try:
+                actual_fingerprint = _fingerprint_target_at(
+                    secure_parent,
+                    target_path.name,
+                    canonical_path=canonical_path,
+                )
+            except StoryArcPlacementSafetyError as exc:
+                raise StoryArcRemovalPreflightError(exc.code, str(exc)) from exc
             if actual_fingerprint != evidence.target_fingerprint:
-                raise StoryArcPlacementSafetyError(
+                raise StoryArcRemovalPreflightError(
                     "fingerprint_mismatch",
                     "Managed story-arc placement changed after it was recorded",
                 )

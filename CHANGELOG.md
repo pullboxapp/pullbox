@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If a Story Arc copy changes after review, cleanup leaves it in place.
+  When the change is detected before anything goes to Trash, **Delete arc
+  only** remains available and keeps the files.
+
 - The reader waits until the comic page is ready before accepting a page
   number, so a slow first page cannot overwrite the number you just typed.
 
