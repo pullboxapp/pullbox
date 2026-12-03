@@ -118,8 +118,10 @@
                 </div>
               </td>
               <td class="font-medium text-pb-text" x-text="member.series_name"></td>
-              <td class="whitespace-nowrap" x-text="'#' + member.issue_number"></td>
-              <td x-text="member.title"></td>
+              <td class="whitespace-nowrap" x-text="member.chapter_note ? member.issue_number : '#' + member.issue_number"></td>
+              <td><span x-text="member.title"></span>
+                <template x-if="member.chapter_note"><p class="text-sm text-pb-text-sec" x-text="member.chapter_note"></p></template>
+              </td>
               <td class="c"><input type="checkbox" class="checkbox-pb" x-model="member.skipped" :disabled="Boolean(busy)" :aria-label="'Skip #' + member.issue_number + ' in this arc'"></td>
             </tr>
           </template>

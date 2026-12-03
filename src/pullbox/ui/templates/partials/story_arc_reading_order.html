@@ -84,7 +84,10 @@
                       class="series-domain-issue-title-link"
                     >{{ membership.series_name }} <span class="font-mono">#{{ membership.exact_issue_number }}</span></a>
                   {% else %}
-                    <span class="font-medium text-pb-text">{{ membership.series_name }} <span class="font-mono">#{{ membership.exact_issue_number }}</span></span>
+                    <span class="font-medium text-pb-text">{{ membership.series_name }}
+                      {% if membership.exact_issue_number == "[nn]" %}<span>Unnumbered chapter</span>
+                      {% else %}<span class="font-mono">#{{ membership.exact_issue_number }}</span>{% endif %}
+                    </span>
                   {% endif %}
                   <div class="mt-0.5 text-xs text-pb-text-sec">{{ membership.issue_title }}</div>
                   <div class="mt-1 text-xs text-pb-text-sec sm:hidden">

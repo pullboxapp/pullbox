@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Add Story Arc** can now preview and save GCD Local arcs such as *Countdown*
+  that include unnumbered chapters (`[nn]`). Those entries keep their place in
+  your reading order without creating library issues or starting downloads.
+  A catalog refresh won't silently match them, even if GCD later assigns a number.
+
 - **Add Series** and **Add Story Arc** now show when another source returned
   the same catalog ID. Preview still opens the result from your preferred source.
 

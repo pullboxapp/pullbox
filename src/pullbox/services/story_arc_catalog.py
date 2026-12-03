@@ -50,6 +50,7 @@ from pullbox.services.story_arc_catalog_types import (
     StoryArcCatalogPreview,
     StoryArcCatalogRefreshPreview,
     StoryArcCatalogRefreshResult,
+    UnnumberedGcdChapter,
     catalog_provider_id,
     catalog_snapshot,
     snapshot_fingerprint,
@@ -249,10 +250,10 @@ class StoryArcCatalogService:
                 await attach_arc_identity(session, arc, preview)
                 await persist_arc_metadata(session, arc, preview, created=True)
                 issues = await seed_members(session, preview, root, order)
-                await record_catalog_crosswalks(session, preview)
+                await record_catalog_crosswalks(session, preview, seeded_issue_ids=issues.keys())
                 for position, provider_id in enumerate(order, start=1):
                     member = await self._member(
-                        session, arc, preview, issues[provider_id], provider_id, position
+                        session, arc, preview, issues.get(provider_id), provider_id, position
                     )
                     if provider_id in skipped_issue_provider_ids:
                         member.resolution_state = StoryArcResolutionState.SKIPPED
@@ -385,10 +386,6 @@ class StoryArcCatalogService:
                     replace_managed=replace_metadata,
                     candidates=metadata_refresh.fetched.candidates if metadata_refresh else None,
                 )
-                issues = await seed_members(
-                    session, preview, root, preview.metadata.issue_provider_ids
-                )
-                await record_catalog_crosswalks(session, preview)
                 rows = list(
                     (
                         await session.scalars(
@@ -396,6 +393,22 @@ class StoryArcCatalogService:
                         )
                     ).all()
                 )
+                held_ids = {
+                    row.source_issue_id
+                    for row in rows
+                    if row.source_kind is StoryArcSourceKind.PROVIDER
+                    and row.evidence.get("provider") == preview.source.identity_namespace.value
+                    and row.issue_id is None
+                    and row.evidence.get("unnumbered_gcd_chapter") is True
+                    and row.source_arc_id == preview.metadata.provider_id
+                }
+                issues = await seed_members(
+                    session,
+                    preview,
+                    root,
+                    [key for key in preview.metadata.issue_provider_ids if key not in held_ids],
+                )
+                await record_catalog_crosswalks(session, preview, seeded_issue_ids=issues.keys())
                 position = max((row.sequence_number for row in rows), default=0)
                 for row in rows:
                     if (
@@ -414,7 +427,12 @@ class StoryArcCatalogService:
                 created = []
                 for offset, provider_id in enumerate(delta.added_issue_provider_ids, start=1):
                     member = await self._member(
-                        session, arc, preview, issues[provider_id], provider_id, position + offset
+                        session,
+                        arc,
+                        preview,
+                        issues.get(provider_id),
+                        provider_id,
+                        position + offset,
                     )
                     # Exact provider identity is sufficient for acquisition.
                     # Provider response order is not verified reading order, so
@@ -475,19 +493,25 @@ class StoryArcCatalogService:
         session: AsyncSession,
         arc: StoryArc,
         preview: StoryArcCatalogPreview,
-        issue: Issue,
+        issue: Issue | None,
         provider_id: str,
         position: int,
     ) -> IssueStoryArc:
         metadata = next(value for value in preview.issues if value.provider_id == provider_id)
+        unnumbered = isinstance(metadata, UnnumberedGcdChapter)
+        if (issue is None) != unnumbered:
+            raise StoryArcCatalogError("identity_conflict", "Arc member identity needs review")
         member = await self.domain.add_membership(
             session,
             arc.id,
-            issue_id=issue.id,
+            issue_id=issue.id if issue is not None else None,
             sequence_number=position,
             source_ordinal=preview.metadata.issue_provider_ids.index(provider_id) + 1,
             source_kind=StoryArcSourceKind.PROVIDER,
-            source_issue_number_text=metadata.issue_number_text or metadata.issue_number,
+            source_issue_number_text="[nn]"
+            if isinstance(metadata, UnnumberedGcdChapter)
+            else metadata.issue_number_text or metadata.issue_number,
+            gcd_unnumbered_chapter=unnumbered,
         )
         member.source_entry_id = provider_id
         member.source_issue_id = provider_id
@@ -502,13 +526,15 @@ class StoryArcCatalogService:
         if parent is not None:
             member.source_series_name = parent.title
             member.source_publisher = parent.publisher
-        member.resolution_method = f"exact_{preview.source.identity_namespace.value}_id"
-        member.resolution_confidence = 1.0
+        if not unnumbered:
+            member.resolution_method = f"exact_{preview.source.identity_namespace.value}_id"
+            member.resolution_confidence = 1.0
         member.evidence = {
             "provider": preview.source.identity_namespace.value,
             "snapshot_fingerprint": preview.fingerprint,
             "order_basis": preview.order_basis,
             "provider_response_ordinal": member.source_ordinal,
+            **({"unnumbered_gcd_chapter": True} if unnumbered else {}),
         }
         return member
 
@@ -567,7 +593,7 @@ class StoryArcCatalogService:
     @staticmethod
     def _validate_hydration(
         ids: Sequence[str],
-        issues: Sequence[IssueMetadata],
+        issues: Sequence[IssueMetadata | UnnumberedGcdChapter],
         source: MetadataSource = MetadataSource.COMICVINE_API,
     ) -> None:
         if tuple(issue.provider_id for issue in issues) != tuple(ids):
@@ -576,6 +602,12 @@ class StoryArcCatalogService:
             )
         for issue in issues:
             catalog_provider_id(issue.series_provider_id, source)
+            if isinstance(issue, UnnumberedGcdChapter):
+                if source is not MetadataSource.GCD_LOCAL:
+                    raise StoryArcCatalogError(
+                        "invalid_issue_number", "Arc member designation needs review"
+                    )
+                continue
             try:
                 parse_issue_number_text(issue.issue_number_text or issue.issue_number)
             except ValueError as exc:

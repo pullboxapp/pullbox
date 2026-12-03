@@ -39,7 +39,11 @@ from pullbox.services.metadata_identity_attachment import (
     attach_verified_identities,
 )
 from pullbox.services.story_arc_catalog_identity import catalog_owners
-from pullbox.services.story_arc_catalog_types import StoryArcCatalogError, exact_provider_id
+from pullbox.services.story_arc_catalog_types import (
+    StoryArcCatalogError,
+    UnnumberedGcdChapter,
+    exact_provider_id,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -90,7 +94,12 @@ async def seed_members(
     The caller's savepoint makes identity/path conflicts atomic. Paths are reserved
     in the database only; normal acquisition creates canonical folders later.
     """
-    metadata_by_id = {issue.provider_id: issue for issue in preview.issues}
+    metadata_by_id = {
+        issue.provider_id: issue
+        for issue in preview.issues
+        if not isinstance(issue, UnnumberedGcdChapter)
+    }
+    provider_ids = [key for key in provider_ids if key in metadata_by_id]
     series_metadata = {series.provider_id: series for series in preview.series}
     result: dict[str, Issue] = {}
     parents: dict[str, Series] = {}

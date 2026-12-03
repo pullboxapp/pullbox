@@ -1,7 +1,7 @@
 """Retain cross-provider observations without silently acquiring foreign ownership."""
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from uuid import UUID, uuid5
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,8 +68,17 @@ async def require_crosswalk_ownership(
                 )
 
 
-async def record_catalog_crosswalks(session: AsyncSession, preview: StoryArcCatalogPreview) -> None:
+async def record_catalog_crosswalks(
+    session: AsyncSession, preview: StoryArcCatalogPreview, *, seeded_issue_ids: Collection[str]
+) -> None:
+    seeded_parents = {
+        row.series_provider_id for row in preview.issues if row.provider_id in seeded_issue_ids
+    }
     for kind, records in _groups(preview):
+        if kind is MetadataEntityKind.ISSUE:
+            records = tuple(row for row in records if row.external_id in seeded_issue_ids)
+        elif kind is MetadataEntityKind.SERIES:
+            records = tuple(row for row in records if row.external_id in seeded_parents)
         targets = await catalog_owners(
             session, kind, [row.external_id for row in records], preview.source
         )

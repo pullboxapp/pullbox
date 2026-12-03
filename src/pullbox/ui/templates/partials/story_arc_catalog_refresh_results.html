@@ -15,8 +15,9 @@
       <ul class="divide-y divide-pb-border text-sm">
         {% for member in members %}{% if member.provider_id in additions %}
           <li class="space-y-1 py-3 first:pt-0 last:pb-0 break-words">
-            <p class="font-medium text-pb-text">{{ member.series_name }} #{{ member.issue_number }}</p>
+            <p class="font-medium text-pb-text">{{ member.series_name }} {% if not member.chapter_note %}#{% endif %}{{ member.issue_number }}</p>
             <p class="text-pb-text-sec">{{ member.title }}</p>
+            {% if member.chapter_note %}<p class="text-pb-text-sec">{{ member.chapter_note }}</p>{% endif %}
           </li>
         {% endif %}{% endfor %}
       </ul>

@@ -23,6 +23,66 @@ async def preview(path):
     )
 
 
+async def test_unnumbered_gcd_chapters_keep_order_without_adopting_library_issues(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    path = arc_dump(tmp_path / "gcd.db")
+    library = tmp_path / "comics"
+    library.mkdir()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET number='[nn]' WHERE id IN (10,11)")
+    async with factory.begin() as session:
+        root_id = (await _root(session, library)).id
+        session.add(MetadataSourceConfig(source="gcd_local", enabled=True, priority=4, revision=1))
+    snapshot = await preview(path)
+    service = catalog_writer(snapshot)
+    async with factory.begin() as session:
+        arc = await service.add(
+            session,
+            snapshot,
+            ordered_issue_provider_ids=["11", "15", "10"],
+            skipped_issue_provider_ids=["10"],
+            library_root_id=root_id,
+            monitored=True,
+            search_missing=True,
+        )
+        arc_id, revision = arc.id, arc.revision
+
+    async def check_saved(session):
+        rows = list(
+            await session.scalars(select(IssueStoryArc).order_by(IssueStoryArc.sequence_number))
+        )
+        assert [row.source_issue_id for row in rows] == ["11", "15", "10"]
+        for row in (rows[0], rows[2]):
+            assert (
+                row.source_ordinal
+                == snapshot.metadata.issue_provider_ids.index(row.source_issue_id) + 1
+            )
+            assert row.source_issue_number_text == "[nn]" and row.issue_id is None
+            assert row.resolution_state.value == (
+                "skipped" if row.source_issue_id == "10" else "missing"
+            )
+            assert not row.sync_eligible and row.resolution_method is None
+        assert rows[1].issue_id is not None
+        assert await session.scalar(select(func.count()).select_from(Issue)) == 1
+        assert await session.scalar(select(func.count()).select_from(Series)) == 1
+        assert await session.scalar(select(func.count()).select_from(IssueExternalIdentity)) == 1
+
+    async with factory() as session:
+        await check_saved(session)
+    # A later number is not permission to seed or link an unresolved chapter.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET number='8' WHERE id=11")
+    updated = await preview(path)
+    async with factory.begin() as session:
+        delta = await service.preview_refresh(session, arc_id, updated)
+        assert not delta.added_issue_provider_ids and not delta.removed_issue_provider_ids
+        await service.refresh(session, arc_id, updated, expected_revision=revision)
+        await check_saved(session)
+    assert not list(library.iterdir())
+
+
 @pytest.mark.parametrize("rollback", [False, True])
 async def test_gcd_arc_add_is_atomic_native_graph_not_comicvine_adoption(
     identity_probe_db, tmp_path, rollback
@@ -91,8 +151,9 @@ async def test_gcd_arc_add_is_atomic_native_graph_not_comicvine_adoption(
     assert not list(library.iterdir())
 
 
+@pytest.mark.parametrize("unnumbered", [False, True])
 async def test_gcd_arc_refresh_requires_review_and_preserves_removed_members(
-    identity_probe_db, tmp_path
+    identity_probe_db, tmp_path, unnumbered
 ):
     _, factory, _ = identity_probe_db
     path = arc_dump(tmp_path / "gcd.db")
@@ -120,6 +181,8 @@ async def test_gcd_arc_refresh_requires_review_and_preserves_removed_members(
         db.execute("DELETE FROM gcd_story_story_arc WHERE story_id=205")
         db.execute("INSERT INTO gcd_story VALUES (208,12,19,0)")
         db.execute("INSERT INTO gcd_story_story_arc VALUES (7,208,4)")
+        if unnumbered:
+            db.execute("UPDATE gcd_issue SET number='[nn]' WHERE id=12")
     updated = await preview(path)
     async with factory.begin() as session:
         delta = await service.preview_refresh(session, arc_id, updated)
@@ -133,5 +196,9 @@ async def test_gcd_arc_refresh_requires_review_and_preserves_removed_members(
         assert [row.source_issue_id for row in rows] == ["11", "10", "15", "12"]
         assert (
             rows[-1].sync_eligible is False and rows[-1].evidence["catalog_review_required"] is True
+        )
+        assert (rows[-1].issue_id is None) == unnumbered
+        assert await session.scalar(select(func.count()).select_from(Issue)) == (
+            3 if unnumbered else 4
         )
     assert not list(library.iterdir())

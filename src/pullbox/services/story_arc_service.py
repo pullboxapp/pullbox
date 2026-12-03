@@ -239,6 +239,7 @@ class StoryArcService:
         source_issue_number_text: str | float | int | None = None,
         source_ordinal: int = 0,
         source_kind: StoryArcSourceKind = StoryArcSourceKind.PULLBOX,
+        gcd_unnumbered_chapter: bool = False,
     ) -> IssueStoryArc:
         """Add a resolved or reviewable missing entry without creating an issue."""
         arc = await self._get_active_arc(session, story_arc_id)
@@ -251,13 +252,18 @@ class StoryArcService:
             if issue is None:
                 raise StoryArcNotFoundError(f"Issue {issue_id} was not found")
 
-        exact_number = (
-            _normalize_source_issue_number(source_issue_number_text)
-            if source_issue_number_text is not None
-            else issue.effective_issue_number_text
-            if issue is not None
-            else None
-        )
+        if gcd_unnumbered_chapter:
+            if (
+                source_kind is not StoryArcSourceKind.PROVIDER
+                or issue_id is not None
+                or source_issue_number_text != "[nn]"
+            ):
+                raise StoryArcValidationError("Invalid unnumbered GCD chapter")
+            exact_number: str | None = "[nn]"
+        elif source_issue_number_text is not None:
+            exact_number = _normalize_source_issue_number(source_issue_number_text)
+        else:
+            exact_number = issue.effective_issue_number_text if issue is not None else None
         if exact_number is None:
             raise StoryArcValidationError(
                 "An unresolved story-arc entry requires an exact source issue number"

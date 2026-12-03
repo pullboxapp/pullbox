@@ -51,11 +51,21 @@ class StoryArcCatalogError(StoryArcValidationError):
 
 
 @dataclass(frozen=True, slots=True)
+class UnnumberedGcdChapter:
+    """Reading-order evidence, not metadata for creating a library issue."""
+
+    provider_id: str
+    series_provider_id: str
+    title: str | None
+    release_date: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class StoryArcCatalogPreview:
     """A fully fetched snapshot; no ORM objects or open network work."""
 
     metadata: StoryArcMetadata
-    issues: tuple[IssueMetadata, ...]
+    issues: tuple[IssueMetadata | UnnumberedGcdChapter, ...]
     series: tuple[SeriesMetadata, ...]
     fingerprint: str
     source: MetadataSource = MetadataSource.COMICVINE_API

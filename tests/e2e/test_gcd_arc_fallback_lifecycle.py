@@ -68,6 +68,9 @@ def test_local_fallback_add_and_refresh_preserve_review(
         db.execute("DELETE FROM gcd_story_story_arc WHERE story_id=205")
         db.execute("INSERT INTO gcd_story VALUES (208,12,19,0)")
         db.execute("INSERT INTO gcd_story_story_arc VALUES (7,208,4)")
+        db.execute("INSERT INTO gcd_issue VALUES (64,2999,'[nn]','',64,0,NULL,'','','',32)")
+        db.execute("INSERT INTO gcd_story VALUES (209,64,19,0)")
+        db.execute("INSERT INTO gcd_story_story_arc VALUES (8,209,4)")
     before = [hashlib.sha256(path.read_bytes()).digest() for path in (first, second)]
     page = gcd_page
     enable(page)
@@ -149,6 +152,7 @@ def test_local_fallback_add_and_refresh_preserve_review(
     resume.press("Enter")
     expect(page.get_by_test_id("story-arc-update-hero")).to_contain_text("Compare GCD local")
     expect(page.get_by_test_id("story-arc-update-additions")).to_contain_text("50-x")
+    expect(page.get_by_test_id("story-arc-update-additions")).to_contain_text("Unnumbered chapter.")
     removed = page.get_by_test_id("story-arc-update-removals")
     expect(removed.get_by_text("Swamp Thing #13B", exact=True)).to_be_visible()
     expect(removed.get_by_text("Second", exact=True)).to_be_visible()
@@ -158,9 +162,10 @@ def test_local_fallback_add_and_refresh_preserve_review(
     page.get_by_label("I reviewed these provider changes").check()
     page.get_by_role("button", name="Save reviewed changes").click()
     page.wait_for_url(f"{arc_url}?notice=catalog-refreshed")
+    expect(page.locator('[data-exact-issue-number="[nn]"]')).to_contain_text("Unnumbered chapter")
     source, refreshed = _run_async_blocking(saved_arc(arc_id))
     assert source == "gcd_local" and refreshed[:3] == initial
-    assert refreshed[3:] == [("12", False, True, False)]
+    assert sorted(refreshed[3:]) == [("12", False, True, False), ("64", False, True, False)]
     # Saving may enrich descriptive fields, but the local member list is authoritative.
     assert set(gcd_arc_wire["calls"][len(calls_before) :]) <= {"/api/v2/story-arcs/4/"}
     assert [hashlib.sha256(path.read_bytes()).digest() for path in (first, second)] == before

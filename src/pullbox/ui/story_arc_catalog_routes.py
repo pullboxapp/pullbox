@@ -16,6 +16,7 @@ from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.story_arc import StoryArc, StoryArcLifecycle
 from pullbox.schemas.metadata_sources import StoryArcPreviewQuery
 from pullbox.services.metadata_arc_commands import saved_arc_source
+from pullbox.services.story_arc_catalog_types import UnnumberedGcdChapter
 from pullbox.ui.metadata_arc_search import arc_search_context
 from pullbox.ui.story_arc_catalog_forms import StoryArcCatalogAddForm  # noqa: TC001
 
@@ -67,7 +68,19 @@ def _members(preview: StoryArcCatalogPreview) -> list[dict[str, str]]:
             "series_name": titles.get(
                 issue.series_provider_id, f"Series {issue.series_provider_id}"
             ),
-            "issue_number": issue.issue_number_text or format_issue_number(issue.issue_number),
+            "issue_number": "[nn]"
+            if isinstance(issue, UnnumberedGcdChapter)
+            else issue.issue_number_text or format_issue_number(issue.issue_number),
+            **(
+                {
+                    "chapter_note": (
+                        "Unnumbered chapter. Kept in reading order without creating "
+                        "or downloading a library issue."
+                    )
+                }
+                if isinstance(issue, UnnumberedGcdChapter)
+                else {}
+            ),
             "title": issue.title or "Untitled issue",
         }
         for issue in preview.issues
