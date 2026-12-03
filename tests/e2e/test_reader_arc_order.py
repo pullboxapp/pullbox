@@ -21,7 +21,7 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
 )
 from tests.e2e.accessibility import assert_no_axe_violations
-from tests.e2e.conftest import _TEST_COVER_PNG, _run_async_blocking
+from tests.e2e.conftest import _TEST_COVER_PNG, _LiveServerURL, _run_async_blocking
 from tests.e2e.pages.issue_detail import IssueDetailPage
 from tests.e2e.pages.series_detail import SeriesDetailPage
 
@@ -342,6 +342,62 @@ def test_reader_explicitly_continues_in_either_direction_across_a_gap(
     expect(context).to_contain_text("1 of 4")
     page.get_by_role("dialog").get_by_role("link", name="Back to story arc").click()
     expect(page).to_have_url(f"{seeded_server}/story-arcs/{arc_reader}?page=1&per_page=1")
+
+
+@pytest.mark.parametrize("trailing_gaps", [0, 2])
+def test_finishing_one_issue_is_not_finishing_the_arc(
+    authed_page: Page,
+    seeded_server: _LiveServerURL,
+    seeded_reader_state_guard: None,
+    arc_reader: int,
+    trailing_gaps: int,
+) -> None:
+    async def set_trailing_gaps() -> None:
+        async with get_session_factory().begin() as session:
+            if trailing_gaps == 0:
+                await session.execute(
+                    delete(IssueStoryArc).where(
+                        IssueStoryArc.story_arc_id == arc_reader, IssueStoryArc.issue_id.is_(None)
+                    )
+                )
+            else:
+                session.add(
+                    IssueStoryArc(
+                        story_arc_id=arc_reader,
+                        sequence_number=4,
+                        source_ordinal=4,
+                        source_issue_title="Unmatched finale",
+                        resolution_state=StoryArcResolutionState.MISSING,
+                    )
+                )
+
+    seeded_server.run_on_server(set_trailing_gaps())
+    page = authed_page
+    arc_url = f"{seeded_server}/story-arcs/{arc_reader}?page=1&per_page=1"
+    page.goto(arc_url)
+    page.get_by_role("link", name="Read story arc", exact=True).click()
+    page.get_by_test_id("comic-reader-next-issue").click()
+    status = page.get_by_test_id("comic-reader-page-status")
+    expect(status).to_have_text("Page 1 of 3")
+    page.get_by_test_id("comic-reader-next").click()
+    expect(status).to_have_text("Page 2 of 3")
+    page.get_by_test_id("comic-reader-next").click()
+    completion = page.get_by_test_id("comic-reader-completion")
+    expect(completion).to_be_visible()
+    expect(completion).to_contain_text("Finished Batman Beyond #91")
+    expect(completion).to_contain_text(
+        "2 entries remain unavailable."
+        if trailing_gaps
+        else "You reached the last entry in this story arc."
+    )
+    page.get_by_test_id("comic-reader-close").click()
+    page.get_by_test_id("issue-detail-back-link").click()
+    expect(page).to_have_url(arc_url)
+    summary = page.get_by_test_id("story-arc-reading-order-summary")
+    expect(summary).to_contain_text(f"Read 1/{2 + trailing_gaps}")
+    expect(summary).to_contain_text("1 unread and available")
+    if trailing_gaps:
+        expect(summary).to_contain_text("2 unavailable")
 
 
 def test_damaged_next_chapter_keeps_current_page_and_offers_return(

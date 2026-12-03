@@ -19049,6 +19049,13 @@ function readerMixin(config) {
       }
     },
 
+    readerArcTrailingGapText: function (arc) {
+      if (!arc.next_gap || arc.next_available) return "";
+      var remaining = arc.total - arc.position;
+      return "No later readable entry. " + remaining +
+        (remaining === 1 ? " entry remains unavailable." : " entries remain unavailable.");
+    },
+
     readerArcGapText: function () {
       if (this.readerArcProblem) return "";
       var arc = this.readerManifest && this.readerManifest.story_arc;
@@ -19060,11 +19067,8 @@ function readerMixin(config) {
       }
       if (arc.next_gap) {
         parts.push("Next: " + arc.next_gap);
-        if (!arc.next_available) {
-          var remaining = arc.total - arc.position;
-          parts.push("No later readable entry. " + remaining +
-            (remaining === 1 ? " entry remains unavailable." : " entries remain unavailable."));
-        }
+        var trailing = this.readerArcTrailingGapText(arc);
+        if (trailing) parts.push(trailing);
       }
       return parts.join(" ");
     },
@@ -19073,7 +19077,7 @@ function readerMixin(config) {
       if (this.readerArcProblem) return "The story arc reading order has changed.";
       var arc = this.readerManifest && this.readerManifest.story_arc;
       if (!arc) return "You’re caught up in this series.";
-      return arc.next_gap || "You reached the last entry in this story arc.";
+      return this.readerArcTrailingGapText(arc) || arc.next_gap || "You reached the last entry in this story arc.";
     },
 
     readerIssueControlLabel: function (direction) {

@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its arc link takes you back to the reading order with an explanation instead
   of dropping you on the Series list.
 
+- Story Arc reading counts now include every chapter in the saved order. An
+  arc with one read comic and two missing chapters shows **Read 1/3**, not
+  **Read 1/1**. Finishing the last available comic tells you how many chapters
+  still lie beyond it.
+
 - **Add Series** and **Add Story Arc** now show when another source returned
   the same catalog ID. Preview still opens the result from your preferred source.
 
