@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Collection Import keeps files such as `Monstress #062 (May 2026).cbz` with
+  their series instead of treating the issue's publication month as part of
+  the series title.
+
 - Newznab indexer tests and searches now accept either the base URL or the
   full `/api` endpoint without appending `/api` twice.
 

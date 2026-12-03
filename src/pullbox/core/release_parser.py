@@ -144,6 +144,14 @@ _YEAR_PAREN_RE = re.compile(r"\((\d{4})\)")
 # Issue number with hash prefix: #045, #5, #5.1
 _ISSUE_HASH_RE = re.compile(r"#([+-]?\d+(?:\.\d+)?(?:-?[A-Za-z]+)?)")
 
+# Issue publication date at the end of a filename, after an explicit issue number.
+_PAREN_ISSUE_DATE_SUFFIX_RE = re.compile(
+    r"\(\s*(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\s+(?:19|20)[0-9]{2}\s*\)$",
+    re.IGNORECASE,
+)
+
 # DC's One Million event used the literal issue number 1,000,000 across
 # multiple ongoing titles. Keep this exact exception narrow so arbitrary long
 # numeric title tokens do not become issue numbers.
@@ -372,6 +380,7 @@ def parse_release_title(
 
     # Step a: Strip file extension (and any trailing torrent metadata after it)
     file_format = _extract_extension(working)
+    has_terminal_comic_extension = file_format is not None
     if file_format:
         working = _COMIC_EXTENSIONS_RE.sub("", working).strip()
     else:
@@ -435,6 +444,13 @@ def parse_release_title(
         "",
         working,
     ).strip()
+
+    if has_terminal_comic_extension and (issue_date := _PAREN_ISSUE_DATE_SUFFIX_RE.search(working)):
+        before_date = working[: issue_date.start()].rstrip()
+        issue = _ISSUE_HASH_RE.search(before_date)
+        if issue and issue.end() == len(before_date) and not _detect_pack(before_date)[0]:
+            # A cover date is not a series year. Leave the issue token intact.
+            working = before_date
 
     # An explicit v1977 is series identity, not a collection volume or issue date.
     volume_year = None
