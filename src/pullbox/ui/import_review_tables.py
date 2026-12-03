@@ -75,6 +75,11 @@ def _needs_issue_match_filter() -> ColumnElement[bool]:
                 _series_has_known_target_filter(),
             ),
             and_(
+                ImportedSeries.status == ImportSeriesStatus.MATCHED,
+                _series_has_known_target_filter(),
+                ImportedSeries.files_no_match > 0,
+            ),
+            and_(
                 ImportedSeries.status == ImportSeriesStatus.DUPLICATE,
                 ImportedSeries.series_id.is_not(None),
                 ImportedSeries.files_no_match > 0,
@@ -372,6 +377,10 @@ def _build_import_review_file_detail_row(
         "review_selected": dict(imp_file.diagnostics or {}).get("review_selection", True),
         "source_identity_conflict": diagnostics
         if diagnostics.get("conflict_type") in RECHECK_IDENTITY_MESSAGES
+        else None,
+        "catalog_issue_notice": diagnostics.get("rejection_reason")
+        if diagnostics.get("kind") == "provider_issue_target_missing"
+        and diagnostics.get("reason") in {"local_issue_id_missing", "local_issue_wrong_series"}
         else None,
         "archive_format": diagnostics.get("archive_format", source.get("archive_format", {})),
         "page_count": diagnostics.get(

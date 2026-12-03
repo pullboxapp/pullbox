@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, true
@@ -216,10 +215,31 @@ async def apply_review_file_assignment(
     file.duplicate_of_file_id = None
     file.is_preferred = False
     file.error_message = None
+    diagnostics = dict(file.diagnostics or {})
+    if diagnostics.get("kind") == "provider_issue_target_missing" and diagnostics.get("reason") in {
+        "local_issue_id_missing",
+        "local_issue_wrong_series",
+    }:
+        for key in (
+            "kind",
+            "reason",
+            "rejection_reason",
+            "requested_issue_cv_id",
+            "preserve_series_match",
+        ):
+            diagnostics.pop(key, None)
     file.diagnostics = {
-        **file.diagnostics,
+        **diagnostics,
         "review_selection": not owned,
-        "target_issue_summary": asdict(summary),
+        "target_issue_summary": {
+            "provider_id": summary.provider_id,
+            "issue_number": summary.issue_number,
+            "issue_number_text": summary.issue_number_text,
+            "title": summary.title,
+            "release_date": summary.release_date,
+            "cover_url": summary.cover_url,
+            "issue_type": summary.issue_type,
+        },
         "target_state": "already_owned" if owned else "missing",
         "manual_file_assignment": {
             "source_series_id": old_series_id,

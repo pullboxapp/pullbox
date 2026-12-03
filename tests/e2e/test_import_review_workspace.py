@@ -408,6 +408,16 @@ def test_review_file_modal_submits_without_boosted_navigation(authed_page, seede
     assert errors == []
 
 
+def test_override_outside_workspace_reports_remaining_issue_decisions(authed_page, seeded_server):
+    authed_page.goto(seeded_server)
+    assert authed_page.locator("[data-import-review-workspace]").count() == 0
+    outcome = authed_page.evaluate("""() => importCvSearchModalData({ jobId: 1, seriesId: 1 })
+        .buildOverrideOutcome({ id: 1, status: 'matched', cv_id: 10, files_matched: 1,
+            files_no_match: 1, files_conflict: 0 }, 'series', {})""")
+    assert outcome["destinationView"] == "needs_issue"
+    assert outcome["level"] == "warning"
+
+
 def test_review_lanes_and_refresh_preserve_controls(authed_page, seeded_server, browser_name):
     page = authed_page
     errors = []

@@ -311,6 +311,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Selecting a series during import no longer fails when the local ComicVine
+  catalog is missing one of the files' embedded issue IDs. Verified files are
+  ready to import; the remaining files show which ID needs review. After
+  updating the catalog, use **Choose issue** on the affected file without
+  restarting the import or changing its siblings.
+
 - **Update comic metadata** no longer offers to erase a comic's publisher,
   language, series start year, or volume just because the series catalog is
   missing that value. Intentional clears still work on the files you select.

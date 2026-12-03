@@ -22,6 +22,7 @@ from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.providers.base import IssueSummary
 from pullbox.services.catalog.contract import CatalogError
+from pullbox.services.catalog.lookup import CatalogLookupService
 from pullbox.services.import_embedded_title_match import embedded_issue_number_title_match
 from pullbox.services.import_file_issue_signals import (
     candidate_issue_number,
@@ -64,6 +65,8 @@ class FileMatchTargetIndex:
     existing_series: Series | None = None
     issue_entries: list[tuple[Issue, bool]] = field(default_factory=list)
     cached_issue_metadata: dict[int, IssueMetadata] = field(default_factory=dict)
+    # Missing IDs map to None; IDs from a different volume map to that volume.
+    unavailable_local_issue_ids: dict[int, str | None] = field(default_factory=dict)
     mylar_native_owners: dict[tuple[str, str, str], NativeIdentityOwner] = field(
         default_factory=dict
     )
@@ -147,12 +150,25 @@ async def load_file_match_target_index(
 
     if imp_series.cv_id is not None and metadata_provider is not None:
         try:
+            local_issues = None
+            if isinstance(metadata_provider, CatalogLookupService) and files:
+                ids = _requested_issue_ids(files)
+                local_issues = await metadata_provider.get_issue_batch_cached([str(i) for i in ids])
+                for issue_id in ids:
+                    local_issue = local_issues.get(str(issue_id))
+                    if local_issue is None:
+                        target_index.unavailable_local_issue_ids[issue_id] = None
+                    elif local_issue.series_provider_id != str(imp_series.cv_id):
+                        target_index.unavailable_local_issue_ids[issue_id] = (
+                            local_issue.series_provider_id
+                        )
             load_result = await _load_provider_issue_summaries(
                 metadata_provider,
                 str(imp_series.cv_id),
                 files=files,
                 issue_count=imp_series.cv_issue_count,
                 target_series_title=imp_series.cv_title or imp_series.raw_series_name,
+                local_issues=local_issues,
             )
         except Exception as exc:
             raise ImportProviderDegradedError(
@@ -484,6 +500,7 @@ async def _load_provider_issue_summaries(
     files: list[ImportedFile] | None,
     issue_count: int | None,
     target_series_title: str | None,
+    local_issues: dict[str, IssueMetadata] | None = None,
 ) -> _IssueSummaryLoadResult:
     """Load just enough issue targets to match the incoming files when possible."""
     if not files:
@@ -493,7 +510,11 @@ async def _load_provider_issue_summaries(
         )
 
     requested_issue_ids = _requested_issue_ids(files)
-    requested_issue_numbers = _requested_issue_numbers(files)
+    # Never search by number on behalf of a file whose local ID was checked.
+    number_files = (
+        files if local_issues is None else [f for f in files if f.comicvine_issue_id is None]
+    )
+    requested_issue_numbers = _requested_issue_numbers(number_files)
     unresolved_file_count = sum(
         1
         for imp_file in files
@@ -507,6 +528,7 @@ async def _load_provider_issue_summaries(
                 metadata_provider,
                 series_provider_id,
                 requested_issue_ids,
+                local_issues=local_issues,
             )
         )
 
@@ -590,10 +612,18 @@ async def _load_issue_summaries_by_issue_ids(
     metadata_provider: MetadataProvider,
     series_provider_id: str,
     issue_ids: list[int],
+    *,
+    local_issues: dict[str, IssueMetadata] | None = None,
 ) -> list[IssueSummary]:
     summaries: list[IssueSummary] = []
     for issue_id in issue_ids:
-        issue = await metadata_provider.get_issue(str(issue_id))
+        if local_issues is None:
+            issue = await metadata_provider.get_issue(str(issue_id))
+        else:
+            local_issue = local_issues.get(str(issue_id))
+            if local_issue is None:
+                continue
+            issue = local_issue
         if str(issue.series_provider_id) != str(series_provider_id):
             continue
         summaries.append(

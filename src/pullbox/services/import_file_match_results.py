@@ -45,6 +45,7 @@ def apply_file_match_series_summary(
     duplicate_series: bool,
     duplicate_merge_profile: DuplicateMergeProfile | None,
     cv_match_threshold: float,
+    all_files_missing_local_ids: bool = False,
 ) -> FileMatchSeriesSummary:
     """Apply per-series file counters and duplicate/metadata-conflict diagnostics."""
     status_counts: dict[ImportedFileStatus, int] = {}
@@ -154,6 +155,7 @@ def apply_file_match_series_summary(
     elif (
         not duplicate_series
         and imp_series.cv_match_method not in _TRUSTED_SERIES_MATCH_METHODS
+        and not (all_files_missing_local_ids and imp_series.cv_match_method == "user_override")
         and imp_series.status == ImportSeriesStatus.MATCHED
         and imp_series.files_total > 0
         and imp_series.files_matched == 0
