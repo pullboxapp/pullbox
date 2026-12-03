@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from sqlalchemy import func, select
 
+from pullbox.api.v1.whats_new import cancel_release_watch, create_release_watch
 from pullbox.config import get_settings
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
@@ -15,6 +16,7 @@ from pullbox.models.library import LibraryRoot
 from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.series_interest import SeriesInterest, SeriesInterestState
 from pullbox.models.whats_new import WhatsNewReleaseCache
+from pullbox.schemas.whats_new import WhatsNewWatchRequest
 from tests.api.test_metadata_sources_api import csrf
 from tests.api.test_source_series_add_api import source_add_setup  # noqa: F401
 from tests.api.test_whats_new_find_add_api import (
@@ -45,6 +47,33 @@ async def watch(client, cache_id, root_id=None):
     if root_id is not None:
         body["library_root_id"] = root_id
     return await client.post("/api/v1/whats-new/watch", json=body, headers=csrf(client))
+
+
+@pytest.mark.parametrize("rewatch", [False, True], ids=["cancel", "rewatch"])
+async def test_watch_response_is_durable_before_request_cleanup(
+    authenticated_client, future_release, sec_db, sec_user, rewatch
+):
+    saved = await watch(authenticated_client, future_release)
+    assert saved.status_code == 200
+    interest_id = saved.json()["id"]
+    if rewatch:
+        cancel = await authenticated_client.post(
+            f"/api/v1/whats-new/watch/{interest_id}/cancel", headers=csrf(authenticated_client)
+        )
+        assert cancel.status_code == 200
+        request = WhatsNewWatchRequest(
+            selection=await context(authenticated_client, future_release)
+        )
+
+    async with sec_db() as session:
+        if rewatch:
+            response = await create_release_watch(request, session, sec_user)
+        else:
+            response = await cancel_release_watch(interest_id, session, sec_user)
+    expected = SeriesInterestState.WATCHING if rewatch else SeriesInterestState.CANCELLED
+    assert response["id"] == interest_id and response["state"] == expected.value
+    async with sec_db() as reader:
+        assert (await reader.get(SeriesInterest, interest_id)).state is expected
 
 
 async def set_series_publication(sec_db, cache_id, state, age_days=0):

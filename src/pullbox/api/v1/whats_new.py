@@ -133,7 +133,9 @@ async def create_release_watch(
     if not get_settings().metadata_whats_new_actions_enabled:
         raise HTTPException(404, "Release discovery actions are not enabled.")
     try:
-        return watch_response(await save_watch(session, body, user.id))
+        result = watch_response(await save_watch(session, body, user.id))
+        await session.commit()
+        return result
     except WhatsNewSelectionError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -185,7 +187,9 @@ async def cancel_release_watch(
     if not get_settings().metadata_whats_new_actions_enabled:
         raise HTTPException(404, "Release discovery actions are not enabled.")
     try:
-        return watch_response(await cancel_watch(session, interest_id, user.id))
+        result = watch_response(await cancel_watch(session, interest_id, user.id))
+        await session.commit()
+        return result
     except WhatsNewSelectionError as exc:
         raise HTTPException(409, str(exc)) from exc
 

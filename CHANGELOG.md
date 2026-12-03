@@ -299,6 +299,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - First-run setup now confirms account creation only after the account is
   saved, so an immediate login does not reject the new admin's credentials.
 
+- Watching or cancelling a series in What's New now saves the change before
+  confirming it, so opening the Pull List immediately shows the new state.
+
 - **Recheck source** no longer reopens ComicInfo.xml on CBR, CB7 or CBT comics
   to compare the file with its folder. CBT filenames now keep their series
   name without the extension, so issue clues in page names work the same way
