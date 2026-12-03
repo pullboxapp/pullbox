@@ -1666,10 +1666,8 @@ class TestImportCollectionTab:
 
         assert import_page.progress_title.text_content() == "Scan in progress"
         assert "Preparing to scan" not in (import_page.progress_summary.text_content() or "")
-        assert (
-            import_page.progress_phase_label.text_content()
-            == "Matching series against ComicVine..."
-        )
+        assert import_page.progress_phase_label.text_content() == "Matching series..."
+        assert "ComicVine" not in import_page.progress_panel.inner_text()
         assert (import_page.progress_phase_detail.text_content() or "").strip() != ""
         assert import_page.progress_eta.is_visible()
         assert import_page.progress_log_download.is_visible()

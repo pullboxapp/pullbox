@@ -60,16 +60,22 @@
       </thead>
       <tbody>
         {% for item in items %}
-          {% set issue_recovery_only = item.status.value == 'imported' and (item.files_no_match or 0) > 0 %}
+          {% set display_title = (item.cv_title or item.raw_series_name) if item.cv_match_method in ['metron_id', 'gcd_id', 'library_review'] else item.raw_series_name %}
+          {% set native_existing = item.status.value == 'duplicate' and item.cv_match_method in ['metron_id', 'gcd_id', 'library_review'] %}
+          {% set issue_recovery_only = (item.status.value == 'imported' or native_existing) and (item.files_no_match or 0) > 0 %}
           {% set known_series_no_match = item.status.value == 'no_match' and (item.cv_id or item.user_selected_cv_id or item.series_id) and (item.files_no_match or 0) > 0 %}
-          {% set direct_issue_recovery = issue_recovery_only or known_series_no_match %}
-          {% set visible_file_count = item.files_no_match if direct_issue_recovery else item.file_count %}
+          {% set mylar_conflicts = item.status.value == 'duplicate' and item.cv_match_method == 'mylar3_cv_id' %}
+          {% set direct_issue_recovery = issue_recovery_only or known_series_no_match or mylar_conflicts %}
+          {% set visible_file_count = item.files_no_match if direct_issue_recovery and not mylar_conflicts else item.file_count %}
           <tr id="orphan-row-{{ item.id }}" data-testid="import-orphaned-row-{{ item.id }}">
             <td>
               <div class="min-w-0">
                 <span class="downloads-release-name tooltip-wrap" data-tooltip-auto data-tip-size="wide">
-                  <span class="block truncate" data-tooltip-measure>{{ item.raw_series_name }}</span>
+                  <span class="block truncate" data-tooltip-measure>{{ display_title }}</span>
                 </span>
+                {% set evidence = item.diagnostics.get('metron_import') if item.diagnostics is mapping else none %}
+                {% set source_label = {'metron': 'Metron', 'gcd': 'GCD'}.get(evidence.primary_source) if evidence is mapping and evidence.primary_source is string else none %}
+                {% if source_label %}<span class="downloads-muted-text block">Series metadata: {{ source_label }}</span>{% endif %}
                 <span class="downloads-mono-cell mt-1 block sm:hidden">
                   {{ item.raw_publisher or "Unknown publisher" }}
                 </span>
@@ -92,7 +98,7 @@
               {% if item.status.value == 'skipped' %}
                 <span class="pill pill-neutral inline-flex min-h-8 items-center justify-center whitespace-normal text-center leading-tight">Dismissed</span>
               {% elif direct_issue_recovery %}
-        <span class="pill pill-info inline-flex min-h-8 items-center justify-center whitespace-normal text-center leading-tight">Needs an issue match</span>
+        <span class="pill pill-info inline-flex min-h-8 items-center justify-center whitespace-normal text-center leading-tight">{{ 'Conflicting identities' if mylar_conflicts else 'Needs an issue match' }}</span>
               {% elif item.status.value == 'recovery_pending' %}
         <span class="pill pill-info inline-flex min-h-8 items-center justify-center whitespace-normal text-center leading-tight">Review suggestions</span>
               {% else %}
@@ -109,8 +115,8 @@
                     @click="openRecovery({{ item.id }})"
                     data-tip="Resolve files"
                     data-tip-pos="left"
-        aria-label="Resolve unresolved files for {{ item.raw_series_name }}"
-      ><span>Match issues</span>
+        aria-label="{{ 'Review conflicts' if mylar_conflicts else 'Resolve unresolved files' }} for {{ display_title }}"
+      ><span>{{ 'Review conflicts' if mylar_conflicts else 'Match issues' }}</span>
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12l-7.5 7.5M3 12h17.25"/>
                     </svg>
@@ -122,12 +128,12 @@
                     type="button"
                     data-testid="import-orphaned-search-{{ item.id }}"
                     class="btn-ghost btn-sm"
-                    hx-get="/import/orphaned/{{ item.id }}/cv-search?q={{ item.raw_series_name|urlencode }}"
+                    hx-get="/import/orphaned/{{ item.id }}/find-series"
                     hx-target="#cv-search-modal"
                     hx-swap="innerHTML"
-                    data-tip="Search ComicVine"
+                    data-tip="Find series"
                     data-tip-pos="left"
-        aria-label="Search ComicVine for {{ item.raw_series_name }}"
+        aria-label="Find series for {{ display_title }}"
       ><span>Find series</span>
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                       <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/>
@@ -137,11 +143,11 @@
                     type="button"
                     class="downloads-action-btn is-danger"
                     data-testid="import-orphaned-dismiss-{{ item.id }}"
-                    @click='dismissOrphan({{ item.id }}, {{ item.raw_series_name|tojson }}, {{ "Hide this series? It won't appear here again unless you re-import."|tojson }})'
+                    @click='dismissOrphan({{ item.id }}, {{ display_title|tojson }}, {{ "Hide this series? It won't appear here again unless you re-import."|tojson }})'
                     :disabled="isDismissingOrphan({{ item.id }})"
                     data-tip="Dismiss"
                     data-tip-pos="left"
-                    aria-label="Dismiss {{ item.raw_series_name }} from import follow-up"
+                    aria-label="Dismiss {{ display_title }} from import follow-up"
                   >
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
@@ -157,7 +163,7 @@
                     @click="openRecovery({{ item.id }})"
                     data-tip="Continue recovery"
                     data-tip-pos="left"
-        aria-label="Continue recovery for {{ item.raw_series_name }}"
+        aria-label="Continue recovery for {{ display_title }}"
       ><span>Review suggestions</span>
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12l-7.5 7.5M3 12h17.25"/>
@@ -167,12 +173,12 @@
                     type="button"
                     data-testid="import-orphaned-search-{{ item.id }}"
                     class="btn-ghost btn-sm"
-                    hx-get="/import/orphaned/{{ item.id }}/cv-search?q={{ (item.cv_title or item.raw_series_name)|urlencode }}"
+                    hx-get="/import/orphaned/{{ item.id }}/find-series"
                     hx-target="#cv-search-modal"
                     hx-swap="innerHTML"
-                    data-tip="Change ComicVine match"
+                    data-tip="Change series"
                     data-tip-pos="left"
-        aria-label="Change ComicVine match for {{ item.raw_series_name }}"
+        aria-label="Change series for {{ display_title }}"
       ><span>Change series</span>
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                       <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z"/>
@@ -182,11 +188,11 @@
                     type="button"
                     class="downloads-action-btn is-danger"
                     data-testid="import-orphaned-dismiss-{{ item.id }}"
-                    @click='dismissOrphan({{ item.id }}, {{ item.raw_series_name|tojson }}, {{ "Stop recovering this series for now? It will move to dismissed."|tojson }})'
+                    @click='dismissOrphan({{ item.id }}, {{ display_title|tojson }}, {{ "Stop recovering this series for now? It will move to dismissed."|tojson }})'
                     :disabled="isDismissingOrphan({{ item.id }})"
                     data-tip="Dismiss"
                     data-tip-pos="left"
-                    aria-label="Dismiss unmatched series {{ item.raw_series_name }}"
+                    aria-label="Dismiss unmatched series {{ display_title }}"
                   >
                     <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>

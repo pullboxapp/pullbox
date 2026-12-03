@@ -56,6 +56,30 @@ class SourceStatus(enum.StrEnum):
     NOT_MODIFIED = "not_modified"
 
 
+GcdCatalogFileState = Literal["matches", "changed", "missing", "unavailable", "not_checked"]
+
+
+class GcdCatalogRead(BaseModel):
+    file_name: str
+    sha256: str
+    size_bytes: int
+    validated_at: datetime
+    modified_at: datetime
+    file_state: GcdCatalogFileState
+
+
+class GcdCatalogHistory(BaseModel):
+    revision: int
+    current: GcdCatalogRead | None
+    previous: GcdCatalogRead | None
+
+
+class GcdCatalogRestore(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0, lt=2**63, strict=True)
+    previous_sha256: str = Field(pattern=r"^[0-9a-f]{64}$", max_length=64)
+
+
 class SourceSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     database_path: str | None = Field(default=None, min_length=1, max_length=4096)
@@ -282,6 +306,7 @@ class SeriesPreviewQuery(BaseModel):
 
 class SeriesAddPreviewQuery(SeriesPreviewQuery):
     library_root_id: int | None = Field(default=None, gt=0, lt=2**63, strict=True)
+    revalidate: bool = Field(default=False, strict=True)
 
 
 class SeriesIssuePageQuery(SeriesPreviewQuery):
@@ -353,6 +378,10 @@ class SeriesDiscoveryRead(BaseModel):
     sources: list[SourceOutcome]
 
 
+class SeriesSearchResponse(SeriesDiscoveryRead):
+    access_notices: dict[MetadataSource, str]
+
+
 class StoryArcSourceOutcome(SourceOutcome):
     next_page: int | None = None
 
@@ -378,9 +407,12 @@ class DeferredMetadataRead(BaseModel):
     retry_at: datetime | None
 
 
-class SourceDescriptor(SourcePolicyRead):
+class SourceAccessRead(SourcePolicyRead):
     capabilities: list[SourceCapability]
     availability: SourceStatus | None = None
+
+
+class SourceDescriptor(SourceAccessRead):
     account: SourceAccountRead | None = None
     deferred_series: int = 0
     deferred_work: int = 0

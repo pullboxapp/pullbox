@@ -118,9 +118,9 @@ async def test_series_matching_commits_logs_mid_phase_for_other_sessions(async_e
 
     async def source_metadata_for_series(
         _session: AsyncSession,
-        _item: ImportedSeries,
-    ) -> object:
-        return object()
+        item: ImportedSeries,
+    ) -> SourceMetadata:
+        return SourceMetadata(original_title=item.raw_series_name)
 
     async def evaluate_match(**kwargs: Any) -> ComicVineMatchEvaluation:
         raw_name = str(kwargs["raw_name"])

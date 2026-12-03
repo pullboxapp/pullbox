@@ -13,16 +13,14 @@ function safeSeriesCoverUrl(value) {
   } catch (_) { return ''; }
 }
 
-function metronSeriesCover(config = {}) {
+function metadataSeriesCover(config = {}) {
   return {
     coverUrl: '', coverLoaded: false, coverState: 'pending',
-    coverDisposed: false, coverController: null, coverObserver: null,
+    coverDisposed: false, coverVisible: false, coverController: null, coverObserver: null,
     init() {
       this.coverObserver = new IntersectionObserver(entries => {
-        if (entries.some(entry => entry.isIntersecting)) {
-          this.coverObserver.disconnect();
-          this.queueSeriesCover(this);
-        }
+        this.coverVisible = entries[entries.length - 1].isIntersecting;
+        if (this.coverVisible) this.queueSeriesCover(this);
       });
       this.coverObserver.observe(this.$el);
     },
@@ -32,12 +30,30 @@ function metronSeriesCover(config = {}) {
       this.coverController?.abort();
     },
     async loadCover() {
-      if (this.coverDisposed || !this.$el.isConnected) return;
+      if (this.coverDisposed || !this.coverVisible || !this.$el.isConnected) return;
+      this.coverObserver.disconnect();
       const controller = new AbortController();
       this.coverController = controller;
       const timeout = setTimeout(() => controller.abort(), 15000);
       this.coverState = 'loading';
       try {
+        if (this.$el.dataset.coverSource === 'gcd_api_v2') {
+          const { coverSeriesId: id, coverSourceRevision: revision } = this.$el.dataset;
+          if (!/^[1-9][0-9]{0,17}$/.test(id) || !/^[0-9]{1,18}$/.test(revision)) return;
+          const img = this.$el.querySelector('[data-metadata-series-cover]');
+          if (!img) return;
+          // Keep one visible-row lookup in flight. The image never receives the GCD ticket.
+          const loaded = await new Promise(resolve => {
+            const signal = controller.signal;
+            signal.addEventListener('abort', () => resolve(false), { once: true });
+            img.addEventListener('load', () => resolve(true), { once: true, signal });
+            img.addEventListener('error', () => resolve(false), { once: true, signal });
+            this.coverUrl = `/api/v1/metadata/gcd/series/${id}/thumbnail?revision=${revision}`;
+          });
+          controller.abort();
+          if (!loaded) this.coverUrl = '';
+          return;
+        }
         const response = await fetch('/api/v1/metadata/series/issues', {
           method: 'POST', signal: controller.signal,
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },
@@ -60,6 +76,73 @@ function metronSeriesCover(config = {}) {
   };
 }
 
+function pendingLocalMatches(formId, localPath) {
+  let cleanup;
+  return {
+    init() {
+      const slot = this.$el;
+      const form = document.getElementById(formId);
+      const targetSelector = form.getAttribute('hx-target');
+      const searchPath = new URL(form.action).pathname;
+      const listeners = new AbortController();
+      let pendingSearch;
+      let clearCurrent = () => {};
+      const reset = () => clearCurrent();
+      form.addEventListener('input', () => {
+        pendingSearch?.abort();
+        reset();
+      }, { signal: listeners.signal });
+      document.addEventListener('htmx:beforeHistorySave', reset, { signal: listeners.signal });
+      document.addEventListener('htmx:beforeRequest', event => {
+        const { xhr, target, pathInfo } = event.detail;
+        if (!target?.matches(targetSelector)) return;
+        reset();
+        // The submitted form and the full-search link encode the same search differently.
+        const url = new URL(pathInfo.finalRequestPath, window.location.href);
+        if (url.origin !== window.location.origin || url.pathname !== searchPath) return;
+        const params = url.searchParams;
+        const q = (params.get('q') || '').trim();
+        if (q.length < 2 || (params.get('source') || 'all') !== 'all' || params.has('page')) return;
+        const local = new URLSearchParams({ q });
+        if (form.elements.sort) {
+          local.set('sort', params.get('sort') || 'relevance');
+          if (params.get('search_mode') !== 'preview') local.set('submitted', 'true');
+        }
+        pendingSearch = xhr;
+        const holder = document.createElement('div');
+        const timer = setTimeout(async () => {
+          slot.replaceChildren(holder);
+          try {
+            await htmx.ajax('GET', localPath + '?' + local, {
+              source: holder, target: holder, swap: 'innerHTML',
+            });
+          } catch (_) { return; } // The combined search owns all final outcomes.
+          if (!holder.isConnected || !holder.querySelector('section') || form.elements.q.value.trim() !== q) return;
+          slot.hidden = false;
+          target.hidden = true;
+        }, 200);
+        const clear = () => {
+          if (clearCurrent !== clear) return;
+          clearCurrent = () => {};
+          pendingSearch = null;
+          clearTimeout(timer);
+          if (holder.isConnected) {
+            htmx.trigger(holder, 'htmx:abort');
+            holder.remove();
+          }
+          slot.hidden = true;
+          target.hidden = false;
+        };
+        clearCurrent = clear;
+        xhr.addEventListener('loadend', clear, { once: true });
+      }, { signal: listeners.signal });
+      // A search belonging to the discarded page must not push a later history entry.
+      cleanup = () => { listeners.abort(); pendingSearch?.abort(); reset(); };
+    },
+    destroy() { cleanup?.(); },
+  };
+}
+
 function addSeries(config = {}) {
   return {
     showModal: false,
@@ -72,6 +155,8 @@ function addSeries(config = {}) {
     disposed: false,
     trigger: null,
     addError: '',
+    createSeriesJson: false,
+    sidecarReviewId: null,
     selectedSource: '',
     selectedExternalId: '',
     sourceRevision: null,
@@ -81,6 +166,7 @@ function addSeries(config = {}) {
     selectedPublisher: '',
     selectedYear: null,
     selectedIssueCount: null,
+    selectedVolume: null,
     selectedCoverUrl: '',
     selectedDescription: '',
     selectedFolderPreview: '',
@@ -91,6 +177,8 @@ function addSeries(config = {}) {
     rootPaths: config.rootPaths || {},
     rootLabel: config.rootLabel || '',
     afterSeriesAdded: null,
+    existingReleaseSeriesId: null,
+    linkingWatch() { return Boolean(this.existingReleaseSeriesId && this.releaseContext?.active_watch_id); },
 
     sourceLabel() {
       return {
@@ -100,8 +188,11 @@ function addSeries(config = {}) {
     },
 
     queueSeriesCover(cover) {
-      this.coverQueue = this.coverQueue.filter(item => !item.coverDisposed && item.$el.isConnected);
-      if (this.coverQueue.length < 20) this.coverQueue.push(cover);
+      this.coverQueue = this.coverQueue.filter(item =>
+        item.coverVisible && !item.coverDisposed && item.$el.isConnected);
+      if (this.coverQueue.length < 20 && !this.coverQueue.some(item => item.$el === cover.$el)) {
+        this.coverQueue.push(cover);
+      }
       this.processSeriesCovers();
     },
 
@@ -124,7 +215,11 @@ function addSeries(config = {}) {
 
     closeModal() {
       if (!this.showModal || this.adding) return;
+      const refreshAfterReview = !!this.sidecarReviewId;
       this.showModal = false;
+      this.existingReleaseSeriesId = null;
+      this.createSeriesJson = false;
+      this.sidecarReviewId = null;
       this.previewSequence++;
       this.previewController?.abort();
       this.previewLoading = false;
@@ -133,6 +228,12 @@ function addSeries(config = {}) {
         ? this.trigger : document.querySelector('[data-testid="add-series-search-input"]');
       trigger?.focus({ preventScroll: true });
       this.processSeriesCovers();
+      if (refreshAfterReview) this.refreshAddResults();
+    },
+
+    refreshAddResults() {
+      const form = document.getElementById('add-series-search-form');
+      if (!this.afterSeriesAdded && form && window.htmx) htmx.trigger(form, 'submit');
     },
 
     trapFocus(event) {
@@ -151,17 +252,17 @@ function addSeries(config = {}) {
     previewFailure(status, retryAfter) {
       const reasons = {
         disabled: 'This source is disabled. Enable it in Metadata settings, then retry.',
-        feature_disabled: 'This source is not available in this build.',
+        feature_disabled: 'This source is disabled by a deployment setting. See Metadata settings for setup instructions.',
         unconfigured: 'Configure this source in Metadata settings, then retry.',
         authentication_failed: 'Check this source\'s credentials in Metadata settings, then retry.',
         not_found: 'This series is no longer available from the selected source.',
-        rate_limited: 'This source is rate limited.' + (Number.isSafeInteger(retryAfter) && retryAfter > 0 ? ' Retry in ' + retryAfter + ' seconds.' : ' Try again later.'),
+        rate_limited: 'This source is rate limited.' + (Number.isSafeInteger(retryAfter) && retryAfter > 0 ? ' Retry in ' + retryAfter + (retryAfter === 1 ? ' second.' : ' seconds.') : ' Try again later.'),
         timeout: 'This source took too long to respond. Retry the preview.',
       };
       return reasons[status] || 'The preview could not be verified. Retry or check Metadata settings.';
     },
 
-    async loadPreview() {
+    async loadPreview(retry = false) {
       if (this.adding || !this.showModal) return;
       this.previewController?.abort();
       const controller = new AbortController();
@@ -176,6 +277,21 @@ function addSeries(config = {}) {
       this.reviewPage = 0;
       this.addError = '';
       try {
+        if (retry && config.retryDefaultRoot && !this.libraryRootId) {
+          const response = await fetch('/api/v1/config/library-roots', {
+            signal: controller.signal, cache: 'no-store',
+          });
+          if (!response.ok) throw new Error('Library roots could not be checked. Retry the preview.');
+          const roots = await response.json();
+          if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
+          if (!Array.isArray(roots)) throw new Error('Library roots could not be checked. Retry the preview.');
+          const root = roots.find(r => r.is_default_managed_destination && r.enabled &&
+            r.allow_managed_writes && r.available && r.writable);
+          if (root) {
+            this.libraryRootId = root.id;
+            this.rootLabel = root.path + ' - ' + root.name;
+          }
+        }
         const rootId = Number(this.libraryRootId);
         if (!Number.isSafeInteger(rootId) || rootId < 1) {
           throw new Error('Choose an enabled managed library root in Media Management, then retry.');
@@ -183,7 +299,7 @@ function addSeries(config = {}) {
         const response = await fetch('/api/v1/metadata/series/preview', {
           method: 'POST', signal: controller.signal,
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },
-          body: JSON.stringify({ source, external_id: externalId, library_root_id: rootId }),
+          body: JSON.stringify({ source, external_id: externalId, library_root_id: rootId, ...(retry ? { revalidate: true } : {}) }),
         });
         const data = await response.json();
         if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
@@ -198,6 +314,7 @@ function addSeries(config = {}) {
         this.selectedTitle = profile.title;
         this.selectedPublisher = profile.publisher || '';
         this.selectedYear = profile.year_start || null;
+        this.selectedVolume = profile.volume ?? null;
         this.selectedIssueCount = profile.issue_count ?? null;
         this.selectedCoverUrl = safeSeriesCoverUrl(profile.image_url);
         if (data.issues?.status !== 'ok' || !data.issues.data ||
@@ -236,7 +353,7 @@ function addSeries(config = {}) {
     },
 
     addSeriesToLibrary() {
-      if (this.adding || !this.previewReady || !this.libraryRootId || (this.catalogReview && !this.catalogReview.supported_count)) return;
+      if (this.adding || this.sidecarReviewId || !this.previewReady || !this.libraryRootId || (this.catalogReview && !this.catalogReview.supported_count)) return;
       this.adding = true;
       this.addError = '';
 
@@ -247,7 +364,11 @@ function addSeries(config = {}) {
         library_root_id: this.libraryRootId ? parseInt(this.libraryRootId, 10) : null,
       };
       if (this.catalogReview) body.catalog_review_token = this.catalogReview.token;
+      if (this.createSeriesJson) body.create_series_json = true;
       if (this.releaseContext?.selection) body.whats_new_selection = this.releaseContext.selection;
+      if (this.existingReleaseSeriesId) body.whats_new_existing_link = {
+        series_id: this.existingReleaseSeriesId, watch_id: this.releaseContext.active_watch_id ?? null,
+      };
 
       fetch('/api/v1/series', {
         method: 'POST',
@@ -257,29 +378,39 @@ function addSeries(config = {}) {
         },
         body: JSON.stringify(body),
       })
-        .then(res => {
-          if (res.ok) return res.json();
-          return res.json().then(data => {
-            throw new Error((data.error && data.error.message) || (typeof data.detail === 'string' ? data.detail : 'Failed to add series.'));
-          });
+        .then(async res => {
+          const data = await res.json();
+          if (!res.ok) throw new Error((data.error && data.error.message) || (typeof data.detail === 'string' ? data.detail : 'Failed to add series.'));
+          return { data, sidecar: res.headers.get('X-Pullbox-Series-Json') };
         })
-        .then(data => {
+        .then(({ data, sidecar }) => {
           this.adding = false;
           if (this.disposed) return;
           if (typeof this.afterSeriesAdded === 'function') this.afterSeriesAdded(data);
-          this.closeModal();
-          if (typeof showToast === 'function') {
-            showToast({ message: '"' + (data.title || this.selectedTitle) + '" is in your library.', level: 'success' });
-          }
-          const form = document.getElementById('add-series-search-form');
-          if (!this.afterSeriesAdded && form && window.htmx) {
-            htmx.trigger(form, 'submit');
+          if (body.create_series_json && sidecar !== 'created' && sidecar !== 'existing' && Number.isSafeInteger(data.id) && data.id > 0) {
+            this.sidecarReviewId = data.id;
+            this.$nextTick(() => requestAnimationFrame(() => {
+              if (this.showModal && this.sidecarReviewId) this.$refs.sidecarReviewLink?.focus();
+            }));
+          } else {
+            this.closeModal();
+            const suffix = sidecar === 'created' ? ' Created series.json.' :
+              sidecar === 'existing' ? ' No new folder or series.json was created.' : '';
+            const message = body.whats_new_existing_link
+              ? 'Release linked to "' + data.title + '".'
+              : '"' + (data.title || this.selectedTitle) + '" is in your library.' + suffix;
+            if (typeof showToast === 'function') showToast({ message, level: 'success' });
+            this.refreshAddResults();
           }
         })
         .catch(err => {
           if (this.disposed) return;
           this.addError = err.message;
           this.adding = false;
+          this.sourceRevision = null;
+          this.catalogReview = null;
+          this.folderPreview = '';
+          this.selectedFolderPreview = '';
           this.previewReady = false;
           this.previewFailed = true;
         });
@@ -287,7 +418,116 @@ function addSeries(config = {}) {
   };
 }
 
-function selectResult(payload, sourceEl = null) {
+function importMetronSeries(config) {
+  const shared = addSeries();
+  return {
+    ...shared,
+    importJobId: config.jobId,
+    importSeriesId: null,
+    importContextReady: false,
+
+    async openImportPreview(detail) {
+      if (detail.jobId !== this.importJobId || this.adding || this.showModal) return;
+      this.importSeriesId = detail.seriesId;
+      this.trigger = detail.trigger;
+      this.showModal = true;
+      this.selectedTitle = 'Provider series';
+      this.selectedSource = '';
+      this.selectedExternalId = '';
+      this.selectedPublisher = this.selectedCoverUrl = this.selectedFolderPreview = '';
+      this.selectedYear = this.selectedIssueCount = null;
+      this.folderPreview = this.rootLabel = this.addError = '';
+      this.libraryRootId = null;
+      this.previewReady = this.previewFailed = this.importContextReady = false;
+      this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
+      await this.loadPreview();
+    },
+
+    async loadPreview(retry = false) {
+      if (this.adding || !this.showModal) return;
+      if (this.importContextReady) return shared.loadPreview.call(this, retry);
+      this.previewController?.abort();
+      const controller = new AbortController();
+      this.previewController = controller;
+      const sequence = ++this.previewSequence;
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      this.previewLoading = true;
+      this.previewFailed = false;
+      this.addError = '';
+      try {
+        const response = await fetch(`/import/${this.importJobId}/series/${this.importSeriesId}/identity-preview${config.followUp ? '?follow_up=true' : ''}`, { signal: controller.signal });
+        const data = await response.json();
+        if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
+        if (!response.ok) throw new Error(data.detail || data.error?.message || 'This import changed. Close the preview and review it again.');
+        if (!['metron_api', 'gcd_local', 'gcd_api_v2'].includes(data.source) || !/^[1-9][0-9]*$/.test(data.external_id)) throw new Error('The provider identity could not be verified. Review the source.');
+        this.selectedSource = data.source;
+        this.selectedExternalId = data.external_id;
+        this.selectedTitle = data.title;
+        this.libraryRootId = data.library_root_id;
+        this.rootLabel = data.root_label;
+        this.importContextReady = true;
+      } catch (error) {
+        if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
+        this.addError = error.name === 'AbortError' ? 'Import lookup timed out. Retry the preview.' : error.message;
+        this.previewFailed = true;
+      } finally {
+        clearTimeout(timeout);
+        if (sequence === this.previewSequence) this.previewLoading = false;
+      }
+      if (this.importContextReady && this.showModal && !this.disposed) await shared.loadPreview.call(this, retry);
+    },
+
+    afterSeriesAdded() {
+      const detail = { jobId: this.importJobId, seriesId: this.importSeriesId };
+      queueMicrotask(() => window.dispatchEvent(new CustomEvent('import:metron-added', { detail })));
+    },
+  };
+}
+
+function importLibrarySeriesSearch(config) {
+  const review = importReviewSeriesChoiceData(config);
+  const shared = config.exactFollowUp ? importMetronSeries(config) : addSeries(config);
+  return {
+    ...review,
+    ...shared,
+    addedSeries: null,
+    close(force) {
+      if (this.showModal || this.adding) return;
+      htmx.trigger(document.getElementById('cv-search-modal'), 'htmx:abort');
+      review.close.call(this, force);
+    },
+    closeModal() {
+      if (!this.showModal || this.adding) return;
+      shared.closeModal.call(this);
+      // The search panel must be visible again before Firefox can accept focus.
+      this.$nextTick(() => requestAnimationFrame(() => {
+        const target = this.addedSeries ? this.$refs.chooseAdded : this.trigger;
+        if (!this.showModal && !this.disposed && target?.isConnected) target.focus({ preventScroll: true });
+      }));
+    },
+    previewResult(button) {
+      selectResult({
+        source: button.dataset.source, externalId: button.dataset.externalId,
+        title: button.dataset.title,
+      }, button, this);
+    },
+    afterSeriesAdded(data) {
+      this.addedSeries = { id: data.id, title: data.title || this.selectedTitle, source: this.selectedSource, externalId: this.selectedExternalId };
+    },
+    chooseAddedSeries() {
+      if (!Number.isSafeInteger(this.addedSeries?.id) || this.addedSeries.id < 1 || this.selecting) return;
+      this.selecting = true;
+      this.error = '';
+      performHtmxSwap('GET', `/import/${config.jobId}/series/${config.seriesId}/review-library?library_series_id=${this.addedSeries.id}${config.followUp ? '&follow_up=true' : ''}`, {
+        target: '#cv-search-modal', swap: 'innerHTML',
+      }).catch(() => {
+        this.error = 'The series was added, but this review could not reload. Reopen Choose library series; no files were selected.';
+      }).finally(() => { this.selecting = false; });
+    },
+  };
+}
+
+function selectResult(payload, sourceEl = null, targetComponent = null) {
   const resolvedPayload = (typeof payload === 'number' || typeof payload === 'string')
     ? {
         externalId: sourceEl?.dataset.seriesExternalId || String(payload),
@@ -303,7 +543,7 @@ function selectResult(payload, sourceEl = null) {
       }
     : payload;
   const el = document.getElementById('add-series-app');
-  const component = Alpine.$data(el);
+  const component = targetComponent || Alpine.$data(el);
   if (component.adding) return;
   component.trigger = sourceEl || document.activeElement;
   component.selectedSource = resolvedPayload.source || 'comicvine_api';
@@ -311,7 +551,7 @@ function selectResult(payload, sourceEl = null) {
   component.selectedTitle = resolvedPayload.title || '';
   component.selectedPublisher = resolvedPayload.publisher || '';
   component.selectedYear = resolvedPayload.year || null;
-  component.selectedIssueCount = resolvedPayload.issueCount || null;
+  component.selectedIssueCount = resolvedPayload.issueCount ?? null;
   component.selectedCoverUrl = safeSeriesCoverUrl(resolvedPayload.coverUrl);
   component.selectedDescription = resolvedPayload.description || '';
   component.selectedFolderPreview = resolvedPayload.folderPreview || '';

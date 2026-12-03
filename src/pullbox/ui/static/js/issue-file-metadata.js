@@ -1,19 +1,184 @@
 /* Preview and approve one managed comic; native conversion is explicit. */
+function issueEditorDraftState(fieldIdPrefix) {
+  return {
+    fieldIdPrefix: fieldIdPrefix, allFields: false, editorDrafts: {}, editorRowId: 0, choicesDirty: false,
+    lastEditorDocument: "",
+    initializeFields: function (data) {
+      this.allFields = false; this.editorDrafts = {}; this.lastEditorDocument = "";
+      (data.editor_fields || []).filter(field => field.editable).forEach(field => {
+        var hasLibrary = this.editorOptions(field).some(option => option.value === "library");
+        this.editorDrafts[field.key] = { selected: false, source: hasLibrary ? "library" : "unchanged", value: this.initialEditorValue(field) };
+      });
+    },
+    editorFields: function () {
+      return (this.preview ? this.preview.editor_fields || [] : []).filter(field =>
+        this.allFields || field.differs || (field.selected && !this.choicesDirty) || (this.editorDrafts[field.key] && this.editorDrafts[field.key].selected));
+    },
+    editorValueLabel: function (field, value) {
+      return field.key === "issue.manga" && value === "YesAndRightToLeft" ? "Yes (right to left)" : value;
+    },
+    editorOptions: function (field) {
+      var options = [{ value: "unchanged", label: "Leave unchanged" }];
+      if (field.reset_only) return options.concat({ value: "reset", label: "Remove manual override" });
+      for (const option of field.options || []) {
+        if (option.selectable !== false && option.value != null && String(option.value).trim() !== "")
+          options.push({ value: option.source, label: option.source === "library" ? "Keep library value" : option.source });
+      }
+      if (field.key === "issue.gtin") {
+        for (const key of ["isbn", "upc"]) {
+          const native = this.preview?.editor_fields?.find(row => row.key === "issue." + key);
+          const draft = this.editorDrafts["issue." + key];
+          const selected = draft?.selected && !["reset", "unchanged"].includes(draft.source);
+          const available = selected ? draft.source !== "clear" && (draft.source !== "custom" || draft.value.trim())
+            : native?.options.some(option => option.source === "MetronInfo.xml" && option.selectable !== false && option.value);
+          if (available) options.push({ value: key, label: "Use Metron " + key.toUpperCase() });
+        }
+      }
+      options.push({ value: "custom", label: "Enter correction" }, { value: "clear", label: "Clear value" });
+      if (field.overridden) options.push({ value: "reset", label: "Remove manual override" });
+      return options;
+    },
+    initialEditorValue: function (field) {
+      if (field.input_type === "links") {
+        const entries = field.link_draft?.length ? field.link_draft : [{}];
+        return entries.map(entry => this.linkRow(entry));
+      }
+      if (field.input_type === "prices") {
+        const rows = field.price_draft?.length ? field.price_draft : [{}];
+        return rows.map(entry => this.priceRow(entry));
+      }
+      if (field.input_type === "universes") {
+        const rows = field.universe_draft?.length ? field.universe_draft : [{}];
+        return rows.map(entry => this.universeRow(entry));
+      }
+      if (field.input_type === "arcs") {
+        return (field.arc_draft && field.arc_draft.length ? field.arc_draft : [{ name: "", position: null }])
+          .map(entry => this.arcRow(entry));
+      }
+      const usesEmbeddedDraft = field.xml_conflict_key || field.key === "issue.credits";
+      if (!usesEmbeddedDraft || (field.allowed_values && field.allowed_values.length) || field.current || field.overridden) return field.current || "";
+      var files = field.options.filter(option => option.source !== "library");
+      return files.length && files.every(option => option.selectable !== false && option.value === files[0].value)
+        ? files[0].value : "";
+    },
+    arcRow: function (entry = {}) {
+      return { key: ++this.editorRowId, name: entry.name || "", position: entry.position == null ? "" : String(entry.position) };
+    },
+    universeRow: function (entry = {}) {
+      return { key: ++this.editorRowId, name: entry.name || "", designation: entry.designation || "" };
+    },
+    priceRow: function (entry = {}) {
+      return { key: ++this.editorRowId, country: entry.country || "", amount: entry.amount || "" };
+    },
+    linkRow: function (entry = {}) {
+      return { key: ++this.editorRowId, url: entry.url || "", primary: entry.primary === true };
+    },
+    setPrimaryLink: function (rows, row, checked) {
+      for (const item of rows) item.primary = checked && item.key === row.key;
+      this.choicesDirty = true;
+    },
+    priceValues: function (rows) {
+      if (!rows.length) throw new Error("Choose Clear value to remove all cover prices.");
+      return rows.map(row => {
+        const code = row.country.trim(), amount = row.amount.trim();
+        if (!/^[A-Za-z]{2}$/.test(code)) throw new Error("Enter a two-letter country code for each price.");
+        if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(amount))
+          throw new Error("Enter each amount as a decimal, without a currency symbol or thousands separator.");
+        return { country: code.toUpperCase(), amount };
+      });
+    },
+    moveEditorRow: function (rows, index, offset) {
+      const target = index + offset;
+      if (this.busy || target < 0 || target >= rows.length) return;
+      rows.splice(target, 0, rows.splice(index, 1)[0]);
+      this.choicesDirty = true;
+    },
+    universeValues: function (rows) {
+      if (!rows.length) throw new Error("Choose Clear value to remove all universes.");
+      return rows.map(row => {
+        const name = row.name.trim(), designation = row.designation.trim();
+        if (!name) throw new Error("Each universe needs a name. The designation is optional.");
+        return { name: name, designation: designation || null };
+      });
+    },
+    arcValues: function (rows) {
+      if (!rows.length) throw new Error("Choose Clear value to remove all embedded arcs.");
+      return rows.map(row => {
+        if (!row.name.trim() || row.name.includes(",")) throw new Error("Each arc needs a name without commas.");
+        if (row.position !== "" && (!/^\d{1,10}$/.test(row.position) || Number(row.position) < 1))
+          throw new Error("Enter a positive whole arc position or leave it blank.");
+        return { name: row.name, position: row.position === "" ? null : Number(row.position) };
+      });
+    },
+    selectEditorFields: function (selected) {
+      (this.preview.editor_fields || []).filter(field => field.editable).forEach(field => { this.editorDrafts[field.key].selected = selected; });
+      this.choicesDirty = true;
+    },
+    checkedEditorFields: function () {
+      return (this.preview?.editor_fields || []).filter(field => field.editable && this.editorDrafts[field.key]?.selected);
+    },
+    pendingDocumentFields: function (source) {
+      return this.checkedEditorFields().filter(field => this.editorDrafts[field.key].source !== source &&
+        this.editorOptions(field).some(option => option.value === source));
+    },
+    useEditorDocument: function (source) {
+      if (this.busy || !["ComicInfo.xml", "MetronInfo.xml"].includes(source)) return;
+      const fields = this.pendingDocumentFields(source);
+      if (!fields.length) return;
+      for (const field of fields) this.editorDrafts[field.key].source = source;
+      this.lastEditorDocument = source;
+      this.choicesDirty = true;
+    },
+    editorDocumentSummary: function () {
+      if (!this.lastEditorDocument) return "";
+      const fields = this.checkedEditorFields();
+      if (!fields.length) return "";
+      const count = fields.filter(field => this.editorDrafts[field.key].source === this.lastEditorDocument).length;
+      return count + " of " + fields.length + " checked " + (fields.length === 1 ? "field uses " : "fields use ") + this.lastEditorDocument + ".";
+    },
+    editorEdits: function () {
+      var edits = {};
+      Object.keys(this.editorDrafts).forEach(key => {
+        var draft = this.editorDrafts[key];
+        if (!draft.selected || draft.source === "unchanged") return;
+        const edit = { source: draft.source };
+        if (draft.source === "custom") {
+          if (key === "issue.story_arcs") edit.value = this.arcValues(draft.value);
+          else if (key === "issue.universes") edit.value = this.universeValues(draft.value);
+          else if (key === "issue.prices") edit.value = this.priceValues(draft.value);
+          else if (key === "issue.web_links") {
+            if (!draft.value.length) throw new Error("Choose Clear value to remove all reference links.");
+            if (draft.value.some(row => !row.url.trim())) throw new Error("Enter a URL for each reference link.");
+            edit.value = draft.value.map(row => ({ url: row.url.trim(), primary: row.primary }));
+          }
+          else edit.value = draft.value;
+        }
+        edits[key.slice(6)] = edit;
+      });
+      return edits;
+    },
+  };
+}
+
 function issueFileMetadata(issueId) {
   var endpoint = issueId ? "/api/v1/issues/" + issueId + "/file-metadata" : "";
   return {
-    recovery: !issueId, resolved: false, editor: false, allFields: false, editorDrafts: {},
+    ...issueEditorDraftState("editor-"),
+    recovery: !issueId, resolved: false, editor: false,
     open: false, busy: false, error: "", preview: null, job: null, choices: {}, choicesDirty: false,
     timer: null, disposed: false, trigger: null, generation: 0, jobGeneration: 0,
+    editReceipt: null, unconfirmed: false, missingReceipt: false,
     init: function () { if (endpoint) this.loadJob(); },
     destroy: function () { this.disposed = true; this.generation += 1; clearTimeout(this.timer); },
     request: async function (url, body) {
       var response = await fetch(url, body === undefined ? { cache: "no-store" } : {
         method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody() }, body: JSON.stringify(body),
       });
-      var data = await response.json();
-      if (!response.ok) throw new Error(_extractApiErrorMessage(response, data, "Could not check file metadata. Try again."));
-      return data;
+      if (!response.ok) {
+        const data = await _readJsonBody(response);
+        throw Object.assign(new Error(_extractApiErrorMessage(response, data, "Could not check file metadata. Try again.")), { status: response.status });
+      }
+      return response.json();
     },
     active: function () { return !!this.job && ["QUEUED", "RUNNING", "PAUSING", "CANCELLING"].includes(this.job.state); },
     loadJob: async function () {
@@ -21,17 +186,28 @@ function issueFileMetadata(issueId) {
       var generation = this.jobGeneration;
       var wasActive = this.active();
       try {
-        var data = await this.request(endpoint + "/job");
+        var data = await this.request(endpoint + "/job" + (this.editReceipt ? "?editor_request_id=" + this.editReceipt.id : ""));
         if (this.disposed || generation !== this.jobGeneration) return;
+        if (this.editReceipt && (!data || !Object.hasOwn(data, "job") || (data.job !== null && (!data.job?.id || !data.job.state))))
+          throw new Error("Could not check this edit. Check again when the library is available.");
+        if (this.editReceipt && !data.job) {
+          this.unconfirmed = true; this.missingReceipt = true; this.job = null;
+          return;
+        }
+        const wasUnconfirmed = this.unconfirmed;
+        this.unconfirmed = false; this.missingReceipt = false;
         this.job = data.job;
         if (this.recovery) this.resolved = !!data.resolved;
-        if (wasActive && this.job && this.job.state === "COMPLETED") {
+        if ((wasActive || wasUnconfirmed) && this.job && this.job.state === "COMPLETED") {
           if (this.recovery) return;
           window.dispatchEvent(new CustomEvent("issue-file-metadata-complete"));
           var target = document.getElementById("issue-metadata-content");
           if (target) await htmx.ajax("GET", "/htmx/issues/" + issueId + "/metadata", { target: target, swap: "morph:outerHTML" });
         }
-      } catch (error) { if (!this.disposed) this.error = error.message; }
+      } catch (error) {
+        if (!this.disposed && generation === this.jobGeneration)
+          this.error = this.unconfirmed ? "Could not check this edit. Check again when the library is available." : error.message;
+      }
       if (!this.disposed && this.active()) this.timer = setTimeout(() => this.loadJob(), 1000);
     },
     showRecovery: async function (pendingId) {
@@ -40,6 +216,7 @@ function issueFileMetadata(issueId) {
       this.jobGeneration += 1;
       this.generation += 1;
       endpoint = "/api/v1/intervention/" + pendingId + "/file-metadata";
+      this.editor = false; this.editorDrafts = {}; this.allFields = false; this.choicesDirty = false;
       this.preview = null; this.job = null; this.choices = {}; this.error = ""; this.resolved = false;
       this.trigger = document.activeElement;
       this.open = true; this.busy = true;
@@ -50,11 +227,11 @@ function issueFileMetadata(issueId) {
     },
     show: async function (editor = false) {
       if (this.busy) return;
-      this.editor = editor;
+      this.editor = this.unconfirmed || editor;
       this.trigger = document.activeElement;
       this.open = true;
       this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
-      if ((editor && !this.active() && !(this.job && this.job.state === "PAUSED")) || !this.job || ["FAILED", "CANCELLED"].includes(this.job.state)) await this.loadPreview();
+      if (!this.unconfirmed && (!this.job || ["COMPLETED", "FAILED", "CANCELLED", "ROLLED_BACK"].includes(this.job.state))) await this.loadPreview();
     },
     close: function () {
       this.open = false;
@@ -67,33 +244,14 @@ function issueFileMetadata(issueId) {
       this.choicesDirty = true;
     },
     canWrite: function () {
-      return !!this.preview && this.preview.ready !== false && !this.choicesDirty && (!this.editor || this.preview.editor_changed);
+      return !this.unconfirmed && !!this.preview && this.preview.ready !== false && !this.choicesDirty && (this.recovery || !this.editor || this.preview.editor_changed);
     },
-    editorFields: function () {
-      return (this.preview ? this.preview.editor_fields || [] : []).filter(field =>
-        this.allFields || field.differs || (this.editorDrafts[field.key] && this.editorDrafts[field.key].selected));
-    },
-    editorOptions: function (field) {
-      var options = (field.options || []).map(option => ({ value: option.source, label: option.source === "library" ? "Keep library value" : option.source }));
-      options.push({ value: "custom", label: "Enter correction" }, { value: "clear", label: "Clear value" });
-      if (field.overridden) options.push({ value: "reset", label: "Remove manual override" });
-      return options;
-    },
-    selectEditorFields: function (selected) {
-      (this.preview.editor_fields || []).filter(field => field.editable).forEach(field => { this.editorDrafts[field.key].selected = selected; });
-      this.choicesDirty = true;
-    },
-    editorEdits: function () {
-      var edits = {};
-      Object.keys(this.editorDrafts).forEach(key => {
-        var draft = this.editorDrafts[key];
-        if (!draft.selected) return;
-        edits[key.slice(6)] = draft.source === "custom" ? { source: draft.source, value: draft.value } : { source: draft.source };
-      });
-      return edits;
+    conflictChoices: function () {
+      var conflicts = this.preview ? this.preview.conflicts || [] : [];
+      return !this.editor ? conflicts : this.recovery ? conflicts.filter(row => row.key.startsWith("series.")) : [];
     },
     reviewEndpoint: function () {
-      return this.editor ? endpoint.replace("/file-metadata", "/metadata-editor") : endpoint;
+      return this.editor && !this.recovery ? endpoint.replace("/file-metadata", "/metadata-editor") : endpoint;
     },
     replacementUrl: function (action) {
       return this.preview && Number.isSafeInteger(this.preview.issue_id)
@@ -121,7 +279,7 @@ function issueFileMetadata(issueId) {
       }
       finally { this.busy = false; }
     },
-    loadPreview: async function (reset = true) {
+    loadPreview: async function (reset = true, editRecovery = this.editor) {
       if (this.busy) return;
       clearTimeout(this.timer);
       this.jobGeneration += 1;
@@ -129,16 +287,22 @@ function issueFileMetadata(issueId) {
       this.busy = true; this.error = "";
       this.choicesDirty = true;
       var choices = reset ? {} : Object.assign({}, this.choices);
-      var edits = reset ? {} : this.editorEdits();
+      if (reset && this.recovery && editRecovery && !this.editor) {
+        Object.keys(this.choices).filter(key => key.startsWith("series.")).forEach(key => { choices[key] = this.choices[key]; });
+      }
+      if (reset && !this.recovery) { this.job = null; this.preview = null; this.editReceipt = null; }
       try {
-        var data = await this.request(this.reviewEndpoint() + "/preview", this.editor ? { edits: edits } : Object.keys(choices).length ? { choices: choices } : {});
+        var edits = reset ? {} : this.editorEdits();
+        var body = Object.keys(choices).length ? { choices: choices } : {};
+        if (this.recovery && editRecovery) body.editor = { edits: edits };
+        else if (this.recovery && reset) body.offer_field_repair = true;
+        else if (this.editor) body = { edits: edits };
+        var data = await this.request(this.reviewEndpoint() + "/preview", body);
         if (this.disposed || generation !== this.generation) return;
         this.preview = data; this.job = null;
+        if (this.recovery) this.editor = !!(data.editor_fields && data.editor_fields.length);
         if (this.editor && reset) {
-          this.allFields = false; this.editorDrafts = {};
-          (data.editor_fields || []).filter(field => field.editable).forEach(field => {
-            this.editorDrafts[field.key] = { selected: false, source: "library", value: field.current || "" };
-          });
+          this.initializeFields(data);
         }
         this.choices = {};
         (data.conflicts || []).forEach(conflict => { if (conflict.selected) this.choices[conflict.key] = conflict.selected; });
@@ -149,17 +313,46 @@ function issueFileMetadata(issueId) {
     write: async function () {
       if (this.busy || !this.canWrite() || this.active()) return;
       this.busy = true; this.error = "";
+      let submittingEdit = false;
       try {
         var approval = { review_key: this.preview.review_key };
-        if (this.editor) approval.edits = this.editorEdits();
-        else if (Object.keys(this.choices).length) approval.choices = Object.assign({}, this.choices);
+        if (this.editor && this.recovery) approval.editor = { edits: this.editorEdits() };
+        else if (this.editor) approval.edits = this.editorEdits();
+        if ((!this.editor || this.recovery) && Object.keys(this.choices).length) approval.choices = Object.assign({}, this.choices);
+        if (this.editor && !this.recovery) {
+          if (this.editReceipt?.key !== approval.review_key) {
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            this.editReceipt = { key: approval.review_key, id: Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("") };
+          }
+          approval.request_id = this.editReceipt.id;
+          this.jobGeneration += 1;
+          submittingEdit = true;
+        }
         var result = await this.request(this.reviewEndpoint() + "/write", approval);
         if (this.disposed) return;
+        if (submittingEdit && (!result?.job_id || !result.state)) throw new Error("Missing job receipt.");
         this.jobGeneration += 1;
         this.job = { id: result.job_id, state: result.state, percent: 0, message: "Queued", error: null };
         await this.loadJob();
-      } catch (error) { if (!this.disposed) this.error = error.message; }
+      } catch (error) {
+        if (!this.disposed) {
+          if (submittingEdit && (!error.status || error.status >= 500 || error.status === 408)) {
+            this.unconfirmed = true; this.missingReceipt = false;
+          } else this.error = error.message;
+        }
+      }
       finally { if (!this.disposed) this.busy = false; }
+    },
+    checkEdit: async function () {
+      if (this.busy || !this.unconfirmed) return;
+      this.busy = true; this.error = ""; this.missingReceipt = false;
+      try { await this.loadJob(); }
+      finally { if (!this.disposed) this.busy = false; }
+    },
+    reviewMissingEdit: async function () {
+      if (this.busy || !this.unconfirmed || !this.missingReceipt) return;
+      this.unconfirmed = false; this.missingReceipt = false;
+      await this.loadPreview(false);
     },
     cancel: async function () {
       if (this.busy || !this.active()) return;

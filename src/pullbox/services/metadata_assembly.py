@@ -31,6 +31,15 @@ class MetadataAssemblyError(ValueError):
     """Evidence cannot safely describe one canonical entity."""
 
 
+class EmbeddedIdentityMismatchError(MetadataAssemblyError):
+    """One archive identifier contradicts a verified identifier for this target."""
+
+    def __init__(self, embedded: ExternalIdentityRef, verified: ExternalIdentityRef) -> None:
+        super().__init__("Exact identities disagree. Review the match.")
+        self.embedded = embedded
+        self.verified = verified
+
+
 def missing_metadata_value(value: object) -> bool:
     return value is None or (isinstance(value, str) and not value.strip()) or value == ()
 
@@ -129,7 +138,7 @@ def assemble_metadata(
     normalized: dict[MetadataSource, tuple[MetadataCandidate, MetadataValues]] = {}
     designations: set[str] = set()
     archive_values = _archive_values(
-        archive, kind, evidence, parents, current, diagnostics, designations
+        archive, kind, evidence, verified, parents, current, diagnostics, designations
     )
     for candidate in candidates:
         source = candidate.source
@@ -270,6 +279,7 @@ def _archive_values(
     archive: ArchiveMetadataReconciliation | None,
     kind: MetadataEntityKind,
     evidence: dict[str, ExternalIdentityRef],
+    verified: dict[str, ExternalIdentityRef],
     parents: dict[str, ExternalIdentityRef],
     current: MetadataValues,
     diagnostics: set[str],
@@ -287,6 +297,9 @@ def _archive_values(
         claim = observation.identity
         target = evidence if claim.entity_kind is kind else parents
         if claim.namespace in target and target[claim.namespace] != claim:
+            saved = verified if claim.entity_kind is kind else parents
+            if claim.namespace in saved:
+                raise EmbeddedIdentityMismatchError(claim, saved[claim.namespace])
             raise MetadataAssemblyError("Exact identities disagree. Review the match.")
         if claim.entity_kind is kind:
             evidence[claim.namespace] = claim

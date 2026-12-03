@@ -20,7 +20,7 @@
       role="dialog"
       data-testid="add-series-dialog"
       aria-modal="true"
-      aria-labelledby="add-series-dialog-title"
+      aria-labelledby="{{ preview_id_prefix|default('add-series') }}-dialog-title"
       tabindex="-1"
       x-ref="dialog"
       @keydown.tab="trapFocus($event)"
@@ -38,11 +38,14 @@
             @error="selectedCoverUrl = ''">
         </div>
         <div class="min-w-0 flex-1 space-y-1">
-          <h3 id="add-series-dialog-title" class="add-series-modal-title" x-text="selectedTitle + (selectedYear ? ' (' + selectedYear + ')' : '')"></h3>
+          <h3 id="{{ preview_id_prefix|default('add-series') }}-dialog-title" class="add-series-modal-title" x-text="selectedTitle + (selectedYear ? ' (' + selectedYear + ')' : '')"></h3>
           <p class="add-series-modal-subtitle">
             <span x-text="selectedPublisher || 'Unknown publisher'"></span>
-            <template x-if="selectedIssueCount">
-              <span x-text="' · ' + selectedIssueCount + ' issues'"></span>
+            <template x-if="previewReady && selectedVolume">
+              <span x-text="' · Volume ' + selectedVolume"></span>
+            </template>
+            <template x-if="previewReady && selectedIssueCount != null">
+              <span x-text="' · ' + selectedIssueCount + (selectedIssueCount === 1 ? ' issue' : ' issues')"></span>
             </template>
           </p>
           <p class="text-sm text-pb-text-sec" x-text="sourceLabel()"></p>
@@ -55,6 +58,8 @@
       </div>
 
       <div class="modal-body min-h-0 p-5 sm:p-6 space-y-5">
+        {% if import_metron_preview|default(false) %}<p class="text-sm text-pb-text-sec">Adding creates a library series and rechecks this import. It does not select or import files. Cancelling or rolling back this import will not remove the added series.</p>{% endif %}
+        {% if import_library_preview|default(false) %}<p class="text-sm text-pb-text-sec">Adding creates a library series. Then choose it for this review and match each file to an issue. No files are selected or imported. Cancelling or rolling back this import will not remove the added series.</p>{% endif %}
         <div x-show="previewLoading" data-testid="add-series-preview-status" role="status" aria-live="polite" class="flex items-center gap-2 text-sm text-pb-text-sec">
           <svg class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
@@ -63,8 +68,9 @@
           <span>Loading preview...</span>
         </div>
         <section x-show="catalogReview" x-cloak class="space-y-3" aria-label="Catalog review">
-          <p class="text-sm font-medium" role="status" x-text="catalogReview ? catalogReview.supported_count + ' issues will be added; ' + catalogReview.excluded.length + ' left out.' : ''"></p>
-          <p class="text-sm text-pb-text-sec">Pullbox cannot represent these issue numbers yet. Adding the supported issues keeps this list on Series Details. No files are changed and no printings are merged.</p>
+          <p x-show="!existingReleaseSeriesId" class="text-sm font-medium" role="status" x-text="catalogReview ? catalogReview.supported_count + ' issues will be added; ' + catalogReview.excluded.length + ' left out.' : ''"></p>
+          <p x-show="!existingReleaseSeriesId" class="text-sm text-pb-text-sec">Pullbox cannot represent these issue numbers yet. Adding the supported issues keeps this list on Series Details. No files are changed and no printings are merged.</p>
+          <p x-show="existingReleaseSeriesId" class="text-sm text-pb-text-sec">These provider issue numbers are unsupported. Linking does not update your issue catalog.</p>
           <ul class="space-y-2 text-sm">
             <template x-for="entry in (catalogReview?.excluded || []).slice(reviewPage * 10, (reviewPage + 1) * 10)" :key="entry.external_id">
               <li class="flex items-center justify-between gap-3">
@@ -81,30 +87,49 @@
           <p x-show="catalogReview && !catalogReview.supported_count" class="text-sm text-pb-text-sec">No supported issues can be added. Cancel and try another provider.</p>
         </section>
 
-        <section class="space-y-3">
+        <p x-show="existingReleaseSeriesId && !linkingWatch()" x-cloak class="text-sm text-pb-text-sec">Link this release to the series already in your library. Its monitoring setting, issues, and files stay unchanged.</p>
+        <p x-show="linkingWatch()" x-cloak class="text-sm text-pb-text-sec">Complete this Watch and monitor the existing series. Owned issues, manual skips, and files stay unchanged.</p>
+        <section x-show="!existingReleaseSeriesId" class="space-y-3">
           <p class="add-series-modal-section-label">Library settings</p>
 
           <div class="add-series-modal-row">
-            <label for="add-series-root" class="add-series-modal-row-label">Library root</label>
+            <label for="{{ preview_id_prefix|default('add-series') }}-root" class="add-series-modal-row-label">Library root</label>
             <div class="min-w-0 flex-1">
-              <input id="add-series-root" data-testid="add-series-root-display"
+              <input id="{{ preview_id_prefix|default('add-series') }}-root" data-testid="add-series-root-display"
                 type="text" :value="rootLabel" x-show="libraryRootId" readonly disabled
                 class="input-pb w-full add-series-root-display">
               <div x-show="!libraryRootId" class="inline-alert inline-alert-warning">
+                {% if offer_root_setup|default(false) %}
+                <div class="space-y-2">
+                  <p>No default library folder is available for new series. Set a writable folder as the default, then return here and retry the preview.</p>
+                  <a href="/settings?tab=media#library-roots" target="_blank" rel="noopener noreferrer" class="btn-ghost btn-sm">Configure library roots <span class="sr-only">(opens in a new tab)</span></a>
+                </div>
+                {% else %}
                 <span>No available default managed destination is configured. Review Library roots in Settings.</span>
+                {% endif %}
               </div>
             </div>
           </div>
 
         </section>
 
-        <section class="space-y-3">
+        <section x-show="!existingReleaseSeriesId" class="space-y-3">
           <p class="add-series-modal-section-label">Folder preview</p>
           <div
             data-testid="add-series-folder-preview"
             class="add-series-modal-preview"
-            x-text="folderPreview || 'Folder preview unavailable until a root is selected.'"
+            x-text="folderPreview || (libraryRootId ? 'Retry the preview to confirm the folder.' : 'Folder preview unavailable until a root is selected.')"
           ></div>
+          {% if offer_initial_sidecar|default(false) %}
+          <label x-show="!sidecarReviewId" class="flex items-center gap-2 text-sm text-pb-text">
+            <input type="checkbox" class="checkbox-pb" x-model="createSeriesJson" :disabled="adding || !previewReady">
+            <span>Create series.json in the new folder</span>
+          </label>
+          <div x-show="sidecarReviewId" x-cloak class="space-y-2">
+            <p role="status" class="text-sm text-pb-text">Series added. Pullbox could not create series.json in its folder.</p>
+            <a class="btn-ghost btn-sm" hx-boost="false" :href="sidecarReviewId ? '/series/' + sidecarReviewId + '?series-json=review' : null" x-ref="sidecarReviewLink">Review series folder</a>
+          </div>
+          {% endif %}
         </section>
 
         <div x-show="addError" x-cloak role="alert" class="inline-alert inline-alert-danger">
@@ -118,20 +143,21 @@
 
       <div class="modal-footer">
         <div class="settings-footer-actions ml-auto">
-          <button @click="loadPreview()" x-show="previewFailed" :disabled="previewLoading || adding" class="btn-ghost">Retry preview</button>
-          <button @click="closeModal()" :disabled="adding" class="btn-ghost">Cancel</button>
+          <button @click="loadPreview(true)" x-show="previewFailed" :disabled="previewLoading || adding" class="btn-ghost">Retry preview</button>
+          <button @click="closeModal()" :disabled="adding" class="btn-ghost" x-text="sidecarReviewId ? 'Close' : 'Cancel'">Cancel</button>
           <button
             @click="addSeriesToLibrary()"
+            x-show="!sidecarReviewId"
             :disabled="adding || !previewReady || !libraryRootId || (catalogReview && !catalogReview.supported_count)"
             class="btn-primary gap-2"
           >
-            <span x-show="!adding" x-text="catalogReview ? 'Add ' + catalogReview.supported_count + ' supported issues' : 'Add series'">Add series</span>
+            <span x-show="!adding" x-text="linkingWatch() ? 'Link and track' : existingReleaseSeriesId ? 'Link release' : (catalogReview ? 'Add ' + catalogReview.supported_count + ' supported issues' : 'Add series')">Add series</span>
             <span x-show="adding" class="flex items-center gap-2">
               <svg class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
               </svg>
-              Adding...
+              <span x-text="existingReleaseSeriesId ? 'Linking...' : 'Adding...'">Adding...</span>
             </span>
           </button>
         </div>

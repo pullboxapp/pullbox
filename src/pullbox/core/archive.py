@@ -391,6 +391,11 @@ def inspect_archive_page_count(path: Path) -> int | None:
     except ArchiveError:
         return None
 
+    return count_archive_pages(entries)
+
+
+def count_archive_pages(entries: list[str]) -> int | None:
+    """Count visible page images in an existing archive inventory."""
     page_count = 0
     for entry in entries:
         entry_path = Path(entry)

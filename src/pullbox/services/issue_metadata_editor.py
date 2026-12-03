@@ -2,49 +2,166 @@
 
 from datetime import UTC, date, datetime
 from typing import cast
-from xml.etree import ElementTree as ET
+from xml.etree.ElementTree import Element
 
 from pydantic import ValidationError
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.comicinfo_text import (
+    COMICINFO_ONLY_TAGS,
+    FLAG_CHOICES,
+    METRON_ONLY_TAGS,
+    SINGLE_DOCUMENT,
+    descriptive_text,
+    embedded_comicinfo_value,
+    selectable_single_line,
+)
+from pullbox.core.issue_barcodes import (
+    BARCODE_HELP,
+    NATIVE_BARCODES,
+    NativeBarcode,
+    barcode_gtin,
+    native_kind,
+)
+from pullbox.core.issue_community_rating import (
+    RATING_HELP,
+    RATING_LOCKED,
+    annotated_rating,
+    embedded_score,
+    shared_score,
+)
+from pullbox.core.issue_notes import UneditableNotesError, document_notes, safe_notes_prose
+from pullbox.core.metadata_plain_text import plain_description
+from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.schemas.issue_metadata_editor import (
+    EDITOR_XML_FIELDS,
     EditableIssueField,
+    EditorXmlField,
+    IssueMetadataEdit,
     IssueMetadataEditorField,
     IssueMetadataEditorOption,
     IssueMetadataEditorReview,
 )
+from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, comicinfo_arcs
+from pullbox.schemas.metadata_issue_links import IssueWebLink
+from pullbox.schemas.metadata_issue_prices import IssuePriceEntry
+from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     FieldOrigin,
     MetadataSnapshot,
     MetadataValues,
+    SharedAgeRating,
     field_domain,
+    selectable_imprint,
 )
-from pullbox.services.archive_metadata_binding import ArchiveMetadataBinding
+from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError,
-    review_preserved_fields,
+    editor_arc_value,
+    embedded_labels,
+    embedded_metron_titles,
+    embedded_prices,
+    embedded_universes,
+    metron_simple_text,
+    preserved_roots,
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
-from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, SERIES_FIELDS
+from pullbox.services.metadata_editor_origins import saved_field_sources
+from pullbox.services.metadata_series_refresh_state import (
+    ISSUE_FIELDS,
+    SERIES_FIELDS,
+    SeriesRefreshState,
+)
 
 EDITABLE_FIELDS = {
+    "web_links": ("Reference links", "links"),
     "title": ("Title", "text"),
     "description": ("Summary", "textarea"),
+    "review": ("Review", "textarea"),
+    "scan_information": ("Scan information", "textarea"),
+    "main_character_or_team": ("Main character or team", "text"),
+    "series_groups": ("Series groups", "textarea"),
+    "alternate_series": ("Alternate series", "text"),
+    "alternate_number": ("Number in alternate series", "text"),
+    "alternate_count": ("Total in alternate series", "text"),
+    "alternative_number": ("Alternative issue number", "text"),
+    "collection_title": ("Collection title", "text"),
+    "reprints": ("Reprints", "textarea"),
+    "story_titles": ("Story titles", "textarea"),
+    "universes": ("Universes", "universes"),
+    "prices": ("Cover prices", "prices"),
+    "isbn": ("ISBN", "text"),
+    "upc": ("UPC", "text"),
+    "gtin": ("ComicInfo barcode (GTIN)", "text"),
+    "manga_volume": ("Manga volume", "text"),
+    "black_and_white": ("Black and white", "text"),
+    "manga": ("Manga", "text"),
+    "notes": ("Notes", "textarea"),
     "cover_date": ("Cover date", "date"),
     "store_date": ("Store date", "date"),
     "page_count": ("Catalog page count", "number"),
     "credits": ("Creator credits", "credits"),
+    "age_rating": ("Age rating", "text"),
+    "community_rating": ("Community rating", "text"),
+    "imprint": ("Imprint", "text"),
+    "story_arcs": ("Embedded story arcs", "arcs"),
+    **{name: (name.capitalize(), "textarea") for name in LABEL_XML_PATHS},
 }
-SHARED_TAGS = {
-    "AgeRating": ("Age rating", "AgeRating"),
-    "Genre": ("Genre", "Genres/Genre"),
-    "Tags": ("Tags", "Tags/Tag"),
-    "Characters": ("Characters", "Characters/Character"),
-    "Teams": ("Teams", "Teams/Team"),
-    "Locations": ("Locations", "Locations/Location"),
-    "Imprint": ("Imprint", "Publisher/Imprint"),
-    "StoryArc": ("Story arc", "Arcs/Arc/Name"),
-    "StoryArcNumber": ("Story arc position", "Arcs/Arc/Number"),
+
+FIELD_HELP = {
+    "store_date": "Written to MetronInfo.xml only. The cover date is unchanged.",
+    "web_links": "List reference links in the order you want. MetronInfo can mark one as primary. "
+    "Provider links stay in their original documents, even if you clear this list.",
+    **BARCODE_HELP,
+    **{
+        key: f"MetronInfo.xml: {BARCODE_HELP[key]} If ComicInfo already uses this number, "
+        "the preview updates it there too."
+        for key in NATIVE_BARCODES
+    },
+    "prices": "MetronInfo.xml only. Enter each amount with its two-letter country code. "
+    "A country can appear more than once. No currency is inferred or converted.",
+    "story_titles": "MetronInfo.xml only. Enter the stories in reading order, one title per line. "
+    "This does not rename the issue. Retained titles keep their IDs; new titles get no ID.",
+    "universes": "MetronInfo.xml only. A name can appear with different designations. "
+    "Reordering keeps IDs; new or changed name/designation pairs get no ID.",
+    "reprints": "MetronInfo.xml only. Enter one reprint per line; commas belong to the title. "
+    "Reordering keeps each retained entry's ID. New or renamed entries receive no ID.",
+    "collection_title": "MetronInfo.xml only. The collection this book belongs to. "
+    "This does not rename the issue, its stories, or its tracked series.",
+    "manga_volume": "MetronInfo.xml only. A volume label for this book, such as 007-B. "
+    "This does not change the series volume, issue number, or reading direction.",
+    "alternate_series": "ComicInfo.xml only. A second series or crossover for this book. "
+    "Review its number and total separately; the tracked series stays the same.",
+    "alternate_number": "ComicInfo.xml only. This book's position in the alternate series. "
+    "Letters and leading zeros are preserved.",
+    "alternate_count": "ComicInfo.xml only. Number of books in the alternate series. "
+    "Use -1 for unknown, or Clear value to remove the tag.",
+    "alternative_number": "MetronInfo.xml only. Another number for this issue, not its "
+    "position in a crossover. The tracked issue number stays the same.",
+    "main_character_or_team": "ComicInfo.xml only. One featured name, not a cast list.",
+    "series_groups": "ComicInfo.xml only. One group per line. Changing these labels "
+    "does not move the issue or change its tracked series.",
+    "black_and_white": "ComicInfo.xml only. Clear removes the tag; Unknown writes Unknown.",
+    "manga": "ComicInfo.xml only. Yes (right to left) records the reading direction of the book. "
+    "It does not change your reader settings, page order, or the Metron manga volume.",
+    "review": "ComicInfo.xml only. This is the reader's review, not the issue summary.",
+    "scan_information": "ComicInfo.xml only. Scanner credits and scan details do not change Notes.",
+    "notes": "Only the note text changes. Identity markers stay in their original XML document.",
+    "story_arcs": "This edits the comic, not tracked arcs or their reading order. "
+    "Positions are optional. If any are blank, only MetronInfo can store the known positions.",
+    **{
+        name: "One entry per line. Existing names keep their Metron IDs; new or renamed entries "
+        "get no ID."
+        for name in LABEL_XML_PATHS
+    },
+    "age_rating": "Only ratings with the same label in both formats are offered. "
+    "Clear removes the rating; Unknown writes a rating of Unknown.",
+    "page_count": "Catalog page count does not change the number of comic pages.",
+    "imprint": "Changes this issue only. The series publisher stays the same. "
+    "A renamed imprint does not inherit the previous imprint's ID.",
+    "credits": "One creator per line: Name | Role. To add someone without changing existing "
+    "Metron IDs, keep the original names and roles and add a new line.",
 }
 
 
@@ -56,8 +173,88 @@ def display_editor_value(value: object) -> str:
     if value is None:
         return ""
     if isinstance(value, tuple):
+        if value and isinstance(value[0], (IssueUniverseEntry, IssuePriceEntry, IssueWebLink)):
+            return "\n".join(e.label() for e in value)
+        if value and isinstance(value[0], IssueArcEntry):
+            return "\n".join(
+                f"{e.name} (position {e.position})" if e.position is not None else e.name
+                for e in value
+            )
+        if all(isinstance(item, str) for item in value):
+            return "\n".join(value)
         return "\n".join(f"{item.name} | {item.role}" for item in value)
     return value.isoformat() if isinstance(value, date) else str(value)
+
+
+def _selectable(field: str, value: object) -> bool:
+    if field in BARCODE_HELP:
+        return value is None or barcode_gtin(field, value) is not None
+    if field in {
+        "main_character_or_team",
+        "alternate_series",
+        "alternate_number",
+        "alternative_number",
+    }:
+        return selectable_single_line(value)
+    if field in {"collection_title", "manga_volume"}:
+        return selectable_single_line(value, limit=MAX_METRONINFO_FIELD_LENGTH)
+    if field == "alternate_count":
+        return value is None or isinstance(value, int)
+    if field in FLAG_CHOICES:
+        return value is None or value in FLAG_CHOICES[field]
+    if field == "community_rating":
+        return value is None or shared_score(value) is not None
+    if field in LABEL_XML_PATHS or field == "series_groups" or field in METRON_TITLE_LISTS:
+        return selectable_labels(value, metron_titles=field in METRON_TITLE_LISTS)
+    if field in {"story_arcs", "universes", "prices"}:
+        return not isinstance(value, str)
+    if field == "imprint":
+        return selectable_imprint(value)
+    return field != "age_rating" or value is None or value in tuple(SharedAgeRating)
+
+
+def _score_help(count: str, *, reviewed: bool, keeps_average: bool) -> str:
+    if not count:
+        return RATING_HELP
+    votes = f" of {count} vote{'s' if count != '1' else ''}" if len(count) <= 16 else ""
+    if reviewed:
+        action = "keeps" if keeps_average else "removes"
+        return f"{RATING_HELP} This edit {action} the count{votes} in MetronInfo."
+    return (
+        f"{RATING_HELP} Changing or clearing the MetronInfo average also removes the count{votes}."
+    )
+
+
+def _native_choice(
+    key: NativeBarcode,
+    review: IssueMetadataEditorReview,
+    embedded: dict[str, object],
+    proposed: dict[str, object],
+) -> str | None:
+    edit = review.edits.get(key)
+    return barcode_gtin(
+        key, proposed.get(key) if edit and edit.source != "reset" else embedded.get(key)
+    )
+
+
+def _mirrored_edit(
+    original: object,
+    embedded: dict[str, object],
+    proposed: dict[str, object],
+    review: IssueMetadataEditorReview,
+) -> IssueMetadataEdit | None:
+    gtin = barcode_gtin("gtin", original)
+    if not gtin or (key := native_kind(gtin)) is None:
+        return None
+    old = barcode_gtin(key, embedded.get(key))
+    if not old or old.zfill(14) != gtin.zfill(14):
+        return None
+    new = _native_choice(key, review, embedded, proposed)
+    if old == new:
+        return None
+    return (
+        IssueMetadataEdit(source="custom", value=new) if new else IssueMetadataEdit(source="clear")
+    )
 
 
 def _custom_value(field: str, text: str) -> object:
@@ -70,12 +267,62 @@ def _custom_value(field: str, text: str) -> object:
             f"{EDITABLE_FIELDS[field][0]} contains unsupported control characters."
         )
     value: object = text
-    if field == "page_count":
+    if field in {"description", "title", "notes"}:
+        # Use the text that both XML readers will return on the next preview.
+        value = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if field == "notes" and not safe_notes_prose(value):
+            raise IssueMetadataEditError(
+                "Enter Notes as plain text of up to 4096 characters, without identity markers "
+                "or legacy retailer references."
+            )
+    elif field in BARCODE_HELP:
+        if not barcode_gtin(field, text):
+            raise IssueMetadataEditError(BARCODE_HELP[field])
+    elif field in FLAG_CHOICES:
+        if text not in FLAG_CHOICES[field]:
+            raise IssueMetadataEditError(
+                f"Choose a listed {EDITABLE_FIELDS[field][0]} value or clear it."
+            )
+    elif field == "alternate_count":
+        try:
+            value = embedded_comicinfo_value("alternate_count", text)
+        except ValueError:
+            value = None
+        if not isinstance(value, int):
+            raise IssueMetadataEditError(
+                "Enter a whole number from 0 to 2147483647 or -1 for unknown."
+            )
+    elif field in SINGLE_DOCUMENT and field != "series_groups" and field not in METRON_TITLE_LISTS:
+        try:
+            value = descriptive_text(text)
+        except ValueError as exc:
+            raise IssueMetadataEditError(f"{EDITABLE_FIELDS[field][0]}: {exc}") from None
+    elif field == "community_rating":
+        if shared_score(text) is None:
+            raise IssueMetadataEditError(RATING_HELP)
+    elif field == "page_count":
         if not text.isascii() or not text.isdecimal() or len(text) > 7:
             raise IssueMetadataEditError(
                 "Catalog page count must be a whole number from 0 to 1000000."
             )
         value = int(text)
+    elif field in LABEL_XML_PATHS or field == "series_groups" or field in METRON_TITLE_LISTS:
+        value = tuple(line.strip() for line in text.split("\n") if line.strip())
+        if field in METRON_TITLE_LISTS:
+            if not selectable_labels(value, metron_titles=True):
+                raise IssueMetadataEditError(
+                    f"Enter up to 128 distinct {EDITABLE_FIELDS[field][0].lower()}, one per line, "
+                    f"with no more than {MAX_METRONINFO_FIELD_LENGTH} characters per entry."
+                )
+        elif not selectable_labels(value):
+            raise IssueMetadataEditError(
+                f"Enter up to 128 distinct {field.replace('_', ' ')}, one per line, with no commas "
+                "and no more than 255 characters per entry."
+            )
+    elif field == "imprint" and not selectable_imprint(text):
+        raise IssueMetadataEditError(
+            "Enter up to 255 printable characters on one line, without surrounding spaces."
+        )
     elif field == "credits":
         credits = []
         for line in text.splitlines():
@@ -91,52 +338,260 @@ def _custom_value(field: str, text: str) -> object:
     try:
         return getattr(MetadataValues.model_validate({field: value}), field)
     except ValidationError:
+        if field in BARCODE_HELP:
+            raise IssueMetadataEditError(BARCODE_HELP[field]) from None
+        if field in {"collection_title", "manga_volume"}:
+            raise IssueMetadataEditError(
+                f"Enter {EDITABLE_FIELDS[field][0].lower()} as one printable line "
+                f"of up to {MAX_METRONINFO_FIELD_LENGTH} characters."
+            ) from None
+        if field == "series_groups":
+            raise IssueMetadataEditError(
+                "Use series group names without comic identifiers."
+            ) from None
+        if field == "main_character_or_team":
+            raise IssueMetadataEditError(
+                "Use one printable name of up to 255 characters."
+            ) from None
         raise IssueMetadataEditError(
             f"Enter a valid {EDITABLE_FIELDS[field][0].lower()}."
         ) from None
 
 
+def _protected_archive_fields(ci: Element, mi: Element) -> list[IssueMetadataEditorField]:
+    pages = sum(1 for _ in ci.iterfind("Pages/Page"))
+    series = mi.find("Series")
+    resources = sum(
+        1 for node in mi.iterfind(".//*[@id]") if node is not series and node.get("id", "").strip()
+    )
+    modified = mi.find("LastModified")
+    stamp = ""
+    if modified is not None:
+        # Comments and processing instructions aren't part of the timestamp.
+        stamp = ((modified.text or "") + "".join(child.tail or "" for child in modified)).strip()
+        if len(stamp) > 96:
+            stamp = "Timestamp recorded (too long to display)"
+    rows = (
+        (
+            "Pages",
+            "ComicInfo page annotations",
+            ("1 page entry" if pages == 1 else f"{pages} page entries") if pages else "",
+            "Counts page entries in ComicInfo.xml, not pages in the book or your reading progress.",
+        ),
+        (
+            "LastModified",
+            "MetronInfo source timestamp",
+            stamp,
+            "LastModified in MetronInfo.xml, not the release date or the file's modification time.",
+        ),
+        (
+            "ResourceIDs",
+            "MetronInfo resource IDs",
+            ("1 entry with an ID" if resources == 1 else f"{resources} entries with IDs")
+            if resources
+            else "",
+            "Counts entries such as creators and tags. Excludes series and issue provider IDs.",
+        ),
+    )
+    return [
+        IssueMetadataEditorField(
+            key=f"xml.{key}", label=label, current=value, proposed=value, reason=reason
+        )
+        for key, label, value, reason in rows
+    ]
+
+
 def prepare_issue_editor(
-    binding: ArchiveMetadataBinding,
+    metadata: SeriesRefreshState,
     archive: ArchiveMetadataReconciliation,
     assembled_series: MetadataSnapshot,
     assembled_issue: MetadataSnapshot,
     files: ArchiveMetadataFiles,
     review: IssueMetadataEditorReview,
-) -> tuple[MetadataSnapshot, MetadataSnapshot, list[IssueMetadataEditorField]]:
+) -> tuple[
+    MetadataSnapshot, MetadataSnapshot, list[IssueMetadataEditorField], IssueMetadataEditorReview
+]:
     """Never use client-supplied source values or adopt unselected descriptive changes."""
-    series_state, issue_state = binding.metadata.series, binding.metadata.issues[0]
+    series_state, issue_state = metadata.series, metadata.issues[0]
+    issue_sources = saved_field_sources(issue_state)
     series = assembled_series.model_copy(update={"values": series_state.values})
     issue = assembled_issue.model_copy(update={"values": issue_state.values})
     origins = {origin.field: origin for origin in issue.origins}
     values = issue.values.model_dump()
     fields: list[IssueMetadataEditorField] = []
+    effective = dict(review.edits)
+    native_barcodes: dict[str, object] = {}
+    ci, mi = preserved_roots(files, allow_price_review=True)
+    links: DocumentLinks | None = None
     for field, (label, input_type) in EDITABLE_FIELDS.items():
         current = getattr(issue_state.values, field)
+        if field == "description" and field not in issue_state.overrides:
+            current = plain_description(issue_state.baseline, issue_state.values.description)
         options: dict[str, object] = {"library": current}
-        for source, document in (
-            ("ComicInfo.xml", archive.comicinfo),
-            ("MetronInfo.xml", archive.metroninfo),
+        locked_reason = ""
+        help_text = FIELD_HELP.get(field, "")
+        if field == "web_links":
+            try:
+                links = DocumentLinks.read(ci, mi)
+            except ValueError as exc:
+                locked_reason = str(exc)
+            else:
+                if links.primary_locked:
+                    help_text += " The current primary link is a protected provider link."
+        if field == "community_rating" and annotated_rating(mi):
+            locked_reason = RATING_LOCKED
+        for source, document, root in (
+            ("ComicInfo.xml", archive.comicinfo, ci),
+            ("MetronInfo.xml", archive.metroninfo, mi),
         ):
-            value = getattr(document.issue, field)
+            value: object
+            if field in SINGLE_DOCUMENT and source != SINGLE_DOCUMENT[field]:
+                continue
+            if field == "web_links":
+                if links is None:
+                    continue
+                value = (links.comicinfo if root is ci else links.metron) or None
+            elif field in COMICINFO_ONLY_TAGS:
+                try:
+                    value = embedded_comicinfo_value(field, ci.findtext(COMICINFO_ONLY_TAGS[field]))
+                except ValueError as exc:
+                    locked_reason = (
+                        f"{label} is read-only. {exc} Leave it unchanged or correct the source."
+                    )
+                    continue
+            elif (
+                field in METRON_ONLY_TAGS
+                or field in NATIVE_BARCODES
+                or field in METRON_TITLE_LISTS
+                or field in {"universes", "prices"}
+            ):
+                try:
+                    if field in NATIVE_BARCODES:
+                        value = metron_simple_text(mi, "GTIN/" + NATIVE_BARCODES[field])
+                        native_barcodes[field] = value
+                    elif field in METRON_ONLY_TAGS:
+                        value = metron_simple_text(mi, METRON_ONLY_TAGS[field])
+                    elif field in METRON_TITLE_LISTS:
+                        value = embedded_metron_titles(mi, METRON_TITLE_LISTS[field]) or None
+                    elif field == "prices":
+                        value = embedded_prices(mi)
+                    else:
+                        value = embedded_universes(mi)
+                except ValueError as exc:
+                    locked_reason = (
+                        f"{label} is read-only. {exc} Leave it unchanged or correct the source."
+                    )
+                    continue
+            elif field == "notes":
+                try:
+                    value = document_notes(root).prose
+                except UneditableNotesError as exc:
+                    locked_reason = str(exc)
+                    continue
+            elif field == "community_rating":
+                value = embedded_score(root)
+            elif field in LABEL_XML_PATHS:
+                ci_path, mi_path = LABEL_XML_PATHS[field]
+                value = embedded_labels(root, ci_path if root is ci else mi_path) or None
+            elif field == "age_rating":
+                value = root.findtext("AgeRating")
+            elif field == "imprint":
+                value = root.findtext("Imprint" if root is ci else "Publisher/Imprint")
+            elif field == "story_arcs":
+                value = editor_arc_value(root, comicinfo=root is ci)
+            else:
+                value = getattr(document.issue, field)
             if value is not None:
                 options[source] = value
-        edit = review.edits.get(cast("EditableIssueField", field))
+        key = cast("EditableIssueField", field)
+        edit = review.edits.get(key)
+        if field == "gtin" and edit is None and not locked_reason:
+            # Follow an existing mirror only. Never infer one from a blank or unrelated GTIN.
+            saved = origins.get("gtin")
+            if not (saved and saved.user_override and current != options.get("ComicInfo.xml")):
+                edit = _mirrored_edit(options.get("ComicInfo.xml"), native_barcodes, values, review)
+                if edit:
+                    effective[key] = edit
         previous = origins.get(field)
+        reset_only = bool(
+            field == "web_links" and locked_reason and previous and previous.user_override
+        )
+        if reset_only:
+            locked_reason += " Remove the manual override to keep the file as it is."
+        if edit and locked_reason and not (reset_only and edit.source == "reset"):
+            raise IssueMetadataEditError(locked_reason)
+        if (
+            edit
+            and edit.source.endswith(".xml")
+            and field in SINGLE_DOCUMENT
+            and edit.source != SINGLE_DOCUMENT[field]
+        ):
+            raise IssueMetadataEditError(f"{label} is stored in {SINGLE_DOCUMENT[field]} only.")
+        # Older select-all clients sent "keep library" even when no source had a value.
+        if edit and edit.source == "library" and all(v in (None, "", ()) for v in options.values()):
+            del effective[key]
+            edit = None
         if edit is not None:
-            if edit.source == "custom":
-                values[field] = _custom_value(field, edit.value or "")
+            if edit.source in ("isbn", "upc"):
+                projected = _native_choice(edit.source, review, native_barcodes, values)
+                if not projected:
+                    raise IssueMetadataEditError(
+                        f"Enter a valid Metron {edit.source.upper()} before using it in ComicInfo."
+                    )
+                values[field] = projected
+            elif edit.source == "custom":
+                values[field] = (
+                    edit.value
+                    if isinstance(edit.value, tuple)
+                    else _custom_value(field, edit.value or "")
+                )
             elif edit.source == "clear":
                 values[field] = () if field == "credits" else None
             elif edit.source == "reset":
                 if previous is None or not previous.user_override:
                     raise IssueMetadataEditError(f"{label} has no manual override to remove.")
             elif edit.source in options:
-                if options[edit.source] in (None, "", ()) and any(
-                    value not in (None, "", ()) for value in options.values()
+                if options[edit.source] in (None, "", ()):
+                    raise IssueMetadataEditError(
+                        f"{label} has no value in that source. Leave it unchanged "
+                        "or choose Clear value to keep it empty."
+                    )
+                if field == "community_rating" and not _selectable(field, options[edit.source]):
+                    raise IssueMetadataEditError(RATING_HELP)
+                if (
+                    field in SINGLE_DOCUMENT
+                    and field not in FLAG_CHOICES
+                    and not _selectable(field, options[edit.source])
                 ):
                     raise IssueMetadataEditError(
-                        f"{label} has no value in that source. Choose Clear value to remove it."
+                        f"{label} cannot be adopted as stored. Enter a correction or clear it."
+                    )
+                if field in FLAG_CHOICES and not _selectable(field, options[edit.source]):
+                    raise IssueMetadataEditError(
+                        f"Unrecognized {label} value. Choose a listed correction or clear it."
+                    )
+                if field == "story_arcs" and isinstance(options[edit.source], str):
+                    raise IssueMetadataEditError(
+                        "These arc names and positions cannot be paired safely. "
+                        "Enter corrections or choose Clear value."
+                    )
+                if field == "imprint" and not selectable_imprint(options[edit.source]):
+                    raise IssueMetadataEditError(
+                        "Enter an imprint of up to 255 printable characters, or choose Clear value."
+                    )
+                if field in LABEL_XML_PATHS and not selectable_labels(options[edit.source]):
+                    raise IssueMetadataEditError(
+                        f"These {field} cannot be written to both formats. "
+                        f"Enter the {field} to keep or choose Clear value."
+                    )
+                if (
+                    field == "age_rating"
+                    and options[edit.source] is not None
+                    and options[edit.source] not in tuple(SharedAgeRating)
+                ):
+                    raise IssueMetadataEditError(
+                        "This rating has no exact equivalent in both formats. "
+                        "Choose a shared rating or clear it."
                     )
                 values[field] = options[edit.source]
             else:
@@ -148,22 +603,117 @@ def prepare_issue_editor(
                 user_override=edit.source != "reset",
                 provider_managed=edit.source == "reset",
             )
+        if field == "gtin":
+            generic = barcode_gtin(
+                "gtin",
+                values[field] if edit and edit.source != "reset" else options.get("ComicInfo.xml"),
+            )
+            if generic and (barcode_kind := native_kind(generic)):
+                sibling = _native_choice(barcode_kind, review, native_barcodes, values)
+                typed_edit = review.edits.get(barcode_kind)
+                if (
+                    sibling
+                    and sibling.zfill(14) != generic.zfill(14)
+                    and (
+                        (edit and edit.source != "reset")
+                        or (typed_edit and typed_edit.source != "reset")
+                    )
+                ):
+                    raise IssueMetadataEditError(
+                        f"The ComicInfo barcode and Metron {barcode_kind.upper()} disagree. "
+                        f"Choose Use Metron {barcode_kind.upper()} for the ComicInfo barcode, "
+                        "correct both values, or clear the one that does not belong."
+                    )
         proposed = MetadataValues.model_validate(values)
+        if field == "web_links" and links and edit and edit.source != "reset":
+            try:
+                links.checked_web(proposed.web_links or ())
+            except ValueError as exc:
+                raise IssueMetadataEditError(str(exc)) from None
+        if field == "community_rating":
+            help_text = _score_help(
+                mi.findtext("CommunityRating/RatingCount", "").strip(),
+                reviewed=edit is not None and edit.source != "reset",
+                keeps_average=proposed.community_rating == options.get("MetronInfo.xml"),
+            )
+        differs = any(value != current for value in options.values())
+        arc_draft: tuple[IssueArcEntry, ...] = ()
+        universe_draft: tuple[IssueUniverseEntry, ...] = ()
+        price_draft: tuple[IssuePriceEntry, ...] = ()
+        if field == "prices":
+            embedded = options.get("MetronInfo.xml")
+            if current or (previous and previous.user_override):
+                price_draft = issue_state.values.prices or ()
+            elif isinstance(embedded, tuple):
+                price_draft = embedded
+        if field == "universes":
+            embedded = options.get("MetronInfo.xml")
+            if current or (previous and previous.user_override):
+                universe_draft = issue_state.values.universes or ()
+            elif isinstance(embedded, tuple):
+                universe_draft = embedded
+        if field == "story_arcs":
+            left, right = options.get("ComicInfo.xml"), options.get("MetronInfo.xml")
+            expected = issue_state.values.story_arcs or ()
+            differs = (left or ()) != comicinfo_arcs(expected) or (right or ()) != expected
+            if expected or (previous and previous.user_override):
+                arc_draft = expected
+            elif isinstance(right, tuple) and (
+                left is None or left == right or left == comicinfo_arcs(right)
+            ):
+                arc_draft = right
+            elif isinstance(left, tuple) and right is None:
+                arc_draft = left
         fields.append(
             IssueMetadataEditorField(
                 key=f"issue.{field}",
+                xml_conflict_key=EDITOR_XML_FIELDS.get(cast("EditorXmlField", field)),
                 label=label,
                 current=display_editor_value(current),
-                proposed=display_editor_value(getattr(proposed, field)),
-                editable=True,
+                current_source_label=issue_sources.get(field),
+                proposed=display_editor_value(
+                    current if field == "description" and edit is None else getattr(proposed, field)
+                ),
+                editable=not locked_reason or reset_only,
+                reset_only=reset_only,
                 input_type=input_type,
+                arc_draft=arc_draft,
+                universe_draft=universe_draft,
+                price_draft=price_draft,
+                link_draft=(
+                    issue_state.values.web_links or ()
+                    if current or (previous and previous.user_override)
+                    else tuple(dict.fromkeys((*links.metron, *links.comicinfo)))
+                )
+                if field == "web_links" and links
+                else (),
+                primary_link_locked=bool(field == "web_links" and links and links.primary_locked),
                 options=[
-                    IssueMetadataEditorOption(source=source, value=display_editor_value(value))
+                    IssueMetadataEditorOption(
+                        source=source,
+                        value=display_editor_value(value),
+                        selectable=_selectable(field, value),
+                    )
                     for source, value in options.items()
                 ],
+                allowed_values=tuple(SharedAgeRating)
+                if field == "age_rating"
+                else FLAG_CHOICES.get(field, ()),
                 overridden=bool(previous and previous.user_override),
-                differs=any(value != current for value in options.values()),
-                selected=edit is not None,
+                differs=differs
+                or bool(
+                    (field in {"notes", "web_links"} or field in SINGLE_DOCUMENT)
+                    and locked_reason
+                    and previous
+                    and previous.user_override
+                )
+                or (
+                    field in EDITOR_XML_FIELDS
+                    and current is not None
+                    and bool(previous and previous.user_override)
+                    and len(options) < (2 if field in SINGLE_DOCUMENT else 3)
+                ),
+                selected=key in effective,
                 origin=(
                     "Manual correction"
                     if previous and previous.user_override
@@ -171,14 +721,13 @@ def prepare_issue_editor(
                     if previous and previous.source
                     else "Library"
                 ),
-                reason="Catalog page count does not change the number of comic pages."
-                if field == "page_count"
-                else (
-                    "One creator per line: Name | Role. "
-                    "Existing resource identifiers remain protected."
-                )
-                if field == "credits"
-                else "",
+                reason=locked_reason
+                or (
+                    "Set the publisher in the series editor before adding or keeping an imprint. "
+                    "To remove an existing imprint from this issue, choose Clear value."
+                    if field == "imprint" and not series.values.publisher
+                    else help_text
+                ),
             )
         )
     issue = MetadataSnapshot.model_validate(
@@ -189,13 +738,18 @@ def prepare_issue_editor(
             "diagnostics": tuple(
                 item
                 for item in issue.diagnostics
-                if not any(item.startswith(f"archive:issue:{field}:") for field in review.edits)
+                if not any(item.startswith(f"archive:issue:{field}:") for field in effective)
             ),
         }
     )
-    for kind, state, applicable in (
-        ("series", series_state, SERIES_FIELDS | {"archive_format"}),
-        ("issue", issue_state, ISSUE_FIELDS),
+    for kind, state, applicable, labels in (
+        (
+            "series",
+            series_state,
+            SERIES_FIELDS | {"archive_format"},
+            saved_field_sources(series_state),
+        ),
+        ("issue", issue_state, ISSUE_FIELDS, issue_sources),
     ):
         for field in MetadataValues.model_fields:
             if field not in applicable or (kind == "issue" and field in EDITABLE_FIELDS):
@@ -206,6 +760,7 @@ def prepare_issue_editor(
                     key=f"{kind}.{field}",
                     label=f"{kind.title()} {field.replace('_', ' ')}",
                     current=value,
+                    current_source_label=labels.get(field),
                     proposed=value,
                     reason=(
                         "Series-wide field: use the series workflow; "
@@ -228,37 +783,5 @@ def prepare_issue_editor(
                     reason="Identity is protected. Review provider links to change a match.",
                 )
             )
-    # The reconciliation parser has already validated bounded XML before this display-only read.
-    ci = (
-        ET.fromstring(files.comicinfo.payload)
-        if files.comicinfo.payload
-        else ET.Element("ComicInfo")
-    )
-    mi = (
-        ET.fromstring(files.metroninfo.payload)
-        if files.metroninfo.payload
-        else ET.Element("MetronInfo")
-    )
-    shared_conflicts = {item.key for item in review_preserved_fields(files, {})}
-    for tag, (label, mi_path) in SHARED_TAGS.items():
-        left = ci.findtext(tag) or ""
-        right = ", ".join(node.text or "" for node in mi.findall(mi_path))
-        value = "\n".join(
-            f"{source}: {value}"
-            for source, value in (("ComicInfo.xml", left), ("MetronInfo.xml", right))
-            if value
-        )
-        fields.append(
-            IssueMetadataEditorField(
-                key=f"xml.{tag}",
-                label=label,
-                current=value,
-                proposed=value,
-                differs=f"xml.{tag}" in shared_conflicts,
-                reason=(
-                    "Preserved XML-only field. Manual editing of this field is not available "
-                    "in this milestone; existing conflicts use Write file metadata."
-                ),
-            )
-        )
-    return series, issue, fields
+    fields.extend(_protected_archive_fields(ci, mi))
+    return series, issue, fields, review.model_copy(update={"edits": effective})

@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy import update as sa_update
@@ -56,6 +56,7 @@ from pullbox.models.story_arc import (
     StoryArcSourceKind,
     StoryArcSymlinkStyle,
 )
+from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.library_root_management import (
     validate_managed_library_root,
     validate_reference_library_root,
@@ -81,6 +82,7 @@ from pullbox.services.story_arc_placement_service import (
     StoryArcPlacementRemovalResult,
     StoryArcPlacementResult,
     StoryArcPlacementSafetyError,
+    StoryArcPlacementTrash,
     execute_story_arc_placement,
     inspect_story_arc_placement,
     prepare_story_arc_placement,
@@ -270,6 +272,7 @@ class StoryArcPlacementRemovalView:
     canonical_preserved: bool = True
     referenced_artifact_preserved: bool = False
     automatic_sync_disabled: bool = True
+    trash_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -644,10 +647,22 @@ class StoryArcPlacementSyncService:
         placement_id: int,
         *,
         confirm_managed_artifact_removal: bool = False,
+        expected_trash_enabled: bool | None = None,
+        expected_trash_root: str | None = None,
+        cleanup_item_id: str | None = None,
         abandoned_published_operation_token: str | None = None,
+        rollback_action_id: int | None = None,
     ) -> StoryArcPlacementRemovalView:
         """Remove only owned placement evidence, never a canonical or referenced file."""
         placement = await _require_placement(session, story_arc_id, placement_id)
+        if placement.creating_action_id != rollback_action_id or (
+            placement.source_import_job_id is not None and rollback_action_id is None
+        ):
+            raise StoryArcPlacementIntegrationError(
+                "placement_import_protected",
+                "This placement is tracked by import rollback. Its file and history were kept.",
+                category="ownership",
+            )
         ownership = placement.ownership
         membership_id = placement.issue_story_arc_id
         if ownership is StoryArcPlacementOwnership.REFERENCED:
@@ -763,6 +778,30 @@ class StoryArcPlacementSyncService:
                 "Managed placement has no valid destination policy for safe removal",
                 category="safety",
             )
+        if placement.library_root_id != policy.target_library_root_id:
+            raise StoryArcPlacementIntegrationError(
+                "placement_root_changed",
+                "This arc file no longer belongs to the configured root. Nothing was removed.",
+                category="ownership",
+            )
+        _, configured_root = await _validate_placement_destination(
+            session,
+            policy.mode,
+            policy.target_library_root_id,
+            policy.destination_root,
+            # Older Mylar imports could publish to a separate arc mount. Only
+            # the verified creating action can reclaim its own original artifact.
+            historical_rollback=rollback_action_id is not None,
+        )
+        # Compare the directory entry, not the inode or a resolved link target:
+        # a separate arc hardlink/symlink to a library comic is eligible.
+        registered = select(LibraryFile.id).where(LibraryFile.file_path == placement.placement_path)
+        if await session.scalar(registered.limit(1)) is not None:
+            raise StoryArcPlacementIntegrationError(
+                "placement_registered_as_library_file",
+                "This arc path is also registered as a library file. It was left in place.",
+                category="ownership",
+            )
         canonical_path_raw = (
             await session.scalar(
                 select(LibraryFile.file_path).where(LibraryFile.id == placement.library_file_id)
@@ -789,6 +828,47 @@ class StoryArcPlacementSyncService:
             )
 
         operation_token = uuid4().hex
+        trash: StoryArcPlacementTrash | None = None
+        trash_intent: dict[str, str] = {}
+        if rollback_action_id is None:
+            trash_root = await resolve_configured_utility_trash_dir(session)
+            if (
+                expected_trash_enabled is not None
+                and expected_trash_enabled != (trash_root is not None)
+            ) or (expected_trash_root is not None and expected_trash_root != str(trash_root)):
+                raise StoryArcPlacementIntegrationError(
+                    "trash_policy_changed",
+                    "Trash settings changed. Review this removal again before confirming.",
+                )
+            prior_root = previous_result.get("trash_root")
+            prior_receipt = previous_result.get("trash_receipt")
+            if prior_root is not None and (trash_root is None or prior_root != str(trash_root)):
+                raise StoryArcPlacementIntegrationError(
+                    "trash_unavailable",
+                    "The trash folder changed during removal. Restore it before retrying.",
+                )
+            if trash_root is not None:
+                if (
+                    await session.scalar(
+                        select(LibraryRoot.id).where(LibraryRoot.path == str(trash_root)).limit(1)
+                    )
+                    is not None
+                ):
+                    raise StoryArcPlacementIntegrationError(
+                        "trash_unavailable", "A library root cannot be used as the trash folder."
+                    )
+                try:
+                    receipt = (
+                        UUID(str(prior_receipt))
+                        if prior_root is not None
+                        else UUID(operation_token)
+                    )
+                except ValueError as exc:
+                    raise StoryArcPlacementIntegrationError(
+                        "trash_unavailable", "The trash receipt needs review."
+                    ) from exc
+                trash = StoryArcPlacementTrash(trash_root, receipt, resume=prior_root is not None)
+                trash_intent = {"trash_root": str(trash_root), "trash_receipt": receipt.hex}
         managed_token_filter: ColumnElement[bool] = (
             StoryArcPlacement.operation_token.is_(None)
             if observed_token is None
@@ -799,12 +879,25 @@ class StoryArcPlacementSyncService:
             .where(
                 StoryArcPlacement.id == placement_id,
                 StoryArcPlacement.ownership == StoryArcPlacementOwnership.MANAGED,
+                StoryArcPlacement.library_root_id == policy.target_library_root_id,
+                StoryArcPlacement.creating_action_id == rollback_action_id,
+                StoryArcPlacement.placement_path == str(evidence.placement_path),
+                ~registered.exists(),
+                select(LibraryRoot.id)
+                .where(
+                    LibraryRoot.id == policy.target_library_root_id,
+                    LibraryRoot.enabled.is_(True),
+                    LibraryRoot.allow_managed_writes.is_(True),
+                    LibraryRoot.path == configured_root,
+                )
+                .exists(),
                 managed_token_filter,
             )
             .values(
                 operation_token=operation_token,
                 last_result={
                     **previous_result,
+                    **trash_intent,
                     "schema_version": 1,
                     "status": "remove_prepared",
                     "operation_token": operation_token,
@@ -826,6 +919,7 @@ class StoryArcPlacementSyncService:
                 partial(
                     remove_managed_story_arc_placement,
                     evidence,
+                    trash=trash,
                     destination_root=Path(policy.destination_root),
                     canonical_path=(
                         Path(canonical_path_raw) if canonical_path_raw is not None else None
@@ -841,6 +935,7 @@ class StoryArcPlacementSyncService:
         except StoryArcPlacementError as exc:
             if (
                 not evidence.target_fingerprint
+                and (trash is None or not trash.resume)
                 and exc.code == "filesystem_error"
                 and isinstance(exc.__cause__, FileNotFoundError)
             ):
@@ -878,7 +973,8 @@ class StoryArcPlacementSyncService:
             placement_id=placement_id,
             membership_id=membership_id,
             operation_token=operation_token,
-            artifact_removed=removed.removed,
+            removal=removed,
+            cleanup_item_id=cleanup_item_id,
         )
         if caller_cancelled:
             raise asyncio.CancelledError
@@ -886,6 +982,7 @@ class StoryArcPlacementSyncService:
             placement_id=placement_id,
             ownership=ownership,
             artifact_removed=removed.removed,
+            trash_path=removed.trash_path,
         )
 
     async def _sync_membership_locked(
@@ -1443,12 +1540,36 @@ async def validate_story_arc_placement_policy_input(
         )
 
     root_id = proposal.target_library_root_id
+    resolved_destination, _ = await _validate_placement_destination(
+        session, mode, root_id, proposal.destination_root
+    )
+    return StoryArcPlacementPolicy(
+        configured=True,
+        revision=revision,
+        mode=mode,
+        target_library_root_id=root_id,
+        destination_root=str(resolved_destination),
+        folder_template=proposal.folder_template,
+        file_template=proposal.file_template,
+        symlink_style=symlink_style,
+        synchronize=proposal.synchronize,
+    )
+
+
+async def _validate_placement_destination(
+    session: AsyncSession,
+    mode: StoryArcPlacementPolicyMode,
+    root_id: int | None,
+    raw_destination: str | None,
+    *,
+    historical_rollback: bool = False,
+) -> tuple[Path, str]:
     if isinstance(root_id, bool) or not isinstance(root_id, int) or root_id < 1:
         raise StoryArcPlacementIntegrationError(
             "target_library_root_required",
             "Placement policy requires a selected library root",
         )
-    library_root = await session.get(LibraryRoot, root_id)
+    library_root = await session.get(LibraryRoot, root_id, populate_existing=True)
     if library_root is None:
         raise StoryArcPlacementIntegrationError(
             "target_library_root_unavailable",
@@ -1466,7 +1587,6 @@ async def validate_story_arc_placement_policy_input(
             "Selected story-arc library root is unavailable",
             category="safety",
         ) from exc
-    raw_destination = proposal.destination_root
     if raw_destination is None or not raw_destination.strip():
         raise StoryArcPlacementIntegrationError(
             "destination_root_required",
@@ -1513,7 +1633,7 @@ async def validate_story_arc_placement_policy_input(
             "Selected story-arc library root is unavailable",
             category="safety",
         )
-    if not resolved_destination.is_relative_to(resolved_library_root):
+    if not historical_rollback and not resolved_destination.is_relative_to(resolved_library_root):
         raise StoryArcPlacementIntegrationError(
             "destination_root_outside_library_root",
             "Story-arc destination root must be within the selected library root",
@@ -1530,17 +1650,7 @@ async def validate_story_arc_placement_policy_input(
             "Check this folder's permissions for the container user, then recheck and retry.",
             category="safety",
         )
-    return StoryArcPlacementPolicy(
-        configured=True,
-        revision=revision,
-        mode=mode,
-        target_library_root_id=root_id,
-        destination_root=str(resolved_destination),
-        folder_template=proposal.folder_template,
-        file_template=proposal.file_template,
-        symlink_style=symlink_style,
-        synchronize=proposal.synchronize,
-    )
+    return resolved_destination, library_root.path
 
 
 def _is_positive_int(value: object) -> bool:
@@ -2750,6 +2860,7 @@ async def _persist_removal_failure(
         return
     previous = dict(placement.last_result or {})
     failure = {
+        **{key: previous[key] for key in ("trash_root", "trash_receipt") if key in previous},
         **(
             {"target_fingerprint": dict(previous["target_fingerprint"])}
             if isinstance(previous.get("target_fingerprint"), dict)
@@ -2795,7 +2906,8 @@ async def _delete_removed_placement_checkpoint(
     placement_id: int,
     membership_id: int,
     operation_token: str,
-    artifact_removed: bool,
+    removal: StoryArcPlacementRemovalResult,
+    cleanup_item_id: str | None = None,
 ) -> None:
     """Atomically forget ownership only after the managed artifact is absent."""
     result = await session.execute(
@@ -2820,8 +2932,17 @@ async def _delete_removed_placement_checkpoint(
             last_materialization_result={
                 "schema_version": 1,
                 "status": "placement_removed",
+                **({"cleanup_item_id": cleanup_item_id} if cleanup_item_id else {}),
                 "placement_id": placement_id,
-                "artifact_removed": artifact_removed,
+                "artifact_removed": removal.removed,
+                **(
+                    {
+                        "trash_path": str(removal.trash_path),
+                        "original_path": str(removal.placement_path),
+                    }
+                    if removal.trash_path
+                    else {}
+                ),
                 "canonical_preserved": True,
             },
         )

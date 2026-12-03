@@ -273,7 +273,7 @@ async def test_add_update_refresh_and_folder_routes_delegate(
     @asynccontextmanager
     async def refresh_transaction(session, series_id):
         await refresh_command(session, series_id)
-        yield
+        yield ()
 
     load_response = AsyncMock(side_effect=lambda _session, series_id: _series_response(series_id))
     monkeypatch.setattr(series_api, "_build_series_service", AsyncMock(return_value=service))
@@ -290,10 +290,11 @@ async def test_add_update_refresh_and_folder_routes_delegate(
             _user(),
             db_session,
             Request({"type": "http"}),
+            Response(),
         )
 
     added = await series_api.add_series(
-        SeriesCreate(comicvine_id=1234), _user(), db_session, Request({"type": "http"})
+        SeriesCreate(comicvine_id=1234), _user(), db_session, Request({"type": "http"}), Response()
     )
     assert added.id == 10
     service.add_from_comicvine.assert_awaited_once_with(
@@ -346,7 +347,9 @@ async def test_add_update_refresh_and_folder_routes_delegate(
     }
 
     refresh_target = await _seed_series(db_session, title="Refresh Target")
-    refreshed = await series_api.refresh_series(refresh_target.id, _user(), db_session)
+    refreshed = await series_api.refresh_series(
+        refresh_target.id, Request({"type": "http"}), Response(), _user(), db_session
+    )
     assert refreshed.id == refresh_target.id
     refresh_command.assert_awaited_once_with(
         db_session,
@@ -369,11 +372,37 @@ async def test_refresh_series_rejects_duplicate_initial_catalog_sync(
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await series_api.refresh_series(series.id, _user(), db_session)
+        await series_api.refresh_series(
+            series.id, Request({"type": "http"}), Response(), _user(), db_session
+        )
 
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail == "Initial metadata sync is already in progress."
     refresh_command.assert_not_called()
+
+
+@pytest.mark.parametrize("used_local", [False, True])
+def test_series_outage_distinguishes_missing_saved_catalog_from_unused_alternate(used_local):
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
+    from pullbox.services.metadata_series_refresh import SeriesRefreshError
+
+    local, api = MetadataSource.COMICVINE_LOCAL, MetadataSource.COMICVINE_API
+    outcomes = (
+        SourceOutcome(source=local, status=SourceStatus.UNCONFIGURED),
+        SourceOutcome(source=api, status=SourceStatus.TIMEOUT, retry_after_seconds=5),
+    )
+    error = SeriesRefreshError(
+        "No complete catalog",
+        outcomes=outcomes,
+        previously_used=frozenset({local}) if used_local else frozenset(),
+    )
+    assert error.outcomes == outcomes
+    assert (
+        any("ComicVine Local: download the local catalog" in msg for msg in error.notices)
+        == used_local
+    )
+    assert "ComicVine API: request timed out; try again in 5 seconds." in error.notices
 
 
 @pytest.mark.asyncio

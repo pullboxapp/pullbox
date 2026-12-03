@@ -24,7 +24,7 @@ from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from pullbox.models.user import User
-from pullbox.schemas.metadata_sources import SeriesDiscoveryQuery, SourceCapability
+from pullbox.schemas.metadata_sources import SeriesDiscoveryQuery, SourceCapability, SourceStatus
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.metadata_discovery import describe_source_policies
@@ -57,6 +57,7 @@ _GRID_EAGER_COVER_COUNT = 18
 _GRID_HIGH_PRIORITY_COVER_COUNT = 12
 _GRID_SYNC_DECODE_COVER_COUNT = 18
 _ADD_SERIES_PREVIEW_MODE = "preview"
+_LOCAL_SERIES_SOURCES = (MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL)
 _ADD_SERIES_BROAD_QUERY_TOKENS = {"a", "an", "the"}
 _GetTemplates = Callable[[], Jinja2Templates]
 _BuildContext = Callable[..., dict[str, object]]
@@ -607,7 +608,11 @@ async def load_add_series_search_context(
     search_mode: str | None = None,
     source: MetadataSource | None = None,
     cache: MetadataSearchCache | None = None,
+    allowed_sources: tuple[MetadataSource, ...] | None = None,
+    explicit_local_query: bool = False,
 ) -> dict[str, object]:
+    if source is not None and allowed_sources is not None and source not in allowed_sources:
+        raise ValueError("The selected source is outside this search scope.")
     settings = get_settings()
     descriptors = describe_source_policies(
         await read_source_policies(session), gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
@@ -625,7 +630,16 @@ async def load_add_series_search_context(
         )
     ) or 0
 
+    searchable = {
+        item.source
+        for item in descriptors
+        if item.enabled
+        and item.availability is None
+        and SourceCapability.SERIES_SEARCH in item.capabilities
+    }
     base_context: dict[str, object] = {
+        "local_preview_available": bool(searchable.intersection(_LOCAL_SERIES_SOURCES))
+        and bool(searchable.difference(_LOCAL_SERIES_SOURCES)),
         "local_catalog": source is MetadataSource.COMICVINE_LOCAL,
         "search_source": source.value if source else "all",
         "search_source_label": SOURCE_LABELS[source] if source else "metadata sources",
@@ -634,11 +648,14 @@ async def load_add_series_search_context(
             (item.source.value, SOURCE_LABELS[item.source])
             for item in descriptors
             if SourceCapability.SERIES_SEARCH in item.capabilities
+            and (allowed_sources is None or item.source in allowed_sources)
         ],
         "search_source_messages": [],
+        "search_performed": False,
         "search_query": normalized_query,
         "add_series_sort": normalized_sort,
         "is_preview_search": False,
+        "search_partial_empty": False,
         "add_series_full_search_url": "",
         "search_results": [],
         "search_error": None,
@@ -651,12 +668,15 @@ async def load_add_series_search_context(
         "library_roots_count": roots_count,
     }
 
-    if len(normalized_query) < 2:
+    if len(normalized_query) < 2 or allowed_sources == ():
         return base_context
 
     parsed_query = parse_comicvine_series_query(normalized_query)
     preview_mode = search_mode == _ADD_SERIES_PREVIEW_MODE
-    if preview_mode and not _is_add_series_preview_query_ready(parsed_query.title_query):
+    typed_preview = preview_mode and not (
+        explicit_local_query and allowed_sources == _LOCAL_SERIES_SOURCES
+    )
+    if typed_preview and not _is_add_series_preview_query_ready(parsed_query.title_query):
         return base_context
 
     search_params = {"q": normalized_query, "sort": normalized_sort}
@@ -688,7 +708,7 @@ async def load_add_series_search_context(
             SeriesDiscoveryQuery(
                 query=parsed_query.title_query,
                 year=parsed_query.year_hint,
-                sources=[source] if source else None,
+                sources=[source] if source else list(allowed_sources) if allowed_sources else None,
                 search_mode="preview" if preview_mode else "full",
                 limit_per_source=per_page if preview_mode else 100,
             ),
@@ -696,7 +716,44 @@ async def load_add_series_search_context(
             cache or MetadataSearchCache(),
             gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         )
+        base_context["search_performed"] = True
+        base_context["is_preview_search"] = preview_mode
+        if source is None and allowed_sources is None:
+            disabled = {SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED}
+            enabled_outcomes = [item for item in snapshot.sources if item.status not in disabled]
+            if not enabled_outcomes and not snapshot.results:
+                base_context["search_error"] = (
+                    "No search sources are enabled. Enable a source in Metadata settings."
+                )
+                return base_context
+            snapshot = snapshot.model_copy(update={"sources": enabled_outcomes})
         base_context["search_source_messages"] = source_messages(snapshot)
+        if not snapshot.results and not any(
+            outcome.status in {SourceStatus.EMPTY, SourceStatus.OK} for outcome in snapshot.sources
+        ):
+            base_context["search_error"] = (
+                "No metadata source completed this search. "
+                "Choose another source or check Metadata settings."
+            )
+            return base_context
+        if not snapshot.results and any(
+            outcome.status
+            in {
+                SourceStatus.TIMEOUT,
+                SourceStatus.UNAVAILABLE,
+                SourceStatus.RATE_LIMITED,
+                SourceStatus.AUTHENTICATION_FAILED,
+                SourceStatus.INVALID_CONFIG,
+                SourceStatus.INCOMPATIBLE_RESPONSE,
+            }
+            for outcome in snapshot.sources
+        ):
+            base_context["search_partial_empty"] = True
+            base_context["search_error"] = (
+                "No matches from the sources that responded. "
+                "Check the source messages before retrying."
+            )
+            return base_context
         searchable_total = len(snapshot.results)
         total_pages = max(1, (searchable_total + per_page - 1) // per_page)
         resolved_page = min(requested_page, total_pages)
@@ -729,7 +786,6 @@ async def load_add_series_search_context(
 
     base_context.update(
         {
-            "is_preview_search": preview_mode,
             "search_results": search_results,
             "search_total_results": searchable_total,
             "search_shown_count": shown_count,
@@ -741,6 +797,28 @@ async def load_add_series_search_context(
         }
     )
     return base_context
+
+
+@htmx_router.get("/htmx/series/local-preview", response_class=HTMLResponse, include_in_schema=False)
+async def htmx_local_series_preview(
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    q: str = Query(min_length=2),
+    sort: str | None = Query(None),
+    submitted: bool = Query(False),
+) -> Response:
+    """Return actionable local matches without starting another remote search."""
+    context = await load_add_series_search_context(
+        session,
+        q,
+        sort,
+        search_mode="preview",
+        allowed_sources=_LOCAL_SERIES_SOURCES,
+        explicit_local_query=submitted,
+        cache=_request_search_cache(request),
+    )
+    return _templates().TemplateResponse(request, "partials/add_series_local_preview.html", context)
 
 
 @htmx_router.get("/htmx/series/search", response_class=HTMLResponse, include_in_schema=False)

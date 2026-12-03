@@ -616,8 +616,12 @@ async def _run_post_processing(
         )
         dest_path = destination_plan.dest_path
         dest_dir = destination_plan.dest_dir
+        needs_separate_copy = paired_metadata or (
+            getattr(download, "source_owned_by_quarantine", False) is True
+            and ingest_policy.update_embedded_comicinfo_from_match
+        )
         if (
-            paired_metadata
+            needs_separate_copy
             and comic_file is not None
             and comic_file.resolve() == dest_path.resolve()
         ):
@@ -636,7 +640,7 @@ async def _run_post_processing(
                 log=log,
             )
         if existing_destination is not None:
-            if paired_metadata:
+            if needs_separate_copy:
                 raise RuntimeError(
                     "An existing file already occupies this download's destination. "
                     "Review the existing library file before retrying; it was not changed."

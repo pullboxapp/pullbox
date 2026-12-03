@@ -22,9 +22,24 @@ There are no intermediate per-member commits or separate readers after the
 batch starts mutating canonical state.
 
 Both XML documents derive from one canonical metadata state. An unresolved
-metadata conflict prevents every pack member from being imported and appears
-as a metadata-review intervention. The downloaded pack remains available for
-correction and retry; no provider call is needed to serialize the verified pair.
+metadata conflict during staging stops the entire batch before registration.
+Recovery identifies the member number and offers **Retry import** on the retained
+pack, not **Review metadata** for a single registered comic. After the user
+corrects the catalog or pack contents, the runner revalidates the pack and its
+eligible members. An unchanged conflict remains pending. No new download is
+needed, even when the worker that first encountered the conflict has exited.
+Older entries with the exact pre-registration diagnostic and multi-issue coverage
+also support a recheck; a single-file copy marker excludes that path. This is
+a retry of current evidence, not an override or a per-member XML field editor.
+
+For a CBZ member with a comparable catalog field, expanding Recovery shows
+**Metadata at last import check**, for example, Library: 5 and ComicInfo.xml: 7
+for the series issue count. These are saved observations, not choices. Opening
+the row does not inspect the archive or start a download. Each failed recheck
+replaces the previous comparison; older entries have none until rechecked.
+Descriptions, credits, and private XML fields are not copied into this display.
+Identity and schema failures still block; non-ZIP members are not decompressed
+a second time just to add an explanation.
 
 ## Safety And Cancellation
 

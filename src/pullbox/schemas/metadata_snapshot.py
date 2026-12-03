@@ -1,10 +1,28 @@
 """Canonical descriptive values and their provenance, independent of output format."""
 
 from datetime import date
+from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
+from pullbox.core.comicinfo_text import (
+    ColorFlag,
+    MangaFlag,
+    descriptive_text,
+    selectable_single_line,
+)
+from pullbox.core.issue_barcodes import BARCODE_HELP, barcode_gtin
+from pullbox.core.issue_community_rating import RATING_HELP, shared_score
+from pullbox.core.issue_notes import NOTES_LIMIT, safe_notes_prose
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
@@ -12,10 +30,25 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
     MetadataSource,
 )
+from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.schemas.metadata_credits import MetadataCredits
+from pullbox.schemas.metadata_issue_arcs import IssueArcList
+from pullbox.schemas.metadata_issue_links import IssueWebLinks
+from pullbox.schemas.metadata_issue_prices import IssuePriceList
+from pullbox.schemas.metadata_issue_universes import IssueUniverseList
+from pullbox.schemas.metadata_labels import IssueLabels, MetronTitleList
 from pullbox.schemas.metadata_sources import MetadataDomain
+from pullbox.schemas.series_publication_titles import SeriesPublicationTitles
 
 type EmbeddedDocument = Literal["ComicInfo.xml", "MetronInfo.xml"]
+
+
+class SharedAgeRating(StrEnum):
+    """Exact labels shared by ComicInfo 2.0 and MetronInfo 1.1."""
+
+    UNKNOWN = "Unknown"
+    EVERYONE = "Everyone"
+    TEEN = "Teen"
 
 
 def field_domain(kind: MetadataEntityKind, field: str) -> MetadataDomain:
@@ -28,16 +61,34 @@ def field_domain(kind: MetadataEntityKind, field: str) -> MetadataDomain:
     return MetadataDomain.CORE
 
 
+def selectable_imprint(value: object) -> bool:
+    return value is None or (
+        isinstance(value, str)
+        and 0 < len(value) <= 255
+        and value.isprintable()
+        and value == value.strip()
+    )
+
+
+MAX_TITLE_LENGTH = 500
+
+
 class MetadataValues(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    title: str | None = Field(default=None, max_length=500)
+    title: str | None = Field(default=None, max_length=MAX_TITLE_LENGTH)
     sort_title: str | None = Field(default=None, max_length=500)
+    publication_titles: SeriesPublicationTitles | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     publisher: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=200000)
     year_start: int | None = Field(default=None, ge=1, le=9999, strict=True)
     year_end: int | None = Field(default=None, ge=1, le=9999, strict=True)
     volume: str | None = Field(default=None, max_length=100)
+    volume_count: int | None = Field(
+        default=None, ge=1, le=2**31 - 1, strict=True, exclude_if=lambda v: v is None
+    )
     series_type: str | None = Field(default=None, max_length=50)
     # These embedded formats describe publication, not a library classification.
     archive_format: Literal["Limited Series", "Digital Chapter"] | None = None
@@ -48,8 +99,105 @@ class MetadataValues(BaseModel):
     cover_date: date | None = None
     store_date: date | None = None
     page_count: int | None = Field(default=None, ge=0, le=1000000, strict=True)
+    age_rating: SharedAgeRating | None = Field(default=None, exclude_if=lambda v: v is None)
+    community_rating: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    tags: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    story_arcs: IssueArcList | None = Field(default=None, exclude_if=lambda v: v is None)
+    imprint: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    notes: str | None = Field(default=None, max_length=NOTES_LIMIT, exclude_if=lambda v: v is None)
+    review: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    main_character_or_team: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    series_groups: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    alternate_series: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    alternate_number: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    alternative_number: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    collection_title: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    reprints: MetronTitleList | None = Field(default=None, exclude_if=lambda v: v is None)
+    story_titles: MetronTitleList | None = Field(default=None, exclude_if=lambda v: v is None)
+    universes: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
+    prices: IssuePriceList | None = Field(default=None, exclude_if=lambda v: v is None)
+    web_links: IssueWebLinks | None = Field(default=None, exclude_if=lambda v: v is None)
+    isbn: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    upc: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    gtin: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    manga_volume: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    alternate_count: int | None = Field(
+        default=None, ge=-1, le=2147483647, strict=True, exclude_if=lambda v: v is None
+    )
+    black_and_white: ColorFlag | None = Field(default=None, exclude_if=lambda v: v is None)
+    manga: MangaFlag | None = Field(default=None, exclude_if=lambda v: v is None)
+    scan_information: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    genres: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    characters: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    teams: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    locations: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
+
+    @field_validator("review", "scan_information")
+    @classmethod
+    def comicinfo_text(cls, value: str | None) -> str | None:
+        return descriptive_text(value) if value is not None else None
+
+    @field_validator("isbn", "upc", "gtin")
+    @classmethod
+    def edition_barcode(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            field = str(info.field_name)
+            descriptive_text(value)
+            if not barcode_gtin(field, value):
+                raise ValueError(BARCODE_HELP[field])
+        return value
+
+    @field_validator(
+        "main_character_or_team", "alternate_series", "alternate_number", "alternative_number"
+    )
+    @classmethod
+    def single_name(cls, value: str | None) -> str | None:
+        name = descriptive_text(value) if value is not None else None
+        if not selectable_single_line(name):
+            raise ValueError("Use one printable name of up to 255 characters.")
+        return name
+
+    @field_validator("collection_title", "manga_volume")
+    @classmethod
+    def metron_edition_text(cls, value: str | None) -> str | None:
+        label = descriptive_text(value) if value is not None else None
+        if not selectable_single_line(label, limit=MAX_METRONINFO_FIELD_LENGTH):
+            raise ValueError("Use one printable line within the MetronInfo field limit.")
+        return label
+
+    @field_validator("series_groups")
+    @classmethod
+    def descriptive_groups(cls, values: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        for name in values or ():
+            descriptive_text(name)
+        return values
+
+    @field_validator("community_rating")
+    @classmethod
+    def canonical_score(cls, value: str | None) -> str | None:
+        if value is not None and (normalized := shared_score(value)) is not None:
+            return normalized
+        if value is not None:
+            raise ValueError(RATING_HELP)
+        return None
+
+    @field_validator("notes")
+    @classmethod
+    def notes_are_prose(cls, value: str | None) -> str | None:
+        if value is not None and (
+            not value or value.strip() != value or not safe_notes_prose(value)
+        ):
+            raise ValueError("Notes must contain only descriptive text, without identity markers")
+        return value
+
+    @field_validator("imprint")
+    @classmethod
+    def printable_imprint(cls, value: str | None) -> str | None:
+        if not selectable_imprint(value):
+            raise ValueError("Use a printable imprint name without surrounding whitespace")
+        return value
 
 
 class PassiveReleaseOrigin(BaseModel):
@@ -124,6 +272,14 @@ class MetadataSnapshot(BaseModel):
     origins: tuple[FieldOrigin, ...] = ()
     observed_identities: tuple[ExternalIdentityRef, ...] = ()
     diagnostics: tuple[str, ...] = ()
+
+    @property
+    def independent_story_titles(self) -> bool:
+        # A released override no longer owns the list, but it is still not the issue title.
+        return any(
+            o.field == "story_titles" and (o.user_override or o.provider_managed)
+            for o in self.origins
+        )
 
     @model_validator(mode="after")
     def consistent_provenance(self) -> Self:

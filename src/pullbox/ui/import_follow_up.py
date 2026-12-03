@@ -15,10 +15,15 @@ from pullbox.models.import_job import (
     ImportJobStatus,
     ImportSeriesStatus,
 )
-from pullbox.models.series import IssueCatalogState, Series
+from pullbox.models.series import Series
 from pullbox.models.story_arc import ImportedStoryArcStatus
 from pullbox.models.story_arc_import import ImportedStoryArc
+from pullbox.services.import_catalog_outcomes import catalog_outcome
 from pullbox.services.import_metadata_follow_up import failed_metadata_write_filter
+from pullbox.ui.import_catalog_follow_up import (
+    MANUAL_CATALOG_OUTCOMES,
+    catalog_review_page,
+)
 from pullbox.ui.import_orphaned_routes import load_import_orphaned_context
 from pullbox.ui.import_results_context import load_import_results_context
 
@@ -98,13 +103,13 @@ def _follow_up_job_filter() -> ColumnElement[bool]:
         )
         .exists()
     )
-    failed_metadata = (
+    manual_catalog = (
         select(ImportedSeries.id)
         .join(Series, Series.id == ImportedSeries.series_id)
         .where(
             ImportedSeries.import_job_id == ImportJob.id,
             ImportedSeries.status == ImportSeriesStatus.IMPORTED,
-            Series.issue_catalog_state == IssueCatalogState.FAILED,
+            catalog_outcome().in_(MANUAL_CATALOG_OUTCOMES),
         )
         .exists()
     )
@@ -113,7 +118,7 @@ def _follow_up_job_filter() -> ColumnElement[bool]:
         unresolved_files,
         misplaced_files,
         unresolved_story_arcs,
-        failed_metadata,
+        manual_catalog,
         select(ImportedFile.id)
         .where(
             ImportedFile.import_job_id == ImportJob.id,
@@ -194,13 +199,17 @@ async def load_import_follow_up_context(
             requested_page=requested_page,
             job_id=job_id,
         )
+        results = await load_import_results_context(session, job, include_clean_library=False)
+        total = results["catalog_review_total"]
+        catalog_page = (
+            await catalog_review_page(session, job.id, page=1, total=total)
+            if isinstance(total, int) and total
+            else {}
+        )
         return {
             **orphaned,
-            **await load_import_results_context(
-                session,
-                job,
-                include_clean_library=False,
-            ),
+            **results,
+            **catalog_page,
             "selected_follow_up_job": job,
             "follow_up_jobs": [],
             "follow_up_job_count": follow_up_job_count,

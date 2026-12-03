@@ -47,6 +47,49 @@ from pullbox.services.import_safety_diagnostics import (
 
 
 @pytest.mark.asyncio
+async def test_pending_metadata_is_not_an_actionable_failure(db_session) -> None:  # type: ignore[no-untyped-def]
+    from pullbox.ui.import_results_context import load_import_results_context
+
+    job = ImportJob(
+        source_path="/imports",
+        source_type=ImportSourceType.FILESYSTEM,
+        status=ImportJobStatus.COMPLETED,
+    )
+    db_session.add(job)
+    await db_session.flush()
+    series = ImportedSeries(
+        import_job_id=job.id, raw_series_name="Existing", status=ImportSeriesStatus.IMPORTED
+    )
+    db_session.add(series)
+    await db_session.flush()
+    for index, (state, write) in enumerate(
+        [
+            (ImportedFileStatus.IMPORTED, "pending"),
+            (ImportedFileStatus.IMPORTED, "failed"),
+            (ImportedFileStatus.IMPORTED, "complete"),
+            (ImportedFileStatus.IMPORTED, None),
+            (ImportedFileStatus.SKIPPED, "pending"),
+        ]
+    ):
+        db_session.add(
+            ImportedFile(
+                import_job_id=job.id,
+                import_series_id=series.id,
+                file_path=f"/imports/{index}.cbz",
+                file_name=f"{index}.cbz",
+                file_format="cbz",
+                status=state,
+                diagnostics={"comicinfo_enrichment": {"status": write}} if write else {},
+            )
+        )
+    await db_session.flush()
+    context = await load_import_results_context(db_session, job)
+    assert context["archive_metadata_pending_count"] == 1
+    assert context["archive_metadata_failed_count"] == 1
+    assert context["follow_up_group_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_results_context_counts_optional_mylar_source_cleanup(db_session) -> None:  # type: ignore[no-untyped-def]
     from pullbox.ui.import_results_context import load_import_results_context
 
@@ -368,11 +411,13 @@ async def test_load_import_results_context_counts_pending_catalog_sync(db_sessio
 
     assert context["catalog_sync_pending_count"] == 1
     assert context["catalog_sync_failed_count"] == 1
-    assert context["catalog_sync_attention_count"] == 2
-    assert [item.title for item in context["catalog_sync_series"]] == [
-        "Needs Retry",
-        "Still Syncing",
-    ]
+    assert context["catalog_review_total"] == 1
+    from pullbox.ui.import_follow_up import load_import_follow_up_context
+
+    follow_up = await load_import_follow_up_context(
+        db_session, view="all", requested_page=1, job_id=job.id
+    )
+    assert [item.title for item in follow_up["catalog_review_rows"]] == ["Needs Retry"]
 
 
 @pytest.mark.asyncio

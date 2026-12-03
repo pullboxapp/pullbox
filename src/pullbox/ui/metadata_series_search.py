@@ -19,13 +19,17 @@ from pullbox.schemas.metadata_sources import (
     ProviderSeriesRead,
     SeriesDiscoveryQuery,
     SeriesDiscoveryRead,
-    SourceOutcome,
     SourceStatus,
     StoryArcDiscoveryRead,
 )
 from pullbox.services.catalog.contract import CatalogError
-from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
+from pullbox.services.metadata_discovery import (
+    MetadataSourceError,
+    MetadataSourceRegistry,
+    group_series_matches,
+)
 from pullbox.services.metadata_search_cache import MetadataSearchCache, discovery_cache_key
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.provider_artwork import allowed_artwork_url
 
 if TYPE_CHECKING:
@@ -41,21 +45,6 @@ SOURCE_LABELS = {
     MetadataSource.METRON_API: "Metron",
     MetadataSource.GCD_LOCAL: "GCD local",
     MetadataSource.GCD_API_V2: "GCD API",
-}
-
-_OUTCOME_TEXT = {
-    SourceStatus.EMPTY: "no matches",
-    SourceStatus.DISABLED: "disabled in Metadata settings",
-    SourceStatus.FEATURE_DISABLED: "not enabled for this release",
-    SourceStatus.NOT_IMPLEMENTED: "not available yet",
-    SourceStatus.UNCONFIGURED: "needs credentials in Metadata settings",
-    SourceStatus.INVALID_CONFIG: "check its configuration in Metadata settings",
-    SourceStatus.AUTHENTICATION_FAILED: "credentials were rejected; check Metadata settings",
-    SourceStatus.RATE_LIMITED: "rate limited; try again later",
-    SourceStatus.TIMEOUT: "timed out; try again later",
-    SourceStatus.UNAVAILABLE: "unavailable; check its status in Metadata settings",
-    SourceStatus.INCOMPATIBLE_RESPONSE: "returned an unreadable response",
-    SourceStatus.UNSUPPORTED: "does not support series search",
 }
 
 
@@ -97,21 +86,12 @@ def source_messages(snapshot: SeriesDiscoveryRead | StoryArcDiscoveryRead) -> li
         return ["No search sources are enabled. Enable a source in Metadata settings."]
     messages = []
     for outcome in snapshot.sources:
-        detail = _OUTCOME_TEXT.get(outcome.status)
-        if outcome.source is MetadataSource.METRON_API and outcome.retry_after_seconds:
-            waiting = {
-                SourceStatus.RATE_LIMITED: "requests paused",
-                SourceStatus.TIMEOUT: "request timed out",
-                SourceStatus.UNAVAILABLE: "temporarily unavailable",
-            }.get(outcome.status)
-            if waiting:
-                seconds = outcome.retry_after_seconds
-                unit = "second" if seconds == 1 else "seconds"
-                detail = f"{waiting}; try again in {seconds} {unit}"
-        if outcome.status is SourceStatus.UNSUPPORTED and isinstance(
-            snapshot, StoryArcDiscoveryRead
-        ):
-            detail = "does not support Story Arc search"
+        detail = source_access_detail(outcome)
+        if outcome.status is SourceStatus.EMPTY:
+            detail = "no matches"
+        elif outcome.status is SourceStatus.UNSUPPORTED:
+            kind = "Story Arc" if isinstance(snapshot, StoryArcDiscoveryRead) else "series"
+            detail = f"does not support {kind} search"
         if detail is None and outcome.truncated:
             detail = "showing a limited result set; narrow the search for more"
         if detail is None and outcome.rejected_results:
@@ -162,12 +142,8 @@ async def search_snapshot(
             generation = "unreadable"
             cacheable = False
 
-    async def load() -> SeriesDiscoveryRead:
-        result = (
-            await registry.discover(query)
-            if query.search_mode == "preview"
-            else await registry.discover_all(query)
-        )
+    async def recheck_catalogs() -> dict[MetadataSource, SourceStatus]:
+        invalid = {}
         if generation != "unreadable" and local_selected:
             try:
                 async with asyncio.timeout(8):
@@ -175,28 +151,7 @@ async def search_snapshot(
             except (CatalogError, OSError, ValueError, TimeoutError, MetadataSourceError):
                 changed = True
             if changed:
-                # Never present mixed generations as one complete local snapshot,
-                # or hide healthy remote candidates because the catalog changed.
-                result = result.model_copy(deep=True)
-                result.results = [
-                    row
-                    for row in result.results
-                    if row.source is not MetadataSource.COMICVINE_LOCAL
-                ]
-                for row in result.results:
-                    row.also_from = [
-                        source
-                        for source in row.also_from
-                        if source is not MetadataSource.COMICVINE_LOCAL
-                    ]
-                result.sources = [
-                    SourceOutcome(
-                        source=outcome.source, status=SourceStatus.UNAVAILABLE, truncated=True
-                    )
-                    if outcome.source is MetadataSource.COMICVINE_LOCAL
-                    else outcome
-                    for outcome in result.sources
-                ]
+                invalid[MetadataSource.COMICVINE_LOCAL] = SourceStatus.UNAVAILABLE
         if gcd_runtime is not None and gcd_generation != "unreadable":
             try:
                 changed = (
@@ -205,25 +160,19 @@ async def search_snapshot(
             except MetadataSourceError:
                 changed = True
             if changed:
-                result = result.model_copy(deep=True)
-                result.results = [
-                    row for row in result.results if row.source is not MetadataSource.GCD_LOCAL
-                ]
-                for row in result.results:
-                    row.also_from = [
-                        source for source in row.also_from if source is not MetadataSource.GCD_LOCAL
-                    ]
-                result.sources = [
-                    SourceOutcome(
-                        source=outcome.source, status=SourceStatus.INVALID_CONFIG, truncated=True
-                    )
-                    if outcome.source is MetadataSource.GCD_LOCAL
-                    else outcome
-                    for outcome in result.sources
-                ]
-        return result
+                invalid[MetadataSource.GCD_LOCAL] = SourceStatus.INVALID_CONFIG
+        return invalid
 
-    return await cache.get(
+    # Cache independent candidates only when a local source needs a final freshness check.
+    recheck = (local_selected and generation != "unreadable") or (
+        gcd_runtime is not None and gcd_generation != "unreadable"
+    )
+
+    async def load() -> SeriesDiscoveryRead:
+        search = registry.discover if query.search_mode == "preview" else registry.discover_all
+        return await search(query, keep_source_rows=recheck)
+
+    snapshot = await cache.get(
         discovery_cache_key(
             query,
             runtime,
@@ -234,6 +183,7 @@ async def search_snapshot(
         load,
         cache_result=cacheable,
     )
+    return group_series_matches(snapshot, invalid=await recheck_catalogs()) if recheck else snapshot
 
 
 async def format_source_series_results(
@@ -301,6 +251,7 @@ async def format_source_series_results(
             {
                 **row.model_dump(mode="json"),
                 "source_label": SOURCE_LABELS[row.source],
+                "also_from_labels": [SOURCE_LABELS[source] for source in row.also_from],
                 "dom_id": f"metadata-result-{row.identity_namespace.value}-{row.external_id}",
                 "publisher_name": row.publisher,
                 "resource_url": _resource_url(row),

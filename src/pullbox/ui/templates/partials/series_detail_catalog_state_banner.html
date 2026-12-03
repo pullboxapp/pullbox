@@ -2,8 +2,9 @@
 {% if catalog_state in ('hydrating', 'partial', 'failed') %}
 {% set is_failed_catalog = catalog_state == 'failed' %}
 {% set banner_title = 'Issue catalog sync needs attention' if is_failed_catalog else ('Issue catalog sync in progress' if catalog_state == 'hydrating' else 'Issue catalog is incomplete') %}
-{% set banner_body = 'Pullbox imported your selected files, but the ComicVine issue list and release metadata still need to finish syncing.' if catalog_state == 'hydrating' else ('Pullbox imported your selected files, but the ComicVine issue list and release metadata are incomplete. Refresh metadata to retry the sync.' if catalog_state == 'partial' else 'Pullbox imported your selected files, but the ComicVine issue list and release metadata could not finish syncing. Refresh metadata to retry.') %}
+{% set banner_body = 'A background update is pending for the issue list and release metadata.' if catalog_state == 'hydrating' else ('The issue list and release metadata are incomplete. Refresh metadata to check your linked sources.' if catalog_state == 'partial' else 'The issue list and release metadata could not finish syncing. Refresh metadata to retry.') %}
 <section
+  id="issue-catalog"
   data-testid="series-detail-catalog-state-banner"
   class="rounded-xl border px-4 py-3 {{ 'border-pb-error/30 bg-pb-error-dim' if is_failed_catalog else 'border-pb-warning/30 bg-pb-warning-dim' }}"
 >
@@ -31,8 +32,8 @@
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
         </svg>
-        <span x-show="!refreshing">Retry metadata sync</span>
-        <span x-show="refreshing" x-cloak>Retrying...</span>
+        <span x-show="!refreshing">Refresh metadata</span>
+        <span x-show="refreshing" x-cloak>Refreshing...</span>
       </button>
       {% endif %}
     </div>

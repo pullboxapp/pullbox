@@ -20,6 +20,7 @@ from pullbox.models import StoryArc
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _TEST_COVER_PNG, _run_async_blocking
 from tests.e2e.story_arc_file_helpers import configure_arc_file_defaults
+from tests.e2e.story_arc_timeout_helpers import observe_preview_deadline
 from tests.story_arc_catalog_fixtures import CatalogProvider
 
 if TYPE_CHECKING:
@@ -226,7 +227,7 @@ def test_member_preview_loading_clears_after_network_failure_and_allows_retry(
     expect(indicator).not_to_be_visible()
     expect(preview).to_be_visible()
     expect(
-        page.get_by_text("Could not load story arc members. Try Preview members again.", exact=True)
+        page.get_by_text("Could not load story arc members. Try the preview again.", exact=True)
     ).to_be_visible()
     expect(page.locator("#content")).not_to_have_attribute("data-page-swap-phase", "leaving")
     preview.click()
@@ -235,6 +236,58 @@ def test_member_preview_loading_clears_after_network_failure_and_allows_retry(
     held_routes.pop().continue_()
     page.unroute("**/story-arcs/catalog/**")
     expect(page.get_by_test_id("story-arc-catalog-preview")).to_be_visible()
+
+
+def test_stalled_member_preview_returns_to_search_and_can_be_retried(
+    authed_page: Page, seeded_server: str, catalog_provider: CatalogProvider
+) -> None:
+    page = authed_page
+    search = f"{seeded_server}/story-arcs/add?q=event"
+    page.goto(search)
+    observe_preview_deadline(page)
+    page.route("**/story-arcs/catalog/**", lambda route: None)
+    preview = page.get_by_role("link", name="Preview members of Numbering Event")
+    preview.press("Enter")
+    indicator = page.get_by_test_id("story-arc-preview-loading")
+    expect(indicator).to_be_visible()
+    assert page.evaluate("window.previewReadDeadlines") == [150000]
+    expect(
+        page.get_by_text("Loading Story Arc members timed out. Try the preview again.")
+    ).to_be_visible()
+    expect(indicator).to_be_hidden()
+    expect(page).to_have_url(search)
+    expect(page.locator("#content")).not_to_have_attribute("data-page-swap-phase", "leaving")
+    page.unroute("**/story-arcs/catalog/**")
+    preview.press("Enter")
+    expect(page.get_by_test_id("story-arc-catalog-preview")).to_be_visible()
+
+
+def test_stalled_workspace_retry_keeps_reviewed_choices_without_resubmitting(
+    authed_page: Page, seeded_server: str, catalog_provider: CatalogProvider
+) -> None:
+    page = authed_page
+    page.goto(f"{seeded_server}/story-arcs/catalog/42")
+    choice = page.get_by_label("Skip #1AU in this arc", exact=True)
+    choice.check()
+    page.clock.install()
+    requests: list[str] = []
+    page.route("**/story-arcs/catalog/**", lambda route: requests.append(route.request.method))
+    retry = page.get_by_role("button", name="Retry preview", exact=True)
+    retry.click()
+    expect(retry).to_be_disabled()
+    page.clock.fast_forward(120001)
+    expect(retry).to_be_disabled()
+    page.clock.fast_forward(30000)
+    expect(retry).to_be_enabled()
+    expect(page.get_by_role("alert").filter(has_text="Retry preview")).to_contain_text(
+        "Your edits are still here"
+    )
+    expect(choice).to_be_checked()
+    assert requests == ["GET"]
+    page.unroute("**/story-arcs/catalog/**")
+    retry.click()
+    expect(page.get_by_role("status").filter(has_text="Preview updated")).to_be_visible()
+    expect(choice).to_be_checked()
 
 
 def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(

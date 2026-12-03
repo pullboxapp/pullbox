@@ -16,6 +16,11 @@
 </article>
 {% endmacro %}
 
+{% macro result_sources(primary, also_from) %}
+  {% if primary %}<span class="pill pill-info">{{ primary }}</span>{% endif %}
+  {% if also_from %}<span>Same catalog ID in {{ also_from|join(", ") }}</span>{% endif %}
+{% endmacro %}
+
 {% macro comicvine_in_library_badge() %}
 <span class="pill pill-success">
   <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">

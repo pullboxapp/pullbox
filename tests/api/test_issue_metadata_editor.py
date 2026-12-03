@@ -17,9 +17,118 @@ from pullbox.utilities.models import JobType
 from tests.api.test_issue_archive_metadata import sec_db as _sec_db
 from tests.api.test_metadata_sources_api import csrf
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_metadata_editor import edit
+from tests.integration.metadata_identity.test_issue_tag_editor import source
 
 pytest_plugins = ["conftest_security"]
 sec_db = _sec_db
+
+
+async def test_unrepresentable_creator_role_can_be_reviewed_without_changing_the_comic(
+    authenticated_client, sec_db, tmp_path
+):
+    from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        stored = (MetadataCredit(name="Creator", role="art director, writer"),)
+        async with sec_db.begin() as session:
+            await write_issue_credits(session, {issue: stored})
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        base = f"/api/v1/issues/{issue}/metadata-editor"
+        headers = csrf(authenticated_client)
+        for edits in ({}, {"description": {"source": "custom", "value": "Reviewed summary"}}):
+            response = await authenticated_client.post(
+                base + "/preview", json={"edits": edits}, headers=headers
+            )
+            assert response.status_code == 200, response.text
+            review = response.json()
+            assert not review["ready"] and not review["changes"]
+            field = next(f for f in review["editor_fields"] if f["key"] == "issue.credits")
+            assert field["editable"] and field["differs"] and "art director" in field["reason"]
+            assert any(
+                c["key"] == "issue.credits" and not c["selected"] for c in review["conflicts"]
+            )
+            refused = await authenticated_client.post(
+                base + "/write",
+                json={"edits": edits, "review_key": review["review_key"]},
+                headers=headers,
+            )
+            assert refused.status_code == 409
+        corrected = {"credits": {"source": "custom", "value": "Creator | other, writer"}}
+        response = await authenticated_client.post(
+            base + "/preview", json={"edits": corrected}, headers=headers
+        )
+        assert response.status_code == 200 and response.json()["ready"]
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        async with sec_db() as session:
+            assert (await read_issue_credits(session, [issue]))[issue] == stored
+        assert (
+            await authenticated_client.get(f"/api/v1/issues/{issue}/file-metadata/job")
+        ).json() == {"job": None}
+
+
+async def test_editor_adds_a_credit_beside_an_identified_creator(
+    authenticated_client, sec_db, tmp_path
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Writer>Original Writer</Writer>",
+            mi_extra='<Credits><Credit><Creator id="c-1">Original Writer</Creator>'
+            '<Roles><Role id="r-2">Writer</Role></Roles></Credit></Credits>',
+        )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        refused = await authenticated_client.post(
+            f"/api/v1/issues/{issue}/metadata-editor/preview",
+            json={"edits": {"credits": {"source": "custom", "value": "A Translator | Translator"}}},
+            headers=csrf(authenticated_client),
+        )
+        assert (
+            refused.status_code == 409 and "keep the existing MetronInfo.xml names" in refused.text
+        )
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        edits = {
+            "credits": {
+                "source": "custom",
+                "value": "Original Writer | Writer\nA Translator | Translator",
+            }
+        }
+        response = await authenticated_client.post(
+            f"/api/v1/issues/{issue}/metadata-editor/preview",
+            json={"edits": edits},
+            headers=csrf(authenticated_client),
+        )
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        assert response.status_code == 200, response.text
+        assert response.json()["ready"], response.text
+        assert await edit(sec_db, issue, edits) == "written"
+        with ZipFile(path) as archive:
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (ci.findtext("Writer"), ci.findtext("Translator")) == (
+            "Original Writer",
+            "A Translator",
+        )
+        assert [
+            (
+                c.findtext("Creator"),
+                c.find("Creator").attrib,
+                c.findtext("Roles/Role"),
+                c.find("Roles/Role").attrib,
+            )
+            for c in mi.findall("Credits/Credit")
+        ] == [
+            ("Original Writer", {"id": "c-1"}, "Writer", {"id": "r-2"}),
+            ("A Translator", {}, "Translator", {}),
+        ]
 
 
 async def test_editor_exposes_clean_empty_and_protected_fields_without_writing(
@@ -39,9 +148,117 @@ async def test_editor_exposes_clean_empty_and_protected_fields_without_writing(
         assert fields["issue.description"]["current"] == ""
         assert not fields["issue.issue_number_text"]["editable"]
         assert not fields["series.title"]["editable"]
-        assert fields["xml.AgeRating"]["reason"]
+        for key in ("xml.Pages", "xml.LastModified", "xml.ResourceIDs"):
+            assert not fields[key]["editable"] and not fields[key]["current"]
+        assert fields["issue.age_rating"]["editable"]
         assert not response.json()["editor_changed"]
         assert (path.read_bytes(), path.stat()) == before
+
+
+@pytest.mark.parametrize(
+    "long_fraction", [False, True], ids=["annotated-timestamp", "long-timestamp"]
+)
+async def test_protected_archive_inventory_survives_an_unrelated_edit(
+    authenticated_client, sec_db, tmp_path, long_fraction
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        stamp = "2026-09-01T22:12:30" + ("." + "1" * 100 if long_fraction else "") + "-07:00"
+        annotated = stamp.replace("T", "<!--private-annotation-->T")
+        await source(
+            sec_db,
+            plan,
+            path,
+            "Noir",
+            '<Tag id="private-resource-id">Noir</Tag>',
+            ci_extra='<Pages><Page Image="0" Bookmark="private-note" Key="private-key"/></Pages>',
+            mi_extra=f"<LastModified>{annotated}</LastModified>",
+        )
+        before = path.read_bytes()
+        response = await authenticated_client.post(
+            f"/api/v1/issues/{issue}/metadata-editor/preview",
+            json={},
+            headers=csrf(authenticated_client),
+        )
+        assert response.status_code == 200, response.text
+        report = response.json()
+        fields = {row["key"]: row for row in report["editor_fields"]}
+        for key, value in (
+            ("xml.Pages", "1 page entry"),
+            (
+                "xml.LastModified",
+                "Timestamp recorded (too long to display)" if long_fraction else stamp,
+            ),
+            ("xml.ResourceIDs", "1 entry with an ID"),
+        ):
+            row = fields[key]
+            assert row["current"] == row["proposed"] == value
+            assert not any(row[k] for k in ("differs", "editable", "selected", "options"))
+            assert "private-" not in str(row)
+        assert report["ready"] and not report["editor_changed"] and path.read_bytes() == before
+        assert (
+            await edit(sec_db, issue, {"review": {"source": "custom", "value": "Good read"}})
+            == "written"
+        )
+        with ZipFile(path) as archive:
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert ci.find("Pages/Page").attrib == {
+                "Image": "0",
+                "Bookmark": "private-note",
+                "Key": "private-key",
+            }
+            assert mi.findtext("LastModified") == stamp
+            assert annotated.encode() in archive.read("MetronInfo.xml")
+            assert mi.find("Tags/Tag").get("id") == "private-resource-id"
+            assert mi.find("Series").get("id") == "12" and mi.findtext("IDS/ID") == "42"
+            assert (
+                ci.findtext("Review") == "Good read" and archive.read("page.jpg") == b"page bytes"
+            )
+
+
+async def test_preview_accepts_all_editable_fields_together(authenticated_client, sec_db, tmp_path):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue_id}/metadata-editor/preview"
+        headers = csrf(authenticated_client)
+        before = path.read_bytes()
+        initial = await authenticated_client.post(endpoint, json={}, headers=headers)
+        assert initial.status_code == 200
+        keys = {
+            f["key"].removeprefix("issue.")
+            for f in initial.json()["editor_fields"]
+            if f["editable"]
+        }
+        assert {"genres", "tags", "characters", "teams", "locations"} <= keys
+        # Every library value in this fixture is empty: keeping it would be a no-op.
+        edits = {key: {"source": "clear"} for key in keys}
+        report = await authenticated_client.post(endpoint, json={"edits": edits}, headers=headers)
+        assert report.status_code == 200, report.text
+        assert {
+            f["key"].removeprefix("issue.") for f in report.json()["editor_fields"] if f["selected"]
+        } == keys
+        assert path.read_bytes() == before
+
+
+async def test_blank_keep_only_does_not_queue_a_write(authenticated_client, sec_db, tmp_path):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue_id}/metadata-editor"
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        headers = csrf(authenticated_client)
+        body = {"edits": {"description": {"source": "library"}}}
+        preview = await authenticated_client.post(endpoint + "/preview", json=body, headers=headers)
+        assert preview.status_code == 200 and not preview.json()["editor_changed"]
+        result = await authenticated_client.post(
+            endpoint + "/write",
+            json={**body, "review_key": preview.json()["review_key"]},
+            headers=headers,
+        )
+        assert result.status_code == 409
+        job = await authenticated_client.get(f"/api/v1/issues/{issue_id}/file-metadata/job")
+        assert job.status_code == 200 and job.json()["job"] is None
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
 async def test_editor_custom_title_writes_both_xml_and_persists_override(
@@ -97,14 +314,189 @@ async def test_editor_custom_title_writes_both_xml_and_persists_override(
             assert any(o.field == "title" and o.user_override for o in snapshot.origins)
 
 
+async def test_issue_editor_receipt_tracks_only_the_submitted_edit(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue}/metadata-editor"
+        status = f"/api/v1/issues/{issue}/file-metadata/job"
+        body = {"edits": {"title": {"source": "custom", "value": "Receipt test"}}}
+        headers = csrf(authenticated_client)
+        preview = await authenticated_client.post(endpoint + "/preview", json=body, headers=headers)
+        key = "e5" * 16
+        approval = {**body, "review_key": preview.json()["review_key"], "request_id": key}
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        reply = await authenticated_client.post(endpoint + "/write", json=approval, headers=headers)
+        assert reply.status_code == 202, reply.text
+        job_id = reply.json()["job_id"]
+        target = status + "?editor_request_id=" + key
+        assert (await authenticated_client.get(target)).json()["job"]["id"] == job_id
+        assert (await authenticated_client.get(target)).json()["job"]["state"] == "QUEUED"
+        for missing in (
+            status + "?editor_request_id=" + "12" * 16,
+            target.replace(f"/issues/{issue}/", f"/issues/{issue + 1}/"),
+        ):
+            assert (await authenticated_client.get(missing)).json() == {"job": None}
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        # An explicitly repeated approval must not queue the same write twice.
+        replay = await authenticated_client.post(
+            endpoint + "/write", json=approval, headers=headers
+        )
+        assert replay.status_code == 202 and replay.json()["job_id"] == job_id
+        changed = await authenticated_client.post(
+            endpoint + "/write",
+            json={**approval, "edits": {"title": {"source": "clear"}}},
+            headers=headers,
+        )
+        assert changed.status_code == 409
+        await manager.dispatch_next()
+        after = path.read_bytes(), path.stat().st_mtime_ns
+        assert before[0] != after[0]
+        async with sec_db.begin() as session:
+            unrelated = await manager.create_job(
+                session, JobType.FILE_METADATA, "Other edit", {"issue_id": issue}
+            )
+        assert (await authenticated_client.get(status)).json()["job"]["id"] == unrelated.id
+        report = (await authenticated_client.get(target)).json()["job"]
+        assert report["state"] == "COMPLETED" and report["id"] == job_id, report
+        replay = await authenticated_client.post(
+            endpoint + "/write", json=approval, headers=headers
+        )
+        assert replay.json() == {"job_id": job_id, "state": "COMPLETED"}
+        with ZipFile(path) as archive:
+            assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("Title") == "Receipt test"
+            assert ET.fromstring(archive.read("MetronInfo.xml")).findtext("Stories/Story") == (
+                "Receipt test"
+            )
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == after
+
+
+async def test_editor_can_correct_agreeing_ratings_and_explicitly_clear_both(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue_id}/metadata-editor"
+
+        async def preview(edits):
+            response = await authenticated_client.post(
+                endpoint + "/preview", json={"edits": edits}, headers=csrf(authenticated_client)
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        for old, new in [
+            (None, "Teen"),
+            ("Teen", "Everyone"),
+            ("Everyone", "Unknown"),
+            ("Unknown", None),
+        ]:
+            before = path.read_bytes()
+            edit = {"source": "custom", "value": new} if new else {"source": "clear"}
+            edits = {"age_rating": edit}
+            report = await preview(edits)
+            assert report["ready"] and report["editor_changed"]
+            assert {
+                c["document"]
+                for c in report["changes"]
+                if "AgeRating" in c["field"] and c["before"] == old and c["after"] == new
+            } == {"ComicInfo.xml", "MetronInfo.xml"}
+            assert path.read_bytes() == before
+            response = await authenticated_client.post(
+                endpoint + "/write",
+                json={"edits": edits, "review_key": report["review_key"]},
+                headers=csrf(authenticated_client),
+            )
+            assert response.status_code == 202, response.text
+            await manager.dispatch_next()
+            job = await authenticated_client.get(f"/api/v1/issues/{issue_id}/file-metadata/job")
+            assert job.json()["job"]["state"] == "COMPLETED", job.text
+            with ZipFile(path) as archive:
+                for document in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert ET.fromstring(archive.read(document)).findtext("AgeRating") == new
+                assert archive.read("page.jpg") == b"page bytes"
+            fields = {f["key"]: f for f in (await preview({}))["editor_fields"]}
+            assert fields["issue.age_rating"]["current"] == (new or "")
+            assert fields["issue.age_rating"]["overridden"]
+            assert not fields["issue.age_rating"]["differs"]
+
+
+@pytest.mark.parametrize("source,value", [("ComicInfo.xml", "PG"), ("MetronInfo.xml", "Explicit")])
+async def test_editor_opens_when_embedded_rating_has_no_exact_equivalent(
+    authenticated_client, sec_db, tmp_path, source, value
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        with ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", b"page bytes")
+            root = source.split(".")[0]
+            parent = "<Series><Name>Example</Name></Series>" if root == "MetronInfo" else ""
+            archive.writestr(
+                source,
+                f"<{root}>{parent}<Number>50-X</Number><AgeRating>{value}</AgeRating></{root}>",
+            )
+        async with sec_db.begin() as session:
+            row = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            row.file_size = path.stat().st_size
+            row.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        before = path.read_bytes()
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue_id}/metadata-editor/preview"
+
+        async def preview(edits):
+            return await authenticated_client.post(
+                endpoint, json={"edits": edits}, headers=csrf(authenticated_client)
+            )
+
+        result = await preview({})
+        assert result.status_code == 200, result.text
+        assert not result.json()["ready"]
+        rating = next(f for f in result.json()["editor_fields"] if f["key"] == "issue.age_rating")
+        assert {"value": value, "source": source, "selectable": False} in rating["options"]
+        assert (await preview({"age_rating": {"source": source}})).status_code == 409
+        corrected = await preview({"age_rating": {"source": "custom", "value": "Teen"}})
+        assert corrected.status_code == 200 and corrected.json()["ready"], corrected.text
+        assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize(
     "edits",
     [
         {"issue_number_text": {"source": "custom", "value": "7"}},
+        {"xml.Pages": {"source": "clear"}},
+        {"xml.LastModified": {"source": "clear"}},
+        {"xml.ResourceIDs": {"source": "clear"}},
         {"series.title": {"source": "custom", "value": "Other series"}},
         {"page_count": {"source": "custom", "value": "-1"}},
         {"cover_date": {"source": "custom", "value": "2026-02-30"}},
         {"title": {"source": "library", "value": "Client-injected value"}},
+        {"age_rating": {"source": "custom", "value": "PG-13"}},
+        {"imprint": {"source": "custom", "value": "Two\nlines"}},
+        {"imprint": {"source": "custom", "value": "x" * 256}},
+        {"story_arcs": {"source": "custom", "value": [{"name": "Same"}, {"name": "same"}]}},
+        {"story_arcs": {"source": "custom", "value": [{"name": "One", "position": 0}]}},
+        {"story_arcs": {"source": "custom", "value": [{"name": "One", "position": True}]}},
+        {"story_arcs": {"source": "custom", "value": [{"name": "One", "id": "22"}]}},
+        {"story_arcs": {"source": "custom", "value": [{"name": "One, Two"}]}},
+        {"story_arcs": {"source": "custom", "value": "unpaired names"}},
+        {"title": {"source": "custom", "value": [{"name": "Not a title"}]}},
+        {"tags": {"source": "custom", "value": "City\ncity"}},
+        {"tags": {"source": "custom", "value": "City,Night"}},
+        {"tags": {"source": "custom", "value": "x" * 256}},
+        {"tags": {"source": "custom", "value": "\n".join(map(str, range(129)))}},
     ],
 )
 async def test_editor_rejects_invalid_or_protected_edits(

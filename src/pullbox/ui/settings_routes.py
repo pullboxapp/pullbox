@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 
 from fastapi import APIRouter, Query, Request
@@ -13,6 +14,7 @@ from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.config import get_settings
+from pullbox.core.backup_storage import sqlite_backup_path
 from pullbox.core.naming import (
     resolve_collection_non_standard_file_template,
     resolve_single_non_standard_file_template,
@@ -238,6 +240,7 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
             "base_url_source": identity.base_url.source,
         }
         ctx["runtime_info"] = runtime_snapshot_to_dict(get_runtime_status_snapshot())
+        ctx["sqlite_zip_available"] = sqlite_backup_path(get_settings().db_url) is not None
         ctx["https_settings"] = https_settings_snapshot_to_dict(
             await load_https_settings_snapshot(session)
         )
@@ -477,6 +480,20 @@ async def _load_settings_response_context(
     tab = _normalize_settings_tab(tab)
     tab_data = await load_settings_tab(request, session, tab)
     extra: dict[str, object] = dict(tab_data)
+    if tab == "metadata":
+        arc_id = request.query_params.get("gcd_arc", "")
+        check = request.query_params.get("gcd_arc_check", "")
+        if not check and re.fullmatch(r"[1-9][0-9]{0,254}", arc_id):
+            extra["gcd_return_url"] = f"/story-arcs/catalog/gcd_local/{arc_id}"
+            extra["gcd_return_label"] = "Return to Story Arc preview"
+        elif not arc_id and (
+            pair := re.fullmatch(r"([1-9][0-9]{0,18})\.([1-9][0-9]{0,18})", check)
+        ):
+            local_id, revision = map(int, pair.groups())
+            if max(local_id, revision) < 2**63:
+                extra["gcd_return_url"] = f"/story-arcs/{local_id}/catalog-refresh"
+                extra["gcd_return_label"] = "Return to update check"
+                extra["gcd_rejected_revision"] = revision
     if tab == "ui":
         from pullbox.core.display_time import load_display_settings
 

@@ -30,13 +30,19 @@ from pullbox.models.download import DownloadHistory
 from pullbox.models.issue import IssueStatus
 from pullbox.models.library import FileFormat
 from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.models.pending_match import PendingMatch
 from pullbox.services import (
     direct_acquisition_executor,
     direct_artifact_post_processing,
     direct_pack_paired_metadata,
     issue_import_service,
 )
+from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
+from tests.integration.metadata_identity.test_direct_paired_metadata import (
+    approve_size as approve_intervention,
+)
 from tests.integration.metadata_identity.test_direct_paired_metadata import direct_artifact, execute
+from tests.integration.metadata_identity.test_download_paired_metadata import write_tagged_download
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -112,6 +118,145 @@ async def seed_two_member_pack(
                 )
             pack.writestr(f"Canonical series #{number}.cbz", member.getvalue())
     return attempt_id, artifact_id, (issue_id, second_id), source
+
+
+async def tagged_direct_artifact(factory, tmp_path, kind, first_count):
+    expected = {}
+    if kind == "single":
+        attempt_id, artifact_id, issue_id, source = await direct_artifact(factory, tmp_path)
+        members = write_tagged_download(source, first_count)
+        expected[issue_id] = (first_count, members, source.read_bytes())
+    else:
+        attempt_id, artifact_id, ids, source = await seed_two_member_pack(factory, tmp_path)
+        with ZipFile(source, "w") as pack:
+            other_count = 12 if first_count == 2 else 2
+            for issue_id, number, count in zip(
+                ids, (5, 6), (first_count, other_count), strict=True
+            ):
+                book = io.BytesIO()
+                members = write_tagged_download(book, count, number=str(number))
+                pack.writestr(f"Canonical series #{number}.cbz", book.getvalue())
+                expected[issue_id] = (count, members, book.getvalue())
+    return attempt_id, artifact_id, source, expected
+
+
+@pytest.mark.parametrize("kind", ["single", "pack"])
+@pytest.mark.parametrize("first_count", [2, 12])
+@pytest.mark.parametrize("writer_flags", [(False, False), (True, False)], indirect=True)
+async def test_direct_legacy_import_keeps_existing_pair(
+    identity_probe_db, tmp_path, writer_flags, kind, first_count
+):
+    _, factory, _ = identity_probe_db
+    attempt_id, artifact_id, source, expected = await tagged_direct_artifact(
+        factory, tmp_path, kind, first_count
+    )
+    assert (
+        await execute(factory, tmp_path, attempt_id, artifact_id)
+    ).state is DirectAcquisitionState.COMPLETED
+    async with factory() as session:
+        files = list(await session.scalars(select(LibraryFile)))
+        assert {file.issue_id for file in files} == set(expected)
+        assert (await session.scalar(select(DownloadHistory))).imported_at is not None
+        for file in files:
+            count, members, original = expected[file.issue_id]
+            assert (await session.get(Issue, file.issue_id)).status is IssueStatus.OWNED
+            with ZipFile(file.file_path) as comic:
+                assert set(comic.namelist()) == set(members)
+                for name in ("page-1.jpg", "page-2.jpg", "MetronInfo.xml"):
+                    assert comic.read(name) == members[name]
+                if count == 12:
+                    assert comic.read("ComicInfo.xml") == members["ComicInfo.xml"], (
+                        "conflicting XML rewrite"
+                    )
+                    assert Path(file.file_path).read_bytes() == original
+                    assert file.naming_snapshot["download_metadata_preserved"]["page_counts"] == {
+                        "proposed_comicinfo": 2,
+                        "existing_metroninfo": 12,
+                    }
+                else:
+                    assert "download_metadata_preserved" not in file.naming_snapshot
+                    assert (
+                        ElementTree.fromstring(comic.read("ComicInfo.xml")).findtext("Series")
+                        == "Canonical series"
+                    )
+    assert not source.exists(), "Only completed acquisition releases quarantine"
+
+
+@pytest.mark.parametrize("kind", ["single", "pack"])
+@pytest.mark.parametrize("writer_flags", [(False, False)], indirect=True)
+async def test_direct_legacy_move_retains_original_on_write_failure(
+    identity_probe_db, tmp_path, writer_flags, kind, monkeypatch
+):
+    _, factory, _ = identity_probe_db
+    if kind == "single":
+        attempt_id, artifact_id, _, source = await direct_artifact(factory, tmp_path)
+        write_tagged_download(source, 12)
+    else:
+        attempt_id, artifact_id, _, source = await seed_two_member_pack(factory, tmp_path)
+    async with factory.begin() as session:
+        (await session.get(SystemConfig, "post_processing_method")).value = "move"
+    original = source.read_bytes()
+    render = ManagedComicInfoReview.render
+
+    def fail_write(self, archive, payload, path):
+        if kind == "single" or str(payload.get("Number")) == "6":
+            raise OSError("Injected write error")
+        return render(self, archive, payload, path)
+
+    monkeypatch.setattr(ManagedComicInfoReview, "render", fail_write)
+    assert (
+        await execute(factory, tmp_path, attempt_id, artifact_id)
+    ).state is DirectAcquisitionState.INTERVENTION
+    assert source.is_file() and source.read_bytes() == original, (
+        "Move consumed the retained artifact"
+    )
+    assert not list((tmp_path / "comics").rglob("*.cbz")), (
+        "Unregistered copies must not bypass review on retry"
+    )
+    async with factory() as session:
+        assert await session.scalar(select(LibraryFile)) is None
+        assert (await session.scalar(select(DownloadHistory))).imported_at is None
+    monkeypatch.setattr(ManagedComicInfoReview, "render", render)
+    await approve_intervention(factory)
+    assert (
+        await execute(factory, tmp_path, attempt_id, artifact_id)
+    ).state is DirectAcquisitionState.COMPLETED
+    async with factory() as session:
+        files = (await session.scalars(select(LibraryFile))).all()
+        assert len(files) == (1 if kind == "single" else 2)
+        assert all(Path(file.file_path).is_file() for file in files)
+        assert (await session.scalar(select(DownloadHistory))).imported_at is not None
+    assert not source.exists()
+
+
+@pytest.mark.parametrize("writer_flags", [(False, False)], indirect=True)
+async def test_direct_single_never_adopts_unregistered_destination(
+    identity_probe_db, tmp_path, writer_flags, monkeypatch
+):
+    from pullbox.tasks import download_task
+
+    _, factory, _ = identity_probe_db
+    attempt, artifact, source, _ = await tagged_direct_artifact(factory, tmp_path, "single", 12)
+    before = source.read_bytes()
+    find_existing = download_task.find_existing_destination_file
+    paths = []
+
+    async def after_planning(**kwargs):
+        destination = kwargs["dest_path"]
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"unrelated file")
+        paths.append(destination)
+        return await find_existing(**kwargs)
+
+    monkeypatch.setattr(download_task, "find_existing_destination_file", after_planning)
+    assert (
+        await execute(factory, tmp_path, attempt, artifact)
+    ).state is DirectAcquisitionState.INTERVENTION
+    assert len(paths) == 1 and paths[0].read_bytes() == b"unrelated file"
+    assert source.read_bytes() == before
+    async with factory() as db:
+        assert await db.scalar(select(LibraryFile)) is None
+        assert (await db.scalar(select(DownloadHistory))).imported_at is None
 
 
 @pytest.mark.asyncio
@@ -191,10 +336,19 @@ async def test_direct_pack_later_member_failure_preserves_existing_atomic_cleanu
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("writer_flags", [(False, True), (True, True)], indirect=True)
+@pytest.mark.parametrize(
+    ("file_title", "display_title"),
+    [
+        ("Wrong series", "Wrong series"),
+        ("https://example.invalid/?token=private-example", "(value omitted)"),
+    ],
+)
 async def test_second_member_metadata_conflict_publishes_nothing_and_preserves_pack(
     identity_probe_db: IdentityProbeDatabase,
     tmp_path: Path,
     writer_flags: tuple[bool, bool],
+    file_title: str,
+    display_title: str,
 ) -> None:
     _, factory, _ = identity_probe_db
     attempt_id, artifact_id, issue_ids, source = await seed_two_member_pack(factory, tmp_path)
@@ -205,7 +359,7 @@ async def test_second_member_metadata_conflict_publishes_nothing_and_preserves_p
         comic.writestr("page.jpg", old.read("page.jpg"))
         comic.writestr(
             "ComicInfo.xml",
-            "<ComicInfo><Series>Wrong series</Series><Number>6</Number></ComicInfo>",
+            f"<ComicInfo><Series>{file_title}</Series><Number>6</Number></ComicInfo>",
         )
     with ZipFile(source, "w") as pack:
         pack.writestr("Canonical series #5.cbz", first)
@@ -219,8 +373,16 @@ async def test_second_member_metadata_conflict_publishes_nothing_and_preserves_p
         assert await session.scalar(select(LibraryFile)) is None
         assert (await session.scalar(select(DownloadHistory))).imported_at is None
         attempt = await session.get(DirectAcquisitionAttempt, attempt_id)
-        assert attempt.failure_code == "direct_metadata_review_required"
-        assert "metadata" in attempt.error_message.lower()
+        assert attempt.failure_code == "direct_pack_member_metadata"
+        pending = await session.scalar(select(PendingMatch))
+        assert pending.match_details["failure_code"] == attempt.failure_code
+        assert "#6" in pending.match_details["pack_review_reason"]
+        assert pending.match_details["pack_compared_fields"]["Series title"] == {
+            "Library": "Canonical series",
+            "ComicInfo.xml": display_title,
+        }
+        assert file_title not in attempt.error_message
+        assert "private-example" not in str(pending.match_details)
         for issue_id, status in zip(
             issue_ids, (IssueStatus.DOWNLOADING, IssueStatus.WANTED), strict=True
         ):

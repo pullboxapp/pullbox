@@ -9,6 +9,7 @@ ComicInfo.xml spec: https://anansi-project.github.io/docs/comicinfo/schemas/v2.1
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
@@ -22,6 +23,7 @@ import structlog
 from defusedxml.common import DefusedXmlException
 
 from pullbox.core.comicinfo_sanitizer import scrub_stale_retailer_value
+from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.xml_security import parse_untrusted_xml
 
 logger = structlog.get_logger(__name__)
@@ -89,8 +91,19 @@ _PULLBOX_AUTHORITATIVE_FIELDS = frozenset(
     }
 )
 ComicInfoProgressCallback = Callable[[str, int, int, str], None]
+ComicInfoPairRenderer = Callable[
+    [zipfile.ZipFile, dict[str, Any], Path], tuple[str, str, bool] | None
+]
 _COMICINFO_MATERIALIZE_CHUNK_SIZE = 1024 * 1024
 _RETAILER_SCRUBBED_FIELDS = frozenset({"Web", "Notes"})
+
+
+class PreserveOriginalComicArchiveError(Exception):
+    """A comparison declined a one-document write; place the original without repacking."""
+
+
+def _archive_identity(stat: os.stat_result) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def _normalize_comicinfo_value(
@@ -248,7 +261,7 @@ def _serialize_comicinfo_root(root: ET.Element) -> str:
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode")
 
 
-def _merged_comicinfo_xml_from_existing(
+def merged_comicinfo_xml_from_existing(
     existing_xml: str | None,
     data: dict[str, Any],
     *,
@@ -278,12 +291,30 @@ def _find_comicinfo_member(source: zipfile.ZipFile) -> zipfile.ZipInfo | None:
     return None
 
 
+def _render_open_comicinfo(
+    src: zipfile.ZipFile,
+    data: dict[str, Any],
+    path: Path,
+    pair_renderer: ComicInfoPairRenderer | None,
+) -> tuple[str, str, bool]:
+    if pair_renderer is not None:
+        paired = pair_renderer(src, data, path)
+        if paired is not None:
+            return paired
+    member = _find_comicinfo_member(src)
+    existing = (
+        src.read(member.filename).decode("utf-8", errors="replace") if member is not None else None
+    )
+    return merged_comicinfo_xml_from_existing(existing, data, archive_path=path)
+
+
 def embed_comicinfo_in_cbz(
     cbz_path: Path,
     data: dict[str, Any],
     *,
     temp_path: Path | None = None,
     progress_callback: ComicInfoProgressCallback | None = None,
+    pair_renderer: ComicInfoPairRenderer | None = None,
 ) -> bool:
     """Embed or merge ComicInfo.xml in a CBZ archive.
 
@@ -303,18 +334,10 @@ def embed_comicinfo_in_cbz(
     if not cbz_path.exists():
         raise FileNotFoundError(f"CBZ file not found: {cbz_path}")
 
-    existing_xml: str | None = None
-    merge_mode = "generated"
     with zipfile.ZipFile(cbz_path, "r") as src:
-        comicinfo_item = _find_comicinfo_member(src)
-        if comicinfo_item is not None:
-            existing_xml = src.read(comicinfo_item.filename).decode("utf-8", errors="replace")
-
-    xml_content, merge_mode, unchanged = _merged_comicinfo_xml_from_existing(
-        existing_xml,
-        data,
-        archive_path=cbz_path,
-    )
+        xml_content, merge_mode, unchanged = _render_open_comicinfo(
+            src, data, cbz_path, pair_renderer
+        )
     if unchanged:
         _emit_comicinfo_progress(
             progress_callback,
@@ -347,6 +370,10 @@ def embed_comicinfo_in_cbz(
             zipfile.ZipFile(cbz_path, "r") as src,
             zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as dst,
         ):
+            if pair_renderer is not None:
+                xml_content, merge_mode, _ = _render_open_comicinfo(
+                    src, data, cbz_path, pair_renderer
+                )
             entries = [item for item in src.infolist() if item.filename.lower() != "comicinfo.xml"]
             total_entries = len(entries) + 1
             # Copy all entries except existing ComicInfo.xml
@@ -378,7 +405,7 @@ def embed_comicinfo_in_cbz(
             path=str(cbz_path),
             series=data.get("Series", ""),
             merge_mode=merge_mode,
-            existing_found=existing_xml is not None,
+            existing_found=merge_mode != "generated",
         )
         return True
     except Exception:
@@ -397,6 +424,32 @@ def embed_comicinfo_in_cbz(
                 os.close(tmp_fd)
 
 
+def _write_materialized_members(
+    src: zipfile.ZipFile,
+    path: Path,
+    xml_content: str,
+    progress_callback: ComicInfoProgressCallback | None,
+) -> None:
+    entries = [item for item in src.infolist() if item.filename.lower() != "comicinfo.xml"]
+    total = max(sum(item.file_size for item in entries), 1)
+    copied = 0
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as dst:
+        _emit_comicinfo_progress(progress_callback, "transferring", 0, total, "bytes")
+        for item in entries:
+            copied = _copy_zip_member_with_progress(
+                src,
+                dst,
+                item,
+                transferred_bytes=copied,
+                total_transfer_bytes=total,
+                progress_callback=progress_callback,
+            )
+        _emit_comicinfo_progress(progress_callback, "transferring", total, total, "bytes")
+        _emit_comicinfo_progress(progress_callback, "rewriting", 0, 1, "entries")
+        dst.writestr("ComicInfo.xml", xml_content.encode("utf-8"))
+        _emit_comicinfo_progress(progress_callback, "rewriting", 1, 1, "entries")
+
+
 def materialize_cbz_with_comicinfo(
     source_path: Path,
     target_path: Path,
@@ -405,12 +458,16 @@ def materialize_cbz_with_comicinfo(
     transfer_method: str,
     temp_path: Path | None = None,
     progress_callback: ComicInfoProgressCallback | None = None,
+    pair_renderer: ComicInfoPairRenderer | None = None,
+    exclusive_copy: bool = False,
 ) -> bool:
     """Copy/move a source CBZ to a target CBZ while writing authoritative ComicInfo.xml."""
     if source_path.suffix.lower() != ".cbz" or target_path.suffix.lower() != ".cbz":
         raise ValueError("ComicInfo materialization requires source and target CBZ paths.")
     if transfer_method not in {"move", "copy"}:
         raise ValueError(f"Unsupported ComicInfo materialization method: {transfer_method}")
+    if exclusive_copy and transfer_method != "copy":
+        raise ValueError("Exclusive placement requires a managed copy.")
     if not source_path.exists():
         raise FileNotFoundError(f"CBZ source not found: {source_path}")
 
@@ -426,62 +483,46 @@ def materialize_cbz_with_comicinfo(
 
     try:
         temp_output_path = Path(tmp_path_str)
-        with zipfile.ZipFile(source_path, "r") as src:
-            comicinfo_item = _find_comicinfo_member(src)
-            existing_xml = (
-                src.read(comicinfo_item.filename).decode("utf-8", errors="replace")
-                if comicinfo_item is not None
-                else None
-            )
-            xml_content, merge_mode, _unchanged = _merged_comicinfo_xml_from_existing(
-                existing_xml,
-                data,
-                archive_path=source_path,
-            )
-            entries = [item for item in src.infolist() if item.filename.lower() != "comicinfo.xml"]
-            total_transfer_bytes = max(sum(item.file_size for item in entries), 1)
-            transferred_bytes = 0
-            with zipfile.ZipFile(temp_output_path, "w", zipfile.ZIP_DEFLATED) as dst:
-                _emit_comicinfo_progress(
-                    progress_callback,
-                    "transferring",
-                    0,
-                    total_transfer_bytes,
-                    "bytes",
+        with source_path.open("rb") as original, zipfile.ZipFile(original) as src:
+            identity = _archive_identity(os.fstat(original.fileno())) if exclusive_copy else None
+            try:
+                xml_content, merge_mode, _ = _render_open_comicinfo(
+                    src, data, source_path, pair_renderer
                 )
-                for item in entries:
-                    transferred_bytes = _copy_zip_member_with_progress(
-                        src,
-                        dst,
-                        item,
-                        transferred_bytes=transferred_bytes,
-                        total_transfer_bytes=total_transfer_bytes,
-                        progress_callback=progress_callback,
-                    )
-                _emit_comicinfo_progress(
-                    progress_callback,
-                    "transferring",
-                    total_transfer_bytes,
-                    total_transfer_bytes,
-                    "bytes",
-                )
-                _emit_comicinfo_progress(
-                    progress_callback,
-                    "rewriting",
-                    0,
-                    1,
-                    "entries",
-                )
-                dst.writestr("ComicInfo.xml", xml_content.encode("utf-8"))
-                _emit_comicinfo_progress(
-                    progress_callback,
-                    "rewriting",
-                    1,
-                    1,
-                    "entries",
-                )
+            except PreserveOriginalComicArchiveError:
+                # Copy the exact bytes we inspected, without reopening a potentially replaced path.
+                if identity is None:
+                    raise ValueError("Preserving both XML files requires a managed copy.") from None
+                # A verbatim copy must reject an unreadable page just as repacking it would.
+                if src.testzip() is not None:
+                    raise zipfile.BadZipFile(
+                        "A comic archive member failed its checksum."
+                    ) from None
+                total_bytes = identity[2]
+                original.seek(0)
+                with temp_output_path.open("wb") as dst_file:
+                    transferred = 0
+                    while transferred < total_bytes:
+                        chunk = original.read(
+                            min(_COMICINFO_MATERIALIZE_CHUNK_SIZE, total_bytes - transferred)
+                        )
+                        if not chunk:
+                            raise OSError("The archive changed during placement.") from None
+                        dst_file.write(chunk)
+                        transferred += len(chunk)
+                        _emit_comicinfo_progress(
+                            progress_callback, "transferring", transferred, total_bytes, "bytes"
+                        )
+                merge_mode = "preserved_archive"
+            else:
+                _write_materialized_members(src, temp_output_path, xml_content, progress_callback)
 
-        shutil.move(str(temp_output_path), str(target_path))
+        if exclusive_copy:
+            if _archive_identity(source_path.lstat()) != identity:
+                raise OSError("The archive changed during placement.")
+            publish_file_without_overwrite(temp_output_path, target_path)
+        else:
+            shutil.move(str(temp_output_path), str(target_path))
         if transfer_method == "move" and source_path.resolve(strict=False) != target_path.resolve(
             strict=False
         ):
@@ -507,7 +548,7 @@ def materialize_cbz_with_comicinfo(
             transfer_method=transfer_method,
             series=data.get("Series", ""),
             merge_mode=merge_mode,
-            existing_found=existing_xml is not None,
+            existing_found=merge_mode != "generated",
         )
         return True
     except Exception:
@@ -517,7 +558,6 @@ def materialize_cbz_with_comicinfo(
         raise
     finally:
         import contextlib
-        import os
 
         if tmp_fd >= 0:
             with contextlib.suppress(OSError):

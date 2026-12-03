@@ -89,6 +89,9 @@ async def test_live_catalog_search_api_keeps_per_source_outcomes(
     assert result.json()["results"][0]["external_id"] == "10"
     assert [item["status"] for item in result.json()["sources"]] == ["ok", "disabled"]
     assert result.json()["sources"][0]["total"] is None
+    assert result.json()["access_notices"] == {
+        "metron_api": "Metron: disabled in Metadata settings."
+    }
 
 
 async def test_search_releases_transaction_before_provider_work(authenticated_client, monkeypatch):

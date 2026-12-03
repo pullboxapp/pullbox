@@ -16,6 +16,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
 from pullbox.services.direct_acquisition_planner_service import DirectAcquisitionPlanningError
+from pullbox.services.direct_pack_review import legacy_pack_review_rows
 from pullbox.ui.intervention_context_loaders import (
     build_intervention_queue_filters,
     load_intervention_context,
@@ -673,7 +674,11 @@ async def htmx_intervention_approve(
 
     release_title = pm.release_title
     meta = build_intervention_item_meta(pm)
-    is_retained_recovery = bool(meta["size_recovery"] or meta["pack_recovery"])
+    is_retained_recovery = bool(
+        meta["size_recovery"]
+        or meta["pack_recovery"]
+        or await legacy_pack_review_rows(session, [pm])
+    )
     is_recovery = bool((pm.match_details or {}).get("failure_class"))
     form_getter = getattr(request, "form", None)
     form = await form_getter() if callable(form_getter) else {}

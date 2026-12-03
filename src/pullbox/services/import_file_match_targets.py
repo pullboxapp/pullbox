@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
     from pullbox.models.import_job import ImportedFile, ImportedSeries
     from pullbox.providers.base import IssueMetadata, MetadataProvider
+    from pullbox.services.import_mylar_native_identity import NativeIdentityOwner
 
 
 FileMatchTargetEntry = tuple[int | None, int | None, bool, Issue | None, str | None]
@@ -52,6 +53,8 @@ class FileMatchTargetIndex:
     """Issue lookup maps used while matching imported files."""
 
     cv_id_map: dict[int, FileMatchTargetEntry] = field(default_factory=dict)
+    provider_id_map: dict[tuple[str, str], FileMatchTargetEntry] = field(default_factory=dict)
+    series_provider_ids: set[tuple[str, str]] = field(default_factory=set)
     exact_number_map: dict[str, FileMatchTargetEntry] = field(default_factory=dict)
     number_map: dict[float, FileMatchTargetEntry] = field(default_factory=dict)
     synthetic_issue_types: dict[float, IssueType] = field(default_factory=dict)
@@ -61,6 +64,9 @@ class FileMatchTargetIndex:
     existing_series: Series | None = None
     issue_entries: list[tuple[Issue, bool]] = field(default_factory=list)
     cached_issue_metadata: dict[int, IssueMetadata] = field(default_factory=dict)
+    mylar_native_owners: dict[tuple[str, str, str], NativeIdentityOwner] = field(
+        default_factory=dict
+    )
 
     @property
     def has_targets(self) -> bool:
@@ -82,6 +88,7 @@ async def load_file_match_target_index(
     metadata_provider: MetadataProvider | None,
     files: list[ImportedFile] | None = None,
     series_file_count: int | None = None,
+    filesystem_scan: bool = False,
 ) -> FileMatchTargetIndex:
     """Load issue identity maps for a matched or duplicate imported series."""
     target_index = FileMatchTargetIndex()
@@ -128,6 +135,14 @@ async def load_file_match_target_index(
 
     trusted_source_index = _trusted_source_issue_target_index(imp_series, files or [])
     if trusted_source_index is not None:
+        if filesystem_scan and imp_series.cv_match_method in {"folder_cv_id", "comicinfo_cv_id"}:
+            missing = _unverified_comicinfo_links(files or [], trusted_source_index)
+            if missing:
+                cached = await _cached_embedded_issue_target_index(
+                    imp_series, missing, metadata_provider
+                )
+                trusted_source_index.cv_id_map.update(cached.cv_id_map)
+                trusted_source_index.cached_issue_metadata.update(cached.cached_issue_metadata)
         return trusted_source_index
 
     if imp_series.cv_id is not None and metadata_provider is not None:
@@ -181,6 +196,29 @@ async def load_file_match_target_index(
                 target_index.number_map[summary.issue_number] = entry
 
     return target_index
+
+
+def _unverified_comicinfo_links(
+    files: list[ImportedFile], index: FileMatchTargetIndex
+) -> list[ImportedFile]:
+    """Read only missing issue links; never lend a cache hit to a conflicting sibling."""
+    links = []
+    excluded = set()
+    for file in files:
+        issue_id = file.comicvine_issue_id
+        if issue_id is None or issue_id in index.cv_id_map:
+            continue
+        signals = (file.diagnostics or {}).get("metadata_signals")
+        if (
+            isinstance(signals, dict)
+            and signals.get("comicvine_issue_id") == "comicinfo"
+            and _trusted_issue_series_id(file) is None
+            and not _trusted_source_identity_conflicts(file)
+        ):
+            links.append(file)
+        else:
+            excluded.add(issue_id)
+    return [file for file in links if file.comicvine_issue_id not in excluded]
 
 
 async def _cached_embedded_issue_target_index(

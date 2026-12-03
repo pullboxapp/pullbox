@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
@@ -259,11 +259,21 @@ async def read_issue_release_facts(
     seen: dict[str, CachedIssueRelease] = {}
     for release in facts.issues:
         previous = seen.get(release.release_id)
-        if previous and previous.payload(facts.origin.locg_series_id) != release.payload(
-            facts.origin.locg_series_id
-        ):
+        if previous is None:
+            seen[release.release_id] = release
+        elif previous.number != release.number or previous.cross_ids != release.cross_ids:
             return ()
-        if previous is None or release.fetched_at < previous.fetched_at:
+        elif previous.store_date != release.store_date:
+            if (not release.number and not release.cross_ids) or any(
+                value <= 0 for _, value in release.cross_ids
+            ):
+                return ()
+            # The feeds agree on the issue, not the date. Keep a missing-date
+            # observation so even another variant cannot approve this issue.
+            seen[release.release_id] = replace(
+                previous, store_date=None, fetched_at=min(previous.fetched_at, release.fetched_at)
+            )
+        elif release.fetched_at < previous.fetched_at:
             seen[release.release_id] = release
     releases = list(seen.values())
     candidates: dict[int, list[CachedIssueRelease]] = {}

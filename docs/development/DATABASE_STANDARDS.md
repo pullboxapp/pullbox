@@ -948,6 +948,205 @@ not suppress failures in those checks.
 
 ## 6. Migration Standards
 
+For the operator-facing, read-only source check, see
+[Check a SQLite backup before a PostgreSQL migration](../sqlite-postgresql-migration.md).
+
+`make ci-full` runs `make postgres-qualification` on its production image after
+the SQLite smoke test. To repeat only this gate, set `POSTGRES_QUALIFICATION_IMAGE`
+to the local production build. Use a Docker host with Compose, local bind-mount
+support and the project's Python environment and Chromium installed. The gate
+fetches missing official PostgreSQL 16/18 images, creates disposable databases,
+and runs serially. It never accepts a URL for an existing database. It prints
+the image revision, PostgreSQL and host driver versions. A skipped, absent or
+deselected required case is a failure.
+
+Both majors must report `target_storage_full` for a confirmed PostgreSQL
+disk-full error during schema initialization or row transfer. The qualification
+case exhausts only a dedicated 16 MiB tmpfs tablespace. It checks that the
+partial stage stays closed to normal startup and that the unchanged SQLite
+backup stages successfully on a fresh target with sufficient space.
+
+The interruption cases wait for a real PostgreSQL COPY containing uncommitted
+library data. They stop the database server or signal the staging command.
+After a server restart, the reserved target must still refuse application
+startup. A separate inspection clone must have no partial imported rows, and
+the original backup must verify successfully on a fresh target.
+
+For the separate release-scale rehearsal, set `PULLBOX_TEST_LARGE_CUTOVER=1`
+when running the same gate. Both supported majors must then also pass with a
+generated library of 8,192 shelves, 131,072 catalog issues, 81,920 historical
+file decisions and 4,096 additional real CBZs. Import File and Follow-up run
+on the migrated app, and the original file hashes are checked again after a
+native PostgreSQL restore. Set `PYTEST_ADDOPTS=--junitxml=postgres-scale.xml`
+to retain the redacted counts, snapshot and target sizes, staging time,
+elapsed time from stopped source to working import, and container memory
+peaks where supported. The elapsed time includes negative-control checks; it
+is not a promised maintenance window. This fixture measures catalog and path
+volume, not the cost of hashing terabytes on a NAS.
+
+Trusted Docker validation runs the same gate on the scanned image, without
+publishing or copying it to another runner. The migrated application in this
+gate uses the image's packaged Python code and Alembic files, not source-tree
+overlays used for developer rehearsals. **PostgreSQL Install and Migration**
+reports that step's actual outcome independently. Forks retain the existing
+untrusted sanity path; that path is not PostgreSQL release evidence. These checks
+cover fresh setup and restart, schema upgrade/backfill and downgrade protection,
+interrupted transfer, reviewed cutover, migrated browser workflows and native
+restore. They are not a substitute for broader backend parity testing.
+
+The gate also runs the checkout's Mylar import service tests on both majors,
+separately from the packaged-browser rehearsal. Each case gets a new database
+cloned from an empty schema upgraded to Alembic head. A misleading filename
+must not transfer ownership between a Mylar-recorded issue and a neighboring
+Metron/GCD issue. Both copy and keep-in-place must leave unrecognized files
+unclaimed and preserve the original comics and Mylar database through rollback.
+Unknown or stale provider IDs alone cannot displace the recorded match; a
+newly proven conflict at placement must prevent writing, both for existing
+series and for series created in this import. The disputed file is deselected
+and counted as unresolved, not failed. Follow-up must hide stale provider
+targets and skip only the selected disputes. Once those are resolved, ordinary
+unmatched files remain available for review, even if no issue has been imported.
+Skipping every file must neither undo series registration nor erase rollback history.
+
+For a disposable first-start rehearsal, set `PULLBOX_TEST_MIGRATION_TARGET_DOCKER=1`
+and `PULLBOX_TEST_SQLITE_SNAPSHOT_IMAGE` to a local Pullbox runtime image, then run
+`pytest tests/integration/test_postgres_first_start.py`. The test uses the current
+checkout's application and migrations with that image's dependencies. It rechecks
+a stopped test source, signs in for read-only review, and boots an isolated clone
+on PostgreSQL 16 and 18. The app has no published port or live library mount. This qualifies
+application startup and navigation, not activation of a live staging database.
+
+For [operator-controlled cutover](../sqlite-postgresql-migration.md#start-the-reviewed-postgresql-library),
+use a local **runtime** image (normal Pullbox command, not the development reload
+server) and the same opt-in variables. Run
+`pytest tests/integration/test_postgres_cutover.py tests/integration/test_postgres_source_handoff.py`.
+These tests activate the original disposable database, refuse changed source or
+target evidence, and exercise authenticated navigation and native restore after
+admitting writes. The real development and production services are not test targets.
+
+To exercise the migrated library through Chromium, also set
+`PULLBOX_TEST_MIGRATION_BROWSER=1` and run
+`pytest tests/integration/test_postgres_source_handoff.py -k browser` with the
+project's Playwright Chromium and built UI assets installed. Let this rehearsal
+finish before running other Docker rehearsals: the source safety check refuses
+an inventory that changes during inspection. Only an ephemeral loopback port is
+published for the browser. The SQLite source scans synthetic CBZ files on a
+read-only inbox mount; the PostgreSQL app sees the same originals. In Follow-up,
+verified Metron and GCD links recover issue 13a, while an unverified issue stays
+unmatched. Rollback must remove the managed copy, restore the prior issue status,
+and leave both originals untouched.
+The SQLite source also completes a mapped Mylar import with two conflicting
+references and a valid neighboring issue. After migration, Chromium opens the
+recorded issue and skips one conflict at a time; the neighboring comic and all
+source files must remain unchanged. An import still waiting at Step 3 is a
+preflight blocker, not a resumable PostgreSQL test case.
+
+The required PostgreSQL 16 and 18 lane also exercises the Add and Follow-up
+HTTP routes against fresh migrated databases with simulated GCD responses.
+Repeat Add must reuse the same series; choosing that series in Follow-up must
+not select files. Recovering a specifically selected issue and rolling back the
+import must preserve the original bytes and the separately added series. These
+cases do not depend on live GCD credentials or change a deployed library.
+
+The same browser opens an owned issue before the rehearsal disconnects the
+test application's idle PostgreSQL sessions. Reloading must work without a new
+login or app restart, and the download must match the original comic bytes.
+Then the rehearsal stops PostgreSQL itself without stopping the web app.
+While it is offline, navigation and API reads must report temporary database
+unavailability (HTTP 503), not lost authentication or incomplete setup. After
+PostgreSQL restarts, the same browser retries the issue without signing in.
+Neither check replays a write or qualifies interrupted transactions.
+
+The series editor rehearsal tests two separate outcomes. Terminating the
+editor's PostgreSQL session at commit must roll back the description, its
+metadata baseline and the queued job together. Dropping only the browser's
+response after a successful commit must leave the edited value and one new
+job. In both cases the operator checks the saved fields without sending
+another write. A library-only edit must leave the sidecar and comics intact.
+
+In the same rehearsal, enable a generated read-only GCD catalog in Settings and
+link it to an existing ComicVine series. A fractional issue with the same number
+but no verified GCD identity must block refresh without partial additions. After
+confirming the issue link in Chromium, refresh twice: the two new lettered issues
+must appear only once, and the original issue, provider ID, file binding and
+comic bytes must survive. Check the same catalog and ownership after a native
+PostgreSQL backup and restore.
+
+The same browser rehearsal edits the title of a managed comic and validates a
+replacement GCD catalog containing both a different title and a new store date.
+Issue and series refresh must retain the manual title while accepting the new
+date. Both XML documents must contain the approved title; refresh and reopening
+the write preview must leave the edited archive unchanged. Explicitly clearing
+the store date must survive refresh. Removing that override when the XML already
+matches must preserve the CBZ bytes, inode, and modification time. Only the next
+provider refresh should restore the date. Check the title override and restored
+date again after native restore.
+
+On the migrated Mylar series, save a library-only description, then explicitly
+write the saved value to the managed folder's existing `series.json`. Preview
+and library-only apply must preserve the original sidecar. Explicit publication
+must update the legacy summary and canonical snapshot together, preserve custom
+JSON, and leave every CBZ's contents, inode and modification time untouched.
+Compare the restored PostgreSQL series baseline with the sidecar on disk.
+
+For series-to-comic updates, preview two managed issues and one kept-in-place
+issue. Approve just one managed issue. Both embedded metadata documents must
+change together without altering its pages or any unselected file. A second
+preview must show the edited issue as current, the other managed issue as ready,
+and the kept-in-place issue as ineligible. Recheck ownership after native restore.
+
+The same migrated series contains two embedded alternate publication titles
+with the same text but different languages and IDs. From the blocked comic,
+open the series editor, keep both entries, add a new title, and save to the
+library only. No file should change until a fresh preview and explicit approval.
+Only the selected comic's `MetronInfo.xml` should change: both existing IDs
+stay with their original languages, and the new title has no ID. After restoring
+the native backup, check that the saved series values and their manual override
+still agree with the selected comic.
+
+Story Arc reader bookmarks are unique per user and arc. A bookmark
+stores the stable membership and the issue the user actually read, not a page
+number or a sequence offset. Progress remains in `issue_reader_states`.
+Deleting either the issue or membership clears that reference; a dangling or
+reassigned bookmark must not reopen a different comic. Deleting the user or
+arc removes the bookmark. Page and manifest GETs never advance it.
+Series bookmarks are unique per user and series and point to one issue. They
+advance only for series-order progress. Arc-order progress saves the arc
+bookmark instead; both use the same per-issue page state. Removing the issue
+retains an unavailable bookmark rather than selecting another issue. Removing
+the user or series removes its bookmarks. Diagnostic DB copies strip all three
+tables' private reading data. Neither bookmark migration infers order from
+existing progress or permits downgrading away stored bookmarks.
+
+**How to check workflow parity.** The metadata integration suite exercises the
+checkout against a real database. It complements the packaged install and
+migration gate above; one cannot substitute for the other. For each PostgreSQL
+major, provision a fresh disposable database named `pullbox_metadata_contract_test`
+owned by a non-superuser test role. Set `PULLBOX_METADATA_TEST_POSTGRES_URL` to
+its `postgresql+asyncpg` URL in the test environment, **never** to a live library.
+The fixture creates and drops a separate schema per test; it does not run Alembic.
+Set `report` to a JUnit output path outside the checkout, one per major:
+
+```sh
+pytest tests/integration/metadata_identity -k postgresql -rs --junitxml="$report"
+```
+
+Check that PostgreSQL cases actually ran: an unset URL skips them. Put native
+`unrar` on `PATH` for CBR import, download, conversion and recovery cases. The
+two private House of M pack rehearsals additionally require the original files
+via `PULLBOX_HOUSE_OF_M_FIXTURE_DIR`. Report any skips by name; generated pack
+tests cover the same issue selections but do not establish that the private
+files were exercised.
+
+At application revision `1d86774e` (2026-11-24), PostgreSQL 16.16 and 18.6
+each passed the same 1,961 of 1,963 cases with Python 3.14.7 and asyncpg 0.32.0.
+There were no failures; only the two private-file cases above were skipped on
+each major. On 16, 20 native archive cases passed in a separate rerun with
+UnRAR available. Coverage included linked catalog extension, paired XML
+editing, import and download recovery, reader bookmarks, and What's New
+Grab and Watch. This was a local integration run, not a hosted release gate
+or evidence of whole-product parity under load.
+
 ### 6.1 Alembic Rules
 
 **Current Pullbox implementation**
@@ -964,6 +1163,27 @@ not suppress failures in those checks.
 - Migration files are immutable after merge.
 - Prefer one logical schema change per migration.
 - Separate data migrations from schema migrations when the change is non-trivial.
+
+**Bounded v2 PostgreSQL compatibility exception.** Thirteen historical
+revisions prevented a fresh PostgreSQL 16 or 18 installation from reaching
+head. Only the following corrections to those merged files were approved:
+
+| Revisions | Correction |
+| --- | --- |
+| `c7a2d1e5f890`, `d2ddfd88f309`, `k6f7g8h9i012`, `n9i0j1k2l345`, `o0j1k2l3m456` | Compile boolean defaults for the active database. |
+| `h3c4d5e6f789`, `i4d5e6f7g890` | Inspect existing columns, indexes and tables portably; manage the PostgreSQL enum lifecycle. |
+| `b7a3c5d9e1f2`, `a9eff3b660f5` | Preserve an existing setting on key conflict; use a database-appropriate local log timestamp. |
+| `v7q8r9s0t123` | Bind the ended-series status using its database enum when backfilling the end year. |
+| `b1c2d3e4f567`, `r3s4t5u6v789` | Define the expanded client types and backfill protocols from stored labels without committing early. |
+| `a2b3c4d5e678` | Allow dialect-length truncation of two long Story Arc foreign-key names. |
+
+The revision IDs, ancestry and SQLite schema contract stay unchanged. Do not
+stamp or replay these revisions on installed libraries. This exception does
+not relax immutability for other revisions or authorize future edits. Rehearse
+from empty databases and from populated predecessors with
+`PULLBOX_TEST_MIGRATION_TARGET_DOCKER=1 pytest tests/integration/test_database_migration_target.py`.
+The Docker tests use only throwaway databases and require the local
+`postgres:16-bookworm` and `postgres:18-bookworm` images.
 
 **Current repo nuances**
 
@@ -1020,6 +1240,14 @@ not suppress failures in those checks.
   - `pool_recycle=3600`
 - In-memory SQLite drops `pool_pre_ping`.
 - File-based SQLite does not set PostgreSQL-style pool sizing knobs.
+
+If the application cannot check out a connection before the pool wait expires,
+the issue page and API return a non-cacheable 503. The message distinguishes a
+busy pool from an unreachable database. Reads offer a retry; a failed edit
+asks the operator to check the saved state and is never resubmitted. The setup
+check must not fall through to a second pool wait. The PostgreSQL qualification
+gate exercises these request paths against both majors using the checkout and
+a small disposable pool; production pool settings are unchanged.
 
 **Required standard**
 

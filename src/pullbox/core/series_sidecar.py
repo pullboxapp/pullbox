@@ -1,5 +1,6 @@
 """Bounded JSON output from the same canonical snapshot used by archive writers."""
 
+import hashlib
 import json
 import math
 import re
@@ -9,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
+from pullbox.core.metadata_plain_text import plain_description_snapshot
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
@@ -74,6 +76,52 @@ def read_series_sidecar(payload: bytes | None) -> dict[str, Any]:
         ) from None
 
 
+def read_compiled_series_identity(payload: bytes) -> dict[str, Any]:
+    """Return claims from our compiled block, never copied verification state."""
+    data = read_series_sidecar(payload)
+    compiled = data.get("pullbox")
+    if (
+        not isinstance(compiled, dict)
+        or type(compiled.get("schema_version")) is not int
+        or compiled.get("schema_version") != 1
+    ):
+        raise ValueError("Unsupported compiled series sidecar")
+    snapshot = MetadataSnapshot.model_validate(compiled.get("snapshot"))
+    if snapshot.entity_kind is not MetadataEntityKind.SERIES:
+        raise ValueError("Expected a series snapshot")
+    return {
+        "source": "series.json",
+        "sha256": hashlib.sha256(payload).hexdigest(),
+        "identities": [
+            {"namespace": ref.namespace.value, "kind": "series", "id": ref.external_id}
+            for ref in snapshot.identities
+            if ref.namespace
+            in {IdentityNamespace.COMICVINE, IdentityNamespace.METRON, IdentityNamespace.GCD}
+        ],
+        "problems": [],
+    }
+
+
+def series_sidecar_is_current(existing: bytes | None, rendered: bytes) -> bool:
+    """Compare after validated rendering, never for publication or replay authorization."""
+    if existing is None:
+        return False
+    old, new = json.loads(existing), json.loads(rendered)
+    if old == new:
+        return True
+    # Re-reading the same evidence updates the library's clock, not the file's facts.
+    # Source revision dates, release evidence, user fields and all other keys still count.
+    for doc in (old, new):
+        block = doc.get("pullbox")
+        if not isinstance(block, dict):
+            return False
+        if isinstance(block.get("updated_at"), str):
+            block["updated_at"] = ""
+        for origin in block["snapshot"].get("origins", []):
+            origin.pop("observed_at", None)
+    return bool(old == new)
+
+
 def render_series_sidecar(
     snapshot: MetadataSnapshot,
     aliases: tuple[str, ...],
@@ -106,6 +154,7 @@ def render_series_sidecar(
             raise ValueError(
                 "Existing series.json provider identities disagree. Review the match first."
             )
+    snapshot = plain_description_snapshot(snapshot)
     values = snapshot.values
     fields: dict[str, object] = {
         "name": values.title,
@@ -138,6 +187,7 @@ def render_series_sidecar(
         "sort_title": {"sort_title"},
         "year_end": {"year_end"},
         "volume": {"volume"},
+        "volume_count": {"volume_count", "volumecount"},
         "language": {"language"},
         "archive_format": {"archive_format"},
     }

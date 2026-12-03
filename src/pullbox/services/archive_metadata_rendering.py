@@ -10,6 +10,16 @@ from pullbox.core.archive_metadata_fields import (
 )
 from pullbox.core.archive_metadata_fields import COMICINFO_ROLES, comicinfo_credits
 from pullbox.core.archive_metadata_fields import archive_format_label as _format_text
+from pullbox.core.comicinfo_text import (
+    COMICINFO_ONLY_TAGS,
+    FLAG_CHOICES,
+    METRON_ONLY_TAGS,
+    comicinfo_text_ids,
+    embedded_comicinfo_value,
+)
+from pullbox.core.issue_barcodes import NATIVE_BARCODES
+from pullbox.core.issue_community_rating import annotated_rating, embedded_score
+from pullbox.core.issue_notes import UneditableNotesError, document_notes
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
@@ -17,15 +27,31 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
 )
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
-from pullbox.core.metroninfo_schema import validate_metroninfo_xml
+from pullbox.core.metroninfo_schema import metron_credit_roles, validate_metroninfo_xml
 from pullbox.schemas.issue_file_metadata import SharedXmlChoices
+from pullbox.schemas.issue_metadata_editor import EditorXmlField
+from pullbox.schemas.metadata_issue_arcs import comicinfo_arcs
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError as ArchiveMetadataRenderError,
 )
 from pullbox.services.archive_metadata_preservation import (
+    apply_issue_labels,
+    apply_metron_labels,
+    apply_prices,
+    apply_reviewed_arcs,
+    apply_universes,
     coordinate_preserved_fields,
+    editor_arc_value,
+    embedded_labels,
+    embedded_metron_titles,
+    embedded_prices,
+    embedded_universes,
+    metron_simple_text,
     preserved_roots,
+    set_reviewed_imprint,
     set_text,
 )
 from pullbox.services.archive_metadata_reconciliation import (
@@ -70,6 +96,7 @@ def render_archive_metadata(
     previous_issue: MetadataSnapshot | None = None,
     replace_managed: bool = False,
     shared_choices: SharedXmlChoices | None = None,
+    reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
 ) -> RenderedArchiveMetadata:
     """Render both documents from bound snapshots; this is not write permission.
@@ -82,9 +109,13 @@ def render_archive_metadata(
         from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
 
         return render_series_propagation(series, issue, files, propagation_fields)
+    from pullbox.core.metadata_plain_text import plain_description_snapshot
     from pullbox.services.archive_series_metadata import archive_render_series
 
     series = archive_render_series(series)
+    issue = plain_description_snapshot(issue)
+    if previous_issue is not None:
+        previous_issue = plain_description_snapshot(previous_issue)
     if previous_series is not None:
         previous_series = archive_render_series(previous_series)
     if (
@@ -98,11 +129,11 @@ def render_archive_metadata(
             or not set(previous.identities) <= set(current.identities)
         ):
             raise ArchiveMetadataRenderError("invalid_baseline")
-    archive = reconcile_archive_metadata(files)
+    archive = reconcile_archive_metadata(files, story_baseline=issue)
     _identities(series, issue, archive)
     if any(item.code != "unmapped_content" for item in archive.diagnostics):
         raise ArchiveMetadataRenderError("invalid_input")
-    ci, mi = preserved_roots(files)
+    ci, mi = preserved_roots(files, allow_price_review="prices" in reviewed_xml_fields)
     primary = _primary(issue, archive, primary_identity)
     _namespace_guard(mi, archive, primary)
     _guard_values(series, issue, archive, previous_series, previous_issue, replace_managed)
@@ -122,11 +153,214 @@ def render_archive_metadata(
             and not _authorized(series, previous_series, field, old_value, replace_managed)
         ):
             raise ArchiveMetadataRenderError("unreconciled_field", field)
-    _render_core(series, issue, ci, mi)
+    native = archive.metroninfo
+    keep_stories = issue.independent_story_titles or bool(
+        native.metron and native.metron.stories and native.issue.title is None
+    )
+    _render_core(series, issue, ci, mi, keep_stories=keep_stories)
     _render_ids(series, issue, ci, mi, primary)
-    _render_credits(issue, archive, ci, mi)
+    protected = {o.field for o in issue.origins if o.user_override}
+    if not reviewed_xml_fields <= protected:
+        raise ArchiveMetadataRenderError("invalid_choice")
+    _render_credits(issue, archive, ci, mi, reviewed="credits" in reviewed_xml_fields)
+    if "web_links" in protected:
+        try:
+            links = DocumentLinks.read(ci, mi)
+            desired_links = issue.values.web_links or ()
+            if "web_links" in reviewed_xml_fields:
+                before_links = _document_ids(ci)
+                links.apply(ci, mi, desired_links)
+                if _document_ids(ci) != before_links:
+                    raise ArchiveMetadataRenderError("comicinfo_text_identity_change", "Web")
+            elif links.comicinfo != desired_links or links.metron != desired_links:
+                raise ArchiveMetadataRenderError("label_override_changed", "Web")
+        except ArchiveMetadataRenderError:
+            raise
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("label_override_changed", "Web") from exc
+    if protected.intersection(COMICINFO_ONLY_TAGS):
+        _render_comicinfo_fields(ci, issue.values, protected, reviewed_xml_fields)
+    for barcode, child in NATIVE_BARCODES.items():
+        if barcode not in protected:
+            continue
+        try:
+            existing = metron_simple_text(mi, f"GTIN/{child}")
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("label_override_changed", child) from exc
+        desired = getattr(issue.values, barcode)
+        parent = mi.find("GTIN")
+        if existing == desired and not (
+            barcode in reviewed_xml_fields
+            and desired is None
+            and mi.find(f"GTIN/{child}") is not None
+        ):
+            continue
+        if barcode not in reviewed_xml_fields:
+            raise ArchiveMetadataRenderError("label_override_changed", child)
+        if parent is None:
+            parent = ET.SubElement(mi, "GTIN")
+        set_text(parent, child, desired)
+        if not len(parent) and not parent.attrib and not (parent.text or "").strip():
+            mi.remove(parent)
+    for metron_field, tag in METRON_ONLY_TAGS.items():
+        if metron_field not in protected:
+            continue
+        try:
+            existing = metron_simple_text(mi, tag)
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("label_override_changed", tag) from exc
+        desired = getattr(issue.values, metron_field)
+        reviewed = metron_field in reviewed_xml_fields
+        if existing != desired or (reviewed and mi.find(tag) is not None and desired is None):
+            if not reviewed:
+                raise ArchiveMetadataRenderError("label_override_changed", tag)
+            set_text(mi, tag, desired)
+    if "prices" in protected:
+        try:
+            prices = embedded_prices(mi)
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("label_override_changed", "Prices") from exc
+        if "prices" in reviewed_xml_fields:
+            if prices != issue.values.prices or not prices:
+                apply_prices(mi, issue.values.prices or ())
+        elif prices != issue.values.prices:
+            raise ArchiveMetadataRenderError("label_override_changed", "Prices")
+    if "universes" in protected:
+        try:
+            universes = embedded_universes(mi)
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("label_override_changed", "Universes") from exc
+        if "universes" in reviewed_xml_fields:
+            if universes != issue.values.universes or not universes:
+                apply_universes(mi, issue.values.universes or ())
+        elif universes != issue.values.universes:
+            raise ArchiveMetadataRenderError("label_override_changed", "Universes")
+    for field, path in METRON_TITLE_LISTS.items():
+        if field not in protected:
+            continue
+        container = path.split("/")[0]
+        try:
+            titles = embedded_metron_titles(mi, path)
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("label_override_changed", container) from exc
+        desired_titles = getattr(issue.values, field) or ()
+        if field in reviewed_xml_fields:
+            if titles != desired_titles or not desired_titles:
+                apply_metron_labels(mi, path, desired_titles)
+        elif titles != desired_titles:
+            raise ArchiveMetadataRenderError("label_override_changed", container)
+    if "community_rating" in protected:
+        _render_community_rating(
+            ci, mi, issue.values.community_rating, "community_rating" in reviewed_xml_fields
+        )
+    if "notes" in protected:
+        for root in (ci, mi):
+            try:
+                note = document_notes(root)
+                if note.prose == issue.values.notes:
+                    continue
+                if "notes" not in reviewed_xml_fields:
+                    raise ArchiveMetadataRenderError("label_override_changed", "Notes")
+                replacement = note.replace(issue.values.notes)
+            except UneditableNotesError as exc:
+                code = (
+                    "unsafe_note_edit"
+                    if "notes" in reviewed_xml_fields
+                    else "label_override_changed"
+                )
+                raise ArchiveMetadataRenderError(code, "Notes") from exc
+            set_text(root, "Notes", replacement)
+    if "age_rating" in reviewed_xml_fields:
+        for root in (ci, mi):
+            set_text(root, "AgeRating", issue.values.age_rating)
+    elif "age_rating" in protected and any(
+        root.findtext("AgeRating") != issue.values.age_rating for root in (ci, mi)
+    ):
+        # A saved correction is not fresh approval to replace externally changed metadata.
+        raise ArchiveMetadataRenderError("rating_override_changed", "AgeRating")
+    if "imprint" in reviewed_xml_fields:
+        set_reviewed_imprint(mi, issue.values.imprint)
+        set_text(ci, "Imprint", issue.values.imprint)
+    elif "imprint" in protected and (
+        ci.findtext("Imprint") != issue.values.imprint
+        or mi.findtext("Publisher/Imprint") != issue.values.imprint
+    ):
+        raise ArchiveMetadataRenderError("label_override_changed", "Imprint")
+    for field, (ci_path, mi_path) in LABEL_XML_PATHS.items():
+        values = getattr(issue.values, field) or ()
+        if field in reviewed_xml_fields:
+            apply_issue_labels(ci, mi, ci_path, mi_path, values)
+        elif field in protected and (
+            embedded_labels(ci, ci_path) != values or embedded_labels(mi, mi_path) != values
+        ):
+            raise ArchiveMetadataRenderError("label_override_changed", ci_path)
+    arcs = issue.values.story_arcs or ()
+    if "story_arcs" in reviewed_xml_fields:
+        apply_reviewed_arcs(ci, mi, arcs)
+    elif "story_arcs" in protected and (
+        (editor_arc_value(ci, comicinfo=True) or ()) != comicinfo_arcs(arcs)
+        or (editor_arc_value(mi, comicinfo=False) or ()) != arcs
+    ):
+        raise ArchiveMetadataRenderError("label_override_changed", "StoryArc")
     coordinate_preserved_fields(ci, mi, shared_choices)
-    return _validated_pair(ci, mi)
+    return _validated_pair(ci, mi, story_baseline=issue)
+
+
+def _document_ids(ci: ET.Element) -> tuple[set[str], set[str]]:
+    # Wrapper matching reads neighboring elements together, ignoring comments and PIs.
+    root = ci
+    if any(not isinstance(node.tag, str) for node in ci.iter()):
+        try:
+            root = parse_metadata_xml(ET.tostring(ci, encoding="utf-8"), root_name="ComicInfo")
+        except MetadataXmlError as exc:
+            raise ArchiveMetadataRenderError("invalid_output") from exc
+    return comicinfo_text_ids(" ".join(root.itertext()))
+
+
+def _render_comicinfo_fields(
+    ci: ET.Element, values: MetadataValues, protected: set[str], reviewed: frozenset[EditorXmlField]
+) -> None:
+    for field, tag in COMICINFO_ONLY_TAGS.items():
+        if field not in protected:
+            continue
+        try:
+            raw = ci.findtext(tag)
+            existing = embedded_comicinfo_value(field, raw)
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("label_override_changed", tag) from exc
+        desired = getattr(values, field)
+        explicit_empty = field in reviewed and (
+            (desired is None and raw is not None) or (field in FLAG_CHOICES and raw == "")
+        )
+        if existing == desired and not explicit_empty:
+            continue
+        if field not in reviewed:
+            raise ArchiveMetadataRenderError("label_override_changed", tag)
+        before = _document_ids(ci)
+        set_text(ci, tag, ", ".join(desired) if field == "series_groups" and desired else desired)
+        if before != _document_ids(ci):
+            raise ArchiveMetadataRenderError("comicinfo_text_identity_change", tag)
+
+
+def _render_community_rating(
+    ci: ET.Element, mi: ET.Element, score: str | None, reviewed: bool
+) -> None:
+    if not reviewed:
+        if any(embedded_score(root) != score for root in (ci, mi)):
+            raise ArchiveMetadataRenderError("label_override_changed", "CommunityRating")
+        return
+    if annotated_rating(mi):
+        raise ArchiveMetadataRenderError("unsupported_content", "CommunityRating")
+    if embedded_score(ci) != score:
+        set_text(ci, "CommunityRating", score)
+    if embedded_score(mi) == score:
+        return
+    node = mi.find("CommunityRating")
+    if node is not None:
+        mi.remove(node)
+    if score is not None:
+        # A changed average is a correction, not the result of the old votes.
+        ET.SubElement(ET.SubElement(mi, "CommunityRating"), "AverageRating").text = score
 
 
 def _identities(
@@ -312,7 +546,12 @@ def _series_separator_key(value: str) -> str:
 
 
 def _render_core(
-    series: MetadataSnapshot, issue: MetadataSnapshot, ci: ET.Element, mi: ET.Element
+    series: MetadataSnapshot,
+    issue: MetadataSnapshot,
+    ci: ET.Element,
+    mi: ET.Element,
+    *,
+    keep_stories: bool,
 ) -> None:
     if not series.values.title or not series.values.title.strip():
         raise ArchiveMetadataRenderError("missing_series_title")
@@ -371,18 +610,17 @@ def _render_core(
         ):
             set_text(ci, tag, value)
     title = issue.values.title
+    set_text(ci, "Title", title)
     stories = mi.find("Stories")
-    if stories is not None and len(stories.findall("Story")) > 1:
-        if title:
-            raise ArchiveMetadataRenderError("unreconciled_field", "title")
-    elif title:
+    if keep_stories:
+        return
+    if title:
         if stories is None:
             stories = ET.SubElement(mi, "Stories")
         set_text(stories, "Story", title)
     elif stories is not None:
         _assert_container_replaceable(stories, "title")
         mi.remove(stories)
-    set_text(ci, "Title", title)
 
 
 def _render_ids(
@@ -435,7 +673,12 @@ def _render_ids(
 
 
 def _render_credits(
-    issue: MetadataSnapshot, archive: ArchiveMetadataReconciliation, ci: ET.Element, mi: ET.Element
+    issue: MetadataSnapshot,
+    archive: ArchiveMetadataReconciliation,
+    ci: ET.Element,
+    mi: ET.Element,
+    *,
+    reviewed: bool,
 ) -> None:
     credits = issue.values.credits
     if credits is None:
@@ -452,20 +695,42 @@ def _render_credits(
         set_text(ci, tag, ", ".join(names))
     if not comicinfo_credits(credits):
         ET.SubElement(ci, "Writer")
-    if archive.metroninfo.issue.credits == credits:
+    previous = archive.metroninfo.issue.credits
+    if previous == credits:
         return
     existing = mi.find("Credits")
-    if existing is not None:
-        _assert_container_replaceable(existing, "credits")
-        mi.remove(existing)
-    parent = ET.SubElement(mi, "Credits")
+    if (
+        reviewed
+        and existing is not None
+        and previous
+        and any("id" in node.attrib for node in existing.iter())
+        and set(previous) < set(credits)
+    ):
+        # Append without assigning any old ID to a reconstructed creator or role.
+        # Canonical credits group identical names; don't rely on that grouping
+        # when the file has distinct entries that could refer to different people.
+        if len(previous) != len(existing.findall("Credit")) or len(
+            {credit.name.casefold() for credit in credits}
+        ) != len(credits):
+            raise ArchiveMetadataRenderError("resource_metadata_change", "credits")
+        retained = set(previous)
+        credits = tuple(credit for credit in credits if credit not in retained)
+        parent = existing
+    else:
+        if existing is not None:
+            _assert_container_replaceable(existing, "credits")
+            mi.remove(existing)
+        parent = ET.SubElement(mi, "Credits")
     for credit in credits:
         node = ET.SubElement(parent, "Credit")
         ET.SubElement(node, "Creator").text = credit.name
         if credit.role:
             roles = ET.SubElement(node, "Roles")
             for role in credit.role.split(", "):
-                ET.SubElement(roles, "Role").text = role.title()
+                label = role.title()
+                if label not in metron_credit_roles():
+                    raise ArchiveMetadataRenderError("invalid_output", "credits")
+                ET.SubElement(roles, "Role").text = label
 
 
 def _assert_container_replaceable(node: ET.Element, field: str) -> None:
@@ -475,9 +740,17 @@ def _assert_container_replaceable(node: ET.Element, field: str) -> None:
         raise ArchiveMetadataRenderError("unsupported_content", field)
 
 
-def _validated_pair(ci: ET.Element, mi: ET.Element) -> RenderedArchiveMetadata:
+def _validated_pair(
+    ci: ET.Element,
+    mi: ET.Element,
+    *,
+    story_baseline: MetadataSnapshot | None = None,
+    original_comicinfo: bytes | None = None,
+) -> RenderedArchiveMetadata:
     result = RenderedArchiveMetadata(
-        ET.tostring(ci, encoding="utf-8", xml_declaration=True),
+        original_comicinfo
+        if original_comicinfo is not None
+        else ET.tostring(ci, encoding="utf-8", xml_declaration=True),
         ET.tostring(mi, encoding="utf-8", xml_declaration=True),
     )
     try:
@@ -489,7 +762,8 @@ def _validated_pair(ci: ET.Element, mi: ET.Element) -> RenderedArchiveMetadata:
         ArchiveMetadataFiles(
             MetadataFile("ComicInfo.xml", 1, result.comicinfo),
             MetadataFile("MetronInfo.xml", 1, result.metroninfo),
-        )
+        ),
+        story_baseline=story_baseline,
     )
     if (
         check.differences

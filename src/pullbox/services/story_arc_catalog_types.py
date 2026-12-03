@@ -72,11 +72,23 @@ class StoryArcCatalogPreview:
 
 
 @dataclass(frozen=True, slots=True)
+class PreservedCatalogIssue:
+    provider_id: str
+    series_name: str | None
+    issue_number: str | None
+    title: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class StoryArcCatalogRefreshPreview:
     story_arc_id: int
     revision: int
     added_issue_provider_ids: tuple[str, ...]
-    removed_issue_provider_ids: tuple[str, ...]
+    removed_issues: tuple[PreservedCatalogIssue, ...]
+
+    @property
+    def removed_issue_provider_ids(self) -> tuple[str, ...]:
+        return tuple(issue.provider_id for issue in self.removed_issues)
 
 
 @dataclass(frozen=True, slots=True)

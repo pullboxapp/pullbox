@@ -650,22 +650,41 @@ async def run_import_series_matching(
     async def evaluate_match_with_progress(
         item: ImportedSeries,
         idx: int,
+        *,
+        source_metadata: SourceMetadata,
         **match_kwargs: Any,
     ) -> ComicVineMatchEvaluation:
         if progress_callback is None:
-            return await evaluate_match(**match_kwargs)
+            return await evaluate_match(source_metadata=source_metadata, **match_kwargs)
+
+        wait_hint = ""
+        if match_kwargs["mylar3_cv_id"]:
+            match_source = "the Mylar record"
+        elif (
+            match_kwargs["comicinfo_cv_id"]
+            or source_metadata.comicvine_series_id
+            or source_metadata.diagnostics.get("identity_conflicts")
+        ):
+            match_source = "source metadata"
+        else:
+            match_source = (
+                "the local ComicVine catalog"
+                if getattr(metadata_provider, "is_local_catalog", False) is True
+                else "ComicVine"
+            )
+            wait_hint = " Large searches can take a few minutes."
 
         await emit_matching_progress(
             item,
             idx,
             message=(
-                f"Matching {item.raw_series_name} against ComicVine "
+                f"Matching {item.raw_series_name} against {match_source} "
                 f"(series {idx + 1}/{max(total_items, 1)})..."
             ),
             current_item_stage="matching",
         )
         task: asyncio.Task[ComicVineMatchEvaluation] = asyncio.create_task(
-            evaluate_match(**match_kwargs)
+            evaluate_match(source_metadata=source_metadata, **match_kwargs)
         )
         started_at = asyncio.get_running_loop().time()
         try:
@@ -685,9 +704,8 @@ async def run_import_series_matching(
                     item,
                     idx,
                     message=(
-                        f"Still matching {item.raw_series_name} against ComicVine "
-                        f"({elapsed_seconds}s elapsed)... "
-                        "Large searches can take a few minutes."
+                        f"Still matching {item.raw_series_name} against {match_source} "
+                        f"({elapsed_seconds}s elapsed)...{wait_hint}"
                     ),
                     current_item_stage="matching",
                     current_item_progress_pct=_matching_item_heartbeat_progress(

@@ -27,6 +27,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.base import IssueMetadata
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+from pullbox.services.import_comicinfo_pair import ImportPairReviewError
 from pullbox.services.import_service import ImportService
 from tests.integration.metadata_identity.test_import_archive_publication import owned, rollback
 
@@ -41,6 +42,27 @@ def import_service():
         return_value={"Series": "Example", "Number": "50-X"}
     )
     return service
+
+
+@pytest.mark.parametrize("paired_import_writer_setting", [False], indirect=True)
+async def test_background_page_count_conflict_preserves_review_evidence(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with owned(factory, tmp_path) as (path, _, _, ids, _):
+        before = path.read_bytes()
+        service = import_service()
+        service._build_comicinfo_payload_for_issue.side_effect = ImportPairReviewError(
+            page_counts=(2, 12)
+        )
+        await service.recover_pending_comicinfo_enrichment(factory)
+        async with factory() as session:
+            file = await session.get(ImportedFile, ids[1])
+            review = file.diagnostics["comicinfo_enrichment"]
+            assert review["error"] == "paired_xml_review_required"
+            assert review["status"] == "failed" and review["requires_paired_writer"]
+            assert review["page_counts"] == {"proposed_comicinfo": 2, "existing_metroninfo": 12}
+        assert path.read_bytes() == before
 
 
 async def add_comicvine_target(factory, plan, ids):
@@ -279,11 +301,17 @@ async def test_failed_archive_write_remains_visible_in_import_follow_up(
             imported_series.status = ImportSeriesStatus.IMPORTED
             root = await session.get(LibraryRoot, plan.target.binding.library_root_id)
             root.allow_managed_writes = False
+        async with factory() as session:
+            job = await session.get(ImportJob, ids[0])
+            context = await load_import_results_context(session, job, include_clean_library=False)
+            assert context["archive_metadata_pending_count"] == 1
+            assert context["follow_up_group_count"] == 0
         await import_service().recover_pending_comicinfo_enrichment(factory)
         async with factory() as session:
             assert await count_import_follow_up_jobs(session) == 1
             job = await session.get(ImportJob, ids[0])
             context = await load_import_results_context(session, job, include_clean_library=False)
+            assert context["archive_metadata_pending_count"] == 0
             assert context["archive_metadata_failed_count"] == 1
             assert context["follow_up_group_count"] == 1
 

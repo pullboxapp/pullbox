@@ -709,6 +709,8 @@ async def update_config(
     if restart_required_keys:
         response["restart_required"] = True
         response["restart_required_keys"] = restart_required_keys
+    # A settings reload can arrive as soon as the browser receives success.
+    await session.commit()
     return response
 
 

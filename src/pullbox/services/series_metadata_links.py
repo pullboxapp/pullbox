@@ -23,7 +23,13 @@ from pullbox.models.metadata_identity import SeriesExternalIdentity, SeriesIdent
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.publisher import Publisher
 from pullbox.schemas.metadata_identity_review import IdentityReviewRead, IdentityReviewReceiptRead
-from pullbox.schemas.metadata_sources import SeriesPreviewQuery, SourceCapability, SourceStatus
+from pullbox.schemas.metadata_sources import (
+    MetadataFetch,
+    SeriesPreviewQuery,
+    SourceCapability,
+    SourceOutcome,
+    SourceStatus,
+)
 from pullbox.schemas.series_metadata_links import (
     SeriesLinkConfirm,
     SeriesLinkCurrent,
@@ -39,6 +45,7 @@ from pullbox.services.metadata_identity_review import (
     record_identity_observation,
 )
 from pullbox.services.metadata_read_cache import source_read_cache
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
@@ -49,6 +56,32 @@ SOURCE_LABELS = {
     MetadataSource.GCD_LOCAL: "GCD Local",
     MetadataSource.GCD_API_V2: "GCD API v2",
 }
+
+
+def link_review_failure[T](query: SeriesPreviewQuery, result: MetadataFetch[T]) -> str:
+    label = SOURCE_LABELS[query.source]
+    kind = query.entity_kind.value
+    if result.status in {SourceStatus.NOT_FOUND, SourceStatus.EMPTY}:
+        action = (
+            "browse provider issues again"
+            if query.entity_kind is MetadataEntityKind.ISSUE
+            else "search again"
+        )
+        return f"{label} could not find this {kind}. Choose another match or {action}."
+    detail = source_access_detail(
+        SourceOutcome(
+            source=query.source,
+            status=result.status,
+            retry_after_seconds=result.retry_after_seconds,
+        )
+    )
+    if detail is None:
+        return (
+            f"{label} could not verify this {kind}. Choose another match or select Review to retry."
+        )
+    if result.status in {SourceStatus.RATE_LIMITED, SourceStatus.TIMEOUT, SourceStatus.UNAVAILABLE}:
+        return f"{label}: {detail}. Select Review to retry this match."
+    return f"{label}: {detail}."
 
 
 async def _current(session: AsyncSession, series_id: int) -> SeriesLinkCurrent:
@@ -160,9 +193,7 @@ async def preview_series_link(
     await session.rollback()
     result = await registry.series(query.source, query.external_id)
     if result.status is not SourceStatus.OK or result.data is None:
-        raise ValueError(
-            "This provider could not load the series. Check Metadata settings or try again later."
-        )
+        raise ValueError(link_review_failure(query, result))
     profile = result.data
     if profile.source is not query.source or profile.external_id != query.external_id:
         raise ValueError("The provider returned a different series. Search again before linking.")

@@ -14,6 +14,7 @@
 {% set active_cache = current_week.cache if active_window == "current" and current_week else upcoming.cache if active_window == "upcoming" and upcoming else none %}
 <div
   data-testid="whats-new-page"
+  hx-history="false"
   class="series-page-shell"
   x-data="{
     {% if whats_new_actions_enabled %}...whatsNewFindAdd(),{% endif %}
@@ -207,7 +208,7 @@
   ) }}
   {% if whats_new_actions_enabled %}
     {% include "partials/whats_new_find_dialog.html" %}
-    {% include "partials/add_series_preview_dialog.html" %}
+    {% with offer_initial_sidecar=true %}{% include "partials/add_series_preview_dialog.html" %}{% endwith %}
     {% include "partials/issue_search_modal.html" %}
   {% endif %}
 </div>

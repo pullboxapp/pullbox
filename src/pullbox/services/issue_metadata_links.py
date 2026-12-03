@@ -58,7 +58,7 @@ from pullbox.services.metadata_series_refresh_state import (
 )
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
-from pullbox.services.series_metadata_links import SOURCE_LABELS
+from pullbox.services.series_metadata_links import SOURCE_LABELS, link_review_failure
 
 
 @dataclass(frozen=True)
@@ -237,9 +237,7 @@ async def preview_issue_link(
     await session.rollback()
     result = await registry.issue(query.source, query.external_id)
     if result.status is not SourceStatus.OK or result.data is None:
-        raise ValueError(
-            "This provider could not load the issue. Check Metadata settings or try again later."
-        )
+        raise ValueError(link_review_failure(query, result))
     candidate = result.data
     if (
         candidate.source is not query.source

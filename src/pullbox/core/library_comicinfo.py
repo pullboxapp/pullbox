@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.models.issue import Issue
+    from pullbox.utilities.comicinfo import ComicInfoPairRenderer
 
 
 async def prepare_source_artifact(
@@ -124,6 +125,7 @@ async def apply_comicinfo_to_imported_artifact(
     comicinfo_payload: dict[str, Any],
     *,
     progress_callback: Callable[[str, int, int, str], Any] | None = None,
+    pair_renderer: ComicInfoPairRenderer | None = None,
 ) -> None:
     """Write authoritative ComicInfo without blocking request handling."""
     if artifact_path.suffix.lower() != ".cbz":
@@ -135,6 +137,7 @@ async def apply_comicinfo_to_imported_artifact(
         artifact_path,
         comicinfo_payload,
         progress_callback=progress_callback,
+        pair_renderer=pair_renderer,
     )
 
 

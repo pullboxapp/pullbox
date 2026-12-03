@@ -199,7 +199,7 @@
                     type="button"
                     data-testid="import-history-rollback-{{ job.id }}"
                     class="downloads-action-btn import-history-action-btn is-warn"
-                    @click="rollbackJob({{ job.id }})"
+                    @click="rollbackJob({{ job.id }}, {{ (job.file_handling_mode == 'in_place')|tojson }})"
                     data-tip="Rollback"
                     data-tip-pos="left"
                     aria-label="Rollback import"

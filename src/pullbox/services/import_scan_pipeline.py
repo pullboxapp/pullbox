@@ -35,7 +35,7 @@ from pullbox.models.import_job import (
 )
 from pullbox.schemas.import_job import ImportProgressEvent
 from pullbox.services.import_mylar_scan_progress import MylarScanProgress
-from pullbox.services.import_progress_runtime import current_item_payload
+from pullbox.services.import_progress_runtime import current_item_payload, default_phase_message
 from pullbox.services.import_referenced_sources import (
     load_mylar_reference_root_boundaries,
     validate_mylar_in_place_files,
@@ -399,11 +399,6 @@ async def run_import_scan_pipeline(
         await session.commit()
 
         if progress_callback:
-            matching_message = (
-                "Resolving local source identities..."
-                if job.source_type == ImportSourceType.FILESYSTEM
-                else "Matching against ComicVine..."
-            )
             await emit_progress(
                 session,
                 job,
@@ -448,7 +443,11 @@ async def run_import_scan_pipeline(
                     status=ImportJobStatus.MATCHING,
                     phase="matching",
                     progress=SCAN_PROGRESS_MATCH_START,
-                    message=matching_message,
+                    message=(
+                        "Resolving local source identities..."
+                        if job.source_type == ImportSourceType.FILESYSTEM
+                        else default_phase_message("scan", "matching")
+                    ),
                     estimated_seconds_remaining=estimate_remaining_seconds(
                         job.scan_started_at,
                         SCAN_PROGRESS_MATCH_START,
@@ -892,10 +891,19 @@ async def _load_mylar3_discovered_series(
         incompatible_series=incompatible_series,
     )
     job.scan_total_files = file_count
-    job.series_found = series_count
+    job.series_found = (
+        int(
+            await session.scalar(
+                select(func.count(ImportedSeries.id)).where(ImportedSeries.import_job_id == job_id)
+            )
+            or 0
+        )
+        if materialize_discovered_scan_results is not None
+        else series_count
+    )
     job.scan_completed_at = datetime.now(UTC)
     await session.commit()
-    return series_count
+    return job.series_found
 
 
 async def _read_mylar3_collection_snapshot(reader: Any) -> Mylar3CollectionSnapshot:
@@ -1007,7 +1015,7 @@ async def _scan_collection_discovered_series(
         )
 
     async def flush_scan_batch(*, force: bool = False) -> None:
-        nonlocal last_batch_flush_at
+        nonlocal last_batch_flush_at, series_found
         if not batch:
             return
 
@@ -1056,8 +1064,11 @@ async def _scan_collection_discovered_series(
                 await validate_discovered_files_safety(session, batch_for_validation)
 
         persistence_started_at = time.monotonic()
+        review_rows_in_batch = len(batch_to_flush)
         if materialize_discovered_scan_results is not None:
-            await materialize_discovered_scan_results(session, job, batch_to_flush)
+            pairs = await materialize_discovered_scan_results(session, job, batch_to_flush)
+            review_rows_in_batch = len(pairs)
+            series_found += review_rows_in_batch - len(batch_to_flush)
             # The shared materializer also supports one-shot callers and sets
             # this counter to the size of the list it receives. Restore the
             # cumulative scanner count after each incremental batch so large
@@ -1070,8 +1081,8 @@ async def _scan_collection_discovered_series(
                 job.id,
                 "DEBUG",
                 "import_scan_batch_discovered",
-                message=f"Discovered {len(batch_to_flush)} series ({series_found} total so far)",
-                series_found_in_batch=len(batch_to_flush),
+                message=f"Discovered {review_rows_in_batch} series ({series_found} total so far)",
+                series_found_in_batch=review_rows_in_batch,
                 total_series_found=series_found,
                 inspection_duration_ms=round(
                     (persistence_started_at - inspection_started_at) * 1000

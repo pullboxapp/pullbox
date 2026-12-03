@@ -4,7 +4,7 @@
     <div class="space-y-2">
       <h2 id="series-metadata-heading" class="text-sm font-semibold text-pb-text">Metadata sources</h2>
       <p x-show="loading" class="text-sm text-pb-text-sec">Loading linked providers...</p>
-      <div class="flex flex-wrap items-center gap-2" x-cloak x-show="!loading">
+      <div class="flex flex-wrap items-center gap-2" x-cloak x-show="!loading && !linksUnavailable">
         <template x-for="identity in identities" :key="identity.namespace">
           <span class="pill pill-neutral" x-text="label(identity.namespace) + ' ' + identity.external_id + (identity.state === 'verified' ? ' · Linked' : ' · Needs review')"></span>
         </template>
@@ -15,8 +15,18 @@
       {% include "partials/series_metadata_editor.html" %}
       {% include "partials/series_metadata_propagation.html" %}
       {% include "partials/series_sidecar.html" %}
-      <button type="button" class="btn-ghost btn-sm" @click="openLink()" :disabled="loading">Link provider</button>
+      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable">Link provider</button>
     </div>
+  </div>
+  {% include "partials/metadata_links_read_error.html" %}
+  <div role="status" class="space-y-1 text-sm text-pb-text" x-show="refreshSourceNotices.length" x-cloak>
+    <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
+    <template x-for="notice in refreshSourceNotices" :key="notice"><p x-text="notice"></p></template>
+    <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
+  </div>
+  <div class="flex flex-wrap items-center gap-2" x-show="sidecarNotice()" x-cloak>
+    <p class="text-sm text-pb-text" role="status" x-text="sidecarNotice()"></p>
+    <button type="button" class="btn-ghost btn-sm" x-show="sidecarOutcome === 'review'" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>
   </div>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>

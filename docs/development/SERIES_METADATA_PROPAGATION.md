@@ -11,18 +11,52 @@ Saving a series or series.json does not trigger comic-file changes.
 4. Apply the selected files. Progress uses the shared utility operation component.
 5. Review individual failures through **Review issue**, or retry unfinished writes.
 
+Every new write must include the selected issue IDs, even for **Select all**.
+The API rejects an omitted, null, or empty `issue_ids` list without queuing a job.
+
 Preview and write results are paginated inside the scrollable standard modal.
 The modal may be closed while work continues in Background activity and Utilities.
+If a restart pauses the job, reopen **Update comic metadata** and choose
+**Resume preview** or **Resume update**. Resuming uses the same job and selection.
+Finishing a preview still requires a separate confirmation before any write.
+If recovery cannot verify a published file, **Review issue** opens that issue's
+Library File information. The old batch cannot be retried. Use **Preview comic
+files** to select other ready issues; the unverified comic is left out and its
+file reservation is retained. Reviewing it does not accept a replacement.
 Cancellation stops unfinished work; a published file finishes journal accounting.
+If you cancel before the worker starts, the dialog lists the cancelled issues
+even after refresh. **Retry unfinished files** retries only the original write
+selection. A cancelled preview is not approval: use **Preview comic files** again.
 Retry retains the original operation IDs and approvals. Already-published files
 recover from their journals rather than being rewritten. Changed files or metadata
 require a new preview; retry does not silently approve new content.
+After a retry, the result count and pages cover the entire original write
+selection, including issues completed on a previous attempt. Only unfinished
+issues run again. Issues left out of the write are not counted as updated;
+use **Preview comic files** to see their current status and **Review issue**
+for a file that needs attention.
 
 ## Boundaries
 
 - Fields: series name, publisher, language, publication format, sort name, start year,
-  and volume. Start year and volume use the existing Metron series mappings, not
+  volume, total volumes and alternate publication titles. Start year and volume use the existing Metron series mappings, not
   issue dates or issue numbering.
+- **Total volumes** writes only MetronInfo's series volume count. A missing library
+  value does not erase an embedded count. To remove it, first choose **Clear value**
+  for **Total volumes** in the series editor, then preview and approve the affected comics.
+- **Alternate publication titles** writes the ordered titles and their languages under
+  `MetronInfo.xml`'s `Series/AlternativeNames`. The same title in different languages
+  is distinct; an omitted embedded language means English. An exact match keeps its
+  original resource ID, and a new title never receives a guessed ID. If a replacement
+  would discard an ID, or the list is ambiguous or annotated, that comic is left alone.
+  For a blocked ID, **Protected titles and languages** lists the missing title/language
+  pairs, not the IDs. The row opens the series editor without saving or carrying
+  over the previous write selection. Keep those entries there, save, and run a new
+  preview before approving any write. If an entry cannot be shown within the editor's
+  limits, the preview reports how many were omitted; the comic remains blocked.
+  An empty library value does not erase embedded titles unless you explicitly cleared
+  the field in the series editor. Selecting only this field preserves the original
+  `ComicInfo.xml` bytes. It is unrelated to alternate names used for matching downloads.
 - Only registered managed CBZ/ZIP files with verified issue/series bindings and a
   reconciled XML pair qualify. Missing pairs link to the issue's existing metadata
   review workflow; the batch does not invent unreviewed issue metadata.

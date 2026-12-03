@@ -69,6 +69,179 @@ async def test_add_page_displays_source_control_partial_results_and_source_bound
     discovery[1].assert_not_awaited()
 
 
+async def test_result_shows_provider_volume_and_distinguishes_zero_issues_from_unknown(
+    authenticated_client, discovery
+):
+    rows = []
+    for number, volume, count in ((42, "1", 0), (43, "2", 1), (44, None, None)):
+        row = candidate(Source.METRON_API, number, "Same title")
+        rows.append(row.model_copy(update={"volume": volume, "issue_count": count}))
+    discovery[0].return_value.results = rows
+    response = await authenticated_client.get("/series/add?q=Same+title&source=metron_api")
+    assert response.status_code == 200
+    for row, expected in zip(
+        rows, (("Volume 1", "0 issues"), ("Volume 2", "1 issue"), ()), strict=True
+    ):
+        card = response.text.split(f'id="metadata-result-metron-{row.external_id}"', 1)[1].split(
+            "</article>", 1
+        )[0]
+        for label in expected:
+            assert f">{label}</span>" in card
+        if not expected:
+            assert ">Volume " not in card and " issues</span>" not in card
+
+
+async def test_pending_preview_requires_login(unauthenticated_client, sec_user, discovery):
+    response = await unauthenticated_client.get(
+        "/htmx/series/local-preview?q=Example", headers={"HX-Request": "true"}
+    )
+    assert response.status_code == 401
+    discovery[1].assert_not_awaited()
+
+
+async def test_pending_preview_cannot_select_remote_sources(authenticated_client, discovery):
+    full, quick = discovery
+    quick.return_value = SeriesDiscoveryRead(
+        results=[candidate(Source.GCD_LOCAL, 42, "Local match")],
+        sources=[SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.OK)],
+    )
+    response = await authenticated_client.get(
+        "/htmx/series/local-preview?q=Example&source=metron_api&search_mode=full&page=2"
+    )
+    assert response.status_code == 200
+    assert 'data-series-source="gcd_local"' in response.text
+    assert "hx-swap-oob" not in response.text
+    query = quick.await_args.args[0]
+    assert set(query.sources) == {Source.COMICVINE_LOCAL, Source.GCD_LOCAL}
+    assert query.search_mode == "preview"
+    full.assert_not_awaited()
+
+
+async def test_pending_preview_does_not_announce_an_empty_final_result(
+    authenticated_client, discovery
+):
+    discovery[1].return_value = SeriesDiscoveryRead(
+        results=[], sources=[SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.EMPTY)]
+    )
+    response = await authenticated_client.get("/htmx/series/local-preview?q=Example")
+    assert response.status_code == 200
+    assert response.text.strip() == ""
+
+
+async def test_short_local_title_waits_for_explicit_submit_and_reads_only_one_page(
+    authenticated_client, discovery
+):
+    full, quick = discovery
+    quick.return_value = SeriesDiscoveryRead(
+        results=[candidate(Source.GCD_LOCAL, 42, "It")],
+        sources=[SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.OK)],
+    )
+    url = "/htmx/series/local-preview?q=It"
+    typed = await authenticated_client.get(url)
+    assert typed.status_code == 200 and not typed.text.strip()
+    quick.assert_not_awaited()
+    submitted = await authenticated_client.get(url + "&submitted=true")
+    assert submitted.status_code == 200
+    assert 'data-series-source="gcd_local"' in submitted.text
+    query = quick.await_args.args[0]
+    assert set(query.sources) == {Source.GCD_LOCAL, Source.COMICVINE_LOCAL}
+    assert query.limit_per_source == 20 and query.search_mode == "preview"
+    full.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["preview", "full"])
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (SourceStatus.TIMEOUT, "request timed out; try again in 37 seconds"),
+        (SourceStatus.UNCONFIGURED, "needs credentials in Metadata settings"),
+    ],
+)
+async def test_failed_search_is_not_presented_as_an_empty_catalog(
+    authenticated_client, discovery, mode, status, reason
+):
+    full, quick = discovery
+    search = quick if mode == "preview" else full
+    search.return_value = SeriesDiscoveryRead(
+        results=[],
+        sources=[
+            SourceOutcome(
+                source=Source.METRON_API,
+                status=status,
+                retry_after_seconds=37 if status is SourceStatus.TIMEOUT else None,
+            )
+        ],
+    )
+    response = await authenticated_client.get(
+        f"/series/add?q=Example&source=metron_api&search_mode={mode}"
+    )
+    assert response.status_code == 200
+    assert reason in response.text
+    assert "No metadata source completed this search" in response.text
+    assert "No matches returned" not in response.text
+    assert "No quick matches were found" not in response.text
+    assert 'data-testid="add-series-full-search-button"' not in response.text
+
+
+async def test_completed_empty_search_with_an_optional_disabled_source_still_offers_title_help(
+    authenticated_client, discovery
+):
+    discovery[0].return_value = SeriesDiscoveryRead(
+        results=[],
+        sources=[
+            SourceOutcome(source=Source.METRON_API, status=SourceStatus.EMPTY),
+            SourceOutcome(source=Source.COMICVINE_API, status=SourceStatus.DISABLED),
+        ],
+    )
+    response = await authenticated_client.get("/series/add?q=Example")
+    assert "No matches returned" in response.text
+    assert "Try the exact title" in response.text
+    assert "No metadata source completed" not in response.text
+    assert "ComicVine API: disabled" not in response.text
+
+
+async def test_all_sources_disabled_points_to_settings_not_an_outage(
+    authenticated_client, discovery
+):
+    discovery[0].return_value = SeriesDiscoveryRead(
+        results=[], sources=[SourceOutcome(source=Source.METRON_API, status=SourceStatus.DISABLED)]
+    )
+    response = await authenticated_client.get("/series/add?q=Example")
+    assert "No search sources are enabled. Enable a source in Metadata settings." in response.text
+    assert "No metadata source completed" not in response.text
+    assert "No matches returned" not in response.text
+
+
+async def test_short_query_does_not_claim_a_completed_search(authenticated_client, discovery):
+    response = await authenticated_client.get("/series/add?q=x")
+    assert "No matches returned" not in response.text
+    assert "Type a series name" in response.text
+    discovery[0].assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["preview", "full"])
+@pytest.mark.parametrize("status", [SourceStatus.TIMEOUT, SourceStatus.RATE_LIMITED])
+async def test_empty_and_failed_sources_do_not_claim_a_complete_search(
+    authenticated_client, discovery, mode, status
+):
+    full, quick = discovery
+    (quick if mode == "preview" else full).return_value = SeriesDiscoveryRead(
+        results=[],
+        sources=[
+            SourceOutcome(source=Source.GCD_LOCAL, status=SourceStatus.EMPTY),
+            SourceOutcome(source=Source.METRON_API, status=status, retry_after_seconds=37),
+        ],
+    )
+    response = await authenticated_client.get(f"/series/add?q=Example&search_mode={mode}")
+    assert "No matches from the sources that responded." in response.text
+    assert "try again in 37 seconds" in response.text
+    assert "No matches returned" not in response.text
+    assert "Try the exact title" not in response.text
+    if mode == "preview":
+        assert 'data-testid="add-series-full-search-button"' in response.text
+        assert "No quick matches were found" not in response.text
+
+
 async def test_filter_preview_and_pagination_keep_source_and_do_not_repeat_search(
     authenticated_client, discovery
 ):

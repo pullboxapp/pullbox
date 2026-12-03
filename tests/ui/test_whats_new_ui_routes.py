@@ -85,6 +85,17 @@ async def test_whats_new_page_renders_empty_shell(
     assert "No release data has been cached yet." in response.text
 
 
+async def test_history_restore_returns_whole_release_workspace(authenticated_client) -> None:
+    response = await authenticated_client.get(
+        "/whats-new?per_page=100",
+        headers={"HX-Request": "true", "HX-History-Restore-Request": "true"},
+    )
+    assert response.status_code == 200
+    assert 'data-testid="whats-new-page"' in response.text
+    assert 'data-testid="whats-new-toolbar"' in response.text
+    assert 'data-testid="whats-new-per-page-select"' in response.text
+
+
 @pytest.mark.asyncio
 async def test_whats_new_page_renders_latest_cached_current_week(
     authenticated_client,
@@ -939,13 +950,31 @@ async def test_whats_new_page_trusts_upstream_publisher_filtering(
 
 
 @pytest.mark.asyncio
-async def test_whats_new_page_renders_release_cards_with_string_prices(
+@pytest.mark.parametrize(
+    "amount,currency,label,sort_value",
+    [
+        ("4.99", "USD", "$4.99", "4.99"),
+        ("0.00", "USD", "$0.00", "0.0"),
+        (4.99, "CAD", "CAD 4.99", "4.99"),
+        ("4.99", None, "4.99", "4.99"),
+        ("4.99", "not a currency", "4.99", "4.99"),
+        (None, "USD", "&mdash;", ""),
+        ("NaN", "USD", "&mdash;", ""),
+        ("-1.00", "USD", "&mdash;", ""),
+        ("inf", "USD", "&mdash;", ""),
+    ],
+)
+async def test_whats_new_lists_the_source_price_without_guessing_currency(
     authenticated_client,
     sec_db: async_sessionmaker[AsyncSession],
+    amount: str | float | None,
+    currency: str | None,
+    label: str,
+    sort_value: str,
 ) -> None:
     fetched_at = datetime(2026, 5, 15, 12, 0, tzinfo=UTC)
     issue = _issue_summary()
-    issue["price"] = "4.99"
+    issue.update(price=amount, currency=currency)
     async with sec_db() as session:
         session.add(
             WhatsNewReleaseCache(
@@ -968,7 +997,10 @@ async def test_whats_new_page_renders_release_cards_with_string_prices(
 
     assert response.status_code == 200
     assert "Absolute Flash #1 Cover A" in response.text
-    assert "$4.99" in response.text
+    assert f'data-sort-price="{sort_value}"' in response.text
+    assert f'<td class="r table-mono-dim">{label}</td>' in "".join(
+        line.strip() for line in response.text.splitlines()
+    )
 
 
 @pytest.mark.asyncio
@@ -1061,6 +1093,8 @@ async def test_whats_new_page_renders_upcoming_release_sections(
     sec_db: async_sessionmaker[AsyncSession],
 ) -> None:
     fetched_at = datetime(2026, 5, 15, 12, 0, tzinfo=UTC)
+    edition_url = "https://leagueofcomicgeeks.com/comic/1500000/absolute-flash-1?variant=1514020"
+    release = _issue_summary() | {"price": "0.00", "currency": " cad ", "locg_url": edition_url}
     async with sec_db() as session:
         session.add(
             WhatsNewReleaseCache(
@@ -1071,7 +1105,7 @@ async def test_whats_new_page_renders_upcoming_release_sections(
                         {
                             "store_date": "2026-03-25",
                             "count": 1,
-                            "issues": [_issue_summary()],
+                            "issues": [release],
                         }
                     ],
                     "lookahead_weeks": 2,
@@ -1089,6 +1123,9 @@ async def test_whats_new_page_renders_upcoming_release_sections(
     assert 'data-testid="whats-new-upcoming-releases"' in response.text
     assert 'data-testid="whats-new-upcoming-release-table"' in response.text
     assert 'data-testid="whats-new-upcoming-compact-release-table"' not in response.text
+    assert "CAD 0.00" in response.text
+    assert f'href="{edition_url}"' in response.text
+    assert 'data-sort-price="0.0"' in response.text
     assert "In Store" in response.text
     assert "Mar 25" in response.text
     assert "Absolute Flash #1 Cover A" in response.text

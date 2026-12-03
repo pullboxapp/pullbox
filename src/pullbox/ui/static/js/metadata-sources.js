@@ -2,12 +2,47 @@ function gcdLocalSettings(seed, csrf) {
   return {
     gcdBase: seed, gcdPath: seed?.settings?.database_path || '', gcdBusy: false,
     gcdError: '', gcdMessage: '', gcdController: null, gcdAlive: true,
+    gcdCatalogRows: [], gcdCatalogError: false, gcdCatalogGeneration: 0,
+    gcdCatalogChecking: false, gcdCatalogNotice: '',
+    gcdRestoring: false,
+    init() { this.loadCatalogs(); },
+    async loadCatalogs(announce = false) {
+      const generation = ++this.gcdCatalogGeneration;
+      this.gcdCatalogChecking = true;
+      this.gcdCatalogNotice = '';
+      const states = {
+        matches: 'File matches the size and file attributes recorded at validation.',
+        changed: 'File changed since validation. Validate the mounted dump again before using it.',
+        missing: 'File missing. Check the mount or validate a replacement.',
+        unavailable: 'File could not be checked. Check the mount and refresh catalog status.',
+        not_checked: 'File not checked while GCD is disabled.',
+      };
+      try {
+        const response = await fetch('/api/v1/metadata/sources/gcd_local/catalogs', {
+          cache: 'no-store', signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw new Error('load');
+        const data = await response.json();
+        if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
+        this.gcdCatalogRows = [['current', 'Last validated catalog'], ['previous', 'Previous catalog']]
+          .filter(([key]) => data[key])
+          .map(([key, label]) => ({...data[key], key, label, revision: data.revision, stateLabel: states[data[key].file_state]}));
+        this.gcdCatalogError = false;
+        if (announce) this.gcdCatalogNotice = 'Catalog status refreshed.';
+      } catch (_) {
+        if (!this.gcdAlive || generation !== this.gcdCatalogGeneration) return;
+        this.gcdCatalogRows = []; this.gcdCatalogError = true;
+      } finally {
+        if (this.gcdAlive && generation === this.gcdCatalogGeneration) this.gcdCatalogChecking = false;
+      }
+    },
     destroy() { this.gcdAlive = false; this.gcdController?.abort(); },
     cancelGcd() { this.gcdController?.abort(); },
     prioritiesUpdated(detail) {
       const policy = detail?.policies?.find(item => item.source === 'gcd_local');
       if (policy && this.gcdBase?.revision === detail.previousRevisions?.gcd_local) {
         this.gcdBase = JSON.parse(JSON.stringify(policy));
+        this.loadCatalogs();
       }
     },
     async reloadGcd() {
@@ -21,49 +56,68 @@ function gcdLocalSettings(seed, csrf) {
         this.gcdBase = data.find(item => item.source === 'gcd_local');
         this.gcdPath = this.gcdBase?.settings?.database_path || '';
         this.gcdError = ''; this.gcdMessage = '';
+        this.loadCatalogs();
       } catch (_) {
         if (this.gcdAlive) this.gcdError = 'Could not load GCD settings. Your draft is kept; retry.';
       } finally { this.gcdBusy = false; }
     },
-    async saveGcd(enabled) {
+    canRestore(catalog) {
+      return catalog.key === 'previous' && catalog.file_state === 'matches' && this.gcdBase?.enabled
+        && catalog.revision === this.gcdBase.revision && this.gcdPath.trim() === this.gcdBase.settings.database_path;
+    },
+    async saveGcd(enabled, restore = null) {
       if (this.gcdBusy) return;
+      if (restore && !this.canRestore(restore)) return;
       const base = this.gcdBase;
+      this.gcdRestoring = Boolean(restore);
       this.gcdBusy = true; this.gcdError = ''; this.gcdMessage = '';
       this.gcdController = new AbortController();
       const timeout = setTimeout(() => this.gcdController?.abort(), 310000);
       try {
-        const response = await fetch('/api/v1/metadata/sources/gcd_local', {
-          method: 'PUT', signal: this.gcdController.signal,
+        const url = '/api/v1/metadata/sources/gcd_local' + (restore ? '/catalogs/restore' : '');
+        const response = await fetch(url, {
+          method: restore ? 'POST' : 'PUT', signal: this.gcdController.signal,
           headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
-          body: JSON.stringify({revision: base.revision, enabled, priority: base.priority,
+          body: JSON.stringify(restore ? {revision: restore.revision, previous_sha256: restore.sha256}
+            : {revision: base.revision, enabled, priority: base.priority,
             domain_priorities: base.domain_priorities,
             settings: enabled ? {database_path: this.gcdPath.trim()} : base.settings}),
         });
         const data = await response.json();
         if (!this.gcdAlive) return;
         if (!response.ok) {
-          this.gcdError = response.status === 409
+          this.gcdError = !restore && response.status === 409
             ? 'GCD settings changed in another session. Load saved GCD settings before retrying.'
             : typeof data.detail === 'string' ? data.detail : 'GCD validation failed. Check the dump and retry.';
           return;
         }
         this.gcdBase = data;
         this.gcdPath = data.settings.database_path || '';
-        this.gcdMessage = enabled ? 'GCD is enabled. You can search, preview and add series.' : 'GCD is disabled. The database and its saved path are unchanged.';
+        this.gcdMessage = restore ? 'Previous catalog restored. GCD Local searches now use ' + restore.file_name + '.'
+          : enabled ? 'GCD is enabled. You can search, preview and add series.' : 'GCD is disabled. The database and its saved path are unchanged.';
         window.dispatchEvent(new CustomEvent('metadata-credentials-updated', {
           detail: {source: 'gcd_local', previousRevision: base.revision, policy: data},
         }));
       } catch (_) {
-        if (this.gcdAlive) this.gcdError = 'Validation stopped or the connection was lost. Load saved GCD settings to confirm the current source before retrying.';
+        if (this.gcdAlive) this.gcdError = restore
+          ? 'Could not confirm the restore. Load saved GCD settings to see which catalog is active before retrying.'
+          : 'Validation stopped or the connection was lost. Load saved GCD settings to confirm the current source before retrying.';
       } finally {
-        clearTimeout(timeout); this.gcdController = null; this.gcdBusy = false;
+        clearTimeout(timeout); this.gcdController = null; this.gcdBusy = false; this.gcdRestoring = false;
+        if (this.gcdAlive) this.loadCatalogs();
       }
     },
   };
 }
 
-function gcdApiSettings(seed, csrf) {
+function metadataRetryDuration(seconds) {
+  if (!/^[1-9]\d{0,5}$/.test(seconds) || Number(seconds) > 7 * 86400) return '';
+  return seconds + (Number(seconds) === 1 ? ' second' : ' seconds');
+}
+
+function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
   const clone = value => JSON.parse(JSON.stringify(value));
+  const upgradeMessage = 'This server does not have the production GCD connection. Update or restart Pullbox, then reload Metadata settings.';
   return {
     base: clone(seed), enabled: Boolean(seed?.enabled), token: '', clearToken: false,
     busy: false, error: '', message: '', conflict: false, alive: true, controller: null,
@@ -72,6 +126,12 @@ function gcdApiSettings(seed, csrf) {
     destroy() { this.alive = false; this.token = ''; this.clearSignIn(); this.controller?.abort(); },
     get dirty() {
       return this.enabled !== this.base.enabled || Boolean(this.token) || this.clearToken;
+    },
+    get signInBlocked() {
+      return this.conflict || Boolean(this.token) || this.clearToken || (this.base.enabled && !this.enabled);
+    },
+    get needsCredential() {
+      return this.enabled && !this.base.credential_configured && !this.token && !this.clearToken;
     },
     prioritiesUpdated(detail) {
       const policy = detail?.policies?.find(item => item.source === 'gcd_api_v2');
@@ -85,8 +145,12 @@ function gcdApiSettings(seed, csrf) {
       const timeout = setTimeout(() => controller.abort(), 20000);
       try {
         const response = await fetch(url, {...options, signal: controller.signal,
-          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}});
-        return {ok: response.ok, status: response.status, data: response.ok ? await response.json() : null};
+          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf,
+            ...(credentialOrigin && {'X-GCD-Credential-Origin': credentialOrigin})}});
+        return {
+          ok: response.ok, status: response.status, data: response.ok ? await response.json() : null,
+          retryDuration: metadataRetryDuration(response.headers.get('Retry-After')),
+        };
       } finally { clearTimeout(timeout); this.controller = null; }
     },
     async reload() {
@@ -99,7 +163,8 @@ function gcdApiSettings(seed, csrf) {
         this.base = clone(response.data.find(item => item.source === 'gcd_api_v2'));
         this.enabled = this.base.enabled;
         this.token = ''; this.clearToken = false; this.clearSignIn(); this.conflict = false;
-        this.error = ''; this.message = '';
+        this.error = ''; this.message = 'Saved GCD API settings loaded.';
+        window.dispatchEvent(new CustomEvent('metadata-source-health-loaded', {detail: response.data}));
       } catch (_) {
         if (this.alive) this.error = 'Could not load GCD API settings. Your draft is kept; retry.';
       } finally { this.busy = false; }
@@ -110,8 +175,8 @@ function gcdApiSettings(seed, csrf) {
       if (this.enabled && this.clearToken) {
         this.error = 'Disable GCD API v2 before removing its saved token.'; return;
       }
-      if (this.enabled && !this.token && !this.base.credential_configured) {
-        this.error = 'Enter a token before enabling GCD API v2.'; return;
+      if (this.needsCredential) {
+        this.error = 'Enter a token before enabling GCD API v2, or select Sign in with GCD instead.'; return;
       }
       if (this.token && (!/^[\x21-\x7e]+$/.test(this.token) || this.token.length > 4096 || this.token.startsWith('enc:'))) {
         this.error = 'Enter your GCD API token without spaces or line breaks.'; return;
@@ -119,7 +184,7 @@ function gcdApiSettings(seed, csrf) {
       const base = clone(this.base);
       this.busy = true;
       try {
-        const response = await this.request('/api/v1/metadata/sources/gcd_api_v2', {
+        const response = await this.request('/api/v1/metadata/sources/gcd_api_v2/production', {
           method: 'PUT', body: JSON.stringify({revision: base.revision, enabled: this.enabled,
             priority: base.priority, domain_priorities: base.domain_priorities, settings: base.settings,
             ...(this.token && !this.clearToken ? {credential: this.token} : {}), clear_credential: this.clearToken}),
@@ -130,10 +195,15 @@ function gcdApiSettings(seed, csrf) {
           this.error = 'GCD API settings changed in another session. Your draft is kept. Load saved GCD API settings before retrying.';
           return;
         }
+        if (response.status === 404 || response.status === 405) {
+          this.error = upgradeMessage; return;
+        }
         if (!response.ok) throw new Error('save');
         this.base = clone(response.data); this.enabled = this.base.enabled;
         this.token = ''; this.clearToken = false; this.conflict = false;
-        this.message = 'GCD API settings saved. Connection checks use this saved configuration.';
+        this.message = this.enabled
+          ? 'GCD API settings saved. In Metadata sources, select Test connection for GCD API v2.'
+          : 'GCD API settings saved. GCD is disabled.';
         window.dispatchEvent(new CustomEvent('metadata-credentials-updated', {
           detail: {source: 'gcd_api_v2', previousRevision: base.revision, policy: response.data},
         }));
@@ -145,12 +215,12 @@ function gcdApiSettings(seed, csrf) {
       } finally { this.busy = false; }
     },
     async signIn() {
-      if (this.busy || this.dirty || !this.username || !this.password) return;
+      if (this.busy || this.signInBlocked || !this.username || !this.password) return;
       const base = clone(this.base);
       const input = {revision: base.revision, username: this.username, password: this.password};
       this.busy = true; this.error = ''; this.message = ''; this.clearSignIn();
       try {
-        const pending = this.request('/api/v1/metadata/sources/gcd_api_v2/sign-in', {
+        const pending = this.request('/api/v1/metadata/sources/gcd_api_v2/production/sign-in', {
           method: 'POST', body: JSON.stringify(input),
         });
         input.username = ''; input.password = '';
@@ -162,10 +232,13 @@ function gcdApiSettings(seed, csrf) {
           return;
         }
         if (!response.ok) {
+          const wait = response.retryDuration && 'Wait ' + response.retryDuration + ' before signing in again.';
           const messages = new Map([
             [400, 'GCD did not accept the sign-in or token. Check your GCD credentials. The saved source is unchanged.'],
-            [429, 'GCD is rate-limited. Wait before signing in again. The saved source is unchanged.'],
-            [502, 'GCD sign-in or its connection check failed. Try again later. The saved source is unchanged.'],
+            [404, upgradeMessage],
+            [405, upgradeMessage],
+            [429, 'GCD is rate-limited. ' + (wait || 'Wait before signing in again.') + ' The saved source is unchanged.'],
+            [502, 'GCD sign-in or its connection check failed. ' + (wait || 'Try again later.') + ' The saved source is unchanged.'],
             [504, 'GCD sign-in or its connection check timed out. Try again later. The saved source is unchanged.'],
           ]);
           if (!messages.has(response.status)) throw new Error('sign-in');
@@ -221,7 +294,7 @@ function metadataSourceSettings(seed, csrf) {
       this.metronError = ''; this.metronMessage = ''; this.metronConflict = false;
     },
     async saveMetron() {
-      if (this.busy || !this.metronDirty) return;
+      if (this.busy || this.metronConflict || !this.metronDirty) return;
       this.metronError = ''; this.metronMessage = '';
       if (this.metronEnabled && this.metronClear) {
         this.metronError = 'Disable Metron before removing its saved token.';
@@ -253,6 +326,10 @@ function metadataSourceSettings(seed, csrf) {
           this.metronError = 'Metron settings changed in another session. Your draft is kept. Load saved Metron settings before trying again.';
           return;
         }
+        if ([400, 401, 403, 404, 405, 422, 429].includes(response.status)) {
+          this.metronError = 'Could not save Metron settings. Your draft is kept; check the settings and retry.';
+          return;
+        }
         if (!response.ok) throw new Error('save');
         const policy = response.data;
         const current = this.sources.find(item => item.source === 'metron_api');
@@ -267,7 +344,10 @@ function metadataSourceSettings(seed, csrf) {
         this.healthMessage = '';
         this.metronMessage = 'Metron settings saved. Connection checks use this saved configuration.';
       } catch (_) {
-        if (this.alive) this.metronError = 'Could not save Metron settings. Your draft is kept; check the connection and retry.';
+        if (this.alive) {
+          this.metronConflict = true;
+          this.metronError = 'Could not confirm the save. Load saved Metron settings before retrying.';
+        }
       } finally { this.metronSaving = false; this.flushHealthRefresh(); }
     },
     async reloadMetron() {
@@ -279,6 +359,7 @@ function metadataSourceSettings(seed, csrf) {
         if (!this.alive) return;
         this.sources = response.data;
         this.acceptMetron(response.data.find(item => item.source === 'metron_api'));
+        this.healthMessage = '';
       } catch (_) {
         if (this.alive) this.metronError = 'Could not load Metron settings. Your draft is kept; check the connection and retry.';
       } finally { this.metronSaving = false; this.flushHealthRefresh(); }
@@ -293,6 +374,11 @@ function metadataSourceSettings(seed, csrf) {
       if (detail?.policy && detail.policy.source === detail.source) {
         const current = this.sources.find(item => item.source === detail.source);
         const descriptor = {...current, ...detail.policy};
+        if (current && detail.policy.revision > current.revision && Object.hasOwn(detail.policy, 'availability')) {
+          // The save confirms access for this revision, not the old credential's account health.
+          descriptor.account = null;
+          this.sources = this.sources.map(item => item.source === detail.source ? descriptor : item);
+        }
         // A same-page save may advance its own baseline, not an unseen external edit.
         this.savedSources = this.savedSources.map(item =>
           item.source === detail.source && item.revision === detail.previousRevision
@@ -306,6 +392,9 @@ function metadataSourceSettings(seed, csrf) {
     accept(data) {
       this.sources = clone(data);
       this.savedSources = clone(data);
+      this.restoreOrder(data);
+    },
+    restoreOrder(data) {
       this.order = data.map(item => item.source);
       this.domainOrders = {};
       for (const domain of Object.keys(this.domains)) {
@@ -352,7 +441,7 @@ function metadataSourceSettings(seed, csrf) {
     },
     reset() {
       if (this.busy) return;
-      this.accept(this.savedSources);
+      this.restoreOrder(this.savedSources);
       this.message = ''; this.error = ''; this.conflict = false;
     },
     async request(url, options = {}) {
@@ -418,9 +507,11 @@ function metadataSourceSettings(seed, csrf) {
     },
     status(item) {
       if (!item.capabilities.length && item.availability !== 'feature_disabled') return 'Not available in this build';
-      const state = item.availability || item.account?.status || item.last_status || 'not_checked';
+      return this.statusLabel(item.availability || item.account?.status || item.last_status || 'not_checked');
+    },
+    statusLabel(state) {
       return {
-        ok: 'Ready', empty: 'Ready', disabled: 'Disabled', feature_disabled: 'Not released yet',
+        ok: 'Ready', empty: 'Ready', disabled: 'Disabled', feature_disabled: 'Disabled by a deployment setting',
         not_implemented: 'Not available in this build', unconfigured: 'Not configured',
         invalid_configuration: 'Configuration needs attention', authentication_failed: 'Authentication required',
         rate_limited: 'Rate limited', timeout: 'Timed out', unavailable: 'Unavailable',
@@ -470,13 +561,19 @@ function metadataSourceSettings(seed, csrf) {
       } finally { this.retryLoading = false; }
     },
     canTest(item) { return item.enabled && item.capabilities.length > 0 && !item.availability; },
+    applyHealth(rows) {
+      this.sources = rows.map(item => {
+        const current = this.sources.find(row => row.source === item.source);
+        return current && current.revision > item.revision ? current : item;
+      });
+    },
     async refreshHealth() {
       if (this.busy) { this.healthRefreshPending = true; return; }
       this.refreshing = true;
       try {
         const response = await this.request('/api/v1/metadata/sources');
         if (!response.ok) throw new Error('load');
-        if (this.alive) this.sources = response.data;
+        if (this.alive) this.applyHealth(response.data);
       } catch (_) {
         if (this.alive) this.healthMessage = 'Could not refresh source status. Reload Metadata settings to check the saved configuration.';
       } finally { this.refreshing = false; this.flushHealthRefresh(); }
@@ -495,10 +592,9 @@ function metadataSourceSettings(seed, csrf) {
           return;
         }
         item.last_status = data.outcome.status;
-        this.healthMessage = this.labels[item.source] + ': ' + this.status(item) + '.';
-        if (data.outcome.retry_after_seconds != null) {
-          this.healthMessage += ' Retry in ' + data.outcome.retry_after_seconds + ' seconds.';
-        }
+        this.healthMessage = this.labels[item.source] + ': ' + this.statusLabel(data.outcome.status) + '.';
+        const wait = metadataRetryDuration(data.outcome.retry_after_seconds);
+        if (wait) this.healthMessage += ' Wait at least ' + wait + ' before retrying.';
       } catch (_) {
         if (this.alive) this.healthMessage = 'Could not check ' + this.labels[item.source] + '. Check the connection and retry.';
       } finally {

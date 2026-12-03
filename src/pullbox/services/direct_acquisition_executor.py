@@ -81,6 +81,7 @@ from pullbox.services.direct_artifact_quarantine import (
 from pullbox.services.direct_configuration_service import load_host_credential_material
 from pullbox.services.direct_download_history_adapter import sync_direct_download_history
 from pullbox.services.direct_host_reachability import record_direct_host_operational_result
+from pullbox.services.direct_pack_review import requires_retained_pack
 from pullbox.services.direct_paired_metadata import DirectMetadataReviewError
 from pullbox.services.direct_provider_capabilities import uses_internal_generic_https
 from pullbox.services.intervention_service import InterventionService
@@ -254,7 +255,7 @@ class DirectAcquisitionExecutor:
         try:
             _raise_if_cancelled(cancel_event)
             final_path = _recover_final_path(workspace, artifact)
-            if attempt.failure_code in RECOVERABLE_PACK_FAILURES:
+            if requires_retained_pack(attempt):
                 if final_path is None:
                     raise _missing_quarantine_error()
                 # A retained matching failure is never permission to trust changed content.
@@ -702,7 +703,9 @@ class DirectAcquisitionExecutor:
                         )
                         return _result(attempt, artifact)
                     attempt, artifact = await _load_attempt(session, acquisition_id, artifact_id)
-                await InterventionService().create_direct_attempt_intervention(session, attempt)
+                await InterventionService().create_direct_attempt_intervention(
+                    session, attempt, compared_fields=exc.compared_fields
+                )
                 await session.commit()
             else:
                 transition_artifact(artifact, DirectArtifactState.FAILED, at=self._now())

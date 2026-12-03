@@ -23,6 +23,7 @@ from pullbox.core.exceptions import (
     ImportDestinationValidationError,
     JobCancelledError,
     JobPausedError,
+    ValidationError,
 )
 from pullbox.core.file_ops import LibraryFileRegistrationOutcome
 from pullbox.core.file_safety import classify_resource_safety_exception
@@ -52,6 +53,7 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode, MatchConfidence
 from pullbox.models.series import Series
+from pullbox.services.import_comicinfo_pair import ImportPairReviewError
 from pullbox.services.import_file_match_targets import (
     PROVIDER_MISSING_ISSUE_PLACEHOLDER_KIND,
     PROVIDER_ZERO_ISSUE_PLACEHOLDER_KIND,
@@ -60,14 +62,23 @@ from pullbox.services.import_file_resolution import (
     load_importable_files,
     load_issue_lookup_for_series,
 )
+from pullbox.services.import_file_selection import set_review_file_selection
 from pullbox.services.import_folder_adoption import apply_import_series_folder_adoption
 from pullbox.services.import_job_actions import seed_action_sequence_cache
+from pullbox.services.import_metron_matching import (
+    file_metron_evidence,
+    revalidate_metron_import_target,
+)
+from pullbox.services.import_mixed_comicvine import mixed_comicvine_target_conflict
+from pullbox.services.import_mylar_followup import recorded_mylar_series
+from pullbox.services.import_mylar_native_identity import mylar_placement_conflict
 from pullbox.services.import_placement_recovery import (
     has_completed_direct_move_placement_record,
 )
 from pullbox.services.import_recovery_source import refresh_recovery_source
 from pullbox.services.import_referenced_sources import revalidate_mylar_in_place_file_root
 from pullbox.services.import_safety_diagnostics import build_import_safety_diagnostics
+from pullbox.services.import_xml_identity_conflict import local_comicvine_conflict
 from pullbox.utilities.settings import restore_file_from_utility_trash
 
 if TYPE_CHECKING:
@@ -1199,6 +1210,44 @@ async def process_import_series_files(
                 placeholder_progress_live_only = False
                 continue
 
+            if conflict := await mylar_placement_conflict(session, imp_file, resolved_issue):
+                if not recorded_mylar_series(current_job, item):
+                    raise ValidationError(conflict["rejection_reason"])
+                # Use the same restricted Follow-up as a conflict proven during scanning.
+                imp_file.status = ImportedFileStatus.NO_MATCH
+                imp_file.matched_issue_id = imp_file.matched_issue_cv_id = None
+                imp_file.match_method = imp_file.match_confidence = None
+                imp_file.error_message = conflict["rejection_reason"]
+                imp_file.diagnostics = {
+                    **dict(imp_file.diagnostics or {}),
+                    **conflict,
+                    "conflict_stage": "placement",
+                }
+                set_review_file_selection(imp_file, False)
+                await log_event(
+                    session,
+                    job_id,
+                    "WARNING",
+                    "import_file_metadata_conflict",
+                    message=f"Mylar issue match changed before placement: {imp_file.file_name}",
+                    imported_file_id=imp_file.id,
+                    diagnostics=conflict,
+                )
+                await session.commit()
+                placeholder_progress_live_only = False
+                continue
+            await revalidate_metron_import_target(session, imp_file, resolved_issue)
+            if mixed_conflict := mixed_comicvine_target_conflict(
+                imp_file, resolved_issue.series, resolved_issue
+            ):
+                raise ValidationError(str(mixed_conflict["rejection_reason"]))
+            if current_job.source_type == ImportSourceType.FILESYSTEM and (
+                cv_conflict := local_comicvine_conflict(
+                    file_metron_evidence(imp_file), resolved_issue.series, resolved_issue
+                )
+            ):
+                raise ValidationError(cv_conflict["rejection_reason"])
+
             confidence = _MATCH_CONFIDENCE_MAP.get(
                 imp_file.match_confidence or "", MatchConfidence.MEDIUM
             )
@@ -1228,6 +1277,7 @@ async def process_import_series_files(
                 continue
 
             comicinfo_payload: dict[str, Any] | None = None
+            metadata_review: dict[str, object] | None = None
             with session.no_autoflush:
                 try:
                     prepared = await prepare_file(
@@ -1312,19 +1362,29 @@ async def process_import_series_files(
                     comicinfo_payload_cache_key = (resolved_issue.id, str(prepared_source_path))
                     comicinfo_payload = comicinfo_payload_cache.get(comicinfo_payload_cache_key)
                     if comicinfo_payload is None:
-                        comicinfo_payload = await _build_comicinfo_payload_with_progress(
-                            session,
-                            resolved_issue,
-                            source_path=prepared_source_path,
-                            build_comicinfo_payload=build_comicinfo_payload,
-                            report_file_progress=report_file_progress,
-                            imp_file=imp_file,
-                            file_index=file_index,
-                            total_files=total_importable_files,
-                            defer_issue_enrichment=defer_comicinfo_enrichment,
-                        )
-                        comicinfo_payload_cache[comicinfo_payload_cache_key] = comicinfo_payload
+                        try:
+                            comicinfo_payload = await _build_comicinfo_payload_with_progress(
+                                session,
+                                resolved_issue,
+                                source_path=prepared_source_path,
+                                build_comicinfo_payload=build_comicinfo_payload,
+                                report_file_progress=report_file_progress,
+                                imp_file=imp_file,
+                                file_index=file_index,
+                                total_files=total_importable_files,
+                                defer_issue_enrichment=defer_comicinfo_enrichment,
+                            )
+                        except ImportPairReviewError as exc:
+                            effective_embedded_comicinfo = False
+                            metadata_review = {"error": exc.code, **exc.diagnostics()}
+                        else:
+                            comicinfo_payload_cache[comicinfo_payload_cache_key] = comicinfo_payload
 
+                issue_status_before_registration = {
+                    "issue_id": resolved_issue.id,
+                    "status": resolved_issue.status.value,
+                    "manual_skip": bool(resolved_issue.manual_skip),
+                }
                 registration_result = await register_file(
                     session,
                     Path(prepared.registration_source),
@@ -1440,24 +1500,39 @@ async def process_import_series_files(
                 and comicinfo_payload is not None
                 and resolved_issue.comicvine_id is not None
             )
-            if comicinfo_enrichment_deferred:
+            if comicinfo_enrichment_deferred or metadata_review:
                 diagnostics = dict(imp_file.diagnostics or {})
                 diagnostics[_COMICINFO_ENRICHMENT_DIAGNOSTIC_KEY] = {
-                    "status": "pending",
-                    "reason": "deferred_during_import",
+                    **(
+                        {
+                            "status": "failed",
+                            **metadata_review,
+                        }
+                        if metadata_review
+                        else {
+                            "status": "pending",
+                            "reason": "deferred_during_import",
+                            "queued_at": datetime.now(UTC).isoformat(),
+                        }
+                    ),
                     "issue_id": resolved_issue.id,
                     "issue_cv_id": resolved_issue.comicvine_id,
                     "library_file_id": library_file.id,
                     "artifact_path": library_file.file_path,
-                    "queued_at": datetime.now(UTC).isoformat(),
                 }
                 imp_file.diagnostics = diagnostics
                 await log_event(
                     session,
                     job_id,
-                    "DEBUG",
-                    "import_file_comicinfo_enrichment_deferred",
-                    message=f"Deferred full ComicInfo metadata refresh: {final_file_name}",
+                    "WARNING" if metadata_review else "DEBUG",
+                    "import_file_metadata_needs_review"
+                    if metadata_review
+                    else "import_file_comicinfo_enrichment_deferred",
+                    message=(
+                        f"Imported without changing embedded metadata: {final_file_name}"
+                        if metadata_review
+                        else f"Deferred full ComicInfo metadata refresh: {final_file_name}"
+                    ),
                     source_path=imp_file.file_path,
                     destination_path=library_file.file_path,
                     library_file_id=library_file.id,
@@ -1483,6 +1558,7 @@ async def process_import_series_files(
                 payload={
                     "imported_file_id": imp_file.id,
                     "library_file_id": library_file.id,
+                    "issue_status_before_registration": issue_status_before_registration,
                     "destination_path": library_file.file_path,
                     "destination_signature": dict(library_file.source_signature or {}),
                     "original_source_path": str(prepared.original_source),
@@ -1526,7 +1602,9 @@ async def process_import_series_files(
                     ),
                 },
             )
-            if comicinfo_enrichment_deferred and isinstance(placement_action.id, int):
+            if (comicinfo_enrichment_deferred or metadata_review) and isinstance(
+                placement_action.id, int
+            ):
                 diagnostics = dict(imp_file.diagnostics)
                 diagnostics[_COMICINFO_ENRICHMENT_DIAGNOSTIC_KEY] = {
                     **diagnostics[_COMICINFO_ENRICHMENT_DIAGNOSTIC_KEY],

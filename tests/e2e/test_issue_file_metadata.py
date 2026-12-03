@@ -209,8 +209,13 @@ def test_partial_recovery_dismiss_requires_confirmation_without_repairing(
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("tron", 1280)])
+@pytest.mark.parametrize(
+    "editor,restore",
+    [(False, False), (True, False), (True, True)],
+    ids=["classic", "issue-editor", "restore-editor"],
+)
 def test_recovery_review_scrolls_and_finishes_without_reacquisition(
-    authed_page, seeded_server, theme, width
+    authed_page, seeded_server, theme, width, editor, restore
 ):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 600})
@@ -219,14 +224,41 @@ def test_recovery_review_scrolls_and_finishes_without_reacquisition(
     page.route(endpoint + "/job", lambda route: route.fulfill(json=state))
 
     def preview(route):
-        selected = route.request.post_data_json.get("choices", {}).get("series.issue_count")
+        body = route.request.post_data_json
+        selected = body.get("choices", {}).get("series.issue_count")
+        editable = editor and "editor" in body
         route.fulfill(
             json={
                 "issue_id": 1,
                 "file_name": "Nice House 002.cbz",
                 "review_key": "a" * 64,
                 "ready": bool(selected),
-                "unchanged": bool(selected),
+                "unchanged": bool(selected) and not restore,
+                "restores_copy": restore,
+                "editor_available": editor,
+                "editor_fields": [
+                    {
+                        "key": "issue.title",
+                        "label": "Title",
+                        "current": "Original",
+                        "editable": True,
+                        "input_type": "text",
+                        "differs": False,
+                        "options": [{"source": "library", "value": "Original"}],
+                    },
+                    {
+                        "key": "issue.description",
+                        "label": "Summary",
+                        "current": "",
+                        "editable": True,
+                        "input_type": "textarea",
+                        "differs": True,
+                        "options": [{"source": "MetronInfo.xml", "value": "Retained file summary"}],
+                    },
+                ]
+                if editable
+                else [],
+                "editor_changed": bool(body.get("editor", {}).get("edits")),
                 "changes": [],
                 "conflicts": [
                     {
@@ -248,6 +280,18 @@ def test_recovery_review_scrolls_and_finishes_without_reacquisition(
         assert route.request.post_data_json == {
             "review_key": "a" * 64,
             "choices": {"series.issue_count": "library"},
+            **(
+                {
+                    "editor": {
+                        "edits": {
+                            "title": {"source": "custom", "value": "Reviewed"},
+                            "description": {"source": "MetronInfo.xml"},
+                        }
+                    }
+                }
+                if editor
+                else {}
+            ),
         }
         state.update(
             job={
@@ -271,17 +315,34 @@ def test_recovery_review_scrolls_and_finishes_without_reacquisition(
     )
     dialog = page.get_by_role("dialog", name="Recover downloaded file", exact=True)
     expect(dialog).to_be_visible()
-    expect(dialog.get_by_role("button", name="Finish recovery")).to_be_disabled()
+    finish = dialog.get_by_role(
+        "button", name="Restore and finish recovery" if restore else "Finish recovery", exact=True
+    )
+    expect(finish).to_be_disabled()
+    if editor:
+        dialog.get_by_role("button", name="Edit issue fields", exact=True).click()
+        if restore:
+            expect(
+                dialog.get_by_text("Approved issue corrections are saved", exact=False)
+            ).to_be_visible()
+        dialog.get_by_role("button", name="All fields", exact=True).click(timeout=3000)
+        dialog.get_by_role("checkbox", name="Update Title", exact=True).check()
+        dialog.get_by_role("button", name="Value source for Title", exact=True).click()
+        page.get_by_role("option", name="Enter correction", exact=True).click()
+        dialog.get_by_label("New Title", exact=True).fill("Reviewed")
+        dialog.get_by_role("checkbox", name="Update Summary", exact=True).check()
+        dialog.get_by_role("button", name="Use MetronInfo.xml", exact=True).click()
+        expect(finish).to_be_disabled()
     dialog.get_by_role("radio", name="Library 12").check()
     dialog.get_by_role("button", name="Update preview", exact=True).click()
-    expect(dialog.get_by_role("button", name="Finish recovery")).to_be_enabled()
+    expect(finish).to_be_enabled()
     box = dialog.bounding_box()
     assert box["y"] >= 0 and box["y"] + box["height"] <= 600
     assert dialog.locator(".modal-body").evaluate("el => getComputedStyle(el).overflowY") == "auto"
     assert_no_axe_violations(
         page, name=f"recovery-metadata-{theme}", include=['[aria-labelledby="file-metadata-title"]']
     )
-    dialog.get_by_role("button", name="Finish recovery").click()
+    finish.click()
     expect(
         dialog.get_by_text("Recovery complete. The queue entry has been resolved.")
     ).to_be_visible()
@@ -335,6 +396,7 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000})
     state = {"job": None}
+    summary = "Preserved summary"
     endpoint = "**/api/v1/issues/1/file-metadata"
     page.route(endpoint + "/job", lambda route: route.fulfill(json=state))
     page.route(
@@ -351,7 +413,7 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
                         "document": "MetronInfo.xml",
                         "field": "Summary",
                         "before": None,
-                        "after": "Preserved summary",
+                        "after": summary,
                     }
                 ],
             }
@@ -388,14 +450,31 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
     dialog.get_by_role("button", name="Write both metadata files").click()
     expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "42")
     expect(dialog.get_by_role("button", name="Cancel write")).to_be_visible()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    button.click()
+    expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "42")
     state["job"]["state"] = "COMPLETED"
     state["job"]["percent"] = 100
     expect(dialog.get_by_text("Both metadata files are up to date.")).to_be_visible()
-    dialog.get_by_role("button", name="Preview again", exact=True).click()
+    summary = "New summary after refresh"
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    button.click()
+    expect(dialog.get_by_text(summary, exact=False)).to_be_visible()
     expect(dialog.get_by_role("button", name="Write both metadata files")).to_be_visible()
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()
     expect(button).to_be_focused()
+    page.route(
+        endpoint + "/preview",
+        lambda route: route.fulfill(status=409, json={"detail": "The comic changed."}),
+        times=1,
+    )
+    button.click()
+    expect(dialog.get_by_role("alert")).to_have_text("The comic changed.")
+    expect(dialog.get_by_text(summary, exact=False)).to_be_hidden()
+    expect(dialog.get_by_role("button", name="Write both metadata files")).to_be_hidden()
+    dialog.get_by_role("button", name="Preview again", exact=True).click()
+    expect(dialog.get_by_text(summary, exact=False)).to_be_visible()
     assert not errors
 
 

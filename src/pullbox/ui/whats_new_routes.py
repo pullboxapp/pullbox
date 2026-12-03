@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
-from datetime import date
+from datetime import UTC, date, datetime
 from functools import cmp_to_key
-from math import ceil
+from math import ceil, isfinite
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import urlencode
 
@@ -20,14 +21,19 @@ from pullbox.core.metadata_identity import MetadataSource
 from pullbox.services.series_interest import active_watches
 from pullbox.services.whats_new_actions import (
     WhatsNewSelectionError,
+    can_offer_watch,
     load_release_selection,
     local_release_series,
     positive_id,
     release_series_id,
+    selectable_release_id,
+    series_published_as_of,
 )
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
+from pullbox.services.whats_new_exact_add import current_release_evidence, release_offers
 from pullbox.services.whats_new_grab import cache_fingerprint, has_grab_capability
 from pullbox.services.whats_new_issue_state import ReleaseIssueStatus, local_release_issues
+from pullbox.services.whats_new_library_matches import native_library_matches
 from pullbox.ui.series_routes import _request_search_cache, load_add_series_search_context
 
 if TYPE_CHECKING:
@@ -80,6 +86,10 @@ async def find_release_series(
 
 
 _DEFAULT_SORT = "release"
+_LOCG_EDITION_URL = re.compile(
+    r"https://leagueofcomicgeeks\.com/comic/([1-9][0-9]*)/[a-z0-9]+(?:-[a-z0-9]+)*"
+    r"(?:\?variant=([1-9][0-9]*))?"
+)
 _VALID_WINDOWS = {"current", "upcoming"}
 _VALID_SORTS = {
     "release",
@@ -181,7 +191,12 @@ async def whats_new_page(
     active_model = current_week_model if active_window == "current" else upcoming_model
     actions_enabled = get_settings().metadata_whats_new_actions_enabled
     if actions_enabled:
-        await _decorate_release_actions(session, [current_week_model, upcoming_model])
+        feeds = [row for row in (current_week, upcoming) if row is not None]
+        if store_date is not None and current_week != await service.get_latest_current_week(
+            session
+        ):
+            feeds = []
+        await _decorate_release_actions(session, [current_week_model, upcoming_model], feeds)
     ctx = _ctx(
         request,
         user,
@@ -203,7 +218,10 @@ async def whats_new_page(
         upcoming_week_nav=upcoming_week_nav,
         whats_new_actions_enabled=actions_enabled,
     )
-    if request.headers.get("HX-Request") == "true":
+    if (
+        request.headers.get("HX-Request") == "true"
+        and request.headers.get("HX-History-Restore-Request") != "true"
+    ):
         return _templates().TemplateResponse(
             request,
             "partials/whats_new_results_bundle.html",
@@ -234,7 +252,7 @@ def _view_model(
 
 
 async def _decorate_release_actions(
-    session: DbSession, models: list[dict[str, object] | None]
+    session: DbSession, models: list[dict[str, object] | None], feeds: list[WhatsNewReleaseCache]
 ) -> None:
     """One bounded ownership lookup for the visible release rows; no provider I/O."""
     releases: list[dict[str, Any]] = []
@@ -246,7 +264,7 @@ async def _decorate_release_actions(
         for release in payload.get("issues", []):
             release["discovery_cache_id"] = model["cache_id"]
             release["discovery_fingerprint"] = model["discovery_fingerprint"]
-            release["discovery_release_id"] = positive_id(release.get("locg_issue_id"))
+            release["discovery_release_id"] = selectable_release_id(release)
             try:
                 release["discovery_series_id"] = release_series_id(release)
             except WhatsNewSelectionError:
@@ -268,9 +286,26 @@ async def _decorate_release_actions(
             session, (r["discovery_series_id"] for r in releases if r["discovery_series_id"])
         )
     }
+    as_of = datetime.now(UTC).date()
+    today = date.today()
+    unresolved = {
+        r["discovery_series_id"]
+        for r in releases
+        if r["discovery_release_id"]
+        and r["discovery_series_id"]
+        and r["discovery_series_id"] not in owners
+    }
+    evidence = await current_release_evidence(feeds if unresolved else [])
+    native = await native_library_matches(session, evidence, unresolved)
+    offers = await release_offers(session, evidence, unresolved - native.keys() - watches.keys())
     for release, issue_state in zip(releases, issue_states, strict=True):
         release["local_issue"] = issue_state
-        if can_grab and issue_state and issue_state.state is ReleaseIssueStatus.MISSING:
+        if (
+            release["discovery_release_id"]
+            and can_grab
+            and issue_state
+            and issue_state.state is ReleaseIssueStatus.MISSING
+        ):
             release["grab_selection"] = {
                 "cache_id": release["discovery_cache_id"],
                 "release_id": int(release["discovery_release_id"]),
@@ -280,15 +315,31 @@ async def _decorate_release_actions(
         series = owners.get(release["discovery_series_id"])
         if series is not None:
             release["local_series"] = {"id": series.id, "monitored": series.monitored}
+        elif release["discovery_release_id"] and (
+            badge := native.get(release["discovery_series_id"])
+        ):
+            release["local_series"] = badge
+            release["native_series_match"] = True
         watch = watches.get(release["discovery_series_id"])
+        if (
+            (offer := offers.get(release["discovery_series_id"]))
+            and release["discovery_release_id"]
+            and series_published_as_of(release.get("series"), as_of)
+        ):
+            release_id = int(release["discovery_release_id"])
+            release["exact_offer"] = {
+                "cache_id": release["discovery_cache_id"],
+                "release_id": release_id,
+                "fingerprint": offer.fingerprint(release["discovery_fingerprint"], release_id),
+            }
         if watch is not None:
             release["watch_id"] = watch.id
             release["watch_state"] = watch.state.value
-        store_date = release.get("store_date")
-        release["watchable"] = bool(
-            release["discovery_series_id"]
-            and isinstance(store_date, date)
-            and store_date > date.today()
+        release["watchable"] = can_offer_watch(
+            release["discovery_series_id"],
+            release.get("store_date"),
+            today=today,
+            series_published=series_published_as_of(release.get("series"), as_of),
         )
 
 
@@ -787,10 +838,36 @@ def _release_view(value: object) -> object:
     if not isinstance(value, dict):
         return value
     release = dict(value)
-    release["price"] = _parse_float(release.get("price"))
+    release["locg_url"] = _edition_link(release.get("locg_url"), release.get("locg_issue_id"))
+    price = _parse_float(release.get("price"))
+    release["price"] = price if price is not None and isfinite(price) and price >= 0 else None
+    release["price_label"] = _price_label(release["price"], release.get("currency"))
     if "store_date" in release:
         release["store_date"] = _parse_date(release["store_date"])
     return release
+
+
+def _edition_link(url: object, release_id: object) -> str | None:
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    match = _LOCG_EDITION_URL.fullmatch(url)
+    if match is None:
+        return None
+    # Cover editions use their parent's path and identify themselves in the query.
+    base, variant = match.groups()
+    return url if base != variant and (variant or base) == positive_id(release_id) else None
+
+
+def _price_label(price: float | None, currency: object) -> str | None:
+    if price is None:
+        return None
+    code = currency.strip().upper() if isinstance(currency, str) else ""
+    amount = f"{price:.2f}"
+    if code == "USD":
+        return f"${amount}"
+    if len(code) == 3 and code.isascii() and code.isalpha():
+        return f"{code} {amount}"
+    return amount
 
 
 def _release_group_key(release: dict[str, Any]) -> tuple[object, ...] | None:
@@ -861,7 +938,10 @@ def _parse_float(value: object) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int | float):
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError:
+            return None
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:

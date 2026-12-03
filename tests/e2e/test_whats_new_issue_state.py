@@ -143,6 +143,33 @@ def test_real_release_state_links_reflow_and_accessibility(
     expect(page).to_have_url(f"{seeded_server}/issues/{issue_ids[0]}")
 
 
+def test_back_from_issue_restores_page_size_and_current_status(issue_state_page, seeded_server):
+    page, issue_ids = issue_state_page
+    page.goto(f"{seeded_server}/whats-new")
+    size = page.get_by_test_id("whats-new-per-page-select").get_by_role("button")
+    size.click()
+    page.get_by_role("option", name="100", exact=True).click()
+    page.wait_for_url("**/whats-new?**per_page=100**")
+    list_url = page.url
+    row = page.get_by_test_id("whats-new-release-row").filter(has_text="Atlas Deluxe")
+    expect(row.get_by_test_id("whats-new-issue-state")).to_have_text("Missing")
+    row.get_by_test_id("whats-new-local-issue").click()
+    expect(page).to_have_url(f"{seeded_server}/issues/{issue_ids[0]}")
+    response = page.request.put(
+        f"{seeded_server}/api/v1/issues/{issue_ids[0]}",
+        data={"status": "skipped"},
+        headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+    )
+    assert response.ok, response.text()
+    page.go_back()
+    expect(page).to_have_url(list_url)
+    expect(size).to_have_text("100")
+    expect(row.get_by_test_id("whats-new-issue-state")).to_have_text("Skipped")
+    expect(row.get_by_test_id("whats-new-local-issue")).to_have_attribute(
+        "href", f"/issues/{issue_ids[0]}"
+    )
+
+
 def test_release_state_reads_actual_changes_on_reload(issue_state_page, seeded_server):
     page, issue_ids = issue_state_page
     page.goto(f"{seeded_server}/whats-new")

@@ -33,7 +33,8 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Coroutine, Generator
+    from typing import Any
 
     from playwright.sync_api import Browser, Page
 
@@ -310,6 +311,10 @@ _TEST_COVER_PNG = base64.b64decode(
 )
 
 
+def seeded_library_dir() -> Path:
+    return Path(os.environ["PULLBOX_DATA_DIR"]).resolve() / "pullbox-e2e-library"
+
+
 async def _seed_series_library_data() -> None:
     """Seed a small /series dataset so E2E tests exercise real list states."""
     from datetime import UTC, date, datetime
@@ -360,16 +365,17 @@ async def _seed_series_library_data() -> None:
 
         primary_publisher = Publisher(name="DC Comics")
         secondary_publisher = Publisher(name="Image Comics")
+        seed_root = seeded_library_dir()
         library_root = LibraryRoot(
             name="E2E Library",
-            path="/tmp/pullbox-e2e-library",
+            path=str(seed_root),
             enabled=True,
         )
         session.add_all([primary_publisher, secondary_publisher, library_root])
         await session.flush()
 
         comics_directory = await session.get(SystemConfig, "comics_directory")
-        e2e_library_path = str(Path("/tmp/pullbox-e2e-library").resolve())
+        e2e_library_path = str(seed_root)
         if comics_directory is None:
             session.add(
                 SystemConfig(
@@ -391,9 +397,7 @@ async def _seed_series_library_data() -> None:
         ]
 
         for idx, (title, year, status, monitored, publisher) in enumerate(seeded_series, start=1):
-            series_path = Path(
-                f"/tmp/pullbox-e2e-library/{idx:02d}-{title.lower().replace(' ', '-')}"
-            )
+            series_path = seed_root / f"{idx:02d}-{title.lower().replace(' ', '-')}"
             series_path.mkdir(parents=True, exist_ok=True)
             series = Series(
                 title=title,
@@ -725,7 +729,7 @@ async def _seed_series_library_data() -> None:
                     )
                 )
 
-        misc_folder = Path("/tmp/pullbox-e2e-library/99-misc-folder")
+        misc_folder = seed_root / "99-misc-folder"
         misc_folder.mkdir(parents=True, exist_ok=True)
         (misc_folder / "notes.txt").write_text("not tracked", encoding="utf-8")
         (misc_folder / "tracked-note.cbz").write_bytes(b"cbz")
@@ -742,7 +746,7 @@ async def _seed_series_library_data() -> None:
         )
 
         for index in range(90):
-            scroll_folder = Path(f"/tmp/pullbox-e2e-library/zz-scroll-{index:03d}")
+            scroll_folder = seed_root / f"zz-scroll-{index:03d}"
             scroll_folder.mkdir(parents=True, exist_ok=True)
             scroll_file = scroll_folder / "tracked.cbz"
             scroll_file.write_bytes(b"cbz")
@@ -1089,11 +1093,11 @@ async def _reset_seeded_reader_state() -> None:
     """Restore the mutable Batman reader row shared by seeded E2E tests."""
     from datetime import UTC, datetime
 
-    from sqlalchemy import select
+    from sqlalchemy import delete, select
 
     from pullbox.database import get_session_factory
     from pullbox.models.issue import Issue
-    from pullbox.models.reader import IssueReaderState
+    from pullbox.models.reader import IssueReaderState, SeriesReaderBookmark
     from pullbox.models.series import Series
     from pullbox.models.user import User
 
@@ -1113,6 +1117,14 @@ async def _reset_seeded_reader_state() -> None:
         if state is None:
             raise RuntimeError("Seeded Batman reader state is missing.")
 
+        await session.execute(
+            delete(SeriesReaderBookmark).where(
+                SeriesReaderBookmark.user_id == state.user_id,
+                SeriesReaderBookmark.series_id.in_(
+                    select(Issue.series_id).where(Issue.id == state.issue_id)
+                ),
+            )
+        )
         now = datetime.now(tz=UTC)
         state.last_page_index = 1
         state.content_revision = "e2e-reading-revision"
@@ -1130,17 +1142,34 @@ async def _reset_seeded_reader_state() -> None:
 # ── Server Fixtures ───────────────────────────────────────────────────
 
 
+class _LiveServerURL(str):
+    """Carry the server loop alongside its URL for fixtures using the app's DB pool."""
+
+    loop: asyncio.AbstractEventLoop
+
+    def run_on_server[T](self, coro: Coroutine[Any, Any, T]) -> T:
+        future = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        try:
+            return future.result(timeout=30)
+        except TimeoutError:
+            future.cancel()
+            raise
+
+
 @contextlib.contextmanager
-def _running_live_server() -> Generator[str, None, None]:
-    """Start an isolated live uvicorn server with a fresh migrated database."""
+def _running_live_server(
+    *, before_migration: Callable[[Path, Path], None] | None = None
+) -> Generator[_LiveServerURL, None, None]:
+    """Start an isolated live server, optionally upgrading an existing test library."""
     port = _find_free_port()
-    base_url = f"http://127.0.0.1:{port}"
+    base_url = _LiveServerURL(f"http://127.0.0.1:{port}")
 
     # Create a temp directory for the test database
-    tmp_dir = tempfile.mkdtemp(prefix="pullbox-e2e-")
-    db_path = Path(tmp_dir) / "e2e_test.db"
+    # The app-owned catalog rejects symlink ancestors, including macOS's /var alias.
+    tmp_dir = Path(tempfile.mkdtemp(prefix="pullbox-e2e-")).resolve(strict=True)
+    db_path = tmp_dir / "e2e_test.db"
     db_url = f"sqlite+aiosqlite:///{db_path}"
-    data_dir = Path(tmp_dir) / "data"
+    data_dir = tmp_dir / "data"
     logs_dir = data_dir / "logs"
     covers_dir = data_dir / "covers"
     temp_dir = data_dir / "tmp"
@@ -1148,6 +1177,8 @@ def _running_live_server() -> Generator[str, None, None]:
     library_root = data_dir / "library"
     for path in (data_dir, logs_dir, covers_dir, temp_dir, backup_dir, library_root):
         path.mkdir(parents=True, exist_ok=True)
+    if before_migration is not None:
+        before_migration(db_path, library_root)
 
     # Set env vars for the app and alembic
     env_overrides = {
@@ -1163,7 +1194,7 @@ def _running_live_server() -> Generator[str, None, None]:
         "PULLBOX_LIBRARY_ROOT": str(library_root),
         # The manual-creation E2E module covers the explicit feature-on state.
         "PULLBOX_STORY_ARC_MANUAL_CREATE_ENABLED": "true",
-        # The session-scoped browser suite intentionally sends far more traffic
+        # A browser test module intentionally sends far more traffic
         # than one real client would within a minute. Keep rate limiting active
         # while preventing unrelated E2E modules from exhausting shared quotas.
         "PULLBOX_RATE_LIMIT_ENABLED": "true",
@@ -1222,6 +1253,7 @@ def _running_live_server() -> Generator[str, None, None]:
 
     try:
         _wait_for_server(base_url, timeout=20.0)
+        base_url.loop = server.servers[0].get_loop()
         yield base_url
     finally:
         server.should_exit = True
@@ -1261,9 +1293,9 @@ def _running_live_server() -> Generator[str, None, None]:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-@pytest.fixture(scope="session")
-def live_server() -> Generator[str, None, None]:
-    """Start a live uvicorn server with a fresh database and migrations."""
+@pytest.fixture(scope="module")
+def live_server() -> Generator[_LiveServerURL, None, None]:
+    """Keep a module's real migrations, imports and library edits out of other modules."""
     with _running_live_server() as base_url:
         yield base_url
 
@@ -1348,8 +1380,8 @@ def first_run_server() -> Generator[str, None, None]:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-@pytest.fixture(scope="session")
-def seeded_server(live_server: str) -> Generator[str, None, None]:
+@pytest.fixture(scope="module")
+def seeded_server(live_server: _LiveServerURL) -> Generator[str, None, None]:
     """Seed the live server with test data (admin user, series, issues).
 
     Creates an admin user via the setup API endpoint, then adds
@@ -1382,15 +1414,18 @@ def seeded_server(live_server: str) -> Generator[str, None, None]:
     if login_resp.status_code != 200:
         raise RuntimeError(f"Login failed ({login_resp.status_code}): {login_resp.text}")
 
-    _run_async_blocking(_seed_series_library_data())
-    _run_async_blocking(_seed_usage_stats_choice())
+    async def seed() -> None:
+        await _seed_series_library_data()
+        await _seed_usage_stats_choice()
+
+    live_server.run_on_server(seed())
 
     yield live_server
 
 
 @pytest.fixture
 def seeded_reader_state_guard(seeded_server: str) -> Generator[None, None, None]:
-    """Prevent reader mutations from leaking through the session-scoped E2E seed."""
+    """Prevent reader mutations from leaking through the shared module seed."""
     _run_async_blocking(_reset_seeded_reader_state())
     try:
         yield
@@ -1398,7 +1433,7 @@ def seeded_reader_state_guard(seeded_server: str) -> Generator[None, None, None]
         _run_async_blocking(_reset_seeded_reader_state())
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")
 def auth_session_cookie(seeded_server: str) -> dict[str, str]:
     """Return a reusable authenticated session cookie for browser tests."""
     import httpx
@@ -1431,7 +1466,7 @@ def auth_session_cookie(seeded_server: str) -> dict[str, str]:
 def authed_page(page: Page, auth_session_cookie: dict[str, str]) -> Page:
     """A Playwright page that is logged in as the admin user.
 
-    Uses a session-scoped authenticated cookie rather than logging in
+    Uses a cookie belonging to the module's seeded database rather than logging in
     through the API for every test.
     """
     page.context.add_cookies([auth_session_cookie])

@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import joinedload, selectinload
@@ -19,6 +19,7 @@ from pullbox.composition.airdcpp import (
 from pullbox.config import get_settings
 from pullbox.core.exceptions import ConfigurationError, NotFoundError, ValidationError
 from pullbox.core.file_safety import classify_resource_safety_exception
+from pullbox.core.library_import_review import ImportTargetReviewError, import_target_version
 from pullbox.models.airdcpp import AirDcppAcquisition
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
@@ -74,9 +75,11 @@ from pullbox.services.issue_import_service import (
     prepare_manual_issue_import,
 )
 from pullbox.services.issue_service import IssueService
+from pullbox.services.manual_import_identity import check_manual_import_identity, identity_conflict
 from pullbox.services.manual_import_metadata_review import (
-    ManualImportMetadataPreview,
-    preview_manual_import_metadata,
+    ManualSourcePreview,
+    other_verified_issue_id,
+    preview_manual_source_metadata,
 )
 from pullbox.services.manual_paired_metadata import read_manual_metadata_plan
 from pullbox.services.release_validator import (
@@ -1210,17 +1213,19 @@ async def download_issue(
 
 @router.post(
     "/{issue_id}/import-file/metadata-preview",
-    response_model=ManualImportMetadataPreview | None,
+    response_model=ManualSourcePreview | None,
 )
 async def preview_import_file_metadata(
     issue_id: int,
     body: ManualFileImportPreviewRequest,
     _user: AuthenticatedUser,
     session: DbSession,
-) -> ManualImportMetadataPreview | None:
+    response: Response,
+) -> ManualSourcePreview | None:
     """Review the selected source without registering it or modifying either file."""
     from pullbox.config import get_settings
     from pullbox.services.issue_file_metadata import file_metadata_error
+    from pullbox.services.metadata_assembly import EmbeddedIdentityMismatchError
 
     try:
         prepared = await prepare_manual_issue_import(
@@ -1228,6 +1233,10 @@ async def preview_import_file_metadata(
             issue_id=issue_id,
             file_path=body.file_path,
             move_to_library=body.move_to_library,
+        )
+        await check_manual_import_identity(session, prepared.issue, prepared.source_path)
+        response.headers["X-Pullbox-Import-Target"] = await import_target_version(
+            prepared.issue.library_file
         )
         if not (
             get_settings().metadata_paired_import_writer_enabled
@@ -1237,9 +1246,41 @@ async def preview_import_file_metadata(
         plan = await read_manual_metadata_plan(session, issue_id)
         source = prepared.source_path
         await session.rollback()
-        return (await preview_manual_import_metadata(plan, source, body.choices)).preview
+        from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+        from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
+        from pullbox.services.issue_file_metadata import repairable_metadata_field_error
+
+        editor = body.editor
+        try:
+            reviewed = await preview_manual_source_metadata(
+                plan, source, body.choices, editor=editor
+            )
+        except ArchiveMetadataRenderError as exc:
+            if editor is not None or body.choices or not repairable_metadata_field_error(exc):
+                raise
+            reviewed = await preview_manual_source_metadata(
+                plan, source, {}, editor=IssueMetadataEditorReview()
+            )
+            if reviewed.preview.ready:
+                raise
+        return ManualSourcePreview(
+            **reviewed.preview.model_dump(),
+            editor_fields=reviewed.editor_fields,
+            changes=reviewed.changes,
+            existing_file_id=plan.existing_file[0] if plan.existing_file else None,
+        )
     except ManualIssueImportError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        raise HTTPException(
+            status_code=exc.status_code, detail=exc.detail, headers=exc.headers
+        ) from exc
+    except ConfigurationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except EmbeddedIdentityMismatchError as exc:
+        linked_id = await other_verified_issue_id(session, exc.embedded, issue_id)
+        conflict = identity_conflict(exc.embedded, exc.verified.external_id, linked_id)
+        raise HTTPException(
+            conflict.status_code, conflict.detail, headers=conflict.headers
+        ) from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=file_metadata_error(exc)) from exc
 
@@ -1270,12 +1311,18 @@ async def import_file_for_issue(
         result = await execute_manual_issue_import(
             session,
             prepared,
+            preserve_source=body.preserve_source,
+            reviewed_target=body.reviewed_target,
             allow_resource_safety_exception=body.allow_resource_safety_exception,
             metadata_approval=body.metadata_approval,
         )
         library_file = result.library_file
     except ManualIssueImportError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        raise HTTPException(
+            status_code=exc.status_code, detail=exc.detail, headers=exc.headers
+        ) from exc
+    except ImportTargetReviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ConfigurationError as exc:

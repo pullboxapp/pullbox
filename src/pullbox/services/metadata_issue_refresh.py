@@ -26,8 +26,10 @@ from pullbox.services.metadata_locg_enrichment import (
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, read_series_refresh_state
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 logger = structlog.get_logger(__name__)
 
@@ -90,15 +92,23 @@ async def refresh_issue_from_sources(
             SourceStatus.FEATURE_DISABLED,
         }
     ]
+    notices = []
+    for outcome in failures:
+        action = source_access_detail(outcome) or (
+            "linked issue not found; review the provider match"
+            if outcome.status in {SourceStatus.EMPTY, SourceStatus.NOT_FOUND}
+            else "could not refresh this issue; check Metadata settings"
+        )
+        notices.append(f"{SOURCE_LABELS[outcome.source]}: {action}.")
     if not fetched.candidates and (
         failures
         or not any(
             item.status in {SourceStatus.OK, SourceStatus.NOT_QUERIED} for item in fetched.outcomes
         )
     ):
+        guidance = " ".join(notices) or "Check Metadata settings or try again later."
         raise ValueError(
-            "No linked provider could refresh this issue. Check Metadata settings "
-            "or try again later; no metadata was changed."
+            f"No linked provider could refresh this issue. No metadata was changed. {guidance}"
         )
     if any(
         not isinstance(item, ProviderIssueRead)
@@ -156,4 +166,4 @@ async def refresh_issue_from_sources(
         series_id=series_id,
         partial=bool(failures),
     )
-    return IssueRefreshRead(issue_id=issue_id, outcomes=failures)
+    return IssueRefreshRead(issue_id=issue_id, outcomes=failures, notices=notices)

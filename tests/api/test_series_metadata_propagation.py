@@ -7,6 +7,10 @@ from zipfile import ZipFile
 import pytest
 
 from pullbox.models import Issue, LibraryFile, Series
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
+from pullbox.services.issue_file_metadata_recovery import recover_file_metadata_jobs
+from pullbox.services.series_metadata_editor import prepare_series_editor, save_series_editor
 from pullbox.utilities.executors.file_metadata import FileMetadataExecutor
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobType
@@ -91,9 +95,379 @@ async def test_preview_then_selected_write_preserves_canonical_and_pages(
         assert report["counts"]["current"] == 1, report
 
 
+async def test_changed_publication_requires_review_before_retry_without_replaying(
+    authenticated_client, sec_db, tmp_path, queue, monkeypatch
+):
+    from dataclasses import replace
+    from uuid import UUID, uuid4
+
+    from sqlalchemy import select
+
+    from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
+    from pullbox.services import issue_file_metadata
+    from pullbox.services.archive_metadata_publication import load_archive_publication
+    from pullbox.services.series_metadata_propagation import interrupted_write_item
+    from pullbox.utilities.models import UtilityJob
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        series_id = plan.target.binding.metadata.series.local_id
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/series/{series_id}/metadata-propagation"
+        headers = csrf(authenticated_client)
+        response = await authenticated_client.post(
+            endpoint + "/preview", json={"fields": ["title"]}, headers=headers
+        )
+        assert response.status_code == 202
+        await queue.dispatch_next()
+        preview = (await authenticated_client.get(endpoint + "/job")).json()
+        assert preview["ready_ids"] == [issue_id]
+        response = await authenticated_client.post(
+            endpoint + "/write",
+            json={"job_id": preview["job"]["id"], "issue_ids": [issue_id]},
+            headers=headers,
+        )
+        assert response.status_code == 202
+        external = path.with_name("external.cbz")
+        with ZipFile(external, "w") as comic:
+            comic.writestr("external.jpg", b"replacement page")
+        expected = external.read_bytes(), external.stat().st_ino, external.stat().st_mtime_ns
+        publish = issue_file_metadata.publish_archive_publication
+
+        async def lose_result(session, operation):
+            await publish(session, operation)
+            external.replace(path)
+            raise OSError("Interrupted before commit")
+
+        monkeypatch.setattr(issue_file_metadata, "publish_archive_publication", lose_result)
+        await queue.dispatch_next()
+        report = (await authenticated_client.get(endpoint + "/job")).json()
+        job_id = report["job"]["id"]
+        assert report["counts"] == {"attention": 1} and not report["retryable"]
+        assert "left unchanged" in report["targets"][0]["reason"]
+        async with sec_db() as session:
+            operation_id = await session.scalar(
+                select(ArchiveMetadataPublication.operation_id).where(
+                    ArchiveMetadataPublication.active_file_id == plan.target.binding.library_file_id
+                )
+            )
+            receipt = await load_archive_publication(session, UUID(operation_id))
+            job = await session.get(UtilityJob, job_id)
+            item = await interrupted_write_item(session, job, receipt)
+            assert item is not None
+            assert (
+                await interrupted_write_item(session, job, replace(receipt, operation_id=uuid4()))
+                is None
+            )
+            item.before_state = '{"target_index":false}'
+            assert await interrupted_write_item(session, job, receipt) is None
+            await session.rollback()
+        for _ in range(2):
+            await recover_file_metadata_jobs(sec_db)
+            async with sec_db() as session:
+                assert (await session.get(UtilityJob, job_id)).failed_items == 1
+        retry = await authenticated_client.post(
+            endpoint + "/retry", json={"job_id": job_id}, headers=headers
+        )
+        assert retry.status_code == 409 and "Preview comic files" in retry.text
+        assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == expected
+
+
+async def test_saved_total_volumes_reaches_only_an_explicitly_approved_comic(
+    authenticated_client, sec_db, tmp_path, queue
+):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        series_id = plan.target.binding.metadata.series.local_id
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        review = SeriesMetadataEditorReview.model_validate(
+            {"mode": "library_only", "edits": {"volume_count": {"action": "set", "value": 7}}}
+        )
+        async with sec_db() as session:
+            preview = await prepare_series_editor(session, series_id, review)
+        async with sec_db() as session:
+            await save_series_editor(session, series_id, review, preview.preview.review_key)
+            await session.commit()
+        endpoint = f"/api/v1/series/{series_id}/metadata-propagation"
+
+        async def preview_count():
+            response = await authenticated_client.post(
+                endpoint + "/preview",
+                json={"fields": ["volume_count"]},
+                headers=csrf(authenticated_client),
+            )
+            assert response.status_code == 202, response.text
+            await queue.dispatch_next()
+            return (await authenticated_client.get(endpoint + "/job")).json()
+
+        report = await preview_count()
+        assert report["counts"]["ready"] == 1, report
+        changes = report["targets"][0]["changes"]
+        assert len(changes) == 1 and changes[0]["field"].endswith("/VolumeCount[1]")
+        assert changes[0]["after"] == "7" and changes[0]["document"] == "MetronInfo.xml"
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        response = await authenticated_client.post(
+            endpoint + "/write",
+            json={"job_id": report["job"]["id"], "issue_ids": [issue_id]},
+            headers=csrf(authenticated_client),
+        )
+        assert response.status_code == 202, response.text
+        await queue.dispatch_next()
+        assert (await authenticated_client.get(endpoint + "/job")).json()["counts"]["written"] == 1
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert (
+                ET.fromstring(archive.read("MetronInfo.xml")).findtext("Series/VolumeCount") == "7"
+            )
+        assert (await preview_count())["counts"]["current"] == 1
+
+
+async def test_publication_title_write_changes_only_the_selected_ready_comic(
+    authenticated_client, sec_db, tmp_path, queue
+):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        series_id = plan.target.binding.metadata.series.local_id
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/series/{series_id}/metadata-propagation"
+        sibling = path.with_name("sibling.cbz")
+        with ZipFile(sibling, "w") as archive:
+            archive.writestr("page.jpg", b"sibling page")
+            archive.writestr(
+                "ComicInfo.xml",
+                "<ComicInfo><Series>Example</Series><Number>51</Number></ComicInfo>",
+            )
+            archive.writestr(
+                "MetronInfo.xml",
+                "<MetronInfo><Series><Name>Example</Name></Series><Number>51</Number></MetronInfo>",
+            )
+        async with sec_db.begin() as session:
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            other = Issue(series_id=series_id, issue_number=51)
+            session.add(other)
+            await session.flush()
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=other.id,
+                    identity_namespace="metron",
+                    external_id="43",
+                    verification_state="verified",
+                    evidence_kind="provider_result",
+                )
+            )
+            session.add(
+                LibraryFile(
+                    file_path=str(sibling),
+                    file_name=sibling.name,
+                    file_format=file.file_format,
+                    file_size=sibling.stat().st_size,
+                    file_modified_at=datetime.fromtimestamp(sibling.stat().st_mtime, UTC),
+                    issue_id=other.id,
+                    library_root_id=file.library_root_id,
+                )
+            )
+        review = SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {
+                    "publication_titles": {
+                        "action": "set",
+                        "value": [{"name": "Le Port", "language": "fr"}],
+                    }
+                },
+            }
+        )
+        async with sec_db() as session:
+            key = (await prepare_series_editor(session, series_id, review)).preview.review_key
+        async with sec_db() as session:
+            await save_series_editor(session, series_id, review, key)
+            await session.commit()
+        with ZipFile(path) as archive:
+            original_ci = archive.read("ComicInfo.xml")
+        prior = path.read_bytes(), path.stat().st_mtime_ns
+        other_prior = sibling.read_bytes(), sibling.stat().st_mtime_ns
+
+        async def preview():
+            response = await authenticated_client.post(
+                endpoint + "/preview",
+                json={"fields": ["publication_titles"]},
+                headers=csrf(authenticated_client),
+            )
+            assert response.status_code == 202, response.text
+            await queue.dispatch_next()
+            return (await authenticated_client.get(endpoint + "/job")).json()
+
+        report = await preview()
+        assert report["counts"] == {"ready": 2}, [row["reason"] for row in report["targets"]]
+        assert all(
+            c["document"] == "MetronInfo.xml" and "/AlternativeNames" in c["field"]
+            for row in report["targets"]
+            for c in row["changes"]
+        )
+        assert all(
+            any(c["after"] == "Le Port" for c in row["changes"]) for row in report["targets"]
+        )
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == prior
+        result = await authenticated_client.post(
+            endpoint + "/write",
+            json={"job_id": report["job"]["id"], "issue_ids": [issue_id]},
+            headers=csrf(authenticated_client),
+        )
+        assert result.status_code == 202, result.text
+        await queue.dispatch_next()
+        assert (await authenticated_client.get(endpoint + "/job")).json()["counts"] == {
+            "written": 1
+        }
+        with ZipFile(path) as archive:
+            node = ET.fromstring(archive.read("MetronInfo.xml")).find(
+                "Series/AlternativeNames/AlternativeName"
+            )
+            assert node.text == "Le Port" and node.attrib == {"lang": "fr"}
+            assert archive.read("ComicInfo.xml") == original_ci
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (await preview())["counts"] == {"ready": 1, "current": 1}
+        assert (sibling.read_bytes(), sibling.stat().st_mtime_ns) == other_prior
+
+
+async def seed_protected_titles(factory, path, staged, plan, *, without_native_ids=False):
+    with ZipFile(staged.path) as original, ZipFile(path, "w") as replacement:
+        for member in original.namelist():
+            content = original.read(member)
+            if without_native_ids and member == "ComicInfo.xml":
+                content = b"<ComicInfo><Series>Example</Series><Number>50-X</Number></ComicInfo>"
+            if member == "MetronInfo.xml":
+                root = ET.fromstring(
+                    b"<MetronInfo><Series><Name>Example</Name></Series><Number>50-X</Number></MetronInfo>"
+                    if without_native_ids
+                    else content
+                )
+                group = ET.SubElement(root.find("Series"), "AlternativeNames")
+                ET.SubElement(group, "AlternativeName", id="private-a", lang="fr").text = "Le Port"
+                ET.SubElement(group, "AlternativeName", id="private-b").text = "Port & Sea"
+                ET.SubElement(group, "AlternativeName").text = "Unprotected title"
+                content = ET.tostring(root)
+            replacement.writestr(member, content)
+    async with factory.begin() as session:
+        file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+        file.file_size = path.stat().st_size
+        file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+
+
+@pytest.mark.parametrize("stale", [None, "file", "parent"])
+async def test_blocked_preview_identifies_titles_and_a_fresh_review_preserves_resource_ids(
+    authenticated_client, sec_db, tmp_path, queue, monkeypatch, stale
+):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_protected_titles(
+            sec_db, path, staged, plan, without_native_ids=stale == "parent"
+        )
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        series_id = plan.target.binding.metadata.series.local_id
+        endpoint = f"/api/v1/series/{series_id}/metadata-propagation"
+        titles = [{"name": "Le Port", "language": "fr"}, {"name": "Port & Sea", "language": "en"}]
+        prior = path.read_bytes(), path.stat().st_mtime_ns
+
+        async def preview():
+            response = await authenticated_client.post(
+                endpoint + "/preview",
+                json={"fields": ["publication_titles"]},
+                headers=csrf(authenticated_client),
+            )
+            assert response.status_code == 202, response.text
+            if stale == "parent":
+                async with sec_db.begin() as session:
+                    other = Series(title="Other series", sort_title="Other series", year_start=1992)
+                    session.add(other)
+                    await session.flush()
+                    session.add(
+                        SeriesExternalIdentity(
+                            series_id=other.id,
+                            identity_namespace="metron",
+                            external_id="99",
+                            verification_state="verified",
+                            evidence_kind="provider_result",
+                        )
+                    )
+                    (await session.get(Issue, issue_id)).series_id = other.id
+            if stale == "file":
+                from pullbox.services.archive_metadata_binding import (
+                    ArchiveMetadataBindingError,
+                    ArchiveMetadataTarget,
+                )
+
+                def replaced(self):
+                    raise ArchiveMetadataBindingError("source_changed")
+
+                monkeypatch.setattr(ArchiveMetadataTarget, "check_unchanged", replaced)
+            await queue.dispatch_next()
+            return (await authenticated_client.get(endpoint + "/job")).json()
+
+        blocked = await preview()
+        row = blocked["targets"][0]
+        if stale:
+            assert row["outcome"] == "attention" and "protected_titles" not in row, row
+            assert "Preview again" in row["reason"]
+            assert (path.read_bytes(), path.stat().st_mtime_ns) == prior
+            return
+        assert row.get("protected_titles") == {"entries": titles, "not_shown": 0}, row
+        assert blocked["ready_ids"] == [] and blocked["counts"] == {"attention": 1}
+        assert "Clear value" not in row["reason"]
+        assert "private-" not in str(blocked)
+        assert "Unprotected title" not in str(blocked)
+        write = await authenticated_client.post(
+            endpoint + "/write",
+            json={"job_id": blocked["job"]["id"], "issue_ids": [issue_id]},
+            headers=csrf(authenticated_client),
+        )
+        assert write.status_code == 409
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == prior
+
+        review = SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {
+                    "publication_titles": {
+                        "action": "set",
+                        "value": row["protected_titles"]["entries"],
+                    }
+                },
+            }
+        )
+        async with sec_db() as session:
+            key = (await prepare_series_editor(session, series_id, review)).preview.review_key
+        async with sec_db() as session:
+            await save_series_editor(session, series_id, review, key)
+            await session.commit()
+        ready = await preview()
+        assert ready["ready_ids"] == [issue_id]
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == prior
+        write = await authenticated_client.post(
+            endpoint + "/write",
+            json={"job_id": ready["job"]["id"], "issue_ids": [issue_id]},
+            headers=csrf(authenticated_client),
+        )
+        assert write.status_code == 202
+        await queue.dispatch_next()
+        assert (await authenticated_client.get(endpoint + "/job")).json()["counts"] == {
+            "written": 1
+        }
+        with ZipFile(path) as archive, ZipFile(staged.path) as original:
+            assert archive.read("ComicInfo.xml") == original.read("ComicInfo.xml")
+            assert archive.read("page.jpg") == original.read("page.jpg")
+            nodes = ET.fromstring(archive.read("MetronInfo.xml")).findall(
+                "Series/AlternativeNames/AlternativeName"
+            )
+            assert [(n.text, n.attrib) for n in nodes] == [
+                ("Le Port", {"id": "private-a", "lang": "fr"}),
+                ("Port & Sea", {"id": "private-b"}),
+            ]
+
+
 @pytest.mark.parametrize("change", ["series", "file"])
+@pytest.mark.parametrize("cancel_before_start", [False, True])
 async def test_changed_approval_is_actionable_without_rewriting(
-    authenticated_client, sec_db, tmp_path, queue, change
+    authenticated_client, sec_db, tmp_path, queue, change, cancel_before_start, monkeypatch
 ):
     async with prepared(sec_db, tmp_path) as (path, staged, plan):
         await seed_pair(sec_db, path, staged, plan)
@@ -105,6 +479,25 @@ async def test_changed_approval_is_actionable_without_rewriting(
         )
         await queue.dispatch_next()
         report = (await authenticated_client.get(endpoint + "/job")).json()
+
+        async def approve():
+            response = await authenticated_client.post(
+                endpoint + "/write",
+                json={"job_id": report["job"]["id"], "issue_ids": report["ready_ids"]},
+                headers=csrf(authenticated_client),
+            )
+            assert response.status_code == 202, response.text
+            return response.json()["job_id"]
+
+        if cancel_before_start:
+            from pullbox.utilities import router as utility_routes
+
+            monkeypatch.setattr(utility_routes, "_get_manager", lambda: queue)
+            job_id = await approve()
+            cancel = await authenticated_client.post(
+                f"/api/v1/utilities/jobs/{job_id}/cancel", headers=csrf(authenticated_client)
+            )
+            assert cancel.status_code == 200 and cancel.json()["status"] == "cancelled"
         if change == "series":
             async with sec_db.begin() as session:
                 series = await session.get(Series, plan.target.binding.metadata.series.local_id)
@@ -113,12 +506,13 @@ async def test_changed_approval_is_actionable_without_rewriting(
             with ZipFile(path, "a") as archive:
                 archive.writestr("new-page.jpg", b"new content")
         original = path.read_bytes()
-        response = await authenticated_client.post(
-            endpoint + "/write",
-            json={"job_id": report["job"]["id"]},
-            headers=csrf(authenticated_client),
-        )
-        assert response.status_code == 202, response.text
+        if cancel_before_start:
+            retry = await authenticated_client.post(
+                endpoint + "/retry", json={"job_id": job_id}, headers=csrf(authenticated_client)
+            )
+            assert retry.status_code == 202, retry.text
+        else:
+            await approve()
         await queue.dispatch_next()
         report = (await authenticated_client.get(endpoint + "/job")).json()
         assert report["counts"]["attention"] == 1, report
@@ -155,6 +549,31 @@ async def test_only_explicit_shared_fields_are_accepted(authenticated_client, fi
     assert response.status_code == 422
 
 
+async def test_missing_selection_does_not_approve_every_ready_file(
+    authenticated_client, sec_db, tmp_path, queue
+):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        series_id = plan.target.binding.metadata.series.local_id
+        endpoint = f"/api/v1/series/{series_id}/metadata-propagation"
+        await authenticated_client.post(
+            endpoint + "/preview", json={"fields": ["title"]}, headers=csrf(authenticated_client)
+        )
+        await queue.dispatch_next()
+        report = (await authenticated_client.get(endpoint + "/job")).json()
+        assert report["counts"] == {"ready": 1}
+        for selection in ({}, {"issue_ids": None}, {"issue_ids": []}):
+            response = await authenticated_client.post(
+                endpoint + "/write",
+                json={"job_id": report["job"]["id"], **selection},
+                headers=csrf(authenticated_client),
+            )
+            assert response.status_code == 422
+        assert (await authenticated_client.get(endpoint + "/job")).json()["job"]["id"] == report[
+            "job"
+        ]["id"]
+
+
 async def test_cross_series_approval_and_unknown_selection_are_rejected(
     authenticated_client, sec_db, tmp_path, queue
 ):
@@ -172,7 +591,7 @@ async def test_cross_series_approval_and_unknown_selection_are_rejected(
         report = (await authenticated_client.get(endpoint + "/job")).json()
         for url, selected in [
             (endpoint, [99999]),
-            ("/api/v1/series/99999/metadata-propagation", None),
+            ("/api/v1/series/99999/metadata-propagation", report["ready_ids"]),
         ]:
             response = await authenticated_client.post(
                 url + "/write",
@@ -204,7 +623,7 @@ async def test_retry_recovers_published_receipt_without_rewriting(
         report = (await authenticated_client.get(endpoint + "/job")).json()
         await authenticated_client.post(
             endpoint + "/write",
-            json={"job_id": report["job"]["id"]},
+            json={"job_id": report["job"]["id"], "issue_ids": report["ready_ids"]},
             headers=csrf(authenticated_client),
         )
         monkeypatch.setattr(executor, "write_file_metadata", lost_response)

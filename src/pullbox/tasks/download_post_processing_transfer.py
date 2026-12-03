@@ -9,6 +9,7 @@ from typing import Any
 
 from pullbox.core.library_root_resolution import preferred_managed_root_id
 from pullbox.models.library import MatchConfidence
+from pullbox.services.managed_comicinfo_review import ManagedComicInfoReview
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
 
 RegisterLibraryFile = Callable[..., Awaitable[Any]]
@@ -55,6 +56,12 @@ async def transfer_and_register_library_file(
             register_phase_entered = True
             runtime.enter_phase(PostProcessingPhase.REGISTERING_LIBRARY_FILE)
 
+    review = ManagedComicInfoReview()
+
+    def on_comicinfo_progress(stage: str, done: int, total: int, unit: str) -> None:
+        if stage == "transferring" and unit == "bytes":
+            _on_transfer_progress(done, total)
+
     metadata_options: dict[str, Any] = {}
     if paired_metadata:
         # Preserve original embedded evidence and every download/seeding source.
@@ -64,6 +71,16 @@ async def transfer_and_register_library_file(
             "normalize_to_cbz": False,
             "update_embedded_comicinfo_from_match": False,
         }
+    elif getattr(ingest_policy, "update_embedded_comicinfo_from_match", False):
+        metadata_options["comicinfo_embedder"] = review.embed
+        if getattr(download, "source_owned_by_quarantine", False) is True:
+            # Only the acquisition owner releases quarantine after successful registration.
+            metadata_options.update(
+                transfer_method="copy",
+                comicinfo_materializer=review.materialize,
+                comicinfo_progress_callback=on_comicinfo_progress,
+                strict_import_target=not bool(getattr(download, "replace_existing_file", False)),
+            )
     library_file = await register_library_file(
         session,
         comic_file,
@@ -79,6 +96,7 @@ async def transfer_and_register_library_file(
         replacement_trash_dir=replacement_trash_dir,
         **metadata_options,
     )
+    review.record(library_file)
     dest_path = Path(library_file.file_path)
     trace.final_path = str(dest_path)
     trace.source_preserved = await get_running_loop().run_in_executor(
@@ -87,7 +105,7 @@ async def transfer_and_register_library_file(
     )
     trace.effective_transfer_method = (
         "copy"
-        if paired_metadata
+        if metadata_options.get("transfer_method") == "copy"
         else infer_effective_transfer_method(
             source_path=comic_file,
             destination_path=dest_path,

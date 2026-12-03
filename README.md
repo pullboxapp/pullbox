@@ -99,6 +99,11 @@ inside Pullbox.
 
 ### Docker Compose
 
+SQLite is the default. For a new v2 library, you can instead
+[start with PostgreSQL](docs/postgresql-fresh-install.md). If you already have
+a SQLite library, follow the [migration guide](docs/sqlite-postgresql-migration.md);
+changing the database URL alone does not move your library.
+
 If you do not have a shared Docker Compose `.env` file, copy the production
 .env example and edit the paths:
 
@@ -119,30 +124,9 @@ IMPORTS_PATH=/path/to/imports
 IMPORTS_DROP_PATH=/path/to/imports/remote-drop
 ```
 
-Use the below example to create a Docker Compose file:
-
-```yaml
-services:
-  pullbox:
-    image: ghcr.io/pullboxapp/pullbox:latest
-    container_name: pullbox
-    restart: unless-stopped
-    ports:
-      - "${PULLBOX_HOST_PORT}:8585"
-    environment:
-      TZ: ${TZ}
-      PULLBOX_DB_URL: sqlite+aiosqlite:////data/pullbox.db
-      PULLBOX_SQLITE_JOURNAL_MODE: WAL
-      PULLBOX_LIBRARY_ROOT: /comics
-      PULLBOX_COVERS_DIR: /comics/.covers
-    volumes:
-      - ${PULLBOX_DATA_PATH}:/data
-      - ${COMICS_PATH}:/comics
-      - ${DOWNLOADS_PATH}:/downloads
-      - ${IMPORTS_PATH}:/imports
-```
-
-To start pullbox:
+Use the [supplied Compose file](docker/docker-compose.yml). In a stack editor
+such as Portainer, paste its contents and set the same variables for the stack.
+From the command line, start Pullbox with:
 
 ```bash
 docker compose -f docker/docker-compose.yml --env-file .env up -d
@@ -214,6 +198,12 @@ read-only or runtime-managed inside Pullbox.
 | `PULLBOX_RATE_LIMIT_TIER3` | `300` | Read-operation requests per minute per IP. |
 | `PULLBOX_COMICVINE_API_KEY` | unset | Optional ComicVine API key bootstrap value. The UI is preferred after setup. |
 | `PULLBOX_COMICVINE_RATE_LIMIT` | `200` | ComicVine request budget per hour. |
+| `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED` | Stable v2: `true`; edge/prerelease: `false` | Show Find & Add, Watch and eligible Grab actions in What's New. Does not enable automatic file metadata writing. |
+| `PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED` | `false` | Write reconciled ComicInfo.xml and MetronInfo.xml on eligible managed import copies when the import policy calls for embedded metadata. |
+| `PULLBOX_METADATA_PAIRED_CONVERSION_WRITER_ENABLED` | `false` | Use both XML formats when converting a matched library file to CBZ. In Mass Convert to CBZ, select the metadata step. |
+| `PULLBOX_METADATA_PAIRED_DOWNLOAD_WRITER_ENABLED` | `false` | Use both XML formats when eligible download-client jobs finish and the ingest policy calls for embedded metadata. |
+| `PULLBOX_METADATA_PAIRED_DIRECT_WRITER_ENABLED` | `false` | Use both XML formats for eligible direct downloads, including supported packs. Separate from download-client jobs. |
+| `PULLBOX_METADATA_GCD_API_V2_ENABLED` | Stable v2: `true`; edge/prerelease: `false` | Show production GCD API setup in Settings > Metadata. This does not enable the provider. Set `false` to hide setup and prevent GCD API use, even with a saved token. GCD Local is independent. |
 | `PULLBOX_DATA_API_BASE_URL` | `https://api.pullbox.app` | Pullbox Data API base URL. Leave default unless testing a private deployment. |
 | `PULLBOX_METADATA_REFRESH_DAYS` | `30` | Metadata refresh age threshold. |
 | `PULLBOX_SEARCH_INTERVAL_HOURS` | `6` | Automatic wanted-search scheduler cadence. |
@@ -243,7 +233,7 @@ read-only or runtime-managed inside Pullbox.
 ## Features
 
 - Comic series and issue management.
-- ComicVine metadata integration.
+- ComicVine, Metron, GCD Local, and opt-in GCD API v2 metadata sources.
 - Newznab, Torznab, Prowlarr, and Jackett indexer support.
 - SABnzbd, NZBGet, qBittorrent, Transmission, and Deluge download clients.
 - Manual and automated wanted-issue search.
@@ -255,6 +245,147 @@ read-only or runtime-managed inside Pullbox.
 - Health checks, diagnostics, logs, backups, and audit trail.
 - Server-rendered UI with HTMX, Alpine.js, and Tailwind CSS.
 
+### Change the GCD Local catalog
+
+On a v2 build, mount the old and new GCD SQLite dumps **read-only at different
+paths**. In **Settings > Metadata > GCD local database**, enter the new path
+and choose **Validate and enable GCD**. A failed validation leaves the saved
+catalog unchanged.
+
+You can keep searching in **Add Series** during validation. Searches use the
+current catalog until the replacement is accepted. If you cancel or lose the
+connection, use **Load saved GCD settings** to confirm which path is active.
+
+After fixing a mount, choose **Refresh catalog status** to recheck the saved
+files without switching catalogs or discarding a replacement path you've typed.
+This checks file attributes; it does not recompute the saved SHA-256.
+
+To switch back, find the old filename under **Previous catalog** and select
+**Restore previous catalog**. This changes which dump GCD Local searches; it
+doesn't rewrite either dump, your library metadata, or any comics. If the
+previous file is missing or changed, restore its mount or validate the
+replacement explicitly. Pullbox does not keep a backup copy of the dump.
+
+### Read in series or Story Arc order
+
+On a v2 build, choose **Read series** on the series page or **Read story arc**
+on the arc page. **Continue series** and **Continue story arc** keep separate
+bookmarks. Your page within an issue is shared between the two.
+To change order without losing your page, use **Reading order** in the reader.
+
+If the next arc chapter is unavailable, the reader stops rather than marking
+it read. Choose **Continue to next available** if offered, or **Back to story
+arc**. With keyboard focus on a button, Space or Enter activates it. With
+focus on the comic, Space turns to the next page and Shift+Space goes back.
+
+### Finish interrupted Story Arc file cleanup
+
+If a job stops while removing a library comic from a Story Arc, reopen that
+arc and choose **Delete Story Arc** to see its preview. If a file needs
+recovery, the dialog shows its original path and offers **Finish interrupted
+cleanup**. This finishes only that file, not the arc or the rest of the job.
+
+If the removal was not committed, Pullbox keeps or restores the original.
+Otherwise, it finishes the Trash or permanent-delete action you already
+approved, even if you have changed the Trash setting since. You can cancel
+the dialog without doing either. After submitting, check the job in
+**Utilities**; deleting the arc still requires a new review.
+
+### Try v2 metadata without rewriting comics
+
+On a v2 build, open **Settings > Metadata**. Enable Metron with your token, or
+mount an official GCD SQLite dump read-only, enter its **container** path and
+choose **Validate and enable GCD**. Set the source priority, then use **Add
+Series** to search the enabled sources and preview a result. Searching and
+previewing do not add a series or rewrite files. No writer flags are required.
+
+After **Save Metron settings**, use **Test connection** on the Metron row in
+**Metadata sources**. It checks the saved token, not one still in the form.
+If Pullbox cannot confirm a save, choose **Load saved Metron settings** to
+check what was saved before entering the token again.
+
+With **All enabled sources** selected, you can open a local match while online
+sources are still searching, whether you type for a quick preview, press Enter,
+or select **Search all results**. The combined results update the
+list without changing an open preview. If Metron times out, you can still add
+the GCD Local edition, or search again after the wait shown next to Metron.
+A matching title alone doesn't link the two editions.
+
+On stable v2, open **Settings > Metadata > GCD API v2 access**. The API
+doesn't require a local dump. It starts disabled, and opening Settings does
+not contact GCD. On edge, first set `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`
+and recreate the Pullbox container. Choose **Sign in with GCD
+instead**, or select **Enable GCD API v2**, enter your production token, and
+choose **Save GCD API settings**. With a manually entered token, use **Test
+connection** in the **Metadata sources** list. Signing in already tests the
+token; Pullbox does not save your GCD password. Visible GCD API results in
+**Add Series** show a representative issue cover when available. No extra flag
+is needed. GCD Local remains offline and does not request these thumbnails.
+
+The [Grand Comics Database](https://www.comics.org/) licenses its metadata
+under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) unless
+otherwise noted. That license does not cover the thumbnails: rights to the
+cover images remain with their respective copyright holders.
+
+In **Add Story Arc**, search **All enabled sources** to see matches from
+GCD Local while online sources are still searching. You can open **Preview
+members** on a local match immediately. That preview keeps the local issue
+list and your reading-order choices even if another source finds the same title.
+
+GCD API can find an arc even when it cannot return its
+issue list. Choose **Preview with GCD Local** to review the issues in your
+local dump, or **Set up GCD Local** if you don't have one configured. The
+reading order comes from that dump, not the API. Previewing does not add
+anything; choose **Add Story Arc** only after reviewing the members.
+
+Stable v2 shows **Find & Add**, **Watch** and **Grab** for eligible releases in
+**What's New** without any setup. To try them on edge, set
+`PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=true` in your Compose `.env`.
+Set it to `false` to keep What's New read-only on either build.
+
+**Upgrading an existing stack:** older Compose examples supply `false` even
+if your `.env` has no setting. To follow the installed version's defaults,
+use the What's New and GCD setup entries from the current example (a bare
+`- PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED` in list form, or
+`PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED:` in mapping form; use the same
+form for `PULLBOX_METADATA_GCD_API_V2_ENABLED`). If you chose
+`false` deliberately, keep that value. Apply Compose changes by recreating
+the service, for example with
+`docker compose -f docker/docker-compose.yml --env-file .env up -d pullbox`.
+Restarting the existing container does not change its environment.
+
+The four paired-writer flags above are independent. They do not start a bulk
+rewrite, change source priority, or override import safety checks. For managed
+imports, also check **Settings > Media Management > Update Embedded ComicInfo.xml
+on Import**. Writing `series.json` on manual refresh has its own switch in
+**Settings > Metadata**, separate from comic archive writing. To turn a flag
+off, set it to `false` and recreate Pullbox; this does not undo previous writes.
+
+### Watching an upcoming series
+
+With What's New actions enabled, choose **Watch** on an upcoming release.
+Pullbox remembers the selected library. A refresh can add the monitored series
+when publication and an exact provider match are confirmed. If it needs your
+choice, open **Pull List > Watching > Find & Add** and review the provider result.
+
+If a provider asks Pullbox to wait, leave the Watch in place. Other Watches
+with confirmed matches can still be added during the same refresh. A later
+refresh can add the waiting series once its catalog is available. If you used
+**Add Series** yourself, retry that button after the displayed wait or choose
+**Find & Add** to review another source.
+
+If the saved library is offline, restore the mount and use **Recheck library**.
+Changing the default does not redirect an existing Watch. If you removed its
+library, close the finder, choose **Cancel Watch**, then use **Find & Add** in
+What's New. Cancelling a Watch does not delete a series or files.
+
+To pause all Watches without cancelling them, set
+`PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=false` and recreate Pullbox.
+You can still browse and refresh releases. Find & Add, Watch and Grab are
+hidden, and a refresh will not add a watched series. When you turn actions
+back on, your Watches reappear with their original library destinations.
+Opening the page does not start a download. A subsequent refresh can add a
+series that now meets its Watch rules.
 
 ## Development
 

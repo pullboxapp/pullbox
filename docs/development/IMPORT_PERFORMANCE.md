@@ -62,6 +62,12 @@ invent an ETA when the backend reports an unknown estimate. Matching emits
 lightweight completion updates between durable checkpoints without adding a
 database commit per item.
 
+The Step 2 phase is **Matching series**. Item details distinguish a recorded
+Mylar ID, other source metadata, and a ComicVine title search. Looking up a title
+can use the local ComicVine catalog or a cached result; the label is not a count
+of HTTP requests. Reopening Step 2 preserves item-specific progress and does not
+assign a provider to old generic checkpoints.
+
 `import_archive_inspection_batch` reports actual workers, effective CPUs,
 available memory, files checked, and elapsed milliseconds. Mylar and folder
 batch events separately report inspection and persistence durations; existing

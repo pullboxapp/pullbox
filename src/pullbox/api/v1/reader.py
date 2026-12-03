@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Never
+from typing import TYPE_CHECKING, Annotated, Never
 
 import anyio
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -19,7 +19,6 @@ from pullbox.core.events import (
     ReaderWantToReadChanged,
     get_event_bus,
 )
-from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.page_sources import PageSourceError, PageSourceErrorCode, ReaderResourceLimits
 from pullbox.core.page_sources.capabilities import inspect_reader_capabilities
 from pullbox.schemas.reader import (
@@ -34,7 +33,16 @@ from pullbox.schemas.reader import (
     ReaderProgressUpdate,
     ReaderStateMutationResponse,
     ReaderStateResponse,
+    ReaderStoryArcOption,
+    ReaderStoryArcResponse,
     ReaderWantToReadUpdate,
+)
+from pullbox.services.reader_arc_bookmarks import save_arc_bookmark
+from pullbox.services.reader_arc_order import (
+    ArcNeighbor,
+    ArcReaderOrder,
+    list_reader_arcs,
+    load_arc_reader_order,
 )
 from pullbox.services.reader_content_service import (
     ReaderContentService,
@@ -51,6 +59,7 @@ from pullbox.services.reader_state_service import (
     ReaderStateTransition,
     ReaderStateValidationError,
     load_reader_state,
+    save_series_bookmark,
     set_reader_completion,
     set_want_to_read,
     update_reader_progress,
@@ -60,6 +69,9 @@ from pullbox.services.reading_query_service import (
     load_adjacent_readable_issues,
     load_reader_issue_access,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/reader", tags=["reader"], include_in_schema=False)
 
@@ -112,12 +124,15 @@ def _require_reader_enabled() -> None:
         raise HTTPException(status_code=404, detail="Not found")
 
 
+async def _load_source(request: Request, issue_id: int) -> ResolvedReaderSource:
+    async with get_request_session_factory(request)() as session:
+        record = await load_reader_source_record(session, issue_id)
+    return await anyio.to_thread.run_sync(resolve_reader_source, record, abandon_on_cancel=True)
+
+
 async def _resolved_source(request: Request, issue_id: int) -> ResolvedReaderSource:
-    factory = get_request_session_factory(request)
     try:
-        async with factory() as session:
-            record = await load_reader_source_record(session, issue_id)
-        return await anyio.to_thread.run_sync(resolve_reader_source, record, abandon_on_cancel=True)
+        return await _load_source(request, issue_id)
     except PageSourceError as exc:
         _raise_http_error(exc)
 
@@ -231,33 +246,200 @@ async def import_reader_page(
     )
 
 
+async def _validated_arc(
+    session: AsyncSession,
+    arc_id: int,
+    issue_id: int,
+    entry_id: int | None,
+    after: int | None,
+    before: int | None,
+    across_gap_from_issue: int | None,
+    from_issue: int | None,
+) -> ArcReaderOrder:
+    arc = await load_arc_reader_order(session, arc_id, issue_id, entry_id)
+    if arc is None:
+        raise HTTPException(
+            409,
+            {
+                "code": "arc_entry_unavailable",
+                "message": "This chapter is no longer a confirmed entry in this story arc.",
+            },
+        )
+    if boundary := after or before:
+        neighbor = arc.previous if after else arc.next
+        if across_gap_from_issue is not None:
+            # A chapter becoming readable between the two invalidates the old jump.
+            neighbor = arc.previous_available if after else arc.next_available
+        origin = across_gap_from_issue or from_issue
+        if (
+            not origin
+            or not neighbor
+            or neighbor.entry_id != boundary
+            or neighbor.issue_id != origin
+        ):
+            raise HTTPException(
+                409,
+                {
+                    "code": "arc_order_changed",
+                    "message": "The arc reading order changed. Choose a chapter from the arc.",
+                },
+            )
+    return arc
+
+
 @router.get("/issues/{issue_id}/manifest", response_model=ReaderManifestResponse)
 async def reader_manifest(
     request: Request,
     issue_id: int,
     _user: AuthenticatedStreamUser,
+    story_arc_id: Annotated[int | None, Query(ge=1)] = None,
+    entry_id: Annotated[int | None, Query(ge=1)] = None,
+    after_entry: Annotated[int | None, Query(ge=1)] = None,
+    before_entry: Annotated[int | None, Query(ge=1)] = None,
+    across_gap_from_issue: Annotated[int | None, Query(ge=1)] = None,
+    from_issue: Annotated[int | None, Query(ge=1)] = None,
+    reading_series_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> JSONResponse:
     """Return a side-effect-free reader manifest after closing the DB session."""
     _require_reader_enabled()
-    source = await _resolved_source(request, issue_id)
+    if (after_entry is not None and before_entry is not None) or (
+        story_arc_id is None and any((entry_id, after_entry, before_entry))
+    ):
+        raise HTTPException(422, "Invalid story arc navigation.")
+    if across_gap_from_issue is not None and (
+        from_issue is not None or entry_id is None or not (after_entry or before_entry)
+    ):
+        raise HTTPException(422, "Invalid story arc gap navigation.")
+    if from_issue is not None and (entry_id is None or not (after_entry or before_entry)):
+        raise HTTPException(422, "Invalid story arc navigation.")
+    factory = get_request_session_factory(request)
+    directed = bool(after_entry or before_entry)
+
+    async def raise_manifest_error(exc: PageSourceError) -> Never:
+        if (
+            not directed
+            or story_arc_id is None
+            or entry_id is None
+            or exc.code
+            not in {
+                PageSourceErrorCode.MISSING_FILE,
+                PageSourceErrorCode.UNSUPPORTED_FORMAT,
+                PageSourceErrorCode.FORMAT_MISMATCH,
+                PageSourceErrorCode.CORRUPT_SOURCE,
+                PageSourceErrorCode.EMPTY_SOURCE,
+                PageSourceErrorCode.RESOURCE_LIMIT,
+            }
+        ):
+            _raise_http_error(exc)
+        async with factory() as session:
+            arc = await _validated_arc(
+                session,
+                story_arc_id,
+                issue_id,
+                entry_id,
+                after_entry,
+                before_entry,
+                across_gap_from_issue,
+                from_issue,
+            )
+        neighbor = arc.next if after_entry else arc.previous
+        boundary = f"{'after' if after_entry else 'before'}_entry={arc.entry_id}"
+        if neighbor and neighbor.gap:
+            neighbor = arc.next_available if after_entry else arc.previous_available
+            boundary += f"&across_gap_from_issue={issue_id}"
+        else:
+            boundary += f"&from_issue={issue_id}"
+        target = _arc_adjacent_response(neighbor, story_arc_id, boundary)
+        raise HTTPException(
+            _ERROR_STATUS[exc.code],
+            {
+                "code": exc.code.value,
+                "message": str(exc),
+                "arc_continuation": target.model_dump(mode="json") if target else None,
+            },
+            headers={"Cache-Control": "private, no-store"},
+        ) from exc
+
     try:
+        source = await _load_source(request, issue_id)
+        if reading_series_id is not None and source.series_id != reading_series_id:
+            raise HTTPException(
+                409, "This issue changed series. Reopen the series to choose an issue."
+            )
         manifest = await _content_service(request).get_manifest(source)
     except ReaderWorkerBusyError as exc:
         _raise_reader_busy(exc)
     except PageSourceError as exc:
-        _raise_http_error(exc)
-    factory = get_request_session_factory(request)
+        await raise_manifest_error(exc)
     async with factory() as session:
         state = await load_reader_state(session, user_id=_user.id, issue_id=issue_id)
-        adjacent = await load_adjacent_readable_issues(
-            session,
-            series_id=source.series_id,
-            current_issue_number=source.issue_number_value,
-            current_issue_id=issue_id,
-        )
+        reading_arcs = [
+            ReaderStoryArcOption(id=arc_id, entry_id=member_id, name=name)
+            for arc_id, member_id, name in await list_reader_arcs(session, issue_id)
+        ]
+        arc_context = None
+        detail_url = f"/issues/{issue_id}"
+        if story_arc_id is not None:
+            arc = await _validated_arc(
+                session,
+                story_arc_id,
+                issue_id,
+                entry_id,
+                after_entry,
+                before_entry,
+                across_gap_from_issue,
+                from_issue,
+            )
+            arc_context = ReaderStoryArcResponse(
+                id=story_arc_id,
+                name=arc.name,
+                entry_id=arc.entry_id,
+                position=arc.position,
+                total=arc.total,
+                previous_gap=arc.previous.gap if arc.previous else None,
+                next_gap=arc.next.gap if arc.next else None,
+                previous_available=_arc_adjacent_response(
+                    arc.previous_available,
+                    story_arc_id,
+                    f"before_entry={arc.entry_id}&across_gap_from_issue={issue_id}",
+                ),
+                next_available=_arc_adjacent_response(
+                    arc.next_available,
+                    story_arc_id,
+                    f"after_entry={arc.entry_id}&across_gap_from_issue={issue_id}",
+                ),
+            )
+            detail_url += f"?source=story-arc&story_arc_id={story_arc_id}&entry_id={arc.entry_id}"
+            previous = _arc_adjacent_response(
+                arc.previous, story_arc_id, f"before_entry={arc.entry_id}&from_issue={issue_id}"
+            )
+            following = _arc_adjacent_response(
+                arc.next, story_arc_id, f"after_entry={arc.entry_id}&from_issue={issue_id}"
+            )
+        else:
+            adjacent = await load_adjacent_readable_issues(
+                session,
+                series_id=source.series_id,
+                current_issue_id=issue_id,
+            )
+            previous, following = (
+                _adjacent_response(adjacent.previous),
+                _adjacent_response(adjacent.next),
+            )
     initial_page_index = _manifest_initial_page(state, current_page_count=manifest.page_count)
+    if directed:
+        # Validate and cache only the landing page, before replacing the displayed comic.
+        try:
+            await _content_service(request).get_page(
+                source, page_index=initial_page_index, revision=manifest.revision
+            )
+        except ReaderWorkerBusyError as exc:
+            _raise_reader_busy(exc)
+        except PageSourceError as exc:
+            await raise_manifest_error(exc)
     response = ReaderManifestResponse(
         issue_id=manifest.issue_id,
+        reading_series_id=source.series_id,
         title=manifest.title,
         issue_label=manifest.issue_label,
         format=manifest.format,
@@ -270,11 +452,13 @@ async def reader_manifest(
         progress_url=f"/api/v1/reader/issues/{issue_id}/progress",
         completion_url=f"/api/v1/reader/issues/{issue_id}/completion",
         want_to_read_url=f"/api/v1/reader/issues/{issue_id}/want-to-read",
-        issue_detail_url=f"/issues/{issue_id}",
+        issue_detail_url=detail_url,
         download_url=f"/api/v1/issues/{issue_id}/download-file",
         state=_state_response(state),
-        previous_issue=_adjacent_response(adjacent.previous),
-        next_issue=_adjacent_response(adjacent.next),
+        previous_issue=previous,
+        next_issue=following,
+        story_arc=arc_context,
+        reading_arcs=reading_arcs,
     )
     return JSONResponse(
         content=response.model_dump(mode="json"),
@@ -354,6 +538,23 @@ async def reader_progress(
                 expected_page_count=manifest.page_count,
                 reread_started=payload.reread_started,
             )
+            bookmark_saved = None
+            series_saved = None
+            if payload.story_arc is not None:
+                bookmark_saved = await save_arc_bookmark(
+                    session,
+                    user_id=user.id,
+                    arc_id=payload.story_arc.id,
+                    entry_id=payload.story_arc.entry_id,
+                    issue_id=issue_id,
+                )
+            else:
+                series_saved = await save_series_bookmark(
+                    session,
+                    user_id=user.id,
+                    series_id=payload.reading_series_id or source.series_id,
+                    issue_id=issue_id,
+                )
             await session.commit()
     except ReaderStateValidationError as exc:
         status_code = 409 if exc.code in {"stale_revision", "page_count_mismatch"} else 422
@@ -375,6 +576,8 @@ async def reader_progress(
         revision=snapshot.content_revision,
         completed_at=snapshot.completed_at,
         updated_at=snapshot.updated_at,
+        arc_bookmark_saved=bookmark_saved,
+        series_bookmark_saved=series_saved,
         state=_state_response(snapshot),
     )
 
@@ -485,6 +688,22 @@ def _state_response(state: ReaderStateSnapshot | None) -> ReaderStateResponse:
     )
 
 
+def _arc_adjacent_response(
+    item: ArcNeighbor | None, arc_id: int, boundary: str
+) -> ReaderAdjacentIssueResponse | None:
+    if item is None or item.gap or item.issue_id is None:
+        return None
+    query = f"story_arc_id={arc_id}&entry_id={item.entry_id}"
+    return ReaderAdjacentIssueResponse(
+        issue_id=item.issue_id,
+        issue_label=item.label,
+        title=item.title,
+        manifest_url=f"/api/v1/reader/issues/{item.issue_id}/manifest?{query}&{boundary}",
+        issue_detail_url=f"/issues/{item.issue_id}?source=story-arc&{query}",
+        download_url=f"/api/v1/issues/{item.issue_id}/download-file",
+    )
+
+
 def _adjacent_response(
     adjacent: AdjacentIssueReference | None,
 ) -> ReaderAdjacentIssueResponse | None:
@@ -493,7 +712,7 @@ def _adjacent_response(
     issue_id = adjacent.issue_id
     return ReaderAdjacentIssueResponse(
         issue_id=issue_id,
-        issue_label=f"#{format_issue_number(adjacent.issue_number)}",
+        issue_label=f"#{adjacent.issue_number}",
         title=adjacent.title,
         manifest_url=f"/api/v1/reader/issues/{issue_id}/manifest",
         issue_detail_url=f"/issues/{issue_id}",

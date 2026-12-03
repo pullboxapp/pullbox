@@ -1,16 +1,34 @@
 """Fresh release observations request confirmation, never guess an automatic Add."""
 
 import asyncio
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from pullbox.config import get_settings
-from pullbox.models import Series, SeriesInterest, SeriesInterestState
+from pullbox.models import (
+    Issue,
+    LibraryRoot,
+    Series,
+    SeriesExternalIdentity,
+    SeriesInterest,
+    SeriesInterestState,
+)
+from pullbox.models.airdcpp import AirDcppAcquisition
+from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
+from pullbox.models.download import DownloadHistory
+from pullbox.models.issue import IssueStatus
 from pullbox.schemas.whats_new import WhatsNewWatchRequest
+from pullbox.services import whats_new_actions
 from pullbox.services.series_interest import cancel_watch, save_watch
-from pullbox.services.whats_new_refresh_queue import run_whats_new_refresh
+from pullbox.services.whats_new_cache_service import WhatsNewCacheService
+from pullbox.services.whats_new_refresh_queue import (
+    refresh_whats_new_cache_if_needed,
+    run_whats_new_refresh,
+)
+from pullbox.services.whats_new_refresh_service import WhatsNewRefreshService
 from tests.integration.metadata_identity.test_series_interest import prepare
 from tests.ui.test_whats_new_ui_routes import _issue_summary
 
@@ -51,6 +69,252 @@ async def saved_watch(factory, tmp_path):
         return interest.id, actor
 
 
+@pytest.fixture
+def evidence_visits(monkeypatch):
+    visits = 0
+    release_rows = whats_new_actions._release_rows
+
+    def count_visits(payload):
+        nonlocal visits
+        for row in release_rows(payload):
+            visits += 1
+            yield row
+
+    monkeypatch.setattr(whats_new_actions, "_release_rows", count_visits)
+    return lambda: visits
+
+
+@pytest.mark.parametrize(
+    "history", [None, SeriesInterestState.CANCELLED, SeriesInterestState.PROMOTED]
+)
+@pytest.mark.parametrize("startup", [False, True], ids=["refresh", "fresh-startup"])
+async def test_no_active_watch_skips_release_evidence_not_cache(
+    identity_probe_db, tmp_path, watch_refresh_enabled, evidence_visits, history, startup
+):
+    _, factory, _ = identity_probe_db
+    if history:
+        interest_id, _ = await saved_watch(factory, tmp_path)
+        async with factory.begin() as session:
+            (await session.get(SeriesInterest, interest_id)).state = history
+    today = date.today()
+    weeks = [
+        {
+            "store_date": (today + timedelta(weeks=week)).isoformat(),
+            "count": 123,
+            "issues": [{"locg_issue_id": 1 + week * 123 + i} for i in range(123)],
+        }
+        for week in range(6)
+    ]
+    current, upcoming = weeks[0], {"weeks": weeks[1:]}
+    client = AsyncMock(spec=ReleaseClient)
+    client.get_current_week.return_value = current
+    client.get_upcoming.return_value = upcoming
+    cache = WhatsNewCacheService()
+    if startup:
+        async with factory.begin() as session:
+            await cache.upsert_current_week(session, store_date=today, payload=current)
+            await cache.upsert_upcoming(session, payload=upcoming)
+        startup_result = await refresh_whats_new_cache_if_needed(
+            session_factory=factory, client=client
+        )
+        assert startup_result.reason == "fresh"
+        client.get_current_week.assert_not_awaited()
+        client.get_upcoming.assert_not_awaited()
+    else:
+        async with factory.begin() as session:
+            result = await WhatsNewRefreshService(client=client).refresh(session)
+        assert (result.current_week_count, result.upcoming_release_count) == (123, 615)
+        assert result.watch_adds == ()
+    async with factory() as session:
+        assert (await cache.get_latest_current_week(session)).payload == current
+        assert (await cache.get_upcoming(session)).payload == upcoming
+        assert (await session.scalars(select(SeriesInterest.state))).all() == (
+            [history] if history else []
+        )
+        assert await session.scalar(select(func.count()).select_from(Series)) == 0
+    assert evidence_visits() == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["published", "available_by_date", "provider_collision", "issue_collision", "unique_provider"],
+)
+async def test_refresh_confirms_only_watched_ids_in_large_feed(
+    identity_probe_db, tmp_path, watch_refresh_enabled, evidence_visits, case
+):
+    engine, factory, _ = identity_probe_db
+    interest_id, _ = await saved_watch(factory, tmp_path)
+    today = date.today().isoformat()
+    observed = datetime.now(UTC).date().isoformat()
+    base = _issue_summary()
+    releases = []
+    for offset in range(738):
+        sid = base["locg_series_id"] + offset
+        series = dict(base["series"], locg_series_id=sid)
+        if offset or case != "available_by_date":
+            series.update(publication_state="published", publication_as_of=observed)
+        if (
+            offset == 0 and case in {"provider_collision", "issue_collision", "unique_provider"}
+        ) or (offset == 737 and case == "provider_collision"):
+            series["metron_series_id"] = 998
+        releases.append(
+            dict(
+                base, series=series, locg_series_id=sid, locg_issue_id=1 + offset, store_date=today
+            )
+        )
+    if case == "issue_collision":
+        releases[-1]["locg_issue_id"] = releases[0]["locg_issue_id"]
+    client = AsyncMock(spec=ReleaseClient)
+    client.get_current_week.return_value = {"store_date": today, "issues": releases[:123]}
+    client.get_upcoming.return_value = {
+        "weeks": [{"issues": releases[i : i + 123]} for i in range(123, 738, 123)]
+    }
+    updated_ids = []
+    feed_ids = {str(row["locg_series_id"]) for row in releases}
+
+    def observe_update(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().lower().startswith("update series_interests "):
+            updated_ids.extend(value for value in parameters if value in feed_ids)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", observe_update)
+    try:
+        async with factory.begin() as session:
+            result = await WhatsNewRefreshService(client=client).refresh(session)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", observe_update)
+    async with factory() as session:
+        watch = await session.get(SeriesInterest, interest_id)
+        if case == "unique_provider":
+            assert watch.state is SeriesInterestState.WATCHING
+            assert [job.locg for job in result.watch_adds] == [watch.source_series_id]
+            assert not updated_ids
+        else:
+            assert watch.state is SeriesInterestState.NEEDS_CONFIRMATION
+            assert result.watch_adds == ()
+            assert updated_ids == [watch.source_series_id]
+    assert evidence_visits() == len(releases)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tracked",
+        "previous_confirmation",
+        "corroborated",
+        "published_next_issue_upcoming",
+        "cross_feed_disagreement",
+        "cancelled",
+        "paused",
+        "wrong_root",
+        "disabled_root",
+        "offline_root",
+        "stale_link",
+        "unknown_publication",
+        "yesterday",
+        "conflicting_variant",
+        "foreign_disagreement",
+        "malformed_id",
+        "flag_off",
+    ],
+)
+async def test_refresh_settles_only_verified_published_local_watch(
+    identity_probe_db, tmp_path, watch_refresh_enabled, monkeypatch, case
+):
+    _, factory, _ = identity_probe_db
+    interest_id, actor = await saved_watch(factory, tmp_path)
+    async with factory.begin() as session:
+        interest = await session.get(SeriesInterest, interest_id)
+        if case == "previous_confirmation":
+            interest.state = SeriesInterestState.NEEDS_CONFIRMATION
+        if case == "cancelled":
+            await cancel_watch(session, interest_id, actor)
+        root = await session.get(LibraryRoot, interest.target_library_root_id)
+        series = Series(
+            title="Different display title",
+            sort_title="different",
+            monitored=case != "paused",
+            preferred_library_root_id=None if case == "wrong_root" else root.id,
+        )
+        session.add(series)
+        await session.flush()
+        series_id = series.id
+        session.add(Issue(series_id=series_id, issue_number=1, status=IssueStatus.SKIPPED))
+        for namespace, identity in [("locg", interest.source_series_id), ("metron", "998")]:
+            session.add(
+                SeriesExternalIdentity(
+                    series_id=series.id,
+                    identity_namespace=namespace,
+                    external_id=identity,
+                    verification_state="stale"
+                    if case == "stale_link" and namespace == "locg"
+                    else "verified",
+                    evidence_kind="user_selection",
+                )
+            )
+        if case == "disabled_root":
+            root.enabled = False
+    if case == "offline_root":
+        (tmp_path / "root").rmdir()
+    if case == "flag_off":
+        monkeypatch.setenv("PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED", "false")
+        get_settings.cache_clear()
+    today = datetime.now(UTC).date()
+    release = _issue_summary()
+    release["store_date"] = date.today().isoformat()
+    fields = dict(
+        release["series"], publication_state="published", publication_as_of=today.isoformat()
+    )
+    if case == "yesterday":
+        fields["publication_as_of"] = (today - timedelta(days=1)).isoformat()
+    if case == "unknown_publication":
+        fields["publication_state"] = "unknown"
+    if case in {"corroborated", "foreign_disagreement", "malformed_id"}:
+        fields["metron_series_id"] = {
+            "corroborated": 998,
+            "foreign_disagreement": 999,
+            "malformed_id": True,
+        }[case]
+    release["series"] = fields
+    if case == "published_next_issue_upcoming":
+        release["store_date"] = (today + timedelta(days=30)).isoformat()
+    other = {**release, "locg_series_id": 123} if case == "conflicting_variant" else release
+    client = ReleaseClient([release, other], upcoming=case == "published_next_issue_upcoming")
+    if case == "cross_feed_disagreement":
+
+        class ContradictoryClient(ReleaseClient):
+            async def get_upcoming(self):
+                variant = {**release, "series": {**fields, "publication_state": "unknown"}}
+                return {"weeks": [{"store_date": today.isoformat(), "issues": [variant]}]}
+
+        client = ContradictoryClient([release])
+    for _ in range(2):
+        await run_whats_new_refresh(session_factory=factory, client=client)
+    async with factory() as session:
+        interest = await session.get(SeriesInterest, interest_id)
+        promoted = case in {
+            "tracked",
+            "previous_confirmation",
+            "corroborated",
+            "published_next_issue_upcoming",
+        }
+        expected = {
+            "cancelled": SeriesInterestState.CANCELLED,
+            "flag_off": SeriesInterestState.WATCHING,
+        }
+        assert interest.state is (
+            SeriesInterestState.PROMOTED
+            if promoted
+            else expected.get(case, SeriesInterestState.NEEDS_CONFIRMATION)
+        )
+        assert interest.resolved_series_id == (series_id if promoted else None)
+        assert interest.last_actor_user_id == actor
+        assert (await session.get(Series, series_id)).monitored == (case != "paused")
+        assert await session.scalar(select(Issue.status)) == IssueStatus.SKIPPED
+        assert await session.scalar(select(func.count()).select_from(Series)) == 1
+        assert await session.scalar(select(func.count()).select_from(SeriesExternalIdentity)) == 2
+    assert not list((tmp_path / "root").glob("*"))
+
+
 @pytest.mark.parametrize("upcoming", [False, True])
 async def test_available_release_requires_confirmation_without_creating_series(
     identity_probe_db, tmp_path, watch_refresh_enabled, upcoming
@@ -66,11 +330,23 @@ async def test_available_release_requires_confirmation_without_creating_series(
         assert interest.state is SeriesInterestState.NEEDS_CONFIRMATION
         assert interest.resolved_series_id is None
         assert await session.scalar(select(func.count()).select_from(Series)) == 0
+        for model in (DownloadHistory, DirectAcquisitionAttempt, AirDcppAcquisition):
+            assert await session.scalar(select(func.count()).select_from(model)) == 0
     assert not any((tmp_path / "root").iterdir())
 
 
 @pytest.mark.parametrize(
-    "case", ["future", "absent", "invalid_date", "conflicting_id", "no_id", "other_id", "no_issue"]
+    "case",
+    [
+        "future",
+        "absent",
+        "invalid_date",
+        "conflicting_id",
+        "no_id",
+        "other_id",
+        "no_issue",
+        "no_series",
+    ],
 )
 async def test_unavailable_or_invalid_observations_leave_watch_unchanged(
     identity_probe_db, tmp_path, watch_refresh_enabled, case
@@ -92,6 +368,8 @@ async def test_unavailable_or_invalid_observations_leave_watch_unchanged(
         release["series"] = {**release["series"], "locg_series_id": 999999}
     elif case == "no_issue":
         release["locg_issue_id"] = True
+    elif case == "no_series":
+        release["series"] = None
     await run_whats_new_refresh(
         session_factory=factory, client=ReleaseClient([] if case == "absent" else [release])
     )

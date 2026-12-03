@@ -778,7 +778,10 @@ def test_docker_release_workflow_is_tag_or_manual_only_and_scans_before_publish(
     assert isinstance(validate_job, dict)
 
     assert "anchore/scan-action@" in docker_workflow
-    assert "config: .grype.yaml" in docker_workflow
+    assert (
+        "config: ${{ needs.build.outputs.edge-197 == 'true' && '.grype-ci.yaml' || '.grype.yaml' }}"
+        in docker_workflow
+    )
     assert validate_job.get("needs") == ["build", "build-amd64"]
     assert push_job.get("needs") == [
         "build",
@@ -994,12 +997,12 @@ def test_grype_config_tracks_current_dhi_runtime() -> None:
     config = _load_yaml(GRYPE_CONFIG)
 
     assert "Docker Hardened Images Python 3.14 on Debian 13" in config_text
-    assert "Re-review by 2026-10-31 or the next base-image refresh" in config_text
+    assert "Re-review by 2026-11-30 or the next base-image refresh" in config_text
     assert (
         "All other High/Critical findings and changed package versions remain blocking"
         in config_text
     )
-    assert len(config["ignore"]) == 17
+    assert len(config["ignore"]) == 49
     assert all(entry["package"]["type"] == "deb" for entry in config["ignore"])
 
 

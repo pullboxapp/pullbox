@@ -4,6 +4,7 @@ function seriesMetadataEditor(seriesId) {
   return {
     open: false, busy: false, checkingJob: true, error: "", preview: null, drafts: {},
     mode: "library_and_sidecars", allFields: false, reviewedInputs: null,
+    unconfirmed: null, savedValues: null, nextTitleRow: 0,
     job: null, librarySaved: false, jobTargets: [], jobWarnings: [], partial: false, retryable: false,
     trigger: null, timer: null, generation: 0, jobGeneration: 0, disposed: false,
     init() { this.loadJob().finally(() => { this.checkingJob = false; }); },
@@ -13,15 +14,20 @@ function seriesMetadataEditor(seriesId) {
         method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody() },
         body: JSON.stringify(body),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(_extractApiErrorMessage(response, data, "Could not check series metadata. Try again."));
-      return data;
+      if (!response.ok) {
+        const data = await _readJsonBody(response);
+        throw Object.assign(new Error(_extractApiErrorMessage(response, data, "Could not check series metadata. Try again.")), { status: response.status });
+      }
+      return response.json();
     },
     async show() {
       this.trigger = document.activeElement;
       this.open = true;
       this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
-      if (!this.preview && !this.job && !this.busy && !this.checkingJob) await this.loadPreview();
+      if (this.busy || this.checkingJob) return;
+      if (this.job && this.job.state === "COMPLETED" && this.librarySaved && !this.job.error && !this.partial && !this.retryable) {
+        await this.loadPreview(true);
+      } else if (!this.preview && !this.job) await this.loadPreview();
     },
     close() {
       this.open = false;
@@ -29,14 +35,23 @@ function seriesMetadataEditor(seriesId) {
       if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
     },
     invalidate() { this.reviewedInputs = null; },
+    titleRow(title = {}) { return { key: ++this.nextTitleRow, name: title.name || "", language: title.language || "en" }; },
+    moveTitle(rows, index, step) {
+      const next = index + step;
+      if (this.busy || next < 0 || next >= rows.length) return;
+      rows.splice(next, 0, rows.splice(index, 1)[0]); this.invalidate();
+    },
     fields() {
       return (this.preview ? this.preview.editor_fields : []).filter(field => this.allFields || field.changed ||
         (field.sources || []).some(source => source.value !== field.current) ||
         (this.drafts[field.key] && this.drafts[field.key].selected));
     },
     sourceOptions(field) {
-      const options = (field.sources || []).filter(source => this.mode !== "library_only" || source.token === "library")
-        .map(source => ({ value: source.token, label: source.token === "library" ? "Keep library value" : source.label }));
+      const options = [{ value: "unchanged", label: "Leave unchanged" }];
+      for (const source of field.sources || []) {
+        if (source.value != null && source.value !== "" && (this.mode !== "library_only" || source.token === "library"))
+          options.push({ value: source.token, label: source.token === "library" ? "Keep library value" : source.label });
+      }
       options.push({ value: "custom", label: "Enter correction" });
       if (field.can_clear) options.push({ value: "clear", label: "Clear value" });
       if (field.overridden) options.push({ value: "reset", label: "Remove manual override" });
@@ -56,10 +71,11 @@ function seriesMetadataEditor(seriesId) {
       const edits = {};
       (this.preview ? this.preview.editor_fields : []).filter(field => field.editable).forEach(field => {
         const draft = this.drafts[field.key];
-        if (!draft || !draft.selected) return;
+        if (!draft || !draft.selected || draft.source === "unchanged") return;
         let edit;
         if (draft.source === "custom") {
           let value = draft.value;
+          if (field.input_type === "titles") value = value.map(row => ({ name: row.name.trim(), language: row.language.trim().toLowerCase() }));
           if (field.input_type === "number" && String(value).trim() && Number.isSafeInteger(Number(value))) value = Number(value);
           edit = { action: "set", value: value };
         } else if (["library", "clear", "reset"].includes(draft.source)) edit = { action: draft.source };
@@ -69,7 +85,7 @@ function seriesMetadataEditor(seriesId) {
       return { mode: this.mode, edits: edits };
     },
     canWrite() {
-      return !this.busy && !this.checkingJob && !this.job && this.preview && this.preview.ready && this.preview.editor_changed &&
+      return !this.busy && !this.checkingJob && !this.unconfirmed && !this.job && this.preview && this.preview.ready && this.preview.editor_changed &&
         this.reviewedInputs === JSON.stringify(this.inputs());
     },
     async loadPreview(reset = false) {
@@ -78,6 +94,12 @@ function seriesMetadataEditor(seriesId) {
       this.busy = true; this.error = ""; this.invalidate();
       const body = reset ? { mode: this.mode, edits: {} } : this.inputs();
       const signature = JSON.stringify(body);
+      const titles = body.edits.publication_titles;
+      if (titles?.action === "set" && (!titles.value.length || titles.value.some(row => !row.name || !/^[a-z]{2}$/.test(row.language)))) {
+        this.error = "Enter a title and a two-letter language for each row, or choose Clear value to remove all titles.";
+        this.busy = false;
+        return;
+      }
       const missingChoice = (this.preview ? this.preview.editor_fields : []).find(field => {
         const edit = body.edits[field.key.slice(7)];
         return field.options.length && edit && edit.action === "set" && !field.options.some(option => option.value === edit.value);
@@ -100,7 +122,10 @@ function seriesMetadataEditor(seriesId) {
         if (initialize) {
           this.drafts = {}; this.allFields = false;
           data.editor_fields.filter(field => field.editable).forEach(field => {
-            this.drafts[field.key] = { selected: false, source: "library", value: field.current };
+            const hasLibrary = this.sourceOptions(field).some(option => option.value === "library");
+            const value = field.input_type === "titles"
+              ? (field.title_draft?.length ? field.title_draft : [{}]).map(row => this.titleRow(row)) : field.current;
+            this.drafts[field.key] = { selected: false, source: hasLibrary ? "library" : "unchanged", value };
           });
         }
         this.job = null; this.librarySaved = false; this.jobTargets = []; this.jobWarnings = []; this.retryable = false; this.partial = false;
@@ -139,17 +164,48 @@ function seriesMetadataEditor(seriesId) {
       if (!this.canWrite()) return;
       this.busy = true; this.error = "";
       const approval = Object.assign({}, this.inputs(), { review_key: this.preview.review_key });
+      const reviewed = this.preview.editor_fields.filter(field => field.selected)
+        .map(({ key, label, proposed }) => ({ key, label, proposed }));
       this.invalidate();
+      let acknowledged = false;
       try {
         const result = await this.request(endpoint + "/write", approval);
         if (this.disposed) return;
+        if (!result || !result.job_id || result.library_saved !== true) throw new Error("Missing save confirmation.");
+        acknowledged = true;
         this.jobGeneration += 1;
         this.librarySaved = !!result.library_saved;
         this.job = { id: result.job_id, state: result.state, percent: 0, message: "Queued", error: null };
         await this.refreshSeries();
         await this.loadJob();
+      } catch (error) {
+        if (this.disposed) return;
+        if (!acknowledged && (!error.status || error.status >= 500 || error.status === 408)) {
+          this.unconfirmed = reviewed;
+          this.savedValues = null;
+          this.error = "Pullbox could not confirm whether your changes were saved. Check the saved values before applying anything again.";
+        } else this.error = error.message;
+      }
+      finally { if (!this.disposed) this.busy = false; }
+    },
+    async checkSavedValues() {
+      if (this.busy || !this.unconfirmed) return;
+      this.busy = true; this.error = ""; this.savedValues = null;
+      try {
+        const data = await this.request(endpoint + "/preview", { mode: "library_only", edits: {} });
+        if (this.disposed) return;
+        this.savedValues = this.unconfirmed.map(field => {
+          const saved = data.editor_fields.find(candidate => candidate.key === field.key);
+          if (!saved) throw new Error("Could not check all the selected fields. Check again when the library is available.");
+          return { ...field, current: saved.current, overridden: saved.overridden };
+        });
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { if (!this.disposed) this.busy = false; }
+    },
+    async reviewAfterCheck() {
+      if (this.busy || !this.savedValues) return;
+      this.unconfirmed = null; this.savedValues = null;
+      await this.loadPreview();
     },
     async retry() {
       if (this.busy || !this.job || !this.retryable || this.active()) return;

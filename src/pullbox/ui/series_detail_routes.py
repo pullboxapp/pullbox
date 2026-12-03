@@ -24,9 +24,12 @@ from pullbox.composition.airdcpp import (
     load_airdcpp_search_clients,
 )
 from pullbox.config import get_settings
+from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.page_sources import SUPPORTED_READER_FORMATS
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArc
 from pullbox.schemas.whats_new import WhatsNewIssueSelection
@@ -37,6 +40,7 @@ from pullbox.services.airdcpp_route_tokens import (
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
 from pullbox.services.reader_state_service import load_reader_state
 from pullbox.services.reading_query_service import (
+    load_series_read_action,
     load_series_reading_aggregates,
     load_visible_issue_states,
 )
@@ -293,6 +297,11 @@ async def series_detail(
         )
     ).scalar_one()
     delete_context = await SeriesService.build_delete_context(session, [series_id])
+    series_read_action = (
+        await load_series_read_action(session, user_id=user.id, series_id=series_id)
+        if get_settings().reader_enabled
+        else None
+    )
     request.state.series_detail_query_ms = round(
         (time.monotonic() - query_started) * 1000,
         2,
@@ -307,6 +316,7 @@ async def series_detail(
             user,
             series=series,
             file_count=file_count,
+            series_read_action=series_read_action,
             delete_file_count=delete_context.linked_file_count,
             delete_managed_file_count=delete_context.managed_file_count,
             delete_referenced_file_count=delete_context.referenced_file_count,
@@ -335,14 +345,22 @@ async def issue_detail(
     story_arc_id: Annotated[int | None, Query(ge=1)] = None,
     story_arc_page: Annotated[int, Query(ge=1)] = 1,
     story_arc_per_page: Annotated[int, Query(ge=1, le=100)] = 25,
+    entry_id: Annotated[int | None, Query(ge=1)] = None,
+    reading_series_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> Response:
     """Render the issue detail page, fetching metadata on-demand if missing."""
     issue = await _load_issue_detail_record(session, issue_id)
+    if reading_series_id is not None and (issue is None or issue.series_id != reading_series_id):
+        return RedirectResponse(url=f"/series/{reading_series_id}", status_code=303)
     if issue is None:
         return RedirectResponse(url="/series", status_code=302)
 
     story_arc_origin = None
+    reader_manifest_url = f"/api/v1/reader/issues/{issue_id}/manifest"
     if source == "story-arc" and story_arc_id is not None:
+        reader_manifest_url += f"?story_arc_id={story_arc_id}"
+        if entry_id is not None:
+            reader_manifest_url += f"&entry_id={entry_id}"
         story_arc_origin = await session.scalar(
             select(StoryArc)
             .join(IssueStoryArc, IssueStoryArc.story_arc_id == StoryArc.id)
@@ -351,6 +369,8 @@ async def issue_detail(
                 IssueStoryArc.issue_id == issue.id,
             )
         )
+    elif reading_series_id is not None:
+        reader_manifest_url += f"?reading_series_id={reading_series_id}"
     issue_detail_back_url = (
         f"/story-arcs/{story_arc_origin.id}?"
         f"{urlencode({'page': story_arc_page, 'per_page': story_arc_per_page})}"
@@ -358,8 +378,23 @@ async def issue_detail(
         else f"/series/{issue.series_id}"
     )
 
-    # On-demand metadata enrichment: fetch description from ComicVine if missing.
-    if issue.comicvine_id and not issue.description:
+    # The legacy fill has no field provenance. Linked issues use the explicit,
+    # priority-aware refresh so merely opening the page cannot claim a blank field.
+    if (
+        issue.comicvine_id
+        and not issue.description
+        and not await session.scalar(
+            select(
+                select(IssueExternalIdentity.id)
+                .where(
+                    IssueExternalIdentity.issue_id == issue.id,
+                    IssueExternalIdentity.identity_namespace != IdentityNamespace.COMICVINE,
+                    IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+                )
+                .exists()
+            )
+        )
+    ):
         try:
             from pullbox.core.comicvine_key import get_comicvine_api_key
             from pullbox.providers.metadata.comicvine import ComicVineError, ComicVineProvider
@@ -430,6 +465,7 @@ async def issue_detail(
             paired_import_metadata_enabled=paired_import_metadata_enabled,
             issue_metadata_credits=credits.get(issue.id, ()),
             issue_story_arc_origin=story_arc_origin,
+            reader_manifest_url=reader_manifest_url,
             issue_detail_back_url=issue_detail_back_url,
             reader_enabled=reader_enabled,
             issue_reading=issue_reading,

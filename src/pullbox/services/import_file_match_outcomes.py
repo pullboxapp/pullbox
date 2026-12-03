@@ -15,6 +15,7 @@ from pullbox.services.import_file_match_targets import (
     PROVIDER_ZERO_ISSUE_PLACEHOLDER_KIND,
     PROVIDER_ZERO_ISSUE_PLACEHOLDER_METHOD,
 )
+from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -61,6 +62,7 @@ _SOURCE_EVIDENCE_DIAGNOSTIC_KEYS = (
     "review_source_previous",
     "review_deferred",
     "review_decision",
+    "reviewed_library_issue",
 )
 
 
@@ -336,6 +338,7 @@ def apply_unmatched_file_outcome(
         duplicate_series
         and duplicate_merge_profile is not None
         and duplicate_merge_profile.single_owned_shortcut_issue is not None
+        and (metadata_conflict or {}).get("conflict_type") not in RECHECK_IDENTITY_MESSAGES
     ):
         shortcut_issue = duplicate_merge_profile.single_owned_shortcut_issue
         imp_file.matched_issue_id = shortcut_issue.id

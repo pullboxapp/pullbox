@@ -1109,6 +1109,9 @@
   .add-series-results-shell {
     position: relative;
   }
+  body:has(.pending-local-matches:not([hidden])) :is(.add-series-header-metrics .series-registry-gauges, #page-footer-dock) {
+    visibility: hidden;
+  }
   .add-series-results-loading {
     position: absolute;
     inset: 0;
@@ -8381,6 +8384,10 @@ input[type="range"].range-pb::-moz-range-thumb {
   background: var(--pb-interactive);
   color: var(--pb-text-inverse);
 }
+#import-review-lanes .downloads-tab-btn {
+  /* Keep contrast intact while review updates switch both colors together. */
+  transition: none;
+}
 .downloads-panel-stack {
   display: grid;
   gap: 1.25rem;
@@ -8742,6 +8749,9 @@ input[type="range"].range-pb::-moz-range-thumb {
   text-align: left;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
+}
+.import-review-unmatched-count {
+  color: color-mix(in srgb, var(--pb-error) 85%, var(--pb-text-primary));
 }
 .import-review-row-menu-item:hover,
 .import-review-row-menu-item:focus-visible {
@@ -9156,12 +9166,33 @@ input[type="range"].range-pb::-moz-range-thumb {
   min-width: 0;
 }
 
+.comic-reader__gap-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+}
+
+.comic-reader__gap-actions p {
+  flex-basis: 100%;
+  font-size: 0.8rem;
+  color: var(--pb-reader-text);
+}
+
+.comic-reader__gap-actions .comic-reader__button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .comic-reader__issue-navigation .comic-reader__button {
   gap: 0.35rem;
 }
 
 .comic-reader__button,
 .comic-reader__zoom-label,
+.comic-reader__order-select,
 .comic-reader__fit-select,
 .comic-reader__page-jump input {
   min-height: 44px;
@@ -9195,6 +9226,7 @@ input[type="range"].range-pb::-moz-range-thumb {
 
 .comic-reader__button:focus-visible,
 .comic-reader__zoom-label:focus-visible,
+.comic-reader__order-select:focus-visible,
 .comic-reader__fit-select:focus-visible,
 .comic-reader__page-jump input:focus-visible,
 .comic-reader__viewport:focus-visible {
@@ -9439,6 +9471,13 @@ input[type="range"].range-pb::-moz-range-thumb {
 .comic-reader__page-jump input::-webkit-inner-spin-button {
   margin: 0;
   appearance: none;
+}
+
+.comic-reader__order-select {
+  max-width: 100%;
+  padding-inline: 0.5rem;
+  color-scheme: dark;
+  font-size: 0.78rem;
 }
 
 .comic-reader__fit-select {

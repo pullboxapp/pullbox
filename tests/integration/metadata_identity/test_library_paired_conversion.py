@@ -64,14 +64,14 @@ def paired_conversion_setting(monkeypatch):
         get_settings.cache_clear()
 
 
-async def registered_nonzip(factory, tmp_path, source_format=FileFormat.CB7):
+async def registered_nonzip(factory, tmp_path, source_format=FileFormat.CB7, *, extra_members=()):
     file_id, issue_id, series_id, root_id, zip_path = await seed(factory, tmp_path)
     if source_format is FileFormat.CBZ:
         return zip_path, file_id, issue_id, series_id, root_id
     source = zip_path.with_suffix(f".{source_format.value}")
     with ZipFile(zip_path) as archive:
         members = [(member.filename, archive.read(member)) for member in archive.infolist()]
-    nonzip_archive(source, members)
+    nonzip_archive(source, [*members, *extra_members])
     zip_path.unlink()
     async with factory.begin() as session:
         file = await session.get(LibraryFile, file_id)

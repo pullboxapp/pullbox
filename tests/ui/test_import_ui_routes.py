@@ -1288,7 +1288,7 @@ class TestImportResultsPartial:
         )
 
         assert 'data-testid="import-results-catalog-sync-note"' in html
-        assert "2 series are still syncing metadata in the background" in html
+        assert "2 series have a background metadata update pending" in html
         assert "metadata retry" not in html
         assert "Batman" not in html
         assert "Daredevil" not in html
@@ -1323,14 +1323,8 @@ class TestImportResultsPartial:
             identified_series_file_no_match_count=0,
             catalog_sync_pending_count=1,
             catalog_sync_failed_count=1,
-            catalog_sync_attention_count=2,
-            catalog_sync_series=[
-                SimpleNamespace(
-                    id=10,
-                    title="Batman",
-                    issue_catalog_state=SimpleNamespace(value="hydrating"),
-                    issue_catalog_error=None,
-                ),
+            catalog_review_total=1,
+            catalog_review_rows=[
                 SimpleNamespace(
                     id=11,
                     title="Daredevil",
@@ -1354,7 +1348,8 @@ class TestImportResultsPartial:
 
         assert 'data-testid="import-results-catalog-sync-note"' not in html
         assert 'data-testid="import-follow-up-metadata"' in html
-        assert "1 series need metadata retry" in html
+        assert "Issue catalogs to refresh" in html
+        assert "Metadata update failed" in html
         assert "Daredevil" in html
         assert "Batman" not in html
 
@@ -2713,7 +2708,9 @@ class TestImportUnmatchedTab:
         assert "Review suggestions" in html
         assert 'data-tip="Continue recovery"' in html
         assert 'data-testid="import-orphaned-recover-7"' in html
-        assert 'data-tip="Change ComicVine match"' in html
+        assert 'data-tip="Change series"' in html
+        assert 'aria-label="Change series for Henchgirl"' in html
+        assert 'hx-get="/import/orphaned/7/find-series"' in html
         assert 'class="btn-ghost btn-sm"' in html
 
     def test_orphaned_table_routes_imported_issue_recovery_rows_directly_to_file_resolution(
@@ -2997,9 +2994,10 @@ class TestImportUnmatchedTab:
             "inline-flex min-h-8 items-center justify-center whitespace-normal "
             "text-center leading-tight" in html
         )
-        assert 'data-tip="Search ComicVine"' in html
+        assert 'data-tip="Find series"' in html
+        assert 'hx-get="/import/orphaned/8/find-series"' in html
         assert 'data-tip="Dismiss"' in html
-        assert 'aria-label="Search ComicVine for Persephone"' in html
+        assert 'aria-label="Find series for Persephone"' in html
         assert 'aria-label="Dismiss Persephone from import follow-up"' in html
         assert "Search CV" not in html
 

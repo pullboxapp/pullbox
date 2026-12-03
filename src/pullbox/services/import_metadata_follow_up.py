@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
@@ -42,6 +43,21 @@ async def count_failed_metadata_writes(session: AsyncSession, job_id: int) -> in
     )
 
 
+async def outstanding_metadata_write_counts(session: AsyncSession, job_id: int) -> dict[str, int]:
+    """Count unfinished archive updates without loading individual file diagnostics."""
+    status = ImportedFile.diagnostics["comicinfo_enrichment"]["status"].as_string()
+    rows = await session.execute(
+        select(status, func.count())
+        .where(
+            ImportedFile.import_job_id == job_id,
+            ImportedFile.status == ImportedFileStatus.IMPORTED,
+            status.in_(("pending", "failed")),
+        )
+        .group_by(status)
+    )
+    return {state: count for state, count in rows}
+
+
 async def load_metadata_write_follow_up(
     session: AsyncSession,
     job_id: int,
@@ -72,6 +88,7 @@ async def load_metadata_write_follow_up(
         "metadata_total": total,
         "metadata_page": page,
         "metadata_pages": pages,
+        "paired_retry_enabled": get_settings().metadata_paired_import_writer_enabled,
         "metadata_retry_allowed": job.status is ImportJobStatus.COMPLETED
         and job.control_request is ImportControlRequest.NONE,
     }
@@ -122,6 +139,14 @@ async def retry_import_metadata_write(
         return False
     if details.get("status") != "failed":
         raise ValidationError("This file has no failed metadata write to retry.")
+    if (
+        details.get("requires_paired_writer")
+        and not get_settings().metadata_paired_import_writer_enabled
+    ):
+        raise ValidationError(
+            "Open the issue to review and write both metadata documents. "
+            "A ComicInfo-only retry cannot resolve this conflict."
+        )
     if file.library_file_id is None or await session.get(LibraryFile, file.library_file_id) is None:
         raise ValidationError("The library file is no longer registered. Rescan its series first.")
     active = await session.scalar(

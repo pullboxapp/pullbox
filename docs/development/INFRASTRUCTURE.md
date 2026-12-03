@@ -166,7 +166,8 @@ Key gates:
 |---|---|
 | `make validate` | CSS build, lint, format, typecheck, and non-E2E tests |
 | `make ci-local` | GitHub-aligned local CI shape |
-| `make ci-full` | CI-local, security, current-tree/history secret scans, container runtime/Grype checks, and Docker smoke validation |
+| `make ci-full` | CI-local, security, current-tree/history secret scans, container runtime/Grype checks, Docker smoke, and required PostgreSQL install/migration validation |
+| `make postgres-qualification` | Run the PostgreSQL 16/18 install, upgrade, cutover and restore checks on the local production image; missing or skipped cases fail the gate |
 | `make secret-scan` | Blocking Gitleaks scan of current files and the PR commit range |
 | `make docker-security-check` | Build the production image, verify its security runtime, and run Grype with the blocking High cutoff |
 | `make test-a11y` | Contrast gate plus accessibility browser checks |
@@ -194,7 +195,7 @@ Key gates:
   base, fetch it and set `SECRET_SCAN_BASE=origin/main` (or the intended ref).
   A missing base fails the gate; current uncommitted files are also scanned.
 - `make docker-smoke` first runs the same container security runtime script,
-  pinned Grype version, `.grype.yaml`, and blocking High cutoff as Docker CI.
+  pinned Grype version, `.grype-ci.yaml`, and blocking High cutoff as Docker CI.
   Local architecture, cached base layers, and vulnerability DB freshness may
   differ from hosted CI, so a local pass does not replace the remote gate.
 - Set `DOCKER_SMOKE_KEEP_ON_FAILURE=1` when a failure must stop before smoke

@@ -24,7 +24,11 @@ from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryRoot
 from pullbox.models.series import Series, SeriesStatus, SeriesType
 from pullbox.providers.base import IssueSummary, SeriesMetadata
-from pullbox.schemas.import_job import OrphanRecoveryDecision, RecoverOrphanRequest
+from pullbox.schemas.import_job import (
+    OrphanRecoveryDecision,
+    OrphanRecoveryResponse,
+    RecoverOrphanRequest,
+)
 from pullbox.services.import_service import ImportService
 
 if TYPE_CHECKING:
@@ -214,6 +218,92 @@ def test_source_failure_is_not_an_issue_recovery_decision() -> None:
 
     assert requires_orphan_issue_decision(source_failure) is False
     assert requires_orphan_issue_decision(ImportedFile(status=ImportedFileStatus.NO_MATCH)) is True
+
+
+async def test_mylar_followup_only_skips_selected_unresolved_conflicts(db_session):
+    service = _make_service()
+    job = await _create_job_row(db_session)
+    job.source_type = ImportSourceType.MYLAR3
+    await _create_series_with_issue(
+        db_session, series_id=24, issue_id=22, title="Comics", issue_number=1
+    )
+    item = await _create_imported_series(
+        db_session, job, name="Comics", status=ImportSeriesStatus.DUPLICATE
+    )
+    item.series_id, item.cv_id, item.cv_match_method = 24, 43, "mylar3_cv_id"
+
+    def row(name, status, conflict):
+        return ImportedFile(
+            import_job_id=job.id,
+            import_series_id=item.id,
+            file_path=f"/imports/{name}.cbz",
+            file_name=f"{name}.cbz",
+            status=status,
+            file_size=15,
+            file_format="cbz",
+            diagnostics={"conflict_type": "mylar_native_identity_conflict"} if conflict else {},
+        )
+
+    first, second, imported, unrelated = (
+        row("first", ImportedFileStatus.NO_MATCH, True),
+        row("second", ImportedFileStatus.NO_MATCH, True),
+        row("owned", ImportedFileStatus.IMPORTED, True),
+        row("unmatched", ImportedFileStatus.NO_MATCH, False),
+    )
+    db_session.add_all([first, second, imported, unrelated])
+    await db_session.commit()
+    first_id, second_id, owned_id, unrelated_id, group = (
+        first.id,
+        second.id,
+        imported.id,
+        unrelated.id,
+        item.id,
+    )
+
+    def skip(*ids):
+        return RecoverOrphanRequest(
+            decisions=[OrphanRecoveryDecision(imported_file_id=i, action="skip") for i in ids]
+        )
+
+    await service.recover_orphan(db_session, group, skip(first_id))
+    await db_session.rollback()
+    await db_session.refresh(first)
+    assert first.status is ImportedFileStatus.NO_MATCH
+    await db_session.refresh(job)
+    for request in [
+        skip(),
+        skip(first_id, first_id),
+        skip(first_id, owned_id),
+        skip(first_id, unrelated_id),
+        RecoverOrphanRequest(
+            decisions=[
+                OrphanRecoveryDecision(imported_file_id=first_id, action="assign", issue_cv_id=44)
+            ]
+        ),
+    ]:
+        with pytest.raises(ValidationError):
+            await service.recover_orphan(db_session, group, request)
+        await db_session.refresh(first)
+        assert first.status is ImportedFileStatus.NO_MATCH
+    with pytest.raises(ValidationError, match="already identified"):
+        await service.assign_cv_to_orphan(db_session, group, 44)
+    with pytest.raises(ValidationError, match="skip only"):
+        await service.dismiss_orphan(db_session, group)
+    result = await service.recover_orphan(db_session, group, skip(first_id))
+    assert result["files_remaining"] == 1 and result["skipped_count"] == 1
+    with pytest.raises(ValidationError):
+        await service.recover_orphan(db_session, group, skip(second_id, first_id))
+    await service.recover_orphan(db_session, group, skip(second_id))
+    assert await service.get_orphaned_count(db_session, job_id=job.id) == 0
+    for file, expected in (
+        (first, ImportedFileStatus.SKIPPED),
+        (second, ImportedFileStatus.SKIPPED),
+        (imported, ImportedFileStatus.IMPORTED),
+        (unrelated, ImportedFileStatus.NO_MATCH),
+    ):
+        await db_session.refresh(file)
+        assert file.status is expected
+    assert item.status is ImportSeriesStatus.DUPLICATE
 
 
 def test_summarize_orphan_recovery_marks_imported_when_no_files_remaining() -> None:
@@ -512,6 +602,140 @@ async def test_get_orphan_recovery_context_prefers_issue_id_then_unique_issue_nu
     assert payload["files_remaining"] == 2
     assert payload["files"][0]["suggested_issue_cv_id"] == 501
     assert payload["files"][1]["suggested_issue_cv_id"] == 502
+
+
+@pytest.mark.parametrize("local", [True, False])
+async def test_follow_up_number_suggestion_respects_embedded_series(db_session, local):
+    job = await _create_job_row(db_session)
+    group = await _create_imported_series(
+        db_session, job, name="Mixed Shelf", status=ImportSeriesStatus.RECOVERY_PENDING
+    )
+    title = "Fritzi Ritz"
+    group.cv_id, group.cv_title = 123, title
+    metadata = AsyncMock()
+    if local:
+        series = Series(title=title, sort_title=title)
+        db_session.add(series)
+        await db_session.flush()
+        group.series_id, group.cv_title = series.id, "Old import title"
+        db_session.add(Issue(series_id=series.id, issue_number=21, comicvine_id=501))
+    else:
+        metadata.get_issue_summaries_for_series.return_value = [
+            IssueSummary("501", 21, None, None, None, "issue")
+        ]
+    cases = [
+        ("Thunderbolts", None, None, None),
+        (title, None, None, 501),
+        ("Thunderbolts", 501, None, 501),
+        ("Thunderbolts", None, 501, 501),
+    ]
+    for index, (embedded, recorded, confirmed, _) in enumerate(cases):
+        db_session.add(
+            ImportedFile(
+                import_job_id=job.id,
+                import_series_id=group.id,
+                file_path=f"/imports/{index}/021.cbz",
+                file_name="021.cbz",
+                file_size=1024,
+                file_format="cbz",
+                parsed_issue_number=21,
+                comicvine_issue_id=recorded,
+                matched_issue_cv_id=confirmed,
+                diagnostics={"source_metadata": {"comicinfo": {"series": embedded}}},
+                status=ImportedFileStatus.NO_MATCH,
+            )
+        )
+    await db_session.flush()
+    payload = await _make_service(metadata_service=metadata).get_orphan_recovery_context(
+        db_session, group.id
+    )
+    response = OrphanRecoveryResponse.model_validate(payload)
+    assert [row.suggested_issue_cv_id for row in response.files] == [case[3] for case in cases]
+    assert response.selected_series_title == title
+    assert response.imported_series.raw_series_name == "Mixed Shelf"
+    if local:
+        metadata.get_issue_summaries_for_series.assert_not_awaited()
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("both_variants", [True, False])
+async def test_follow_up_distinguishes_exact_issue_designations(
+    db_session: AsyncSession, local: bool, both_variants: bool
+) -> None:
+    title = "X-O Manowar"
+    job = await _create_job_row(db_session)
+    group = await _create_imported_series(
+        db_session, job, name=title, status=ImportSeriesStatus.RECOVERY_PENDING
+    )
+    metadata = AsyncMock()
+    variants = {"50-X": 501}
+    if both_variants:
+        variants["50-O"] = 502
+        variants["50"] = 503
+    group.cv_id, group.cv_title = 123, title
+    if local:
+        series = Series(title=title, sort_title=title)
+        db_session.add(series)
+        await db_session.flush()
+        group.series_id = series.id
+        for exact, cv_id in variants.items():
+            db_session.add(
+                Issue(
+                    series_id=series.id,
+                    issue_number=50,
+                    issue_number_text=exact,
+                    comicvine_id=cv_id,
+                )
+            )
+    else:
+        metadata.get_issue_summaries_for_series.return_value = [
+            IssueSummary(str(cv_id), 50, None, None, None, "issue", issue_number_text=exact)
+            for exact, cv_id in variants.items()
+        ]
+    cases = [
+        ("50", "50", None, "50"),
+        ("50-o", "50-o", None, "50-O"),
+        ("50-x", "50-x", None, "50-X"),
+        ("50-o (legacy)", None, None, "50-O"),
+        ("49", "50-O", None, None),
+        ("49 (stale parsed number)", "50-X", None, None),
+        ("50-o (different filename suffix)", "50-X", None, None),
+        ("50-x (different embedded suffix)", "50-X", "50-O", None),
+        ("050", None, "50-x", "50-X"),
+        ("050 (hash)", None, "#50-x", "50-X"),
+        ("050 (limited)", None, "50-o (of 60)", "50-O"),
+        ("050 (bracketed)", None, "50 [60]", "50"),
+    ]
+    expected = {}
+    for filename_number, raw, embedded, designation in cases:
+        name = f"{title} {filename_number}.cbz"
+        expected[name] = designation
+        db_session.add(
+            ImportedFile(
+                import_job_id=job.id,
+                import_series_id=group.id,
+                file_path=f"/imports/{name}",
+                file_name=name,
+                file_format="cbz",
+                file_size=1024,
+                parsed_issue_number=49 if filename_number == "49" else 50,
+                issue_number_raw=raw,
+                diagnostics={"source_metadata": {"comicinfo": {"number": embedded}}},
+                status=ImportedFileStatus.NO_MATCH,
+            )
+        )
+    await db_session.flush()
+    result = await _make_service(metadata_service=metadata).get_orphan_recovery_context(
+        db_session, group.id
+    )
+    response = OrphanRecoveryResponse.model_validate(result)
+    assert len(response.files) == len(cases)
+    for row in response.files:
+        exact = expected[row.file_name]
+        assert row.suggested_issue_cv_id == (variants.get(exact) if exact else None)
+        assert row.suggested_issue_label == (f"#{exact}" if exact in variants else None)
+        assert row.parsed_issue_number_text == exact
+    assert {o.issue_number_text: o.issue_cv_id for o in response.issue_options} == variants
 
 
 async def test_get_orphan_recovery_context_allows_imported_rows_with_unresolved_files(
@@ -947,6 +1171,105 @@ async def test_retry_failed_requeues_unique_local_issue_target(db_session):
     assert failed_file.matched_issue_id == 3218
     assert failed_file.include_in_import is True
     assert failed_file.match_method == "completed_import_exact_target"
+
+
+@pytest.mark.parametrize(
+    ("filename_number", "stored_number", "expected"),
+    [("50-o", None, False), ("50", None, False), ("50-o", "50-X", False), ("50-x", None, True)],
+)
+async def test_retry_failed_never_requeues_a_different_lettered_issue(
+    db_session, filename_number, stored_number, expected
+):
+    job = await _create_job_row(db_session)
+    item = await _create_imported_series(
+        db_session, job, name="X-O Manowar", status=ImportSeriesStatus.IMPORTED
+    )
+    series = Series(title="X-O Manowar", sort_title="X-O Manowar")
+    db_session.add(series)
+    await db_session.flush()
+    item.series_id = series.id
+    item.cv_id = 15700
+    issue = Issue(series_id=series.id, issue_number=50, issue_number_text="50-X", comicvine_id=501)
+    name = f"X-O Manowar {filename_number}.cbz"
+    file = ImportedFile(
+        import_job_id=job.id,
+        import_series_id=item.id,
+        file_path=f"/imports/{name}",
+        file_name=name,
+        file_format="cbz",
+        file_size=1024,
+        parsed_issue_number=50,
+        issue_number_raw=stored_number,
+        status=ImportedFileStatus.FAILED,
+        error_message="Could not resolve to a library issue",
+    )
+    db_session.add_all([issue, file])
+    await db_session.flush()
+    _, count = await _make_service().retry_failed_series(db_session, job.id)
+    assert count == int(expected)
+    assert file.matched_issue_id == (issue.id if expected else None)
+    assert file.status == (
+        ImportedFileStatus.CONFIRMED if expected else ImportedFileStatus.NO_MATCH
+    )
+    assert file.include_in_import == expected
+    assert file.library_file_id is None
+
+
+@pytest.mark.parametrize(
+    ("name", "embedded", "saved_cv_id", "should_retry"),
+    [
+        ("042 - Thunderbolts 021 (converted).cbz", None, None, False),
+        ("Fritzi Ritz 021.cbz", "Thunderbolts", None, False),
+        ("Fritzi Ritz 021.cbz", None, None, True),
+        ("021.cbz", None, None, True),
+        ("Thunderbolts 021.cbz", None, 501, True),
+    ],
+)
+async def test_retrying_a_number_match_respects_the_linked_series(
+    db_session, name, embedded, saved_cv_id, should_retry
+):
+    job = await _create_job_row(db_session)
+    item = await _create_imported_series(
+        db_session, job, name="Mixed shelf", status=ImportSeriesStatus.IMPORTED
+    )
+    await _create_series_with_issue(
+        db_session, series_id=160, issue_id=3218, title="Fritzi Ritz", issue_number=21
+    )
+    issue = await db_session.get(Issue, 3218)
+    assert issue is not None
+    issue.comicvine_id = 501
+    item.series_id, item.cv_id = 160, 15700
+    failed = ImportedFile(
+        import_job_id=job.id,
+        import_series_id=item.id,
+        file_path=f"/imports/mixed/{name}",
+        file_name=name,
+        file_format="cbz",
+        file_size=1024,
+        parsed_issue_number=21,
+        parsed_series="Fritzi Ritz",
+        matched_issue_cv_id=saved_cv_id,
+        status=ImportedFileStatus.FAILED,
+        error_message="Could not resolve to a library issue",
+        diagnostics={"source_metadata": {"comicinfo": {"series": embedded}}},
+    )
+    db_session.add(failed)
+    await db_session.flush()
+
+    _, count = await _make_service().retry_failed_series(db_session, job.id)
+    assert count == int(should_retry)
+    assert failed.matched_issue_id == (issue.id if should_retry else None)
+    assert failed.include_in_import == should_retry
+    assert failed.library_file_id is None
+    if not should_retry:
+        assert failed.status is ImportedFileStatus.NO_MATCH
+        assert job.status is ImportJobStatus.COMPLETED
+        assert item.status is ImportSeriesStatus.IMPORTED
+        context = await _make_service().get_orphan_recovery_context(db_session, item.id)
+        row = OrphanRecoveryResponse.model_validate(context).files[0]
+        assert not row.decision_locked
+        assert row.suggested_issue_cv_id is None
+        assert row.suggested_issue_label is None
 
 
 async def test_retry_failed_does_not_use_issue_number_after_provider_id_conflict(db_session):

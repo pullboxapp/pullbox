@@ -11,7 +11,8 @@ function metadataEntityLinks(kind, localId) {
   var issueMode = kind === "issues";
   var endpoint = "/api/v1/" + kind + "/" + localId + "/metadata-links";
   return {
-    open: false, loading: true, busy: false, error: "", message: "", trigger: null,
+    open: false, loading: true, linksUnavailable: false, readGeneration: 0,
+    busy: false, error: "", message: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
     results: [], candidate: null, searched: false, offset: 0, nextOffset: null,
     generation: 0, disposed: false, linking: false, refreshing: false,
@@ -27,10 +28,14 @@ function metadataEntityLinks(kind, localId) {
       if (!response.ok) throw new Error(_extractApiErrorMessage(response, data, "Could not load provider metadata. Try again."));
       return data;
     },
-    load: async function () {
+    load: async function (retryButton) {
+      if (retryButton && this.loading) return;
+      var read = ++this.readGeneration;
+      this.loading = true;
       try {
         var data = await this.request(endpoint);
-        if (this.disposed) return;
+        if (this.disposed || read !== this.readGeneration) return;
+        var returnFocus = retryButton && document.activeElement === retryButton;
         this.current = data.current;
         this.identities = data.identities;
         this.sources = data.sources;
@@ -39,9 +44,16 @@ function metadataEntityLinks(kind, localId) {
         this.syncing = !!data.syncing;
         this.source = this.sources.length ? this.sources[0].source : "";
         this.query = this.current.title;
+        this.linksUnavailable = false;
         this.error = "";
-      } catch (error) { this.error = error.message; }
-      finally { this.loading = false; }
+        if (returnFocus) this.$nextTick(() => {
+          if (!this.disposed && (document.activeElement === document.body || document.activeElement === retryButton)) this.$refs.linkProvider.focus({ preventScroll: true });
+        });
+      } catch {
+        if (!this.disposed && read === this.readGeneration) this.linksUnavailable = true;
+      } finally {
+        if (!this.disposed && read === this.readGeneration) this.loading = false;
+      }
     },
     label: function (namespace) { return { comicvine: "ComicVine", metron: "Metron", gcd: "GCD", locg: "LOCG" }[namespace] || namespace; },
     sourceOptions: function () { return this.sources.map(item => ({ value: item.source, label: item.label })); },
@@ -50,7 +62,9 @@ function metadataEntityLinks(kind, localId) {
       return [series.year_start || "Year unknown", series.publisher || "Publisher unknown", series.issue_count === null ? "Issue count unknown" : series.issue_count + " issues"].join(" · ");
     },
     openLink: function () {
-      this.trigger = document.activeElement;
+      if (this.loading || this.linksUnavailable) return;
+      this.trigger = this.$refs.linkProvider;
+      this.retryTarget = this.$refs.retryLinks;
       this.open = true;
       this.error = "";
       this.$nextTick(() => requestAnimationFrame(() => {
@@ -58,10 +72,14 @@ function metadataEntityLinks(kind, localId) {
       }));
     },
     closeLink: function () {
+      if (!this.open) return;
       this.open = false;
       this.generation += 1;
       if (!this.linking) this.busy = false;
-      if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
+      var target = this.linksUnavailable ? this.retryTarget : this.trigger;
+      this.$nextTick(() => requestAnimationFrame(() => {
+        if (!this.open && !this.disposed && target && target.isConnected) target.focus({ preventScroll: true });
+      }));
     },
     resetSearch: function () {
       this.generation += 1;
@@ -82,6 +100,7 @@ function metadataEntityLinks(kind, localId) {
       if (issueMode) return this.browseIssues(offset || 0);
       if (this.busy || !this.source || !this.query.trim()) return;
       var generation = ++this.generation;
+      if (!this.results.length) this.searched = false;
       this.busy = true;
       this.error = "";
       try {
@@ -91,7 +110,9 @@ function metadataEntityLinks(kind, localId) {
         });
         if (this.disposed || generation !== this.generation) return;
         var outcome = data.sources.find(item => item.source === this.source);
-        if (!outcome || (outcome.status !== "ok" && outcome.status !== "empty")) throw new Error("This provider is unavailable. Check Metadata settings or try again later.");
+        if (!outcome || (outcome.status !== "ok" && outcome.status !== "empty")) {
+          throw new Error((outcome && data.access_notices?.[this.source]) || "This provider is unavailable. Check Metadata settings or try again later.");
+        }
         this.results = data.results;
         this.offset = offset || 0;
         this.nextOffset = outcome.next_offset;
@@ -119,6 +140,14 @@ function metadataEntityLinks(kind, localId) {
         if (this.providerPage !== providerPage) {
           var data = await this.request(endpoint + "/candidates", { source: this.source, page: providerPage });
           if (this.disposed || generation !== this.generation) return;
+          if (data.status === "unconfigured") {
+            var selected = this.sources.find(item => item.source === this.source);
+            var others = this.sources.filter(item => item.source !== this.source);
+            var action = others.length === 1 ? "Select " + others[0].label + " under Provider, then browse again."
+              : others.length ? "Select another linked provider, then browse again."
+              : "Configure it in Metadata settings, then browse again.";
+            throw new Error((selected ? selected.label : "This provider") + " is not configured. " + action);
+          }
           if (data.status !== "ok" && data.status !== "empty") throw new Error("This provider could not load the issue list. Check Metadata settings or try again later.");
           this.providerRows = data.data ? data.data.results : [];
           this.nextProviderPage = data.data ? data.data.next_page : null;
@@ -184,7 +213,7 @@ function metadataEntityLinks(kind, localId) {
       finally { this.busy = false; this.linking = false; }
     },
     refreshMetadata: async function () {
-      if (this.refreshing || !this.canRefresh) return;
+      if (this.refreshing || this.loading || this.linksUnavailable || !this.canRefresh) return;
       this.refreshing = true;
       this.message = "";
       this.error = "";
@@ -195,7 +224,9 @@ function metadataEntityLinks(kind, localId) {
         if (target) await htmx.ajax("GET", "/htmx/issues/" + localId + "/metadata", { target: target, swap: "morph:outerHTML" });
         if (this.disposed) return;
         await this.load();
-        this.message = result.outcomes.length ? "Metadata refreshed with available providers. Some linked providers could not respond; retry later to fill remaining gaps." : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
+        this.message = result.outcomes.length
+          ? ["Metadata refreshed with available providers."].concat(result.notices || []).join(" ")
+          : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { if (!this.disposed) this.refreshing = false; }
     },

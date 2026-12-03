@@ -20,9 +20,11 @@ from pullbox.models.import_job import (
     ImportedFile,
     ImportedFileStatus,
     ImportedSeries,
+    ImportFileHandlingMode,
     ImportJob,
     ImportJobStatus,
     ImportSeriesStatus,
+    ImportSourceType,
 )
 from pullbox.models.library import LibraryFile
 from pullbox.models.operation_progress import OperationProgressState, OperationProgressType
@@ -42,6 +44,7 @@ from pullbox.services.import_review_scope import review_scope
 from pullbox.services.import_safety_diagnostics import normalize_import_safety_diagnostics
 from pullbox.services.import_source_metadata import source_metadata_for_import_file
 from pullbox.services.import_story_arc_resolution import refresh_story_arc_entries_for_import_files
+from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 from pullbox.services.operation_progress import (
     OperationProgressMeasure,
     OperationProgressUpdate,
@@ -173,7 +176,14 @@ async def queue_source_action(
     category = normalize_import_safety_diagnostics(
         dict((file.diagnostics or {}).get("safety_block") or {})
     )["category"]
-    if file.status is not ImportedFileStatus.SAFETY_BLOCKED or category not in RECHECK_CATEGORIES:
+    identity_recheck = (
+        action == "recheck"
+        and file.status is ImportedFileStatus.NO_MATCH
+        and file.diagnostics.get("conflict_type") in RECHECK_IDENTITY_MESSAGES
+    )
+    if not identity_recheck and (
+        file.status is not ImportedFileStatus.SAFETY_BLOCKED or category not in RECHECK_CATEGORIES
+    ):
         raise ValidationError(
             "This file cannot be rechecked here. Resolve its safety or root setup first."
         )
@@ -265,6 +275,12 @@ async def process_source_action(
         recorded_path = Path(file.file_path)
         signature = dict(inspected.source_signature)
         roots = await _retry_source_roots(session, job, file_ids=[inspected.id])
+        allow_recorded_path = (
+            job.source_type is ImportSourceType.MYLAR3
+            and job.file_handling_mode is ImportFileHandlingMode.MANAGED_COPY
+            and job.mylar3_path_map_confirmed
+            and not job.mylar3_path_map
+        )
         block_dangerous = await is_dangerous_file_blocking_enabled(session)
         limit = await get_archive_size_limit_bytes(session)
         allowed_extensions = frozenset(await get_allowed_extensions(session))
@@ -306,6 +322,7 @@ async def process_source_action(
                 accept_replaced_files=candidate is None,
                 sidecars={},
                 allowed_extensions=allowed_extensions,
+                allow_recorded_path=allow_recorded_path,
             )
             if candidate:
                 metadata, content, _signature = result

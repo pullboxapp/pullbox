@@ -27,7 +27,7 @@
     {% call settings_footer(align="end") %}
       <div class="settings-footer-actions ml-auto justify-end">
         <button type="button" class="btn-ghost" x-show="metronConflict" x-cloak :disabled="busy" @click="reloadMetron()">Load saved Metron settings</button>
-        <button type="submit" class="btn-primary" :disabled="busy || !metronDirty" :aria-busy="metronSaving"
+        <button type="submit" class="btn-primary" :disabled="busy || metronConflict || !metronDirty" :aria-busy="metronSaving"
                 x-text="metronSaving ? 'Saving Metron...' : 'Save Metron settings'">Save Metron settings</button>
       </div>
     {% endcall %}

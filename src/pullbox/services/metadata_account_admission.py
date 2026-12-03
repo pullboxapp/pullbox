@@ -298,6 +298,11 @@ class MetadataAccountAdmission:
                             revision=MetadataSeriesRetry.revision + 1,
                         )
                     )
+            if changed is not None and due is not None and outcome is not None:
+                # Only advertise an account wait after its revision won and committed.
+                outcome.retry_after_seconds = (
+                    max(0, math.ceil((due - datetime.now(UTC)).total_seconds())) or None
+                )
             if wake_tasks:
                 from pullbox.tasks.metadata_sweep_state import MetadataSweep, schedule_sweep
 

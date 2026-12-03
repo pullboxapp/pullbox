@@ -18,14 +18,14 @@
           </fieldset>
           <p class="text-sm text-pb-text-sec" x-show="busy" role="status">Preparing your request...</p>
           <div x-show="report && report.job" class="space-y-3">
-            <p class="text-sm text-pb-text" role="status" x-text="active() ? (report.mode === 'preview' ? 'Checking comic files...' : 'Updating approved files...') : summary()"></p>
+            <p class="text-sm text-pb-text" role="status" x-text="statusText()"></p>
             <div class="app-progress">
-              <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{'is-indeterminate': report && report.job && report.job.percent === null}" :style="report && report.job && report.job.percent !== null ? 'width: ' + report.job.percent + '%' : ''" role="progressbar" aria-label="Comic metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="report && report.job ? report.job.percent : null"></div></div>
+              <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{'is-indeterminate': active() && !paused() && report.job.percent === null}" :style="report && report.job && report.job.percent !== null ? 'width: ' + report.job.percent + '%' : ''" role="progressbar" aria-label="Comic metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="report && report.job ? report.job.percent : null"></div></div>
               <span class="app-progress-value" x-text="report && report.job && report.job.percent !== null ? Math.round(report.job.percent) + '%' : ''"></span>
             </div>
-            <p class="text-sm text-pb-text-sec" x-show="active()">You can close this window. Work continues in Background activity and Utilities. Cancelling stops unfinished files; completed files stay updated.</p>
-            <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="report && report.job && report.job.state === 'PAUSED'">Resume in Utilities</a>
-            <p class="text-sm text-pb-warning" x-show="report && !active() && report.mode === 'preview' && !approved">Field selection changed. Preview again before updating files.</p>
+            <p class="text-sm text-pb-text-sec" x-show="active() && !paused()">You can close this window. Work continues in Background activity and Utilities. Cancelling stops unfinished files; completed files stay updated.</p>
+            <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="paused()">View in Utilities</a>
+            <p class="text-sm text-pb-warning" x-show="report && !active() && report.mode === 'preview' && !approved">Preview again before updating files.</p>
             <div class="flex flex-wrap gap-2" x-show="ready() && (report.ready_ids || []).length">
               <button type="button" class="btn-ghost btn-sm" @click="selected = report.ready_ids.slice()">Select all ready files</button>
               <button type="button" class="btn-ghost btn-sm" @click="selected = []">Deselect all</button>
@@ -37,10 +37,25 @@
                     <input type="checkbox" class="checkbox-pb" x-show="ready() && target.outcome === 'ready'" :aria-label="'Update ' + target.label" :checked="selected.includes(target.issue_id)" @change="toggle(target.issue_id)" :disabled="busy">
                     <span class="text-sm font-semibold text-pb-text" x-text="target.label"></span>
                     <span class="text-xs text-pb-text-sec" x-text="label(target.outcome)"></span>
-                    <a class="btn-ghost btn-sm ml-auto" :href="'/issues/' + target.issue_id" x-show="target.outcome === 'attention'">Review issue</a>
+                    <button type="button" class="btn-ghost btn-sm ml-auto" x-show="target.protected_titles && !target.protected_titles.not_shown" @click="editSeriesMetadata()">Edit series metadata</button>
+                    <a class="btn-ghost btn-sm ml-auto" :href="'/issues/' + target.issue_id" x-show="target.outcome === 'attention' && (!target.protected_titles || target.protected_titles.not_shown)">Review issue</a>
                   </div>
                   <p class="text-xs text-pb-text-sec break-all" x-text="target.file_name"></p>
                   <p class="text-sm text-pb-warning break-words" x-show="target.reason" x-text="target.reason"></p>
+                  <template x-if="target.protected_titles">
+                    <div class="space-y-2 text-sm">
+                      <details :open="target.protected_titles.entries.length &lt;= 5">
+                        <summary class="cursor-pointer font-semibold text-pb-text">Protected titles and languages</summary>
+                        <ul class="list-disc pl-5 text-pb-text break-words" aria-label="Titles to keep">
+                          <template x-for="(entry, index) in target.protected_titles.entries" :key="index">
+                            <li x-text="entry.name + ' (' + entry.language + ')'"></li>
+                          </template>
+                        </ul>
+                      </details>
+                      <p class="text-pb-text-sec" x-show="!target.protected_titles.not_shown">In Edit metadata, open All fields and keep these entries under Alternate publication titles. Save the series, then preview comic files again.</p>
+                      <p class="text-pb-warning" x-show="target.protected_titles.not_shown" x-text="'Protected entries outside the series editor limits: ' + target.protected_titles.not_shown + '. Leave this comic out or review its embedded titles separately.'"></p>
+                    </div>
+                  </template>
                   <details x-show="(target.changes || []).length"><summary class="text-sm text-pb-text cursor-pointer">Preview changes</summary>
                     <template x-for="change in target.changes || []" :key="change.document + change.field">
                       <div class="text-sm space-y-1 py-2 break-words"><p class="text-pb-text-sec" x-text="change.document + ' - ' + change.field"></p><p class="text-pb-text" x-text="'Before: ' + (change.before || 'Not set')"></p><p class="text-pb-text" x-text="'After: ' + (change.after || 'Cleared')"></p></div>
@@ -56,7 +71,8 @@
         </div>
         <footer class="modal-footer shrink-0 flex-wrap">
           <button type="button" class="btn-ghost" @click="close()">Close</button>
-          <button type="button" class="btn-ghost" @click="cancel()" x-show="active()" :disabled="busy || (report && report.job && report.job.state === 'CANCELLING')">Cancel unfinished files</button>
+          <button type="button" class="btn-ghost" @click="control('cancel')" x-show="active()" :disabled="busy || (report && report.job && report.job.state === 'CANCELLING')">Cancel unfinished files</button>
+          <button type="button" class="btn-primary" @click="control('resume')" x-show="paused()" :disabled="busy" x-text="report?.mode === 'preview' ? 'Resume preview' : 'Resume update'"></button>
           <button type="button" class="btn-ghost" @click="preview()" x-show="!active()" :disabled="busy || !fields.length">Preview comic files</button>
           <button type="button" class="btn-primary" @click="retry()" x-show="report && report.retryable && !active()" :disabled="busy">Retry unfinished files</button>
           <button type="button" class="btn-primary" @click="write()" x-show="ready()" :disabled="busy || !selected.length" x-text="'Update ' + selected.length + ' selected file' + (selected.length === 1 ? '' : 's')"></button>

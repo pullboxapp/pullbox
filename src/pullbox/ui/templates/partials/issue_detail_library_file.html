@@ -38,6 +38,18 @@
     </button>
   </div>
   {% if issue.library_file.file_format.value == 'cbz' and issue.library_file.storage_mode.value == 'managed' %}
+    {% set preserved = (issue.library_file.naming_snapshot or {}).get('download_metadata_preserved') %}
+    {% if preserved and preserved.reason == 'paired_xml_review_required' %}
+      <p class="text-sm text-pb-text-sec mt-3" data-testid="download-metadata-preserved"
+         x-data="{ reviewed: false }" x-show="!reviewed" @issue-file-metadata-complete.window="reviewed = true">
+        Pullbox kept both XML files unchanged during import because it couldn't safely update ComicInfo.xml alone.
+        {% set counts = preserved.get('page_counts') %}
+        {% if counts and counts.proposed_comicinfo is integer and counts.existing_metroninfo is integer %}
+          ComicInfo.xml would have recorded {{ counts.proposed_comicinfo }} pages; MetronInfo.xml recorded {{ counts.existing_metroninfo }}.
+        {% endif %}
+        Use <strong>Edit metadata</strong> to review both documents together.
+      </p>
+    {% endif %}
     {% include "partials/issue_file_metadata.html" %}
   {% else %}
     <p class="text-sm text-pb-text-sec mt-3">File metadata writing is available for managed CBZ copies. Files kept in place are not modified.</p>

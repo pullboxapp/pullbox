@@ -7,11 +7,19 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import insert
 
+from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.models.import_job import (
     ImportedFile,
     ImportedFileStatus,
     ImportedSeries,
     ImportSeriesStatus,
+    ImportSourceType,
+)
+from pullbox.services.import_metron_matching import series_evidence, uses_metron_identity
+from pullbox.services.import_mixed_comicvine import separate_verified_comicvine_files
+from pullbox.services.import_native_grouping import (
+    group_mylar_native_extras,
+    group_native_folder_files,
 )
 
 if TYPE_CHECKING:
@@ -34,6 +42,10 @@ _VOLUME_LEAF_REVIEW_REASON = "volume_leaf_identity_unconfirmed"
 _VOLUME_LEAF_REVIEW_MESSAGE = (
     "The volume folder does not provide enough agreeing evidence for this file. "
     "Confirm its series using the filename or embedded metadata before importing."
+)
+_NATIVE_FOLDER_REVIEW_MESSAGE = (
+    "These files do not have their own series identity. Other files in this folder cannot "
+    "determine their match. Choose a series or skip them."
 )
 
 
@@ -65,6 +77,19 @@ async def materialize_discovered_scan_results(
     log_event: Callable[..., Awaitable[None]] | None = None,
 ) -> list[tuple[DiscoveredSeries, ImportedSeries]]:
     """Persist discovered scanner output as import review series/file rows."""
+    if job.source_type == ImportSourceType.FILESYSTEM:
+        discovered_list = [
+            group
+            for discovered in discovered_list
+            for group in group_native_folder_files(discovered)
+        ]
+        discovered_list = await separate_verified_comicvine_files(session, discovered_list)
+    elif job.source_type == ImportSourceType.MYLAR3:
+        discovered_list = [
+            group
+            for discovered in discovered_list
+            for group in group_mylar_native_extras(discovered)
+        ]
     series_pairs: list[tuple[DiscoveredSeries, ImportedSeries]] = []
     for discovered in discovered_list:
         mylar_path_incompatible = (
@@ -79,6 +104,29 @@ async def materialize_discovered_scan_results(
             discovered.files
         )
         series_diagnostics = dict(discovered.diagnostics)
+        native_grouping = series_diagnostics.get("native_folder_grouping")
+        native_identity_required = (
+            isinstance(native_grouping, dict) and native_grouping.get("identity_required") is True
+        )
+        if native_identity_required:
+            series_diagnostics.update(
+                {
+                    "kind": "source_scope_review",
+                    "reason": "mixed_folder_identity_required",
+                    "rejection_reason": _NATIVE_FOLDER_REVIEW_MESSAGE,
+                }
+            )
+        if job.source_type == ImportSourceType.FILESYSTEM or series_diagnostics.get(
+            "mylar3_native_extra"
+        ):
+            metron_files = [
+                evidence
+                for file in discovered.files
+                if isinstance(evidence := file.metadata_diagnostics.get("metron_import"), dict)
+                and uses_metron_identity(evidence)
+            ]
+            if metron_files:
+                series_diagnostics["metron_import"] = series_evidence(metron_files)
         volume_leaf = series_diagnostics.get("volume_leaf")
         release_review = (
             isinstance(volume_leaf, dict)
@@ -124,7 +172,10 @@ async def materialize_discovered_scan_results(
             has_files=discovered.has_files,
             status=(
                 ImportSeriesStatus.NO_MATCH
-                if all_files_require_layout_review or mylar_path_incompatible or release_review
+                if all_files_require_layout_review
+                or mylar_path_incompatible
+                or release_review
+                or native_identity_required
                 else ImportSeriesStatus.PENDING
             ),
             diagnostics=series_diagnostics,
@@ -149,15 +200,26 @@ async def materialize_discovered_scan_results(
     file_rows: list[dict[str, object]] = []
     for discovered, series_item in series_pairs:
         series_file_count = 0
+        native_grouping = discovered.diagnostics.get("native_folder_grouping")
+        native_identity_required = (
+            isinstance(native_grouping, dict) and native_grouping.get("identity_required") is True
+        )
         for df in discovered.files:
             metadata_diagnostics = dict(df.metadata_diagnostics)
             safety_block = metadata_diagnostics.pop("file_safety", None)
             source_layout_review = _requires_source_layout_review(metadata_diagnostics)
             volume_leaf_review = _requires_volume_leaf_review(metadata_diagnostics)
-            mylar_folder_scope_review = _requires_mylar_folder_scope_review(metadata_diagnostics)
+            mylar_folder_scope_review = _requires_mylar_folder_scope_review(
+                metadata_diagnostics
+            ) and not discovered.diagnostics.get("mylar3_native_extra")
             if isinstance(safety_block, dict):
                 file_status = ImportedFileStatus.SAFETY_BLOCKED
-            elif source_layout_review or mylar_folder_scope_review or volume_leaf_review:
+            elif (
+                source_layout_review
+                or mylar_folder_scope_review
+                or volume_leaf_review
+                or native_identity_required
+            ):
                 file_status = ImportedFileStatus.NO_MATCH
             else:
                 file_status = ImportedFileStatus.PENDING
@@ -204,7 +266,28 @@ async def materialize_discovered_scan_results(
                         "preserve_series_match": True,
                     }
                 )
+            elif native_identity_required:
+                diagnostics.update(
+                    {
+                        "kind": "source_scope_review",
+                        "reason": "mixed_folder_identity_required",
+                        "rejection_reason": _NATIVE_FOLDER_REVIEW_MESSAGE,
+                    }
+                )
             error_message = safety_block.get("reason") if isinstance(safety_block, dict) else None
+            parsed_number = df.parsed_issue_number
+            raw_number = df.issue_number_raw
+            metron = metadata_diagnostics.get("metron_import")
+            if (
+                (
+                    job.source_type == ImportSourceType.FILESYSTEM
+                    or discovered.diagnostics.get("mylar3_native_extra")
+                )
+                and isinstance(metron, dict)
+                and uses_metron_identity(metron)
+                and isinstance(metron.get("number"), str)
+            ):
+                parsed_number, raw_number = parse_issue_number_text(metron["number"])
             file_item = dict(
                 import_job_id=job.id,
                 import_series_id=series_item.id,
@@ -213,11 +296,11 @@ async def materialize_discovered_scan_results(
                 file_size=df.file_size,
                 file_format=df.file_format,
                 parsed_series=df.parsed_series,
-                parsed_issue_number=df.parsed_issue_number,
+                parsed_issue_number=parsed_number,
                 parsed_year=df.parsed_year,
                 has_comicinfo=df.has_comicinfo,
                 comicvine_issue_id=df.comicvine_issue_id,
-                issue_number_raw=df.issue_number_raw,
+                issue_number_raw=raw_number,
                 source_folder_cohort_key=df.source_folder_cohort_key,
                 source_ordinal=df.source_ordinal,
                 source_signature=dict(df.source_signature),

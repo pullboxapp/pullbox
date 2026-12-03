@@ -702,6 +702,22 @@ class TestImportShellRouteContracts:
         assert '"/api/v1/import/" + this.jobId + "/story-arc-placements/retry"' in controller
         assert 'headers: { "X-CSRF-Token": readCsrfTokenFromBody() }' in controller
 
+    async def test_step_four_counters_separate_files_from_new_series(self) -> None:
+        template = Path("src/pullbox/ui/templates/partials/import_step_progress.html").read_text()
+        for label, field in (
+            ("Files imported", "total_files_imported"),
+            ("Files failed", "total_files_failed"),
+            ("Series added", "series_imported"),
+            ("Series failed", "series_failed"),
+        ):
+            assert re.search(
+                rf">{label}</p>\s*<p[^\n]*x-text="
+                rf'"stats\.{field} \|\| 0"',
+                template,
+            )
+        assert 'x-text="remaining"' not in template
+        assert "completed ? 'Follow-up' : 'Remaining'" not in template
+
     async def test_import_footer_pagination_has_delegated_click_handler(self) -> None:
         script = Path("src/pullbox/ui/static/js/pullbox.js").read_text()
 
@@ -1275,7 +1291,7 @@ class TestImportShellRouteContracts:
 
         assert "var payload = await response.json();" in results_controller
         assert "payload.retrying_count" in results_controller
-        assert "No failed files passed source revalidation." in results_controller
+        assert "No files were queued for retry." in results_controller
 
     async def test_import_collection_exposes_stable_step_mounts(
         self,
@@ -1696,6 +1712,8 @@ class TestImportShellRouteContracts:
                 "phase": "matching",
                 "progress": 63,
                 "message": "Matching against ComicVine...",
+                "current_item_stage": "matching",
+                "current_item_stage_label": "Matching series against ComicVine",
                 "progress_revision": 9,
             }
             job.progress_revision = 9
@@ -1722,7 +1740,8 @@ class TestImportShellRouteContracts:
         payload = response.json()
         assert payload["phase"] == "matching"
         assert payload["progress"] == 63
-        assert payload["message"] == "Matching against ComicVine..."
+        assert payload["message"] == "Matching series..."
+        assert payload["current_item_stage_label"] == "Matching series"
         assert payload["progress_revision"] == 9
 
     async def test_import_progress_state_review_revision_beats_live_heartbeat(

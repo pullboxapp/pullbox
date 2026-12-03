@@ -2727,15 +2727,24 @@ function importReviewFileActionData(config) {
       var url = config.seriesChoice
         ? "/import/" + config.jobId + "/series/" + config.seriesId + "/review-" + config.action
         : "/import/" + config.jobId + "/files/" + config.fileId + "/" + config.action;
+      if (config.followUp) url += "?follow_up=true";
       var response = await fetch(url, {
         method: "POST", headers: { "X-CSRF-Token": readCsrfTokenFromBody() }, body: new FormData(form),
       });
       var result = await response.json();
       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : (result.error && result.error.message) || "The file changed. Reopen this action and try again.");
-      if (!config.inline) this.close(true);
+      if (config.followUp) {
+        window.dispatchEvent(new CustomEvent("import:orphaned-refresh-results"));
+        await performHtmxSwap("GET", "/import/orphaned/" + config.seriesId + "/recovery", {
+          target: "#cv-search-modal", swap: "innerHTML",
+        });
+        showToast({ message: result.message, level: "success" });
+        return;
+      }
       await this.refreshReview();
       var review = this.reviewPanelData();
       if (review && review.refreshReviewSummary) await review.refreshReviewSummary();
+      if (!config.inline) this.close(true);
       showToast({ message: result.message, level: "success" });
     } catch (error) {
       this.error = error.message || "The action could not be completed.";
@@ -2745,7 +2754,17 @@ function importReviewFileActionData(config) {
 }
 
 function importReviewSeriesChoiceData(config) {
-  return importReviewFileActionData(Object.assign({}, config, { seriesChoice: true }));
+  var state = importReviewFileActionData(Object.assign({}, config, { seriesChoice: true }));
+  if (config.followUp) {
+    var close = state.close;
+    state.close = function (force) {
+      if (this.selecting && !force) return;
+      close.call(this, force);
+      var opener = document.querySelector('[data-testid="import-orphaned-search-' + config.seriesId + '"]');
+      if (opener) opener.focus({ preventScroll: true });
+    };
+  }
+  return state;
 }
 
 function importReviewFilesData(config) {
@@ -2952,7 +2971,7 @@ function importCollectionPage(config) {
       this.loadedPanels[targetId] = key;
       htmx.ajax("GET", url, {
         target: "#" + targetId,
-        swap: "innerHTML",
+        swap: targetId === "import-step-results" ? "innerHTML settle:0ms" : "innerHTML",
       });
     },
 
@@ -3050,7 +3069,8 @@ function importCollectionFooterData(config) {
       Number(snapshotReviewSummary.series_in_library) || 0,
       Number(snapshot.series_duplicate) || 0,
     ),
-    imported: Number(snapshot.series_imported) || 0,
+    filesImported: Number(snapshot.total_files_imported) || 0,
+    filesFailed: Number(snapshot.total_files_failed) || 0,
     failedCount: Number(snapshot.series_failed) || 0,
     selected: Math.max(
       Number(snapshotReviewSummary.series_total) || 0,
@@ -3100,16 +3120,19 @@ function importCollectionFooterData(config) {
         return [
           { label: "phase", value: this.footerPhaseLabel() },
           { label: "progress", value: String(Math.max(0, Math.round(this.progress || 0))) + "%" },
-          { label: "imported", value: String(this.imported) },
-          { label: "failed", value: String(this.failedCount) },
+          { label: "files imported", value: String(this.filesImported) },
+          { label: "files failed", value: String(this.filesFailed) },
         ];
       }
 
       if (this.step >= 5) {
         return [
-          { label: "status", value: this.failedCount > 0 ? "Follow-up" : "Complete" },
-          { label: "imported", value: String(this.imported) },
-          { label: "failed", value: String(this.failedCount) },
+          {
+            label: "status",
+            value: this.failedCount > 0 || this.filesFailed > 0 ? "Follow-up" : "Complete",
+          },
+          { label: "files imported", value: String(this.filesImported) },
+          { label: "files failed", value: String(this.filesFailed) },
           { label: "selected", value: String(this.selected) },
         ];
       }
@@ -3201,8 +3224,11 @@ function importCollectionFooterData(config) {
         if (!hasReviewSummary && payload.stats.series_duplicate != null) {
           this.duplicates = Number(payload.stats.series_duplicate) || 0;
         }
-        if (payload.stats.series_imported != null) {
-          this.imported = Number(payload.stats.series_imported) || 0;
+        if (payload.stats.total_files_imported != null) {
+          this.filesImported = Number(payload.stats.total_files_imported) || 0;
+        }
+        if (payload.stats.total_files_failed != null) {
+          this.filesFailed = Number(payload.stats.total_files_failed) || 0;
         }
         if (payload.stats.series_failed != null) {
           this.failedCount = Number(payload.stats.series_failed) || 0;
@@ -5305,7 +5331,7 @@ function importProgressData(jobId, nextStep, sourceType) {
         : "Inventorying collection...",
     message:
       mode === "import"
-        ? "Adding series via ComicVine..."
+        ? "Preparing the selected series for import..."
         : mode === "rollback"
           ? "Rolling back import actions..."
         : "Preparing scan inventory...",
@@ -5371,7 +5397,7 @@ function importProgressData(jobId, nextStep, sourceType) {
       { key: "inventory", label: "Inventory" },
       { key: "scanning", label: "Scanning files" },
       { key: "analyzing", label: "Deduplicating" },
-      { key: "matching", label: "Matching ComicVine" },
+      { key: "matching", label: "Matching series" },
       { key: "file_matching", label: "Matching Files" },
       { key: "review", label: "Review" },
     ],
@@ -5634,7 +5660,7 @@ function importProgressData(jobId, nextStep, sourceType) {
         inventory: "Inventorying collection...",
         scanning: "Scanning your collection...",
         analyzing: "Analyzing for duplicates...",
-        matching: "Matching series against ComicVine...",
+        matching: "Matching series...",
         file_matching: "Matching files to issues...",
         importing: "Importing series into Pullbox...",
         story_arc_placements: "Creating Story Arc placements...",
@@ -6315,11 +6341,6 @@ function importProgressData(jobId, nextStep, sourceType) {
       return this.formatEtaLabel();
     },
 
-    get remaining() {
-      var done = (this.stats.series_imported || 0) + (this.stats.series_failed || 0);
-      return Math.max(0, this.totalSelected - done);
-    },
-
     emitFooterState: function () {
       window.dispatchEvent(
         new CustomEvent("import:collection-footer", {
@@ -6351,6 +6372,8 @@ function importProgressData(jobId, nextStep, sourceType) {
               series_no_match: this.stats.series_no_match || 0,
               series_imported: this.stats.series_imported || 0,
               series_failed: this.stats.series_failed || 0,
+              total_files_imported: this.stats.total_files_imported || 0,
+              total_files_failed: this.stats.total_files_failed || 0,
             },
           },
         })
@@ -6625,7 +6648,7 @@ function importProgressData(jobId, nextStep, sourceType) {
                 : Number(this.stats.series_found) > 0
                   ? 45 + Math.min(35, Math.floor((scanMatchTotal / Number(this.stats.series_found)) * 35))
                   : 45,
-            message: explicitMessage || "Matching against ComicVine...",
+            message: explicitMessage || this.phaseLabelForKey("matching"),
           };
         case "file_matching":
           return {
@@ -6649,7 +6672,7 @@ function importProgressData(jobId, nextStep, sourceType) {
                 : importTotal > 0
                   ? Math.min(99, Math.floor((importDone / importTotal) * 100))
                   : this.progress,
-            message: explicitMessage || "Adding series via ComicVine...",
+            message: explicitMessage || "Importing selected files...",
           };
         case "cancelling":
           return {
@@ -8359,9 +8382,9 @@ function importReviewData(configOrDefaultRootId, maybeJobId) {
     },
 
     applyReviewAction: async function (url, method, payload, button) {
-      if (button.disabled || this.reviewActionPending) { return; }
+      if (button?.disabled || this.reviewActionPending) { return; }
       this.reviewActionPending = true;
-      button.disabled = true;
+      if (button) { button.disabled = true; }
       try {
         var response = await fetch(url, {
           method: method,
@@ -8379,12 +8402,16 @@ function importReviewData(configOrDefaultRootId, maybeJobId) {
         return false;
       } finally {
         this.reviewActionPending = false;
-        if (button.isConnected) { button.disabled = false; }
+        if (button?.isConnected) { button.disabled = false; }
       }
     },
 
     applyReviewCandidate: function (seriesId, cvId, button) {
       return this.applyReviewAction("/api/v1/import/" + this.jobId + "/series/" + seriesId + "/override", "POST", { cv_id: cvId }, button);
+    },
+
+    recheckMetronIdentity: function (seriesId, button) {
+      return this.applyReviewAction("/import/" + this.jobId + "/series/" + seriesId + "/identity-recheck", "POST", {}, button);
     },
 
     selectReviewPage: async function (checked, checkbox) {
@@ -8608,6 +8635,17 @@ function importReviewData(configOrDefaultRootId, maybeJobId) {
       }
     },
   };
+}
+
+function confirmImportRollback(keepInPlace) {
+  return pbConfirm({
+    title: "Rollback import",
+    message: keepInPlace
+      ? "Undo this import in Pullbox? Your original files stay in place. Pullbox removes the file registrations made by this import."
+      : "Undo this import in Pullbox? Rollback can remove managed copies created by this import.",
+    confirmText: "Start rollback",
+    destructive: true,
+  });
 }
 
 function importResultsData(config) {
@@ -8884,12 +8922,13 @@ function importResultsData(config) {
 
         var payload = await response.json();
         if (Math.max(0, Number(payload.retrying_count) || 0) === 0) {
-          var blockedMessage =
-            "No failed files passed source revalidation. Review the updated failure details before retrying.";
-          this.retryError = blockedMessage;
+          var reviewMessage =
+            "No files were queued for retry. Check Follow-up for issue matches or remaining file problems.";
+          this.retryError = reviewMessage;
           if (typeof showToast === "function") {
-            showToast({ message: blockedMessage, level: "warning" });
+            showToast({ message: reviewMessage, level: "info" });
           }
+          this.refreshResults();
           return;
         }
 
@@ -9160,18 +9199,12 @@ function importResultsData(config) {
       }
     },
 
-    rollbackImport: async function () {
+    rollbackImport: async function (keepInPlace) {
       if (!this.jobId || this.rollingBack || !this.canRollback) {
         return;
       }
 
-      var confirmed = await pbConfirm({
-        title: "Rollback import",
-        message:
-          "This will undo the import and reopen review once rollback finishes. Continue?",
-        confirmText: "Start rollback",
-        destructive: true,
-      });
+      var confirmed = await confirmImportRollback(keepInPlace);
       if (!confirmed) {
         return;
       }
@@ -13759,6 +13792,10 @@ function appShell() {
     },
 
     activityStateLabel: function (operation) {
+      if (operation && operation.group_key === "import_metadata") {
+        if (operation.state === "completed" && operation.attention_required) return "Needs review";
+        if (operation.state === "retrying") return "Waiting to retry";
+      }
       var labels = {
         queued: "Queued",
         running: "Working",
@@ -16715,14 +16752,8 @@ function importHistoryPage(config) {
       }
     },
 
-    rollbackJob: async function (jobId) {
-      var confirmed = await pbConfirm({
-        title: "Rollback import",
-        message:
-          "This will undo the import and reopen the collection workspace while rollback runs.",
-        confirmText: "Start rollback",
-        destructive: true,
-      });
+    rollbackJob: async function (jobId, keepInPlace) {
+      var confirmed = await confirmImportRollback(keepInPlace);
       if (!confirmed) {
         return;
       }
@@ -17833,6 +17864,9 @@ function orphanedRecoveryModal(config) {
     saving: false,
     recovering: false,
     skippedFileIds: {},
+    nativeSelections: {},
+    nativeChoiceOpen: {},
+    nativeChoiceErrors: {},
     recoveryPollTimer: null,
     recoveryState: "idle",
     recoveryMessage: "",
@@ -17848,6 +17882,42 @@ function orphanedRecoveryModal(config) {
       cfg.selectedLibraryRootId != null && cfg.selectedLibraryRootId !== false
         ? String(cfg.selectedLibraryRootId)
         : "",
+
+    toggleNativeChoice: function (jobId, fileId) {
+      var opened = !this.nativeChoiceOpen[fileId];
+      this.nativeChoiceOpen = Object.assign({}, this.nativeChoiceOpen, { [fileId]: opened });
+      var target = document.getElementById("import-review-issue-choices-" + fileId);
+      if (!opened || !target || target.dataset.importReviewIssueChoicesLoaded === "true") return;
+      this.loadNativeChoices(jobId, fileId);
+    },
+
+    loadNativeChoices: function (jobId, fileId) {
+      var self = this;
+      var target = document.getElementById("import-review-issue-choices-" + fileId);
+      if (!target) return;
+      this.nativeChoiceErrors = Object.assign({}, this.nativeChoiceErrors, { [fileId]: "" });
+      var failed = function () {
+        self.nativeChoiceErrors = Object.assign({}, self.nativeChoiceErrors, {
+          [fileId]: "Could not load verified issues. Retry, or close and reopen recovery if the series links changed. You can still skip this file.",
+        });
+      };
+      htmx.ajax("GET", "/import/" + jobId + "/files/" + fileId + "/assign-native?follow_up=true", {
+        target: target, swap: "outerHTML",
+      }).then(function () {
+        var loaded = document.getElementById("import-review-issue-choices-" + fileId);
+        if (loaded && loaded.dataset.importReviewIssueChoicesLoaded !== "true") failed();
+      }).catch(failed);
+    },
+
+    chooseNativeIssue: function (fileId, issueId, token, label) {
+      this.nativeSelections = Object.assign({}, this.nativeSelections, {
+        [fileId]: { library_issue_id: issueId, review_token: token, label: label },
+      });
+      this.clearSkip(fileId);
+      this.nativeChoiceOpen = Object.assign({}, this.nativeChoiceOpen, { [fileId]: false });
+      var trigger = document.getElementById("orphaned-recovery-issue-trigger-" + fileId);
+      if (trigger) trigger.focus();
+    },
 
     init: function () {
       if (cfg.initialRecoveryProgress && typeof cfg.initialRecoveryProgress === "object") {
@@ -18021,7 +18091,7 @@ function orphanedRecoveryModal(config) {
 
       if ((data && data.state) === "completed") {
         window.dispatchEvent(new CustomEvent("import:orphaned-refresh-results"));
-        if ((data && data.result_status) === "imported" || Number(data.files_remaining || 0) === 0) {
+        if (Number(data.files_remaining || 0) === 0) {
           this.closeOrphanedModal();
           this.dispatchToast(
             "Recovery complete. The series has left the active unmatched queue.",
@@ -18130,6 +18200,17 @@ function orphanedRecoveryModal(config) {
           return;
         }
 
+        if (cfg.mylarConflictsOnly) return;
+        var native = self.nativeSelections[fileId];
+        if (cfg.nativeRecovery && native) {
+          decisions.push({
+            imported_file_id: fileId,
+            action: "assign",
+            library_issue_id: native.library_issue_id,
+            review_token: native.review_token,
+          });
+          return;
+        }
         var issueCvId = issueSelect ? parseInt(issueSelect.value || "", 10) : NaN;
         if (Number.isFinite(issueCvId) && issueCvId > 0) {
           decisions.push({
@@ -18155,7 +18236,13 @@ function orphanedRecoveryModal(config) {
       var assignCount = decisions.filter(function (decision) {
         return decision.action === "assign";
       }).length;
-      if (assignCount === 0 && !hasExistingImported) {
+      if (cfg.mylarConflictsOnly && decisions.length === 0) {
+        return { error: "Select at least one conflicting file to skip." };
+      }
+      if (
+        assignCount === 0 && !hasExistingImported && !cfg.nativeRecovery &&
+        !cfg.mylarConflictsOnly && !cfg.canSkipWithoutAssignment
+      ) {
         return {
           error: "Assign at least one file before completing recovery.",
         };
@@ -18256,18 +18343,23 @@ function readerMixin(config) {
     );
   }
 
-  function responseMessage(response, fallback) {
+  function readerResponseError(response, fallback) {
     return response
       .json()
       .catch(function () {
         return {};
       })
       .then(function (data) {
-        if (typeof data.detail === "string") return data.detail;
-        if (data.detail && typeof data.detail.message === "string") {
-          return data.detail.message;
+        var detail = data && data.detail;
+        var error = new Error(typeof detail === "string" ? detail : (detail && detail.message) || fallback);
+        if (response.status === 409 && detail &&
+            (detail.code === "arc_entry_unavailable" || detail.code === "arc_order_changed")) {
+          error.arcProblem = detail.code;
         }
-        return fallback;
+        if (detail && Object.prototype.hasOwnProperty.call(detail, "arc_continuation")) {
+          error.arcContinuation = detail.arc_continuation;
+        }
+        return error;
       });
   }
 
@@ -18285,6 +18377,11 @@ function readerMixin(config) {
     readerIssueTransitioning: false,
     readerIssueStatusMessage: "",
     readerIssueSwitchError: "",
+    readerArcRecovery: null,
+    readerArcProblem: "",
+    readerOrderChanged: false,
+    readerOriginDetail: "",
+    readerOriginLocation: "",
     readerCompletionVisible: false,
     readerCompletionUpdating: false,
     readerPageIndex: 0,
@@ -18350,12 +18447,13 @@ function readerMixin(config) {
             : null;
           if (!opener || !self.$refs.readerDialog) return;
           var currentUrl = new URL(window.location.href);
-          currentUrl.searchParams.delete("read");
-          window.history.replaceState(
-            window.history.state,
-            "",
-            currentUrl.pathname + currentUrl.search + currentUrl.hash
-          );
+          cfg.resumeExplicitOrder = currentUrl.searchParams.get("reading_order") === "selected";
+          if (!cfg.resumeExplicitOrder) {
+            currentUrl.searchParams.delete("read");
+            window.history.replaceState(
+              window.history.state, "", currentUrl.pathname + currentUrl.search + currentUrl.hash
+            );
+          }
           self.openReader({ currentTarget: opener });
         });
       }
@@ -18399,10 +18497,12 @@ function readerMixin(config) {
           return self.activateReaderManifest(manifest, false);
         })
         .catch(function (error) {
-          if (error && error.name === "AbortError") return;
+          if (!self.readerOpen || generation !== self.readerIssueGeneration ||
+              (error && error.name === "AbortError")) return;
           self.readerLoading = false;
           self.readerPageLoading = false;
           self.readerFatalError = true;
+          self.readerArcProblem = (error && error.arcProblem) || "";
           self.readerErrorMessage =
             (error && error.message) || "The comic could not be prepared.";
           self.showReaderControls();
@@ -18411,6 +18511,13 @@ function readerMixin(config) {
 
     resetReaderSession: function () {
       this.clearReaderWork();
+      this.readerOrderChanged = Boolean(cfg.resumeExplicitOrder);
+      cfg.resumeExplicitOrder = false;
+      this.readerOriginDetail = "";
+      var origin = new URL(window.location.href);
+      origin.searchParams.delete("read");
+      origin.searchParams.delete("reading_order");
+      this.readerOriginLocation = origin.pathname + origin.search + origin.hash;
       this.readerFitMode = "page";
       this.readerZoomPercent = 100;
       this.readerDirection = "ltr";
@@ -18432,6 +18539,8 @@ function readerMixin(config) {
       this.readerIssueTransitioning = false;
       this.readerIssueStatusMessage = "";
       this.readerIssueSwitchError = "";
+      this.readerArcRecovery = null;
+      this.readerArcProblem = "";
       this.readerCompletionVisible = false;
       this.readerCompletionUpdating = false;
       this.readerPageIndex = 0;
@@ -18514,6 +18623,18 @@ function readerMixin(config) {
     },
 
     finishReaderClose: function () {
+      if (this.readerArcProblem && (this.readerActiveIssueId || cfg.issueId)) {
+        window.location.replace("/issues/" + Number(this.readerActiveIssueId || cfg.issueId));
+        return;
+      }
+      if (this.readerOrderChanged) {
+        if (this.readerManifest && this.readerOriginDetail &&
+            this.readerOriginDetail !== this.readerManifest.issue_detail_url) {
+          window.location.replace(this.readerOrderDetailPath());
+          return;
+        }
+        window.history.replaceState(window.history.state, "", this.readerOriginLocation);
+      }
       var opener = this.readerOpener;
       var scrollX = this.readerSavedScrollX;
       var scrollY = this.readerSavedScrollY;
@@ -18554,8 +18675,7 @@ function readerMixin(config) {
           signal: controller.signal,
         });
         if (!response.ok) {
-          var message = await responseMessage(response, "The comic could not be prepared.");
-          throw new Error(message);
+          throw await readerResponseError(response, "The comic could not be prepared.");
         }
         var manifest = await response.json();
         if (generation !== this.readerIssueGeneration || !this.readerOpen) return null;
@@ -18583,6 +18703,8 @@ function readerMixin(config) {
       this.readerIssueLabel = String(manifest.issue_label || cfg.issueLabel || "");
       this.readerPageCount = Number(manifest.page_count);
       this.readerLoading = true;
+      if (!announce) this.readerOriginDetail = manifest.issue_detail_url;
+      if (this.readerOrderChanged) this.reflectReaderOrder();
       var initialPage = clampPage(
         Number(manifest.initial_page_index) || 0,
         this.readerPageCount
@@ -18601,6 +18723,7 @@ function readerMixin(config) {
     loadReaderPage: function (pageIndex, userInitiated) {
       var self = this;
       if (!self.readerManifest || !self.readerOpen) return Promise.resolve(false);
+      if (userInitiated && self.readerIssueTransitioning) return Promise.resolve(false);
       var nextIndex = clampPage(Number(pageIndex), self.readerPageCount);
       if (!Number.isInteger(nextIndex)) return Promise.resolve(false);
 
@@ -18714,6 +18837,11 @@ function readerMixin(config) {
           !self.readerLastSettledCompletion
         ),
       };
+      if (manifest.story_arc) {
+        payload.story_arc = { id: manifest.story_arc.id, entry_id: manifest.story_arc.entry_id };
+      } else if (manifest.reading_series_id) {
+        payload.reading_series_id = manifest.reading_series_id;
+      }
       var signature = JSON.stringify(payload);
       if (!self.readerProgressSaveFailed && signature === self.readerLastSavedSignature) {
         return manifest.state || null;
@@ -18738,6 +18866,15 @@ function readerMixin(config) {
         if (!response.ok) throw new Error("Reading position was not saved.");
         var canonical = await response.json();
         self.readerProgressSaveFailed = false;
+        if (canonical.arc_bookmark_saved === false && self.readerManifest === manifest) {
+          self.readerArcProblem = "arc_entry_unavailable";
+          self.readerArcRecovery = null;
+          self.readerIssueSwitchError = "Your page was saved. This issue is no longer a confirmed chapter in this story arc.";
+          if (self.readerOpen) self.showReaderControls();
+        }
+        if (canonical.series_bookmark_saved === false && self.readerManifest === manifest) {
+          self.readerIssueSwitchError = "Your page was saved, but this issue changed series. Reopen the series to choose an issue.";
+        }
         if (canonical.state) manifest.state = canonical.state;
         if (
           payload.reread_started &&
@@ -18746,13 +18883,7 @@ function readerMixin(config) {
         ) {
           self.readerRereadPending = false;
           self.readerCompletionVisible = false;
-          self.readerLastSavedSignature = JSON.stringify({
-            revision: payload.revision,
-            page_index: payload.page_index,
-            page_count: payload.page_count,
-            completion_candidate: payload.completion_candidate,
-            reread_started: false,
-          });
+          self.readerLastSavedSignature = JSON.stringify(Object.assign({}, payload, { reread_started: false }));
         } else {
           self.readerLastSavedSignature = signature;
         }
@@ -18776,10 +18907,170 @@ function readerMixin(config) {
     },
 
     readerAdjacentIssue: function (direction) {
-      if (!this.readerManifest) return null;
+      if (!this.readerManifest || this.readerArcProblem) return null;
       return direction === "previous"
         ? this.readerManifest.previous_issue
         : this.readerManifest.next_issue;
+    },
+
+    readerOrderDetailPath: function () {
+      var arc = this.readerManifest.story_arc;
+      var path = "/issues/" + Number(this.readerActiveIssueId);
+      return arc ? path + "?source=story-arc&story_arc_id=" + Number(arc.id) +
+        "&entry_id=" + Number(arc.entry_id) : path;
+    },
+
+    reflectReaderOrder: function () {
+      var current = this.readerManifest.issue_detail_url === this.readerOriginDetail
+        ? this.readerOriginLocation : this.readerOrderDetailPath();
+      var url = new URL(current, window.location.origin);
+      url.searchParams.set("read", "1");
+      url.searchParams.set("reading_order", "selected");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    },
+
+    stageDisplayedReaderPage: function () {
+      // Explicit navigation saves this page, but does not imply finishing it.
+      this.clearReaderTimer("readerSettledTimer");
+      if (!this.readerImageUrl || this.readerFatalError || this.readerPageLoading) return;
+      if (this.readerLastSettledPage !== this.readerPageIndex) {
+        this.readerLastSettledPage = this.readerPageIndex;
+        this.readerLastSettledCompletion = false;
+      }
+    },
+
+    switchReaderOrder: async function (selected, control) {
+      var current = this.readerManifest;
+      if (!current) return;
+      var prior = current.story_arc ? String(current.story_arc.id) : "series";
+      if (control) control.value = prior;
+      if (selected === prior || this.readerIssueTransitioning || this.readerCompletionUpdating ||
+          this.readerLoading || this.readerPageLoading || this.readerFatalError) return;
+      var arc = current.reading_arcs.find(function (item) { return String(item.id) === selected; });
+      if (!arc && selected !== "series") return;
+      var url = "/api/v1/reader/issues/" + Number(current.issue_id) + "/manifest";
+      if (arc) url += "?story_arc_id=" + Number(arc.id) + "&entry_id=" + Number(arc.entry_id);
+      this.readerIssueTransitioning = true;
+      this.readerIssueSwitchError = "";
+      this.readerIssueStatusMessage = "Changing reading order…";
+      this.readerArcRecovery = null;
+      var generation = this.readerIssueGeneration;
+      this.stageDisplayedReaderPage();
+      try {
+        await this.saveReaderProgress(false);
+        if (!this.readerOpen || generation !== this.readerIssueGeneration) return;
+        var fresh = await this.fetchReaderManifest(url, generation);
+        if (!fresh) return;
+        if (fresh.issue_id !== current.issue_id || fresh.reading_series_id !== current.reading_series_id ||
+            fresh.revision !== current.revision ||
+            fresh.page_count !== current.page_count) {
+          throw new Error("The comic changed. Reopen the reader before changing order.");
+        }
+        if (arc ? (!fresh.story_arc || fresh.story_arc.id !== arc.id ||
+            fresh.story_arc.entry_id !== arc.entry_id) : fresh.story_arc) {
+          throw new Error("This reading order changed. Reopen the issue to see its current story arcs.");
+        }
+        // Adopt navigation only; the current image, page, zoom and progress stay in place.
+        this.readerManifest = Object.assign({}, current, {
+          story_arc: fresh.story_arc, previous_issue: fresh.previous_issue, next_issue: fresh.next_issue,
+          issue_detail_url: fresh.issue_detail_url, reading_arcs: fresh.reading_arcs,
+        });
+        this.readerOrderChanged = true;
+        this.readerArcProblem = "";
+        this.readerIssueSwitchError = "";
+        this.reflectReaderOrder();
+        if (control) control.value = selected;
+        else if (this.$refs.readerViewport) this.$refs.readerViewport.focus({ preventScroll: true });
+        this.readerIssueStatusMessage = "Reading order: " + (arc ? fresh.story_arc.name : "Series order");
+      } catch (error) {
+        if (!this.readerOpen || generation !== this.readerIssueGeneration || error.name === "AbortError") return;
+        this.readerIssueSwitchError = error.message || "The reading order could not be changed.";
+        this.readerIssueStatusMessage = this.readerIssueSwitchError;
+      } finally {
+        if (this.readerOpen && generation === this.readerIssueGeneration) {
+          this.readerIssueTransitioning = false;
+          this.scheduleReaderSettled(this.readerPageIndex, this.readerCurrentUserInitiated);
+          this.showReaderControls();
+        }
+      }
+    },
+
+    readerGapTarget: function (direction) {
+      if (this.readerArcProblem) return null;
+      var arc = this.readerManifest && this.readerManifest.story_arc;
+      return arc && (direction === "previous" ? arc.previous_available : arc.next_available);
+    },
+
+    readerArcReturnUrl: function () {
+      var arc = this.readerManifest && this.readerManifest.story_arc;
+      if (!arc || this.readerArcProblem === "arc_entry_unavailable") return "";
+      var base = "/story-arcs/" + Number(arc.id);
+      return cfg.readerArcReturnUrl && cfg.readerArcReturnUrl.split("?")[0] === base
+        ? cfg.readerArcReturnUrl : base;
+    },
+
+    returnToReaderArc: async function (event) {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      if (this.readerIssueTransitioning || this.readerCompletionUpdating || this.readerLoading ||
+          this.readerPageLoading || !this.readerArcReturnUrl()) return;
+      var generation = this.readerIssueGeneration;
+      this.readerIssueTransitioning = true;
+      this.stageDisplayedReaderPage();
+      var saved = false;
+      try {
+        await this.saveReaderProgress(false);
+        saved = true;
+        if (!this.readerOpen || generation !== this.readerIssueGeneration) return;
+        var destination = this.readerArcReturnUrl();
+        if (!destination) return;
+        var check = await fetch(destination, { method: "HEAD", cache: "no-store", redirect: "error" });
+        if (!this.readerOpen || generation !== this.readerIssueGeneration) return;
+        if (check.status === 404) {
+          this.readerArcProblem = "arc_entry_unavailable";
+          this.readerArcRecovery = null;
+          this.readerIssueSwitchError = "This story arc is no longer available. Your comic is still open.";
+          this.showReaderControls();
+          return;
+        }
+        if (check.status !== 204) throw new Error("Return unavailable");
+        window.location.assign(destination);
+      } catch (_error) {
+        if (this.readerOpen && generation === this.readerIssueGeneration) {
+          this.readerIssueSwitchError = saved ? "Could not check the story arc. Try Back to story arc again." :
+            "Your reading position hasn’t saved yet. Try again before leaving the reader.";
+          this.showReaderControls();
+        }
+      } finally {
+        if (generation === this.readerIssueGeneration) this.readerIssueTransitioning = false;
+      }
+    },
+
+    readerArcGapText: function () {
+      if (this.readerArcProblem) return "";
+      var arc = this.readerManifest && this.readerManifest.story_arc;
+      if (!arc) return "";
+      var parts = [];
+      if (arc.previous_gap) {
+        parts.push("Previous: " + arc.previous_gap);
+        if (!arc.previous_available) parts.push("No earlier readable entry.");
+      }
+      if (arc.next_gap) {
+        parts.push("Next: " + arc.next_gap);
+        if (!arc.next_available) {
+          var remaining = arc.total - arc.position;
+          parts.push("No later readable entry. " + remaining +
+            (remaining === 1 ? " entry remains unavailable." : " entries remain unavailable."));
+        }
+      }
+      return parts.join(" ");
+    },
+
+    readerEndMessage: function () {
+      if (this.readerArcProblem) return "The story arc reading order has changed.";
+      var arc = this.readerManifest && this.readerManifest.story_arc;
+      if (!arc) return "You’re caught up in this series.";
+      return arc.next_gap || "You reached the last entry in this story arc.";
     },
 
     readerIssueControlLabel: function (direction) {
@@ -18845,7 +19136,7 @@ function readerMixin(config) {
       if (this.readerManifest) this.prefetchReaderNeighbors(this.readerPageIndex);
     },
 
-    switchReaderIssue: async function (direction) {
+    switchReaderIssue: async function (direction, acrossGap, recover) {
       if (
         this.readerIssueTransitioning ||
         this.readerCompletionUpdating ||
@@ -18854,17 +19145,22 @@ function readerMixin(config) {
       ) {
         return false;
       }
-      var adjacent = this.readerAdjacentIssue(direction);
+      var offer = recover && this.readerArcRecovery;
+      if (recover && (!offer || offer.direction !== direction)) return false;
+      var adjacent = offer ? offer.target : (acrossGap ? this.readerGapTarget(direction) : this.readerAdjacentIssue(direction));
       if (!adjacent || !adjacent.manifest_url) return false;
 
       this.readerIssueTransitioning = true;
       this.readerIssueSwitchError = "";
       this.readerIssueStatusMessage =
         "Opening " + String(adjacent.issue_label || "another issue") + "…";
-      this.clearReaderTimer("readerSettledTimer");
+      if (acrossGap) this.stageDisplayedReaderPage();
+      else this.clearReaderTimer("readerSettledTimer");
+      var sourceGeneration = this.readerIssueGeneration;
       try {
         await this.saveReaderProgress(false);
       } catch (_saveError) {
+        if (!this.readerOpen || sourceGeneration !== this.readerIssueGeneration) return false;
         this.readerIssueSwitchError =
           "Your reading position hasn’t saved yet. Try again before changing issues.";
         this.readerIssueStatusMessage = this.readerIssueSwitchError;
@@ -18873,25 +19169,70 @@ function readerMixin(config) {
         return false;
       }
 
+      if (!this.readerOpen || sourceGeneration !== this.readerIssueGeneration) return false;
+      if (this.readerArcProblem) {
+        this.readerIssueTransitioning = false;
+        this.showReaderControls();
+        return false;
+      }
       var previousIssue = this.captureReaderIssue();
       var generation = this.readerIssueGeneration + 1;
       this.readerIssueGeneration = generation;
+      this.readerArcRecovery = null;
+      var attempted = null;
       try {
+        if (offer) {
+          // Recheck the original route, not just the suggested destination. A repair
+          // or reorder must not turn an explicit jump into a silent skip.
+          var unavailable;
+          try {
+            var repaired = await this.fetchReaderManifest(offer.failed.manifest_url, generation);
+            if (!repaired) return false;
+          } catch (error) {
+            if (error.arcContinuation === undefined) throw error;
+            unavailable = error.arcContinuation;
+          }
+          if (!this.readerOpen || this.readerIssueGeneration !== generation) return false;
+          if (unavailable === undefined) {
+            throw new Error(offer.failed.issue_label + " can now be opened. Select that chapter again to read it.");
+          }
+          if (!unavailable || unavailable.manifest_url !== adjacent.manifest_url || unavailable.issue_id !== adjacent.issue_id) {
+            throw new Error("The arc reading order changed. Reopen the story arc to choose a chapter.");
+          }
+        }
+        attempted = adjacent;
         var manifest = await this.fetchReaderManifest(adjacent.manifest_url, generation);
         if (!manifest) return false;
         var loaded = await this.activateReaderManifest(manifest, true);
         if (!loaded) {
+          if (!this.readerOpen || this.readerIssueGeneration !== generation) return false;
           this.clearReaderIssueWork();
           this.restoreReaderIssue(previousIssue);
+          if (this.readerOrderChanged) this.reflectReaderOrder();
           throw new Error("The next comic page could not be displayed.");
         }
         this.readerIssueTransitioning = false;
         this.showReaderControls();
         return loaded;
       } catch (error) {
-        if (error && error.name === "AbortError") return false;
+        if (!this.readerOpen || this.readerIssueGeneration !== generation ||
+            (error && error.name === "AbortError")) return false;
         this.readerIssueSwitchError =
           (error && error.message) || "The next comic could not be opened.";
+        if (error.arcProblem) {
+          this.readerArcProblem = error.arcProblem;
+          this.readerArcRecovery = null;
+        }
+        if (previousIssue.manifest.story_arc && attempted) {
+          this.readerIssueSwitchError = attempted.issue_label + ": " + this.readerIssueSwitchError;
+          if (error.arcContinuation === null) {
+            this.readerIssueSwitchError += direction === "next" ? " No later readable entry." : " No earlier readable entry.";
+          } else if (error.arcContinuation && !offer) {
+            this.readerArcRecovery = { failed: attempted, target: error.arcContinuation, direction: direction };
+          } else if (error.arcContinuation) {
+            this.readerIssueSwitchError += " Return to the story arc to choose another chapter.";
+          }
+        }
         this.readerIssueStatusMessage = this.readerIssueSwitchError;
         this.readerIssueTransitioning = false;
         this.showReaderControls();
@@ -19006,6 +19347,7 @@ function readerMixin(config) {
     },
 
     commitReaderPageJump: function () {
+      if (this.readerIssueTransitioning) return;
       var pageNumber = Number.parseInt(String(this.readerPageDraft), 10);
       if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > this.readerPageCount) {
         this.readerPageInputError =
@@ -19108,6 +19450,7 @@ function readerMixin(config) {
         self.readerLoading ||
         self.readerPageLoading ||
         self.readerFatalError ||
+        self.readerArcProblem ||
         self.readerHelpVisible ||
         (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
       ) {
@@ -19137,6 +19480,8 @@ function readerMixin(config) {
       }
 
       var key = event.key;
+      // Let Space activate the focused button instead of turning the page underneath it.
+      if (key === " " && event.target instanceof HTMLButtonElement) return;
       var handled = true;
       if (key === "ArrowLeft") this.readerTapZone("left");
       else if (key === "ArrowRight") this.readerTapZone("right");
@@ -19264,10 +19609,15 @@ function issueDetailPage(config) {
     deletingIssueFile: false,
     importing: false,
     cancellingImport: false,
-    importReplacementConfirmed: false,
+    importConfirmedTarget: null,
     importMetadataPreview: null,
     importMetadataChoices: {},
+    importFields: null,
     importPreviewController: null,
+    importCanChooseAnotherFile: false,
+    importCanCopyInstead: false,
+    importCopySourcePath: null,
+    importLinkedIssueId: "",
     importModalOpen: false,
     importPollTimer: null,
     importState: "idle",
@@ -19357,13 +19707,15 @@ function issueDetailPage(config) {
     },
 
     applyImportFileSelection: function (selection) {
+      this.importCopySourcePath = null;
       this.form.file_path = selection.path;
       this.form.file_name = selection.name;
       this.form.file_size = selection.size || 0;
       this.form.file_ext = selection.ext || "";
-      this.importReplacementConfirmed = false;
+      this.importConfirmedTarget = null;
       this.importMetadataPreview = null;
       this.importMetadataChoices = {};
+      this.importFields = null;
       this.submitImport();
     },
 
@@ -19373,7 +19725,7 @@ function issueDetailPage(config) {
 
     trapImportFocus: function (event) {
       var dialog = event.currentTarget;
-      var elements = Array.from(dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex="0"]'))
+      var elements = Array.from(dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href], [tabindex="0"]'))
         .filter(function (element) { return element.getClientRects().length > 0; });
       var first = elements[0], last = elements[elements.length - 1];
       if (!first) { event.preventDefault(); return; }
@@ -19389,6 +19741,7 @@ function issueDetailPage(config) {
         return;
       }
       this.stopImportPolling();
+      this.importCopySourcePath = null;
       this.importModalOpen = false;
     },
 
@@ -19471,9 +19824,29 @@ function issueDetailPage(config) {
       return "Applying your current import settings to the selected file.";
     },
 
+    setImportFileRecovery: function (canChoose, linkedId) {
+      this.importCanChooseAnotherFile = canChoose;
+      var id = typeof linkedId === "string" || Number.isSafeInteger(linkedId) ? String(linkedId) : "";
+      this.importLinkedIssueId = canChoose && /^[1-9][0-9]{0,18}$/.test(id) && id !== String(cfg.issueId) ? id : "";
+    },
+
+    hasImportFileDecision: function () {
+      return this.importCanChooseAnotherFile || this.importCanCopyInstead;
+    },
+
+    retryImportAsCopy: function () {
+      if (!this.importCanCopyInstead || !this.form.file_path || this.importing) return;
+      this.importCopySourcePath = this.form.file_path;
+      this.importConfirmedTarget = null;
+      return this.submitImport();
+    },
+
     applyImportProgress: function (data) {
       var next = data || {};
       this.importState = String(next.state || "idle");
+      this.importCanCopyInstead = this.importState === "failed" && Boolean(this.form.file_path) &&
+        next.copy_instead_for === this.form.file_path;
+      this.setImportFileRecovery(this.importState === "failed" && next.can_choose_another_file === true, next.linked_issue_id);
       this.importMessage = String(next.message || "");
       this.importErrorMessage = String(next.error_message || "");
       this.importSafetyException = next.safety_exception || null;
@@ -19571,6 +19944,7 @@ function issueDetailPage(config) {
       }
 
       if ((data && data.state) === "failed") {
+        if (this.hasImportFileDecision()) return;
         this.dispatchToast(
           (data && data.error_message) || "Import failed.",
           "error"
@@ -19637,8 +20011,16 @@ function issueDetailPage(config) {
       return (bytes / 1048576).toFixed(1) + " MB";
     },
 
+    beginImportEditor: function () {
+      if (this.importing) return;
+      this.importFields = Object.assign(issueEditorDraftState("import-editor-"), { preview: null, busy: false });
+      this.importMetadataChoices = Object.fromEntries(Object.entries(this.importMetadataChoices).filter(([key, source]) => key.startsWith("series.") && source === "library"));
+      return this.submitImport(false, "open");
+    },
+
     canImportReviewedMetadata: function () {
       var self = this;
+      if (self.importFields) return !self.importing && !self.importFields.choicesDirty && self.importFields.preview && self.importFields.preview.ready;
       return !self.importing && self.importMetadataPreview &&
         self.importMetadataPreview.conflicts.every(function (conflict) {
           return conflict.options.some(function (option) {
@@ -19647,22 +20029,8 @@ function issueDetailPage(config) {
         });
     },
 
-    submitImport: async function (approveMetadata) {
+    submitImport: async function (approveMetadata, editorAction) {
       if (!this.form.file_path || this.importing) return;
-
-      if (cfg.hasLibraryFile && !this.importReplacementConfirmed) {
-        var replaceConfirmed = await pbConfirm({
-          title: "Replace Issue File",
-          message:
-            "Pullbox will replace the current file for this issue using your import settings. This action cannot be rolled back.",
-          confirmText: "Replace File",
-          destructive: true,
-        });
-        if (!replaceConfirmed) {
-          return;
-        }
-        this.importReplacementConfirmed = true;
-      }
 
       this.importing = true;
       this.importModalOpen = true;
@@ -19681,37 +20049,89 @@ function issueDetailPage(config) {
 
       try {
         var approval = null;
-        if (cfg.pairedImportMetadata && cfg.importMetadataPreviewUrl) {
+        var reviewedTarget = null;
+        if (cfg.importMetadataPreviewUrl) {
           this.importState = "checking";
+          var last = this.importMetadataPreview;
+          var edits = this.importFields ? { edits: this.importFields.editorEdits() } : null;
+          var body = { file_path: this.form.file_path, move_to_library: this.form.move_to_library, choices: this.importMetadataChoices };
+          if (edits) body.editor = edits;
           this.importMessage = "Checking file metadata...";
           this.importPreviewController = new AbortController();
           var previewResponse = await fetch(cfg.importMetadataPreviewUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-CSRF-Token": this.csrfToken() },
             signal: this.importPreviewController.signal,
-            body: JSON.stringify({ file_path: this.form.file_path, move_to_library: this.form.move_to_library, choices: this.importMetadataChoices }),
+            body: JSON.stringify(body),
           });
           var preview = await previewResponse.json();
-          if (!previewResponse.ok) throw new Error(preview.detail || "Unable to review file metadata.");
-          var changed = preview && this.importMetadataPreview &&
-            preview.context_key !== this.importMetadataPreview.context_key;
-          if (changed) this.importMetadataChoices = {};
+          if (!previewResponse.ok) {
+            this.setImportFileRecovery(
+              previewResponse.status === 409 && previewResponse.headers.get("X-Pullbox-Import-Recovery") === "choose-file",
+              previewResponse.headers.get("X-Pullbox-Linked-Issue-Id")
+            );
+            throw new Error(_extractApiErrorMessage(previewResponse, preview, "Unable to review file metadata."));
+          }
+          reviewedTarget = previewResponse.headers.get("X-Pullbox-Import-Target");
+          if (!reviewedTarget || !/^(unowned|[a-f0-9]{64})$/.test(reviewedTarget)) {
+            throw new Error("Could not verify the current library file. Reload this issue and choose the file again.");
+          }
+          if (!preview && (last || edits)) throw new Error("Paired import settings changed. Close this review and select the file again.");
+          var changed = preview && last && editorAction !== "open" && preview.context_key !== last.context_key;
           this.importMetadataPreview = preview;
-          if (preview && (changed || (preview.conflicts.length && (!approveMetadata || !preview.ready)))) {
+          if (preview && (this.importFields || (preview.editor_fields || []).length)) {
+            if (!this.importFields) {
+              this.importFields = Object.assign(issueEditorDraftState("import-editor-"), { busy: false });
+              editorAction = "open";
+            }
+            this.importFields.preview = preview;
+            if (changed || editorAction === "open") this.importFields.initializeFields(preview);
+            if (changed) { this.importMetadataChoices = {}; this.importConfirmedTarget = null; }
+            this.importFields.choicesDirty = !!changed;
+            if (!approveMetadata || changed || !preview.ready || !last || preview.review_key !== last.review_key) {
+              this.importState = "metadata_review";
+              this.importMessage = changed ? "File or catalog changed. Review the current values and update the preview." : "Review file metadata";
+              this.importing = false;
+              return;
+            }
+          } else if (preview && (changed || (preview.conflicts.length && (!approveMetadata || !preview.ready)))) {
+            if (changed) this.importMetadataChoices = {};
             this.importState = "metadata_review";
             this.importMessage = changed ? "File or catalog changed. Review the current values." : "Review file metadata";
             this.importing = false;
             return;
           }
-          if (preview) approval = { review_key: preview.review_key, choices: this.importMetadataChoices };
+          if (preview) {
+            approval = { review_key: preview.review_key, choices: this.importMetadataChoices };
+            if (edits) approval.editor = edits;
+          }
         }
+        if (!reviewedTarget) throw new Error("Reload this issue to check the current library file before importing.");
+        if (reviewedTarget !== "unowned" && (this.importConfirmedTarget !== reviewedTarget || (approval && approval.editor))) {
+          this.importModalOpen = false;
+          var replaceConfirmed = await pbConfirm({
+            title: "Replace Issue File",
+            message: "Pullbox will replace the current file for this issue using your import settings. This action cannot be rolled back.",
+            confirmText: "Replace File", destructive: true,
+          });
+          if (!replaceConfirmed) {
+            this.importState = last ? "metadata_review" : "idle";
+            this.importModalOpen = !!last; this.importing = false;
+            return;
+          }
+          this.importModalOpen = true;
+          this.importConfirmedTarget = reviewedTarget;
+        }
+        if (approval && approval.editor && preview.existing_file_id) approval.replace_file_id = preview.existing_file_id;
         this.importState = "running";
         var requestBody = {
           file_path: this.form.file_path,
           move_to_library: this.form.move_to_library,
           allow_resource_safety_exception: allowSafetyException,
+          reviewed_target: reviewedTarget,
         };
         if (approval) requestBody.metadata_approval = approval;
+        if (cfg.preserveImportSource || this.importCopySourcePath === this.form.file_path) requestBody.preserve_source = true;
         var response = await fetch(cfg.importStartUrl, {
           method: "POST",
           headers: {
@@ -19743,11 +20163,16 @@ function issueDetailPage(config) {
           this.importModalOpen = false;
           return;
         }
+        if (!this.importCanChooseAnotherFile && this.importFields && this.importMetadataPreview && this.importState !== "running") {
+          this.importState = "metadata_review"; this.importMessage = error.message || "Update the metadata preview again.";
+          this.importFields.choicesDirty = true;
+          return;
+        }
         this.importState = "failed";
-        this.importMessage = "Import failed.";
+        this.importMessage = this.importCanChooseAnotherFile ? "File does not match." : "Import failed.";
         this.importErrorMessage =
           error.message || "An error occurred during import";
-        this.dispatchToast(this.importErrorMessage, "error");
+        if (!this.importCanChooseAnotherFile) this.dispatchToast(this.importErrorMessage, "error");
       } finally {
         this.importPreviewController = null;
       }
@@ -19802,6 +20227,7 @@ function seriesDetailPage(config) {
   var cfg = config || {};
 
   return {
+    followUpIssueSuffix: new URLSearchParams(window.location.search).get("import_source") === "copy" ? "?import_source=copy" : "",
     showDeleteModal: false,
     deleteFiles: false,
     deleteFolder: false,
@@ -19816,10 +20242,29 @@ function seriesDetailPage(config) {
     metadataSyncing: false,
     metadataSyncTimer: null,
     issueSearchState: {},
+    refreshSourceNotices: [],
 
     init: function () {
       this.monitored = !!cfg.monitored;
       this.metadataSyncing = !!cfg.metadataSyncing;
+      var url = new URL(window.location.href);
+      var state = window.history.state;
+      if (state && state.pullboxSeriesRefresh) {
+        var report = state.pullboxSeriesRefresh;
+        if (report.seriesId === cfg.seriesId && Array.isArray(report.notices)) {
+          this.refreshSourceNotices = report.notices;
+        }
+        state = Object.assign({}, state);
+        delete state.pullboxSeriesRefresh;
+        window.history.replaceState(state, "");
+      }
+      if (url.searchParams.has("series-json")) {
+        this.sidecarOutcome = url.searchParams.get("series-json");
+        this.sidecarCounts = this.parseSidecarCounts(url.searchParams.get("series-json-counts"));
+        url.searchParams.delete("series-json");
+        url.searchParams.delete("series-json-counts");
+        window.history.replaceState(window.history.state, "", url);
+      }
       this.startMetadataSyncPolling();
 
       var self = this;
@@ -19893,6 +20338,38 @@ function seriesDetailPage(config) {
 
     currentDetailUrl: function () {
       return window.location.pathname + window.location.search;
+    },
+
+    sidecarOutcome: "",
+    sidecarCounts: null,
+    updateSidecarNotice: function (detail) {
+      if (!this.sidecarOutcome || detail.seriesId !== cfg.seriesId) return;
+      this.sidecarCounts = detail.counts;
+      this.sidecarOutcome = detail.counts.blocked ? "review" : detail.counts.updated ? "updated" : "current";
+    },
+    parseSidecarCounts: function (raw) {
+      if (!raw || raw.length > 128) return null;
+      try {
+        var counts = JSON.parse(raw);
+        if (counts && ["updated", "current", "blocked"].every(
+          key => Number.isSafeInteger(counts[key]) && counts[key] >= 0
+        )) return { updated: counts.updated, current: counts.current, blocked: counts.blocked };
+      } catch { return null; }
+      return null;
+    },
+    sidecarNotice: function () {
+      var counts = this.sidecarCounts;
+      if (counts && ["review", "updated", "current"].includes(this.sidecarOutcome)) {
+        return "Library metadata saved. series.json folders: " + counts.updated +
+          " updated, " + counts.current + " already current, " + counts.blocked + " not written.";
+      }
+      switch (this.sidecarOutcome) {
+        case "updated": return "Updated series.json in the managed series folders.";
+        case "current": return "Managed series.json files are already up to date.";
+        case "no-folders": return "Library metadata saved. This series has no registered folders.";
+        case "review": return "Library metadata saved. Review the folders where series.json could not be written.";
+        default: return "";
+      }
     },
 
     refreshIssuesPanel: function () {
@@ -20135,6 +20612,9 @@ function seriesDetailPage(config) {
       var self = this;
       if (self.refreshing) return;
       self.refreshing = true;
+      self.refreshSourceNotices = [];
+      self.sidecarOutcome = "";
+      self.sidecarCounts = null;
       var failureMessage = "Failed to refresh metadata";
       fetch(cfg.refreshUrl, {
         method: "POST",
@@ -20148,9 +20628,25 @@ function seriesDetailPage(config) {
             }
             throw new Error(failureMessage);
           }
-          self.dispatchToast("Metadata refreshed", "success");
+          var body = await _readJsonBody(response);
+          var notices = body && Array.isArray(body.notices) ? body.notices : [];
+          var destination = new URL(self.currentDetailUrl(), window.location.origin);
+          var sidecars = response.headers.get("X-Pullbox-Series-Json");
+          if (sidecars) {
+            destination.searchParams.set("series-json", sidecars);
+            var counts = self.parseSidecarCounts(response.headers.get("X-Pullbox-Series-Json-Counts"));
+            if (counts) destination.searchParams.set("series-json-counts", JSON.stringify(counts));
+          } else if (!notices.length) self.dispatchToast("Metadata refreshed", "success");
+          if (notices.length) {
+            // Show this result after reloading the saved series, without putting messages in URLs.
+            window.history.replaceState(Object.assign({}, window.history.state, {
+              pullboxSeriesRefresh: { seriesId: cfg.seriesId, notices: notices }
+            }), "", destination);
+            window.location.reload();
+            return;
+          }
           setTimeout(function () {
-            window.location.assign(self.currentDetailUrl());
+            window.location.assign(destination);
           }, 500);
         })
         .catch(function () {
@@ -21768,10 +22264,25 @@ document.body.addEventListener("htmx:configRequest", function (e) {
   }
 });
 
+function databaseUnavailableMessage(xhr) {
+  if (!xhr || xhr.status !== 503) return "";
+  try {
+    var error = JSON.parse(xhr.responseText).error;
+    return error && error.code === "DATABASE_UNAVAILABLE" && typeof error.message === "string"
+      ? error.message : "";
+  } catch (_) {
+    return "";
+  }
+}
+
 // Boosted links inside the content region default to targeting <body>.
 // Redirect the swap to #content so the shell remains stable.
 // Also serves as safety fallback: if response lacks #content, do a full page load.
 document.body.addEventListener("htmx:beforeSwap", function (e) {
+  if (databaseUnavailableMessage(e.detail.xhr)) {
+    e.detail.shouldSwap = false;
+    return;
+  }
   // Content-area boosted links target <body> — redirect to #content
   if (e.detail.boosted && e.detail.target === document.body) {
     var responseText = e.detail.xhr && e.detail.xhr.responseText;
@@ -22537,12 +23048,6 @@ document.addEventListener("htmx:afterRequest", function (e) {
   if (e.detail.failed || (e.detail.xhr && e.detail.xhr.status === 0)) {
     _setContentSwapPhase(null);
     _importEventSourceRegistry.resumeSuspended();
-    if (
-      e.detail.xhr && e.detail.xhr.status === 0 &&
-      e.detail.elt && e.detail.elt.matches("[data-story-arc-preview]")
-    ) {
-      showToast({ message: "Could not load story arc members. Try Preview members again.", level: "error" });
-    }
     return;
   }
 
@@ -23411,6 +23916,11 @@ document.addEventListener("htmx:responseError", function (e) {
     return;
   }
   var message = "Request failed";
+  var offline = databaseUnavailableMessage(detail.xhr);
+  if (offline) {
+    showToast({ id: "database-unavailable", message: offline, level: "error" });
+    return;
+  }
   if (detail.xhr && detail.xhr.status) {
     message = "Error " + detail.xhr.status + ": " + (detail.xhr.statusText || "Request failed");
   }

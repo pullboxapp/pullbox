@@ -27,6 +27,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services.cover_resolver import resolve_covers_dir
+from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_catalog_checkpoints import save_full_catalog_checkpoint
@@ -62,9 +63,11 @@ from pullbox.services.metadata_series_refresh_state import (
     read_series_refresh_state,
 )
 from pullbox.services.metadata_service import MetadataService
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.provider_artwork import ProviderArtworkClient, pending_provider_cover
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 logger = structlog.get_logger(__name__)
 
@@ -78,10 +81,12 @@ class SeriesRefreshError(ValueError):
         *,
         outcomes: tuple[SourceOutcome, ...] = (),
         retry_after_seconds: int | None = None,
+        previously_used: frozenset[MetadataSource] = frozenset(),
     ) -> None:
         super().__init__(message)
         self.outcomes = outcomes
         self.retry_after_seconds = retry_after_seconds
+        self.notices = _series_refresh_notices(outcomes, previously_used=previously_used)
 
 
 @dataclass(frozen=True)
@@ -89,24 +94,75 @@ class SeriesCatalogRefresh:
     series: Series
     created_issue_ids: tuple[int, ...]
     outcomes: tuple[SourceOutcome, ...] = ()
+    notices: tuple[str, ...] = ()
+
+
+def _series_refresh_notices(
+    outcomes: tuple[SourceOutcome, ...],
+    *,
+    completed: frozenset[MetadataSource] = frozenset(),
+    previously_used: frozenset[MetadataSource] = frozenset(),
+) -> tuple[str, ...]:
+    ignored = {
+        SourceStatus.OK,
+        SourceStatus.NOT_QUERIED,
+        SourceStatus.DISABLED,
+        SourceStatus.FEATURE_DISABLED,
+        SourceStatus.UNSUPPORTED,
+    }
+    failures = [outcome for outcome in outcomes if outcome.status not in ignored]
+    accounted = {source.identity_namespace for source in completed} | {
+        outcome.source.identity_namespace
+        for outcome in failures
+        if outcome.status is not SourceStatus.UNCONFIGURED
+    }
+    notices = []
+    for outcome in failures:
+        # A local catalog and an API can serve the same verified provider ID.
+        if (
+            outcome.status is SourceStatus.UNCONFIGURED
+            and outcome.source.identity_namespace in accounted
+            and outcome.source not in previously_used
+        ):
+            continue
+        if outcome.status in {SourceStatus.EMPTY, SourceStatus.NOT_FOUND}:
+            action = "linked series or catalog not found; review the provider match"
+        elif outcome.status is SourceStatus.INCOMPATIBLE_RESPONSE:
+            action = "catalog data was inconsistent; review the issue list and retry"
+        else:
+            action = (
+                source_access_detail(outcome)
+                or "could not refresh the series; check Metadata settings"
+            )
+        notices.append(f"{SOURCE_LABELS[outcome.source]}: {action}.")
+    return tuple(notices)
+
+
+def _previous_sources(state: SeriesRefreshState) -> frozenset[MetadataSource]:
+    baseline = state.series.baseline
+    sources = {item.source for item in state.checkpoints}
+    if baseline:
+        sources.update(origin.source for origin in baseline.origins if origin.source is not None)
+    return frozenset(sources)
 
 
 @asynccontextmanager
 async def source_series_refresh_transaction(
     session: AsyncSession, series_id: int
-) -> AsyncIterator[Series]:
+) -> AsyncIterator[tuple[str, ...]]:
     """Serialize the response before commit, then refresh artwork outside the write."""
     if session.new or session.dirty or session.deleted:
         raise SeriesRefreshError("Finish pending library changes before refreshing metadata.")
     covers = await resolve_covers_dir(session)
     try:
-        series = await refresh_series_from_sources(session, series_id)
-        cover_url = series.cover_url
-        yield series
+        result = await refresh_series_catalog_from_sources(session, series_id)
+        cover_url = result.series.cover_url
+        yield result.notices
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
+    await refresh_existing_catalog_activity(session, series_id)
     if cover_url:
         await refresh_series_artwork(session, series_id, cover_url, covers)
 
@@ -326,7 +382,13 @@ async def refresh_series_catalog_from_sources(
             sources=[item.series.source.value for item in bundles],
             catalog_count=result.series.issue_count,
         )
-        return replace(result, outcomes=tuple(failed.values()))
+        outcomes = tuple(failed.values())
+        notices = _series_refresh_notices(
+            outcomes,
+            completed=frozenset(bundle.series.source for bundle in bundles),
+            previously_used=_previous_sources(before),
+        )
+        return replace(result, outcomes=outcomes, notices=notices)
     except SeriesRefreshError:
         raise
     except IssueCatalogConflictError as exc:
@@ -357,6 +419,7 @@ async def _catalogs(
         identity.namespace for issue in state.issues for identity in issue.identities
     }
     bundles: list[SourceSeriesBundle] = []
+    uncorroborated: MetadataSource | None = None
     loaded_namespaces = set()
     sources = sorted(
         registry.runtime,
@@ -399,6 +462,8 @@ async def _catalogs(
                 if not any(
                     identity in state.series.identities for identity in profile.cross_identities
                 ):
+                    if not profile.cross_identities and uncorroborated is None:
+                        uncorroborated = source
                     continue
             bundle = await fetch_source_series_bundle(
                 registry,
@@ -435,17 +500,31 @@ async def _catalogs(
             )
     if bundles:
         return tuple(bundles)
+    outcomes = tuple(failed.values())
+    previously_used = _previous_sources(state)
     if inconsistent_counts:
         raise SeriesRefreshError(
             "A metadata source reported inconsistent issue counts, and no configured source "
             "could supply a complete catalog. Check source availability in Metadata settings "
             "or retry later. Existing issue matches and files were kept.",
-            outcomes=tuple(failed.values()),
+            outcomes=outcomes,
+            previously_used=previously_used,
+        )
+    if uncorroborated is not None:
+        label = SOURCE_LABELS[uncorroborated]
+        raise SeriesRefreshError(
+            f"{label} is linked to this series, but none of its issues has been verified. "
+            "Open an issue you recognize in both catalogs. Under Metadata sources, choose "
+            f"Link provider and compare the {label} issue. Confirm only if it matches, then "
+            "refresh this series again. Existing issues and files were kept.",
+            outcomes=outcomes,
+            previously_used=previously_used,
         )
     raise SeriesRefreshError(
         "No configured source could supply a complete issue catalog. "
         "Check source status and retry.",
-        outcomes=tuple(failed.values()),
+        outcomes=outcomes,
+        previously_used=previously_used,
     )
 
 

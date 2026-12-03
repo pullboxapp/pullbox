@@ -1,0 +1,39 @@
+<div x-data='importLibrarySeriesSearch({jobId: {{ job.id }}, seriesId: {{ series.id }}, action: "library", followUp: true, exactFollowUp: true})'
+     x-init="$nextTick(() => $refs.choiceDialog.focus())" data-testid="import-library-series-choices">
+  <div class="modal-shell" x-show="open && !showModal" @keydown.escape.window="close()"
+       @keydown.tab="trapImportReviewDialog($event, $refs.choiceDialog)">
+    <div class="modal-backdrop" @click="close()"></div>
+    <div class="modal-panel max-w-2xl max-h-[calc(100dvh-5rem)]" x-ref="choiceDialog" tabindex="-1"
+         role="dialog" aria-modal="true" aria-labelledby="exact-series-title">
+      <div class="modal-header shrink-0"><h2 class="modal-title" id="exact-series-title">Match the tagged series</h2></div>
+      <div class="modal-body min-h-0 space-y-3 p-5">
+        {% if target.owner %}
+        <p>The saved series IDs match <strong>{{ target.owner.title }}{% if target.owner.year_start %} ({{ target.owner.year_start }}){% endif %}</strong>. Choose this series to review its issues. No files are selected automatically.</p>
+        <form hx-boost="false" @submit.prevent="submit($el)">
+          <input type="hidden" name="token" value="{{ signed }}"><input type="hidden" name="library_series_id" value="{{ target.owner.id }}">
+          <button type="submit" class="btn-primary btn-sm" :disabled="selecting" data-testid="import-library-series-use">Use series</button>
+        </form>
+        {% elif target.review_series_id %}
+        <p>There is a library link for this series, but it does not verify the saved IDs. Check the provider links on Series Details, then reopen Find series.</p>
+        <a class="btn-ghost btn-sm" href="/series/{{ target.review_series_id }}" target="_blank" rel="noopener" hx-boost="false">Review library link</a>
+        {% elif target.preview %}
+        {% set provider = 'GCD' if target.preview[0].value == 'gcd' else 'Metron' %}
+        <p>The files identify {{ provider }} series <strong>{{ target.preview[1] }}</strong>. Preview that series to add it, then choose its issues. Adding a series does not import any files.</p>
+        <button type="button" class="btn-primary btn-sm" x-show="!addedSeries"
+                @click="openImportPreview({jobId: {{ job.id }}, seriesId: {{ series.id }}, trigger: $el})">Preview {{ provider }} series</button>
+        <div x-show="addedSeries" x-cloak class="space-y-2">
+          <p role="status" x-text="addedSeries ? addedSeries.title + ' is in your library.' : ''"></p>
+          <button type="button" class="btn-primary btn-sm" x-ref="chooseAdded" @click="chooseAddedSeries()" :disabled="selecting">Choose added series</button>
+        </div>
+        {% else %}
+        <p>Check the series IDs in the source metadata and the provider links in your library. They must identify one series before you can choose its issues. No files have been changed.</p>
+        {% endif %}
+        <p role="alert" x-show="error" x-cloak x-text="error" class="text-sm text-pb-error"></p>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn-ghost btn-sm" @click="close()" :disabled="selecting">Cancel</button></div>
+    </div>
+  </div>
+  {% if target.preview %}
+    {% with import_library_preview=true, preview_id_prefix='import-follow-up-exact' %}{% include "partials/add_series_preview_dialog.html" %}{% endwith %}
+  {% endif %}
+</div>

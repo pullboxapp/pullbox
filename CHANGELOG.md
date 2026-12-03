@@ -9,6 +9,266 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Add Series** and **Add Story Arc** now show when another source returned
+  the same catalog ID. Preview still opens the result from your preferred source.
+
+- In **Edit metadata**, you can add a new creator without removing Metron IDs
+  from the credits already in the comic. Keep the existing names and roles
+  and add the new creator on a separate line.
+
+- **Add Series** shows representative cover thumbnails for visible GCD API
+  results. A missing cover does not block preview or Add. GCD Local stays offline.
+  If you scroll past a GCD or Metron result before its cover starts loading,
+  Pullbox waits until you scroll back instead of delaying covers on screen.
+
+- If a local ComicVine or GCD catalog changes during a series search or while
+  reopening cached results, matches returned by its API stay available.
+  Preview uses the API result rather than
+  the outdated local record. With an unchanged catalog, your source priority
+  still decides which result is shown.
+
+- **Add Story Arc** keeps the GCD API's **Preview members** link if the local
+  GCD dump changes during a search or between viewing cached results. An
+  API preview still requires a complete issue list before you can add the arc.
+
+- In **Import Follow-up > Find series**, files tagged with an exact Metron or
+  GCD series ID now show their verified library series instead of unrelated
+  title matches. If it's missing, preview and add that exact series without
+  leaving Follow-up. Choosing the series does not select or import any issues.
+
+- **Settings > Metadata** shows the production Grand Comics Database connection
+  on stable v2 without a Compose edit. Edge still requires
+  `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`. The provider starts disabled. Enter a
+  production token or use **Sign in with GCD instead**. Saved beta tokens are
+  not reused. GCD Local and existing library matches are unchanged.
+  When the deployment setting hides GCD API setup, Metadata settings explains
+  how to show it. Search and preview no longer report that GCD is unreleased.
+  Selecting **Enable GCD API v2** no longer locks the sign-in form when no
+  token has been entered.
+  The access card marks unsaved edits, and a confirmed save updates **Test
+  connection** even if refreshing the status list fails.
+  If the save confirmation is lost, **Load saved GCD API settings** restores
+  the connection controls without making you submit your token again.
+  If GCD finds a Story Arc but cannot return its issue list, choose **Preview
+  with GCD Local** to check the same arc in your local dump. Nothing is added
+  until you review the issues and choose **Add Story Arc**.
+  If you need to set up GCD Local first, Settings now takes you back to
+  that arc's preview without another search.
+  **Check for updates** continues to use that local dump for membership.
+  If a provider no longer lists an issue, the comparison shows its saved
+  series and issue number when available. It stays in your reading order.
+  If a restored GCD dump needs validation, the update check now links to
+  its settings and back to the same saved arc.
+
+- In **What's New**, use **Add Series** directly from a published release
+  with a confirmed provider ID and a default managed library. It uses your
+  usual monitoring setting. **Find & Add** stays available when an ID is
+  missing or you want to choose the match yourself.
+  A release that matches a verified provider ID already in your library now
+  shows **Tracked** or **Paused**, even before you confirm its LOCG series link.
+  Choose **Track** on a paused series to resume monitoring without leaving
+  the release list. Owned issues and manual skips are preserved.
+  If **Find & Add** has no writable default library, open **Review library
+  roots**, set or restore your default, then choose **Recheck library** to
+  continue with the same release. Pullbox does not pick another folder for you.
+  Selecting an **In Library** result now offers **Link release**, not another
+  Add or a new folder. A paused series stays paused. For an active Watch,
+  **Link and track** explicitly completes the Watch and enables monitoring.
+  If the selected library match or Watch changes, reopen the search to review it.
+
+- A [fresh PostgreSQL installation guide](docs/postgresql-fresh-install.md)
+  and standalone Docker Compose example keep new libraries separate from
+  existing SQLite installations. The default SQLite setup is unchanged.
+
+- Open **Find & Add** directly from a watched series on the Pull List. The
+  finder uses the Watch's exact series ID, even when a release title changes.
+  You still choose the provider result and approve Add before the library changes.
+
+- Add alternate publication titles and their languages in the series metadata
+  editor. Save them to the library alone or include them in `series.json`.
+  To update selected comics, use **Update comic metadata** and preview the
+  changes to `MetronInfo.xml`. If an ID would be lost, the preview shows
+  which title and language to keep before trying again. Neither action
+  changes the alternate names used to match imports or downloads.
+- When **Import File** finds a metadata disagreement, choose **Edit issue fields**
+  to correct issue values, preview both XML documents, and import the reviewed
+  copy. The selected source stays unchanged. Replacing an owned copy requires
+  separate confirmation.
+- In Intervention → Recovery, use **Edit issue fields** to correct a verified
+  managed CBZ or ZIP and finish recovery with one approval. Pullbox preserves
+  the retained download and will not use this action to edit a replacement copy.
+  If the managed copy is missing, **Restore and finish recovery** can save the
+  same corrections to the issue and restore a new copy without downloading again.
+- Edit a comic's embedded story arcs as name/position pairs without changing
+  tracked arc memberships or reading order. Unknown positions stay unknown.
+- Edit or clear a single issue's imprint without changing the series publisher
+  or sibling comics. If the publisher is missing, the editor explains how to
+  keep the imprint or explicitly clear it without inventing a publisher.
+- Edit a managed issue's genres, characters, teams, locations, and tags in both
+  metadata files from **Edit metadata**. Preview additions, removals, and
+  reordering without losing the Metron IDs attached to names you keep.
+
+- **Edit metadata** on a managed issue can now change or clear its age rating even when
+  the existing ratings agree. Preview the change to both XML documents before applying it.
+
+- [Start a verified SQLite migration on PostgreSQL](docs/sqlite-postgresql-migration.md#start-the-reviewed-postgresql-library).
+  The intended container checks the restored library and generated IDs, waits for
+  confirmation from the still-offline source host, then starts with the migrated accounts and files.
+
+- [Verify a migration approval inside the proposed Pullbox container](docs/sqlite-postgresql-migration.md#approve-and-check-the-intended-deployment).
+  Check the restored backup, application key, comic mounts and covers before opening PostgreSQL.
+
+- [Recheck a stopped SQLite library against its reviewed PostgreSQL stage](docs/sqlite-postgresql-migration.md#recheck-the-stopped-source-against-the-reviewed-target).
+  Detect changes committed to the SQLite write-ahead log even when the source
+  container has not restarted, without starting either installation.
+
+- [Check the intended PostgreSQL deployment before startup](docs/sqlite-postgresql-migration.md#check-the-intended-deployment-without-starting-it).
+  A private token pairs the proposed deployment with the reviewed, offline database.
+  Checking the pair does not start Pullbox or authorize a switch.
+
+- [Rehearse restoring a SQLite migration backup and its configuration](docs/sqlite-postgresql-migration.md#back-up-and-rehearse-restoring-the-configuration).
+  Verify that the restored deployment files match and its key can read saved credentials,
+  without starting Pullbox or revealing keys.
+
+- [Capture a verified offline SQLite snapshot](docs/sqlite-postgresql-migration.md#capture-the-offline-sqlite-snapshot)
+  for PostgreSQL migration without starting Pullbox. Committed WAL changes are
+  included; a source restart or unfinished library operation blocks publication.
+
+- [Check that a Docker SQLite source is offline](docs/sqlite-postgresql-migration.md#check-whether-the-docker-source-is-offline)
+  before migration. The check identifies containers with overlapping writable
+  mounts and detects a source restart without changing the running stack.
+
+- Offline migration checks now verify physical Story Arc copies and links and
+  compare local cover artwork, without recreating files or fetching images.
+
+- [Sign in to review a staged PostgreSQL library](docs/sqlite-postgresql-migration.md#review-the-copied-library)
+  in a read-only terminal before switching anything. Inspect issue ownership,
+  reading orders, metadata sources and import follow-up without starting recovery or searches.
+
+- [Check a staged migration's key and comic mounts offline](docs/sqlite-postgresql-migration.md#check-the-key-and-comic-files).
+  Compare a sample or the entire registered library without reopening PostgreSQL,
+  exposing credentials, or changing files.
+
+- [Keep an offline PostgreSQL staging copy](docs/sqlite-postgresql-migration.md#keep-an-offline-staging-copy)
+  of a verified SQLite backup. The copy stays closed to application connections,
+  including after an interruption; your running library is not switched.
+
+- [Rehearse a SQLite library transfer](docs/sqlite-postgresql-migration.md#rehearse-a-copy)
+  against a disposable PostgreSQL 16 or 18 database. The rehearsal verifies
+  records and relationships without changing your files or switching databases.
+- Before a PostgreSQL migration, you can now [check the destination](docs/sqlite-postgresql-migration.md#check-the-destination)
+  without changing it. Pullbox explains when a database is occupied, shared, or
+  unsuitable. Neither the source nor the target command switches your live library.
+
+- Check a SQLite backup before planning a PostgreSQL migration with
+  [migration-preflight](docs/sqlite-postgresql-migration.md). It reports table
+  counts, broken relationships, and unfinished work without changing either database.
+
+- **Review related series** in the Story Arc deletion preview shows which issues
+  fall outside the arc and which other reading orders link to each series.
+  No series is selected by default. Select individual series to delete their
+  records along with the arc while keeping every comic file on disk. The
+  confirmation names other reading orders that will lose a chapter link.
+  If the selection changes before the job finishes, no records are deleted.
+- When removing a related series, **Choose series files** lists its registered
+  paths, including issues outside the reading order. Only the managed files
+  you select are removed. The confirmation shows which paths go to Trash or
+  are permanently deleted. Cancellation keeps the arc and series records but
+  does not restore files already removed.
+- In the same review you can independently select the arc's reading-order
+  copies or links. The confirmation lists these separately from library
+  originals. Removing just an arc copy or link leaves its original on disk.
+- Story Arc details now offer **Delete Story Arc** alongside Archive. Review the
+  reading order that will be removed and the comics that will stay. Deleting the
+  arc alone leaves your series, issues, other arcs, and all files untouched.
+- Choose **Review library comics** in the deletion preview to see each registered
+  file's issue number, path, ownership, and links to import history. For shared
+  issues, expand the list to see which other reading orders use them, including
+  archived arcs. No library files are selected by default.
+- You can now explicitly select original library comics when deleting a Story Arc.
+  The preview names the affected files and other arcs, and shows which issues
+  would become skipped because their last copy is being removed. Shared comics
+  require an extra confirmation. If cleanup is interrupted, you can finish the
+  recorded file operation without deleting the arc or starting another removal.
+- To clean up arc copies or links at the same time, choose **Review arc files**,
+  select individual paths, and review whether they will go to Trash or be
+  permanently removed. Follow progress in the Utilities queue. Cancelling keeps
+  the reading list and stops further removals; it does not undo completed ones.
+- The deletion preview lists the exact recorded paths for arc copies, links and
+  references. Managed placement removal now protects paths that have become
+  library files, destinations no longer approved for writes, and import-owned
+  placements needed for rollback.
+- Removing an individual managed Story Arc copy or link now honors the configured
+  trash folder. If Pullbox cannot verify the trash copy, it stops rather than
+  permanently deleting the arc file. The original library comic stays in place.
+- If a story arc or its membership changes while you read, you can stay on
+  the same page and explicitly continue in series order. An old arc link
+  can still open the issue in series order if its file is available.
+- If a story arc chapter is missing on disk, damaged, or blocked by the reader's
+  safety limits, you can keep your page and choose the next or previous available
+  chapter. Pullbox rechecks the file and reading order first so you don't pass
+  over a repaired chapter. The unavailable issue is not marked read.
+- When a story arc has an unmatched chapter or no supported file for it,
+  the reader names the gap instead of silently skipping it. You can move
+  to the next or previous available issue, or return to the arc. Going
+  past a chapter does not mark it read or change its acquisition status.
+- Series Details now offers **Read series** at the first readable issue and
+  **Continue series** at the issue you last read in series order. Reading
+  through a story arc does not move your series bookmark. If the bookmarked
+  issue is no longer available, you can choose another instead.
+- **Reading order** lets you switch between series order and any confirmed
+  story arc without losing the page or zoom. Previous and next follow your
+  choice; closing the reader returns to the issue in that context.
+- **Read story arc** opens the first chapter. Once a page has been displayed
+  and its progress saved, **Continue story arc** opens your bookmarked chapter
+  using that comic's normal page progress. Each user and arc has a separate
+  bookmark. A removed or unavailable chapter is never silently replaced.
+- Opening an issue from a Story Arc now follows the arc's saved reading order,
+  even across series. The reader shows your position and identifies unavailable
+  neighboring entries. Opening an issue directly still uses series order.
+- Add Series and What's New > Find & Add can now create the first `series.json`
+  in the new managed folder. Check the option in the Add dialog. Existing
+  files are never replaced; if the write is blocked, the series stays in your
+  library and the dialog offers folder review.
+- Series Details can now update `series.json` in all eligible managed folders
+  when you click **Refresh metadata**. Turn it on in **Settings > Metadata >
+  Refresh policy**. Skipped folders can be reviewed without refreshing again;
+  comic files and folders kept in place are unchanged.
+- What's New refresh now clears a Watch from the Watching list when fresh
+  publication data confirms a series already tracked in the selected library.
+  It does not add a second series, change monitoring, or download issues.
+- A Watch can now add a newly published series to its selected library when the
+  release feed identifies it exactly and an enabled provider confirms the full
+  issue catalog. The new series uses normal monitored-series behavior. Temporary
+  provider failures retry on refresh; ambiguous matches still offer Find & Add.
+- Added review of proven Metron/GCD identity disagreements on recorded Mylar
+  files, with linked-record details, source recheck and Skip. Unknown native IDs
+  do not invalidate a valid Mylar match or create provider links.
+- If a verified provider link changes after Mylar import review, Pullbox now
+  keeps a newly added series and its good files. The disputed file appears in
+  Follow-up instead of failing the series. Skip it to continue reviewing other
+  unmatched files; no issue assignment is required just to leave a file out.
+- Added folder-import matching for CBZ files with exact Metron identities already
+  verified in the library. These files can import without a ComicVine identity;
+  conflicting or unlinked identities stay in review and originals remain intact.
+- Added Metron/GCD library-series and issue choices in import review, with
+  search, preview and Add for missing series. Adding a series leaves file choices
+  explicit, and import rollback preserves independently added series.
+- Added folder-import recognition of compiled `series.json` provider identities.
+  Exact file identities can match verified local issues across linked providers;
+  a series-only sidecar still requires an explicit issue choice for each file.
+- Added searched, paginated Metron/GCD issue choices to completed-import Follow-up
+  for identified library series. Choices remain local until saved; stale links,
+  competing copies, and changed sources cannot silently replace owned files.
+- Added library selection and Metron/GCD search, preview and Add to **Find series**
+  in folder-import Follow-up. Users can finish deferred files without rescanning;
+  series selection still requires explicit issue choices before recovery.
+- Added separate Metron/GCD review groups for exact-identity archives found in
+  Mylar folders but absent from Mylar's issue records. Recorded Mylar issues and
+  untagged neighbors retain their existing matching paths.
+- Added compiled `series.json` matching for unrecorded Mylar files. Verified
+  per-file issue IDs can resolve across linked catalogs; a series-only sidecar
+  offers explicit issue choices without automatically matching its neighbors.
 - Added opt-in Metron API and read-only GCD Local series search, provider linking,
   and reviewed metadata refresh alongside the existing ComicVine sources.
 - Added explicit existing-CBZ metadata review and coordinated ComicInfo.xml and
@@ -30,6 +290,249 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Collection Import now flags an archive whose compressed ComicInfo.xml or
+  MetronInfo.xml cannot be decoded and continues scanning the remaining comics.
+
+- The sidebar, background activity, and theme buttons keep their screen-reader
+  names even when their dynamic labels are unavailable.
+
+- First-run setup now confirms account creation only after the account is
+  saved, so an immediate login does not reject the new admin's credentials.
+
+- Watching or cancelling a series in What's New now saves the change before
+  confirming it, so opening the Pull List immediately shows the new state.
+
+- **Recheck source** no longer reopens ComicInfo.xml on CBR, CB7 or CBT comics
+  to compare the file with its folder. CBT filenames now keep their series
+  name without the extension, so issue clues in page names work the same way
+  as in CBR and CB7 archives.
+
+- Story Arc confirmation buttons now name the action instead of saying
+  **Confirm**. Removing an issue from the reading order says **Remove from arc**;
+  removing a managed arc file says **Move to Trash** or **Remove arc file**,
+  depending on your Trash setting.
+
+- On **Series Details** and **Issue Details**, a failed read no longer makes
+  saved provider links look missing. **Retry loading links** checks the library
+  again without repeating a link, refreshing metadata, or changing files.
+
+- If the connection drops while saving Metron settings, **Load saved Metron
+  settings** shows what was saved without resending your token or resetting
+  the source-priority form.
+
+- Folder import no longer offers a tagged file as ready, or as a competing
+  copy, when its ComicVine volume or issue number disagrees with the saved
+  library issue. Step 3 shows the two values: correct the metadata and
+  choose **Recheck source**, or **Skip this file**.
+
+- A folder containing Metron- or GCD-tagged comics can also match a ComicVine-tagged
+  file to its existing library issue. Its own issue and series IDs must agree;
+  neighboring files do not inherit the match. Nothing is selected automatically.
+
+- Folder import no longer marks a comic as matched when its ComicInfo.xml and
+  ComicVine-primary MetronInfo.xml name different ComicVine series or issues.
+  Correct the source and choose **Recheck source**, or **Skip this file**.
+
+- On What's New, completing **Find & Add** returns keyboard focus to the
+  release you chose, even when several editions show an **Added** link.
+
+- What's New keeps the rest of the week visible when an older feed lists an
+  edition without its series details. The edition link still works, and
+  Pullbox no longer offers an unusable Find & Add or Watch confirmation.
+
+- In **Add Series**, if no default library folder is available, **Configure
+  library roots** opens Settings without closing the preview. Set a writable
+  folder as the default, then choose **Retry preview** to keep the selected
+  series. Pullbox does not choose another folder for you.
+
+- What's New now links to the specific edition, including variant covers. If
+  the supplied link doesn't match, the title stays readable instead of opening
+  another comic. Free releases show a zero price rather than a missing price,
+  and prices keep their supplied currency.
+
+- **Refresh metadata** can now fill a verified What's New store date even if
+  the feeds disagree about a different issue's date in the same series. The
+  disputed date stays blank. Refresh does not write to comic files.
+
+- Import File now checks the current library copy before asking whether to
+  replace it. An older issue tab can no longer silently replace a file added
+  from another tab, and a changed copy needs a fresh confirmation.
+
+- **Read series**, **Previous issue**, and **Next issue** now follow exact issue
+  numbers such as #13A, #13B and #13C, even if you imported the issues out of order.
+  The reader keeps suffixes like #50-X in its navigation labels. Story Arc
+  reading still follows the arc's saved order.
+
+- Series searches now distinguish an unavailable source from a search with no
+  matches. Add Series, What's New **Find & Add**, and import review keep the
+  provider's reason visible so you can choose another source without changing the title.
+
+- When a folder or Mylar import updates only ComicInfo.xml, Pullbox now checks
+  it against any existing MetronInfo.xml. If they would disagree, the comic
+  still imports with both documents untouched. Open the issue from Import
+  Follow-up to review its metadata; there is no need to import the comic again.
+  For newly detected page-count conflicts, Follow-up shows both counts and
+  points to **Catalog page count** in the issue editor.
+
+- Download-client and direct imports no longer create conflicting XML tags when
+  their paired writer is off. The issue page explains when both documents were
+  preserved. In a direct-download pack, only the affected issue needs metadata
+  review. You can edit its library copy without changing a sibling or seeding file.
+
+- **Import File** now preserves both embedded XML documents when a **Copy**
+  import with paired writing off would leave them in disagreement. Use
+  **Edit metadata** on the issue to review the managed copy without changing
+  the file you selected.
+
+- **Import File** no longer asks you to repair a readable ZIP comic just
+  because it is named `.cbr`. Paired metadata preview uses the detected
+  archive format and keeps the usual identity and safety checks.
+
+- When **Import File** finds a verified provider ID conflict, **Choose another
+  file** reopens the same folder. This also works if the file changes between
+  preview and the background import, even with XML writing off. The rejected
+  file is not imported or changed.
+  If another library issue has the file's verified provider ID, **View issue
+  linked to this ID** opens it in a new tab without starting an import.
+- Import Follow-up distinguishes lettered issues in the recovery picker. For
+  example, X-O Manowar #50-O and #50-X appear as separate choices. A file
+  labeled simply #50 is not suggested as either variant. **Retry failed**
+  leaves a file in Follow-up instead of queuing a different variant.
+- **Retry failed** no longer queues a comic under the wrong series just
+  because an issue number matches. For example, Thunderbolts #21 in a Fritzi
+  Ritz folder stays in Follow-up rather than being retried as Fritzi Ritz #21.
+  If nothing queues, Follow-up refreshes so you can review or skip the file.
+  Opening **Match issues** directly also shows the series the choices belong
+  to. If ComicInfo names another series, the picker explains the difference
+  instead of preselecting an issue by number.
+- If a recorded Mylar issue ID is missing from the linked series catalog,
+  Follow-up no longer substitutes an issue by filename number. Open the verified
+  Metron or GCD issue to review your copy, or open the library series if no
+  verified issue link is available.
+  **Import File** from these Follow-up links makes a separate library copy,
+  even when your normal transfer method is Move. Skipping the old Mylar
+  reference leaves the original and the owned copy intact.
+
+- If Media Management cannot load naming settings, its previews now stop
+  spinning. Choose **Reload this scope** to try again without leaving the page.
+
+- On the import results page, **Check status** responds as soon as it appears,
+  including after a check shows metadata updates are still pending.
+
+- Step 3 no longer suggests an issue by number alone or offers to create a
+  provisional issue when a mixed-folder file names a different series. You can
+  review the series choice or skip the file; no comic is moved by this check.
+
+- If a verified Metron or GCD link changes after confirming a Mylar import
+  into an existing series, the disputed file now appears in Import Follow-up
+  instead of failing with no review action. You can inspect both issues or
+  skip the file without retrying the import or changing either comic.
+
+- What's New offers **Find & Add**, not a new **Watch**, for future issues of
+  a series the release feed confirms is already published. Existing Watches
+  can still be reviewed or cancelled.
+
+- Stable v2 shows **Find & Add**, **Watch**, and **Grab** for eligible releases
+  in **What's New** by default. Set `PULLBOX_METADATA_WHATS_NEW_ACTIONS_ENABLED=false`
+  to keep it read-only. Edge builds still require an explicit opt-in, and the
+  four automatic XML writers remain off unless enabled separately.
+
+- Refresh Metadata now reports how many series folders received an updated
+  `series.json`, were already current, or were not written. Use **Review
+  series.json folders** to see the reasons and retry after fixing a folder.
+  Reference-only folders and comic files remain untouched.
+
+- Find & Add now identifies an unavailable watched library before searching
+  providers. Restore that library and recheck it, or cancel the Watch if its
+  library was removed. Pullbox never silently substitutes the default library.
+
+- SQLite-to-PostgreSQL first-start approval now reports the library root ID
+  when it cannot map a folder from the stopped SQLite container. Approval
+  still stops rather than using a different folder.
+
+- If the issue editor loses a save confirmation, **Check this edit** shows
+  whether that specific update was queued or finished. Checking does not
+  rewrite the comic, and another edit to the same issue cannot mask its status.
+- If the series editor loses a save confirmation, **Check saved values**
+  compares the reviewed fields with the current library. Checking never
+  submits the edit again or writes to `series.json` or a comic.
+- When PostgreSQL refuses a new connection or the connection times out, the
+  issue page now explains how to retry. Failed in-page actions stay on screen
+  rather than navigating away or resubmitting the request.
+- Updating comic files from a series now requires an explicit issue selection.
+  API clients must send a nonempty `issue_ids` list; omitting it no longer approves
+  every ready comic. Retrying a job keeps its original selection.
+
+- Reopening **Edit metadata** on a series after a successful save now shows a
+  fresh preview. Unfinished sidecar writes still show their recovery actions.
+
+- If a series.json write loses its response, **Check series.json folders**
+  shows what is on disk without writing again. A failed preview no longer
+  leaves an older **Write series.json** action enabled.
+
+- Removing a manual issue metadata override no longer rewrites a comic whose
+  embedded metadata already matches. The editor confirms when only provider
+  control changed; a later refresh can update the library value.
+
+- Completed Mylar imports now show individual identity conflicts in Follow-up
+  for existing series. You can open the recorded issue or skip selected
+  references without changing neighboring comics.
+
+- Scheduled task results now persist on PostgreSQL, so the last run and its
+  outcome remain available after restarting Pullbox.
+
+- Manual issue imports stop before moving or replacing a comic when the source
+  is on a read-only mount. The issue page explains how to retry with **Copy**.
+
+- Issue details can now open after migration when an older database stored the
+  issue type as `issue` instead of `ISSUE`. Ownership, issue numbers and Story
+  Arc links are preserved. System > About identifies PostgreSQL and its version,
+  and startup logs identify the database engine without printing its connection string.
+
+- On PostgreSQL, **System > Backup** now explains [native backup and restore](docs/sqlite-postgresql-migration.md#back-up-and-restore-a-postgresql-library).
+  Pullbox no longer schedules SQLite ZIP backups, prunes a previous SQLite
+  library's restore points, or processes its pending restore marker.
+
+- PostgreSQL now preserves import file sizes above 2 GiB, duplicate and
+  safety-approved import outcomes, and series classified as volumes.
+- Fixed a dashboard error after signing in on PostgreSQL. On SQLite, pending
+  matching suggestions are now counted even if they were created with the
+  database default. Previously accepted or dismissed suggestions stay closed.
+- Database setup now accepts percent-encoded characters in the PostgreSQL
+  password without printing the connection URL in a configuration error.
+- Fresh PostgreSQL installations can now run the historical schema migrations
+  to completion. Existing SQLite libraries do not need to rerun migrations.
+  This does not yet enable moving a library between database engines.
+- Deleting a series now keeps its chapters in surviving Story Arcs as missing,
+  with their reading order and issue labels intact. Skipped chapters stay
+  skipped. If an arc still has a managed copy or pending file work, the delete
+  dialog names the arc instead of reporting a generic failure.
+- Import Results now distinguishes pending file metadata updates from failures.
+  Use **Check status** to see the latest outcome without retrying or reimporting files.
+- Preserved the import page shell and working follow-up and rollback controls
+  when using browser Back after reviewing an issue. History restoration reloads
+  current import state without duplicating the application's script runtime.
+- Required the patched Brotli decoder used by archive and HTTP decompression.
+- Retained Metron/GCD issue identities when scanning and rechecking CBR, CB7,
+  and CBT imports. Recorded Mylar matches still accept unknown native IDs;
+  proven conflicts stay in review. Archive limits and original files are preserved.
+- Fixed Step 3 source rechecks for confirmed Mylar copy imports whose paths need
+  no translation. Recheck uses the exact saved source path without granting a
+  directory root, bypassing archive safety, or changing the original file.
+- Used matched series names for import selection controls, so files grouped
+  from a mixed source folder remain distinguishable to screen-reader users.
+- Included the visible background activity count in its accessible button label.
+- Kept unresolved native files for existing library series visible in completed
+  import Follow-up, showing their matched series rather than the source folder's
+  title. Recovery retains explicit issue choices and original-file protection.
+- Extended Follow-up's Recheck files action to recover exact Metron/GCD folder
+  identities after their library links are verified, including compiled sidecars.
+  Recovery preserves original files, rejects changed identities, and keeps
+  ambiguous or competing copies for review without falling back to title guesses.
+- Fixed an empty import issue picker when a selected library series and its
+  verified issue catalog use different linked Metron/GCD identities.
+- Kept import-review tab labels and counts readable during lane changes by
+  switching their theme colors together without an intermediate color fade.
 - Reconciled stale provider catalog counts and safely extended linked issue
   catalogs without replacing existing matches or owned files. Repeated Metron
   searches now respect provider cooldowns and distinguish timeouts from empty results.

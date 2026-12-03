@@ -10,6 +10,7 @@ from tests.e2e.test_gcd_api_settings import gcd_page as _gcd_page
 from tests.e2e.test_gcd_api_settings import save
 from tests.unit.test_gcd_api_arcs import arc_row, envelope
 from tests.unit.test_gcd_api_v2 import TOKEN, issue_row, series_row, source
+from tests.unit.test_gcd_local_arcs import arc_dump
 
 pytestmark = pytest.mark.e2e
 gcd_flag = _gcd_flag
@@ -18,12 +19,15 @@ gcd_page = _gcd_page
 
 @pytest.fixture
 def gcd_arc_wire(monkeypatch):
-    state = {"failure": False}
+    state = {"failure": False, "detail_unavailable": False, "calls": []}
 
     def handle(request):
+        state["calls"].append(request.url.path)
         if request.url.path == "/api/v2/story-arcs/":
             return httpx.Response(200, json=envelope(request, [arc_row()]))
         if request.url.path == "/api/v2/story-arcs/4/":
+            if state["detail_unavailable"]:
+                return httpx.Response(503)
             return httpx.Response(200, json=arc_row())
         if request.url.path == "/api/v2/story-arcs/4/issues/":
             return (
@@ -96,7 +100,7 @@ def test_gcd_api_search_review_reorder_skip_and_accessibility(
 
 
 def test_unavailable_member_endpoint_prevents_add_and_retry_recovers(
-    gcd_page, gcd_arc_wire, seeded_server
+    gcd_page, gcd_arc_wire, seeded_server, tmp_path
 ):
     page = gcd_page
     enable(page)
@@ -104,6 +108,8 @@ def test_unavailable_member_endpoint_prevents_add_and_retry_recovers(
     page.goto(f"{seeded_server}/story-arcs/catalog/gcd_api_v2/4")
     surface = page.get_by_test_id("story-arc-catalog-preview")
     expect(surface).to_have_attribute("data-preview-ready", "false")
+    settings = page.get_by_role("link", name="Set up GCD Local")
+    expect(settings).to_be_visible()
     writes = []
     page.on(
         "request", lambda request: writes.append(request.url) if request.method == "POST" else None
@@ -118,6 +124,47 @@ def test_unavailable_member_endpoint_prevents_add_and_retry_recovers(
     gcd_arc_wire["failure"] = False
     retry.click()
     expect(surface).to_have_attribute("data-preview-ready", "true")
+    expect(settings).to_be_hidden()
+    gcd_arc_wire["failure"] = True
+    retry.click()
+    expect(surface).to_have_attribute("data-preview-ready", "false")
+    expect(settings).to_be_visible()
     expect(
         page.get_by_test_id("story-arc-catalog-add-form").locator("[data-provider-issue-id]")
     ).to_have_count(2)
+    settings.click()
+    card = page.get_by_test_id("gcd-local-access")
+    resume = card.get_by_role("link", name="Return to Story Arc preview")
+    path = card.get_by_label("GCD SQLite database")
+    expect(resume).to_be_hidden()
+    path.fill(str(tmp_path / "missing.db"))
+    card.get_by_role("button", name="Validate and enable GCD").click()
+    expect(card.get_by_role("alert")).to_be_visible()
+    expect(resume).to_be_hidden()
+    path.fill(str(arc_dump(tmp_path / "gcd.db")))
+    with page.expect_response("**/sources/gcd_local") as configured:
+        card.get_by_role("button", name="Validate and enable GCD").click()
+    assert configured.value.ok
+    try:
+        expect(resume).to_be_visible()
+        expect(resume).to_have_attribute("href", "/story-arcs/catalog/gcd_local/4")
+        path.fill(str(tmp_path / "another.db"))
+        expect(resume).to_be_hidden()
+        page.reload()
+        expect(resume).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 800})
+        assert_no_axe_violations(
+            page, name="gcd-local-arc-return", include=['[data-testid="gcd-local-access"]']
+        )
+        api_calls = list(gcd_arc_wire["calls"])
+        resume.press("Enter")
+        page.wait_for_url("**/story-arcs/catalog/gcd_local/4")
+        expect(surface).to_have_attribute("data-preview-ready", "true")
+        expect(surface.locator("[data-provider-issue-id]")).to_have_count(3)
+        assert gcd_arc_wire["calls"] == api_calls
+        assert not writes
+    finally:
+        page.goto(f"{seeded_server}/settings?tab=metadata")
+        with page.expect_response("**/sources/gcd_local") as disabled:
+            card.get_by_role("button", name="Disable GCD", exact=True).click()
+        assert disabled.value.ok

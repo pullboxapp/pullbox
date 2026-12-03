@@ -196,6 +196,7 @@ def inspect_review_source(
     accept_replaced_files: bool,
     sidecars: dict[str, dict[str, Any]],
     allowed_extensions: frozenset[str] | set[str] = DEFAULT_ALLOWED_EXTENSIONS,
+    allow_recorded_path: bool = False,
 ) -> tuple[SourceMetadata, dict[str, Any], dict[str, int | str]]:
     """Inspect only explicitly permitted paths; no providers or page extraction."""
     current_signature: dict[str, int | str] = {}
@@ -207,12 +208,22 @@ def inspect_review_source(
             raise ReferencedFileValidationError("source_path_unsafe", "Unsafe source path")
         lexical = path.expanduser().absolute()
         resolved = path.expanduser().resolve(strict=False)
-        if not any(
+        within_root = any(
             lexical.is_relative_to(root) and resolved.is_relative_to(real) for root, real in roots
-        ):
-            raise ReferencedFileValidationError("source_outside_root", "Outside approved root")
+        )
+        if not within_root:
+            if not (
+                allow_recorded_path
+                and path.is_absolute()
+                and signature.get("resolved_path") == str(resolved)
+            ):
+                raise ReferencedFileValidationError("source_outside_root", "Outside approved root")
+            # The saved scan grants this exact path, not its containing directory.
+            validate_file_identity_signature(signature, signature)
         resolve_preview_source(path)
         current_signature = build_file_identity_signature(path)
+        if not within_root and current_signature["resolved_path"] != signature["resolved_path"]:
+            raise ReferencedFileValidationError("source_outside_root", "Recorded source redirected")
         if not accept_replaced_files:
             validate_file_identity_signature(signature, current_signature)
         extractor = SourceMetadataExtractor()
@@ -231,19 +242,27 @@ def inspect_review_source(
         inspection = run_safety_checks(
             path, block_dangerous=block_dangerous, max_archive_size=max_archive_size
         )
-        content = inspect_import_content(path, inspection, max_archive_size=max_archive_size)
+        nonzip_evidence: dict[str, object] = {}
+        content = inspect_import_content(
+            path,
+            inspection,
+            max_archive_size=max_archive_size,
+            review_member_evidence=nonzip_evidence,
+        )
         report = next((r for r in inspection.archives if r.archive_path == path), None)
-        evidence = (
-            None
-            if report is None
-            else {
+        evidence: dict[str, Any] | None = nonzip_evidence or None
+        if report is not None:
+            if report.metadata_files is not None:
+                from pullbox.services.import_metron_matching import metron_import_evidence
+
+                content["metron_import"] = metron_import_evidence(report.metadata_files)
+            evidence = {
                 "member_index_scanned": True,
                 "comicinfo_entry_count": report.comicinfo_entry_count,
                 "comicinfo": asdict(report.comicinfo) if report.comicinfo is not None else None,
                 "comicinfo_entry": report.comicinfo_entry,
                 "comicinfo_error": report.comicinfo_error,
             }
-        )
         fresh = _preserve_mylar_identity(
             base,
             extractor.from_path(

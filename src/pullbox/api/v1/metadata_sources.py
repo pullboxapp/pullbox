@@ -1,29 +1,35 @@
 """Metadata source configuration, discovery and explicit connection checks."""
 
+import asyncio
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from pydantic import ValidationError
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser, Settings
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.library import LibraryRoot
+from pullbox.providers.metadata.gcd_api_v2 import GCD_API_ORIGIN
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.providers.metadata.gcd_thumbnail import ThumbnailCache, fetch_thumbnail
 from pullbox.schemas.metadata_sources import (
     DeferredMetadataRead,
+    GcdCatalogHistory,
+    GcdCatalogRestore,
     GcdSignInRequest,
     MetadataFetch,
     MetadataPage,
     ProviderIssueRead,
     SeriesAddPreviewQuery,
     SeriesDiscoveryQuery,
-    SeriesDiscoveryRead,
     SeriesIssuePageQuery,
     SeriesIssuePageRead,
     SeriesPreviewRead,
+    SeriesSearchResponse,
+    SourceAccessRead,
     SourceDescriptor,
     SourcePolicyRead,
     SourcePolicyWrite,
@@ -37,14 +43,27 @@ from pullbox.schemas.metadata_sources import (
     StoryArcPreviewRead,
 )
 from pullbox.schemas.pagination import PaginatedResponse
-from pullbox.services.gcd_local_activation import activate_snapshot, validate_for_request
+from pullbox.services.gcd_local_activation import (
+    activate_validated_candidate,
+    catalog_history,
+    keep_usable_previous,
+    restore_previous_catalog,
+    validate_for_request,
+)
 from pullbox.services.gcd_sign_in import sign_in_gcd
+from pullbox.services.metadata_account_admission import account_key
 from pullbox.services.metadata_arc_preview import preview_source_arc
-from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
+from pullbox.services.metadata_discovery import (
+    MetadataSourceError,
+    MetadataSourceRegistry,
+    describe_source_policies,
+)
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_series_adoption import SeriesAdoptionError
 from pullbox.services.metadata_series_artwork import representative_series_cover
 from pullbox.services.metadata_series_preview import preview_series_folder, preview_source_series
+from pullbox.services.metadata_source_notices import source_access_detail
+from pullbox.services.metadata_source_reads import read_gcd_cover
 from pullbox.services.metadata_source_status import deferred_work, source_status
 from pullbox.services.metadata_sources import (
     SourceConfigurationConflictError,
@@ -54,6 +73,7 @@ from pullbox.services.metadata_sources import (
     save_source_policy,
     save_source_priorities,
 )
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 router = APIRouter(prefix="/metadata", tags=["metadata"])
 logger = structlog.get_logger(__name__)
@@ -152,6 +172,7 @@ async def preview_series(
                 runtime,
                 gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
                 read_cache=source_read_cache(session),
+                revalidate_reads=body.revalidate,
             ),
             body.source,
             body.external_id,
@@ -171,6 +192,57 @@ async def preview_series(
                     409, "Check this library root's naming settings, then retry the preview."
                 ) from exc
     return result
+
+
+@router.get(
+    "/gcd/series/{external_id}/thumbnail",
+    response_class=Response,
+    responses={200: {"content": {"image/jpeg": {}}}},
+)
+async def gcd_search_thumbnail(
+    external_id: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,17}$")],
+    revision: Annotated[int, Query(ge=0, lt=2**63)],
+    request: Request,
+    session: DbSession,
+    _user: AuthenticatedUser,
+    settings: Settings,
+) -> Response:
+    if not settings.metadata_gcd_api_v2_enabled:
+        raise HTTPException(404, "GCD thumbnail unavailable.")
+    source = MetadataSource.GCD_API_V2
+    runtime = await load_source_runtime(session, gcd_api_enabled=True)
+    selected = next(item for item in runtime if item.policy.source is source)
+    if selected.policy.revision != revision:
+        raise HTTPException(409, "GCD settings changed. Search again.")
+    if (
+        not selected.policy.enabled
+        or selected.unavailable is not None
+        or selected.credential is None
+    ):
+        raise HTTPException(404, "GCD thumbnail unavailable.")
+    await session.rollback()
+
+    async def load() -> bytes | None:
+        result = await read_gcd_cover(
+            MetadataSourceRegistry(runtime, gcd_api_enabled=True), external_id
+        )
+        return (
+            await fetch_thumbnail(result.data)
+            if result.status is SourceStatus.OK and result.data
+            else None
+        )
+
+    if not hasattr(request.app.state, "gcd_search_thumbnails"):
+        request.app.state.gcd_search_thumbnails = ThumbnailCache()
+    pixels = await request.app.state.gcd_search_thumbnails.get(
+        (account_key(selected), revision, external_id), load
+    )
+    if pixels is None:
+        raise HTTPException(404, "GCD thumbnail unavailable.")
+    await _require_source_revision(session, source, revision)
+    return Response(
+        content=pixels, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.post("/series/issues", response_model=SeriesIssuePageRead)
@@ -209,6 +281,27 @@ async def sources(
     return await source_status(session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)
 
 
+@router.get("/sources/gcd_local/catalogs", response_model=GcdCatalogHistory)
+async def gcd_catalogs(session: DbSession, _user: InteractiveOperatorUser) -> GcdCatalogHistory:
+    return await catalog_history(session)
+
+
+@router.post("/sources/gcd_local/catalogs/restore", response_model=SourcePolicyRead)
+async def restore_gcd_catalog(
+    body: GcdCatalogRestore,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+) -> SourcePolicyRead:
+    user_id = user.id
+    try:
+        result = await restore_previous_catalog(session, body)
+        await session.commit()
+    except SourceConfigurationConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    logger.info("gcd_local_catalog_restored", revision=result.revision, user_id=user_id)
+    return result
+
+
 @router.get("/retries", response_model=PaginatedResponse[DeferredMetadataRead])
 async def retries(
     session: DbSession,
@@ -239,9 +332,16 @@ async def save_priorities(
     return await source_status(session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)
 
 
+def _require_gcd_production_origin(request: Request) -> None:
+    if request.headers.get("X-GCD-Credential-Origin") != GCD_API_ORIGIN:
+        raise HTTPException(
+            400, "Reload Metadata settings before changing credentials for www.comics.org."
+        )
+
+
 @router.post(
-    "/sources/gcd_api_v2/sign-in",
-    response_model=SourcePolicyRead,
+    "/sources/gcd_api_v2/production/sign-in",
+    response_model=SourceAccessRead,
     openapi_extra={
         "requestBody": {
             "required": True,
@@ -258,10 +358,11 @@ async def gcd_sign_in(
     session: DbSession,
     user: InteractiveOperatorUser,
     settings: Settings,
-) -> SourcePolicyRead:
+) -> SourceAccessRead:
     user_id = user.id
     if not settings.metadata_gcd_api_v2_enabled:
         raise HTTPException(400, "GCD API v2 is disabled by the release feature flag.")
+    _require_gcd_production_origin(request)
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Use JSON for GCD sign-in.")
     raw = bytearray()
@@ -309,7 +410,24 @@ async def gcd_sign_in(
     finally:
         body.clear_credentials()
     logger.info("gcd_sign_in_complete", user_id=user_id, revision=result.revision)
-    return result
+    return describe_source_policies([result], gcd_api_enabled=True)[0]
+
+
+@router.put("/sources/gcd_api_v2/production", response_model=SourceAccessRead)
+async def save_gcd_production_source(
+    body: SourcePolicyWrite,
+    request: Request,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+    settings: Settings,
+) -> SourceAccessRead:
+    _require_gcd_production_origin(request)
+    result = await _save_source(
+        MetadataSource.GCD_API_V2, body, request, session, user.id, settings
+    )
+    return describe_source_policies([result], gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)[
+        0
+    ]
 
 
 @router.put("/sources/{source}", response_model=SourcePolicyRead)
@@ -321,22 +439,51 @@ async def save_source(
     user: InteractiveOperatorUser,
     settings: Settings,
 ) -> SourcePolicyRead:
-    user_id = user.id
+    if source is MetadataSource.GCD_API_V2 and (
+        body.credential is not None or body.clear_credential
+    ):
+        raise HTTPException(400, "Reload Metadata settings to use the production GCD connection.")
+    return await _save_source(source, body, request, session, user.id, settings)
+
+
+async def _wait_for_gcd_disconnect(request: Request) -> None:
+    # The JSON body is already parsed. Keep one receiver pending: polling can miss
+    # the disconnect while it is being relayed through the HTTP middleware.
+    while (await request.receive())["type"] != "http.disconnect":
+        continue
+
+
+async def _save_source(
+    source: MetadataSource,
+    body: SourcePolicyWrite,
+    request: Request,
+    session: DbSession,
+    user_id: int,
+    settings: Settings,
+) -> SourcePolicyRead:
+    disconnect = None
     try:
         candidate = None
+        keep_previous = False
         if source is MetadataSource.GCD_LOCAL and body.enabled:
+            disconnect = asyncio.create_task(_wait_for_gcd_disconnect(request))
             await _require_source_revision(session, source, body.revision)
             await session.rollback()
-            candidate = await validate_for_request(
-                body.settings.database_path, request.is_disconnected
-            )
+            candidate = await validate_for_request(body.settings.database_path, disconnect)
+            keep_previous = await keep_usable_previous(session, candidate)
             # Prove the semantic joins, not just table names, before activation.
             await GcdLocalSource(candidate).check()
         result = await save_source_policy(
             session, source, body, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
         )
         if candidate is not None:
-            await activate_snapshot(session, candidate)
+            assert disconnect is not None
+            await activate_validated_candidate(
+                session,
+                candidate,
+                keep_previous=keep_previous,
+                disconnect=disconnect,
+            )
     except SourceConfigurationConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
@@ -347,6 +494,10 @@ async def save_source(
             "The GCD database could not pass its catalog read check. "
             "Validate a current official dump.",
         ) from exc
+    finally:
+        if disconnect is not None:
+            disconnect.cancel()
+            await asyncio.gather(disconnect, return_exceptions=True)
     logger.info(
         "metadata_source_policy_updated",
         source=source.value,
@@ -357,16 +508,25 @@ async def save_source(
     return result
 
 
-@router.post("/search", response_model=SeriesDiscoveryRead)
+@router.post("/search", response_model=SeriesSearchResponse)
 async def search(
     body: SeriesDiscoveryQuery, session: DbSession, _user: AuthenticatedUser, settings: Settings
-) -> SeriesDiscoveryRead:
+) -> SeriesSearchResponse:
     runtime = await load_source_runtime(
         session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
     )
     await session.rollback()
     registry = MetadataSourceRegistry(runtime, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)
-    return await registry.discover(body)
+    snapshot = await registry.discover(body)
+    return SeriesSearchResponse(
+        results=snapshot.results,
+        sources=snapshot.sources,
+        access_notices={
+            outcome.source: f"{SOURCE_LABELS[outcome.source]}: {detail}."
+            for outcome in snapshot.sources
+            if (detail := source_access_detail(outcome))
+        },
+    )
 
 
 @router.post("/sources/{source}/test", response_model=SourceTestRead)

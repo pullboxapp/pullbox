@@ -71,6 +71,11 @@ own series identity; a missing annual must not disappear in copy mode or become
 an ordinary numbered issue. Keep-in-place reference-root checks still apply
 independently of discovery.
 
+With **Keep files in place**, Step 4 registers the existing comics rather than
+copying them. The **Imported** count in Step 5 counts those registrations.
+Rolling back from Results or History removes registrations made by that import;
+it does not delete the referenced comics or change the Mylar database.
+
 Steps 2 and 3 report available file records separately from missing references.
 Every unresolved missing reference remains visible in the dedicated Missing
 references lane, including when the same series has ready files in another lane.
@@ -168,6 +173,19 @@ do not appear.
 Step 5 remains a concise completion receipt. When follow-up exists, it shows an
 above-fold count and a direct link to that import's Follow-up workspace.
 
+A partial issue list is not a queued update. For a partial list or a catalog
+that needs manual retry, use **Review follow-up → Issue catalogs to refresh**,
+open the series, and select **Refresh metadata**. Results count each series
+once even if several import groups contributed files. Catalogs awaiting a
+background update or automatic retry stay out of this list. Opening Follow-up
+does not contact a provider, rerun the import or write a comic.
+
+In Background activity, **Needs review** means the background work finished,
+but the series still has an incomplete issue list. **View** opens that import's
+Follow-up. A successful series refresh clears its notice; an unsuccessful
+refresh leaves it available. **Waiting to retry** means Pullbox will retry a
+provider request automatically, not that you need to start another import.
+
 Available recovery actions are intentionally narrow:
 
 A later task or optional Story Arc failure does not hide these actions after
@@ -264,12 +282,41 @@ Conflicting embedded identities, manual decisions, unsafe sources and duplicate
 copies remain protected. Unresolved catalog candidates retain their proposed
 series, issue and reason in `mixed_folder_recovery` diagnostics.
 
+The Follow-up issue picker matches exact issue numbers, not numeric sort
+values. For example, #50, #50-O, and #50-X are distinct choices. Conflicting
+suffixes do not preselect an issue. An existing decision or exact catalog
+issue ID still takes priority over a number-only suggestion.
+The picker labels its choices with the linked library series title (or selected
+catalog title for a new series), not the source group. If ComicInfo names a
+different series, the picker withholds a number-only suggestion and explains
+how to import the file from the correct issue. It does not assign a new owner.
+For unresolved files in an already registered Mylar group, a recorded issue ID
+absent from the linked catalog is not a number-only candidate. Follow-up can
+link to a currently verified Metron/GCD issue in that series without a ComicVine
+ID. This is navigation, not approval to assign or place a file. Without such a
+link, the reviewer can open the library series instead.
+Follow-up issue links (including issue links reached through **Open library
+series**) request copy-only manual import. The background worker preserves
+the selected source regardless of the normal transfer method. This does not
+approve a metadata disagreement or replacement. Normal issue-page imports
+outside this context keep the configured policy.
+Terminal retries without a saved identity must also pass the exact-number
+check before queuing a file; this does not promote an ambiguous numeric match.
+These retries check the title against the linked library series, never the
+source folder name. A conflicting filename or ComicInfo title leaves the
+file for review; an already proven issue ID keeps its existing precedence.
+When that retry explicitly requires an issue decision, the picker reopens
+without a selected issue. Saved evidence is not erased by viewing the form.
+
 An issue mistakenly registered under the parent series can itself be reassigned
 only when its embedded ComicVine issue ID agrees with the unique catalog target,
 it is the current referenced issue, and no other file or imported registration
 owns it. The issue ID and reader history are preserved. The old series identity
 is retained in the cleanup audit. A provisional issue is not offered under a
 folder series when independent file evidence identifies an unrelated series.
+In Step 3, even an undated filename or embedded title can rule out a number-only
+suggestion under the selected series. It is not proof of ownership elsewhere.
+Exact saved issue IDs still take precedence over filename hints.
 
 The deferred pass uses complete local catalogs first. Exact issue identity may
 correct stale Mylar ownership only when the file's title, issue number, type,

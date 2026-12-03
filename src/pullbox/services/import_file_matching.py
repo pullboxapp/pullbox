@@ -7,6 +7,7 @@ import tempfile
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
+from functools import partial
 from inspect import isawaitable, iscoroutine
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from pullbox.core.exceptions import ImportProviderDegradedError, JobPausedError
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.release_parser import parse_release_title
 from pullbox.models.import_job import (
     ImportedFile,
@@ -31,9 +33,11 @@ from pullbox.models.import_job import (
     ImportJob,
     ImportJobStatus,
     ImportSeriesStatus,
+    ImportSourceType,
 )
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.series import IssueCatalogState, Series
 from pullbox.schemas.import_job import ImportProgressEvent
 from pullbox.services.import_duplicates import DuplicateMergeProfile
@@ -69,6 +73,16 @@ from pullbox.services.import_file_split_series import (
     split_explicit_issue_series_mismatches as _split_explicit_issue_series_mismatches,
 )
 from pullbox.services.import_known_annuals import reassign_to_known_annual_series
+from pullbox.services.import_metron_matching import (
+    file_metron_evidence,
+    load_metron_issue_targets,
+    metron_file_candidate,
+)
+from pullbox.services.import_mixed_comicvine import mixed_comicvine_target_conflict
+from pullbox.services.import_mylar_native_identity import (
+    load_mylar_native_owners,
+    mylar_native_conflict,
+)
 from pullbox.services.import_progress_runtime import (
     ScanReviewFileMatchProfile,
     ScanReviewProgressPlan,
@@ -89,6 +103,10 @@ from pullbox.services.import_workflow_state import (
     SCAN_PROGRESS_FILE_MATCH_END,
     SCAN_PROGRESS_FILE_MATCH_START,
     emit_live_progress,
+)
+from pullbox.services.import_xml_identity_conflict import (
+    local_comicvine_conflict,
+    paired_comicvine_conflict,
 )
 
 if TYPE_CHECKING:
@@ -1030,6 +1048,48 @@ async def _load_existing_series_page_target_index(
         identity_filters.append(Issue.comicvine_id.in_(sorted(requested_cv_ids)))
     if requested_issue_numbers:
         identity_filters.append(Issue.issue_number.in_(sorted(requested_issue_numbers)))
+    if imp_series.cv_match_method in {"library_review", "metron_id", "gcd_id"}:
+        reviewed_ids = {
+            proof.get("issue_id")
+            for file in files
+            if isinstance(proof := file.diagnostics.get("reviewed_library_issue"), dict)
+        }
+        if reviewed_ids:
+            identity_filters.append(Issue.id.in_(reviewed_ids))
+    if imp_series.cv_match_method in {"metron_id", "gcd_id"}:
+        namespace = (
+            IdentityNamespace.GCD
+            if imp_series.cv_match_method == "gcd_id"
+            else IdentityNamespace.METRON
+        )
+        for candidate_namespace in (
+            IdentityNamespace.METRON,
+            IdentityNamespace.GCD,
+            IdentityNamespace.COMICVINE,
+        ):
+            native_ids = {
+                ref["id"]
+                for file in files
+                if (evidence := file_metron_evidence(file)) is not None
+                and (candidate_namespace == namespace or evidence.get("series_sidecar"))
+                for ref in evidence.get("identities", [])
+                if ref.get("namespace") == candidate_namespace and ref.get("kind") == "issue"
+            }
+            if not native_ids:
+                continue
+            if candidate_namespace == IdentityNamespace.COMICVINE:
+                identity_filters.append(
+                    Issue.comicvine_id.in_([int(value) for value in native_ids])
+                )
+            else:
+                identity_filters.append(
+                    Issue.id.in_(
+                        sa_select(IssueExternalIdentity.issue_id).where(
+                            IssueExternalIdentity.identity_namespace == candidate_namespace,
+                            IssueExternalIdentity.external_id.in_(native_ids),
+                        )
+                    )
+                )
     if not identity_filters:
         return target_index
 
@@ -1052,6 +1112,8 @@ async def _load_existing_series_page_target_index(
 
     ambiguous_issue_numbers: set[float] = set()
     for issue, owned in target_rows:
+        if imp_series.cv_match_method in {"metron_id", "gcd_id", "library_review"}:
+            target_index.issue_entries.append((issue, bool(owned)))
         entry = (issue.id, issue.comicvine_id, bool(owned), issue, issue.title)
         if issue.comicvine_id is not None:
             target_index.cv_id_map[issue.comicvine_id] = entry
@@ -1063,6 +1125,8 @@ async def _load_existing_series_page_target_index(
             ambiguous_issue_numbers.add(issue.issue_number)
             continue
         target_index.number_map[issue.issue_number] = entry
+    if imp_series.cv_match_method in {"metron_id", "gcd_id", "library_review"}:
+        await load_metron_issue_targets(session, target_index, files)
     return target_index
 
 
@@ -1137,13 +1201,19 @@ async def _load_file_page_target_index(
             progress_callback=progress_callback,
             emit_file_matching_progress=emit_file_matching_progress,
             raise_if_cancelled=raise_if_cancelled,
+            load_file_match_target_index=partial(
+                load_file_match_target_index,
+                filesystem_scan=job.source_type == ImportSourceType.FILESYSTEM,
+            ),
         )
+    target_index.mylar_native_owners = await load_mylar_native_owners(session, files)
     _ensure_bounded_target_index(target_index)
     return target_index
 
 
 async def _reload_file_page_target_index_after_deferred_identity(
     session: AsyncSession,
+    job: ImportJob,
     imp_series: ImportedSeries,
     files: list[ImportedFile],
     *,
@@ -1166,7 +1236,9 @@ async def _reload_file_page_target_index_after_deferred_identity(
             metadata_provider=metadata_provider,
             files=files,
             series_file_count=series_file_count,
+            filesystem_scan=job.source_type == ImportSourceType.FILESYSTEM,
         )
+    target_index.mylar_native_owners = await load_mylar_native_owners(session, files)
     _ensure_bounded_target_index(target_index)
     return target_index
 
@@ -1432,6 +1504,7 @@ async def run_import_file_matching(
                 ):
                     target_index = await _reload_file_page_target_index_after_deferred_identity(
                         session,
+                        job,
                         imp_series,
                         files,
                         series_file_count=stable_series_file_count,
@@ -1508,6 +1581,7 @@ async def run_import_file_matching(
                 ):
                     target_index = await _reload_file_page_target_index_after_deferred_identity(
                         session,
+                        job,
                         imp_series,
                         files,
                         series_file_count=stable_series_file_count,
@@ -1545,6 +1619,30 @@ async def run_import_file_matching(
                 file_evaluation_duration_ms += (
                     time.monotonic() - file_evaluation_started_at
                 ) * 1000
+
+            if job.source_type == ImportSourceType.FILESYSTEM:
+                evidence = file_metron_evidence(imp_file)
+                if match_candidate is not None:
+                    local_issue = match_candidate.matched_issue
+                else:
+                    target = target_index.cv_id_map.get(imp_file.comicvine_issue_id or 0)
+                    local_issue = target[3] if target else None
+                xml_conflict = paired_comicvine_conflict(evidence) or local_comicvine_conflict(
+                    evidence, target_index.existing_series, local_issue
+                )
+                if xml_conflict is not None:
+                    match_candidate, metadata_conflict = None, xml_conflict
+            if match_candidate is not None:
+                native_conflict = mylar_native_conflict(
+                    imp_file,
+                    target_index.mylar_native_owners,
+                    series_id=imp_series.series_id,
+                    series_cv_id=imp_series.cv_id,
+                    issue_id=match_candidate.matched_issue_id,
+                    issue_cv_id=match_candidate.matched_issue_cv_id,
+                )
+                if native_conflict is not None:
+                    match_candidate, metadata_conflict = None, native_conflict
 
             await apply_and_log_file_match_outcome(
                 session=session,
@@ -2069,6 +2167,17 @@ def _evaluate_file_match_candidate(
     build_import_metadata_conflict: BuildImportMetadataConflictFunc,
     series_high_confidence: bool,
 ) -> tuple[FileMatchCandidate | None, dict[str, Any] | None]:
+    if imp_series.cv_match_method == "library_review" or imp_file.diagnostics.get(
+        "reviewed_library_issue"
+    ):
+        from pullbox.services.import_library_selection import reviewed_library_candidate
+
+        return reviewed_library_candidate(imp_series, imp_file, target_index)
+    if (
+        imp_series.cv_match_method in {"metron_id", "gcd_id"}
+        or (imp_series.diagnostics or {}).get("metron_import") is not None
+    ):
+        return metron_file_candidate(imp_file, target_index)
     match_candidate = select_file_match_candidate(
         imp_file,
         target_index,
@@ -2076,6 +2185,11 @@ def _evaluate_file_match_candidate(
         imp_series=imp_series,
     )
     metadata_conflict: dict[str, Any] | None = None
+
+    if conflict := mixed_comicvine_target_conflict(
+        imp_file, target_series, match_candidate.matched_issue if match_candidate else None
+    ):
+        return None, conflict
 
     if match_candidate is not None:
         cached_issue = target_index.cached_issue_metadata.get(imp_file.comicvine_issue_id or 0)

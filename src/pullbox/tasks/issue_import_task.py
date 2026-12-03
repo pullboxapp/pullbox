@@ -12,14 +12,17 @@ from typing import Any
 import structlog
 
 from pullbox.core.file_safety import classify_resource_safety_exception
+from pullbox.core.library_import_review import ImportTargetReviewError
 from pullbox.database import get_session_factory
 from pullbox.schemas.issue import ManualFileImportProgressResponse, ManualFileImportRequest
 from pullbox.services.import_job_execution import calculate_import_file_progress_pct
 from pullbox.services.issue_import_service import (
     ManualIssueImportError,
+    ManualMoveRequiresCopyError,
     execute_manual_issue_import,
     prepare_manual_issue_import,
 )
+from pullbox.services.manual_import_identity import ManualIssueIdentityConflictError
 
 logger = structlog.get_logger(__name__)
 
@@ -240,6 +243,8 @@ async def _run_issue_import(issue_id: int, request_payload: dict[str, Any]) -> N
             result = await execute_manual_issue_import(
                 session,
                 prepared,
+                preserve_source=request.preserve_source,
+                reviewed_target=request.reviewed_target,
                 allow_resource_safety_exception=request.allow_resource_safety_exception,
                 metadata_approval=request.metadata_approval,
                 preparation_progress_callback=emit_stage_progress,
@@ -313,14 +318,21 @@ async def _run_issue_import(issue_id: int, request_payload: dict[str, Any]) -> N
             )
             await _queue_issue_import_progress(cancelled)
             raise
-        except (ManualIssueImportError, FileNotFoundError) as exc:
+        except (ManualIssueImportError, ImportTargetReviewError, FileNotFoundError) as exc:
             _issue_import_cancel_requests.discard(issue_id)
             await session.rollback()
+            conflict = exc if isinstance(exc, ManualIssueIdentityConflictError) else None
+            copy_instead = isinstance(exc, ManualMoveRequiresCopyError)
             failed = _set_issue_import_state(
                 issue_id,
                 state="failed",
-                message="Import failed.",
+                message="Move stopped."
+                if copy_instead
+                else ("File does not match." if conflict is not None else "Import failed."),
                 error_message=str(getattr(exc, "detail", exc)),
+                can_choose_another_file=conflict is not None,
+                copy_instead_for=request.file_path if copy_instead else None,
+                linked_issue_id=conflict.linked_issue_id if conflict is not None else None,
                 current_file_stage=None,
                 current_file_progress_current=None,
                 current_file_progress_total=None,

@@ -1,0 +1,4 @@
+<div class="flex flex-wrap items-center gap-2" x-show="linksUnavailable" x-cloak>
+  <p class="text-sm text-pb-error" role="alert">Could not load saved provider links.</p>
+  <button type="button" class="btn-ghost btn-sm" x-ref="retryLinks" :aria-disabled="loading" @click="load($el)">Retry loading links</button>
+</div>

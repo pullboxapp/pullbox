@@ -13,7 +13,9 @@ import argparse
 import asyncio
 import getpass
 import json
+import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 from sqlalchemy import select
@@ -128,6 +130,76 @@ def build_parser() -> argparse.ArgumentParser:
         description="Pullbox management commands",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    preflight = subparsers.add_parser(
+        "migration-preflight", help="Inspect a SQLite backup before a planned PostgreSQL migration"
+    )
+    preflight.add_argument(
+        "--backup",
+        type=Path,
+        required=True,
+        help="Pullbox backup ZIP or standalone SQLite backup; never a live database",
+    )
+    preflight.add_argument(
+        "--json", action="store_true", help="Print the full table inventory and blockers as JSON"
+    )
+    target = subparsers.add_parser(
+        "migration-check-target", help="Check an explicitly selected empty PostgreSQL database"
+    )
+    target.add_argument(
+        "--url-stdin",
+        required=True,
+        action="store_true",
+        help="Read the dedicated target URL from standard input, never the app configuration",
+    )
+    target.add_argument("--json", action="store_true", help="Print a redacted target report")
+    binding = subparsers.add_parser(
+        "migration-check-first-start",
+        help="Check this deployment against a reviewed offline target",
+    )
+    binding.add_argument("--token-file", type=Path, required=True)
+    binding.add_argument("--snapshot-sha256", required=True)
+    binding.add_argument("--approval-file", type=Path, help="Private operator approval")
+    binding.add_argument(
+        "--restored-backup", type=Path, help="Read-only mount of the restored SQLite backup"
+    )
+    activate = subparsers.add_parser(
+        "migration-start", help="Verify the approved stage and launch this Pullbox instance"
+    )
+    activate.add_argument("--token-file", type=Path, required=True)
+    activate.add_argument("--snapshot-sha256", required=True)
+    activate.add_argument("--approval-file", type=Path, required=True)
+    activate.add_argument("--restored-backup", type=Path, required=True)
+    restore = subparsers.add_parser(
+        "migration-check-restore", help="Check independently restored deployment settings and key"
+    )
+    restore.add_argument("--backup", type=Path, required=True)
+    restore.add_argument("--snapshot-sha256", required=True)
+    restore.add_argument("--original-settings", type=Path, required=True)
+    restore.add_argument("--restored-settings", type=Path, required=True)
+    restore.add_argument("--key-source", choices=("config-xml", "secret-file"), required=True)
+    restore.add_argument(
+        "--deployment-file",
+        default="compose.yaml",
+        help="Relative pathname of the saved deployment definition",
+    )
+    assets = subparsers.add_parser(
+        "migration-check-assets", help="Check the key and comic mounts for a staged backup offline"
+    )
+    assets.add_argument("--backup", type=Path, required=True)
+    assets.add_argument(
+        "--snapshot-sha256", required=True, help="Fingerprint from the stage report"
+    )
+    assets.add_argument("--root", action="append", default=[], help="Library root ID=absolute path")
+    assets.add_argument(
+        "--compare-sample", help="Expected sample fingerprint from the original mount"
+    )
+    assets.add_argument("--all-files", action="store_true", help="Hash every registered file")
+    assets.add_argument(
+        "--covers-dir", type=Path, help="Effective cover-cache directory on this mount"
+    )
+    assets.add_argument(
+        "--legacy-covers-dir", type=Path, help="Separate legacy covers directory, if configured"
+    )
 
     # reset-password
     rp = subparsers.add_parser(
@@ -198,7 +270,180 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if args.command == "reset-password":
+    if args.command == "migration-check-target":
+        from pullbox.services.migration_target_preflight import inspect_target
+
+        if sys.stdin.isatty():
+            raw = getpass.getpass("PostgreSQL target URL (hidden): ")
+        else:
+            raw = sys.stdin.readline(4098).rstrip("\r\n")
+        target = asyncio.run(inspect_target(raw))
+        if args.json:
+            print(json.dumps(asdict(target), sort_keys=True))
+        else:
+            print(
+                "PostgreSQL target: "
+                + ("checks passed" if target.target_checks_passed else "blocked")
+            )
+            if target.server_major is not None:
+                print(f"Server major: {target.server_major}")
+            for reason in target.blockers.values():
+                print(f"- {reason}")
+            print(target.next_step)
+        if not target.target_checks_passed:
+            sys.exit(1)
+    elif args.command == "migration-start":
+        from pullbox.services.migration_approval import verify_deployment
+        from pullbox.services.migration_cutover import admit_verified_stage
+        from pullbox.services.migration_first_start import BindingError
+
+        async def first_start() -> None:
+            settings = get_settings()
+            print(
+                "Checking the restored backup, key and media. Workers are off.",
+                file=sys.stderr,
+                flush=True,
+            )
+            binding, expires = await verify_deployment(
+                settings,
+                args.restored_backup,
+                args.approval_file,
+                args.token_file,
+                args.snapshot_sha256,
+            )
+            print(
+                "Comparing staged rows, relationships and generated IDs. Large libraries can "
+                "take time; no comic files are written.",
+                file=sys.stderr,
+                flush=True,
+            )
+
+            await admit_verified_stage(
+                settings.db_url,
+                args.restored_backup,
+                args.token_file,
+                args.snapshot_sha256,
+                binding,
+                expires,
+            )
+
+        try:
+            asyncio.run(first_start())
+        except BindingError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        except (KeyboardInterrupt, Exception):
+            print(
+                "First start interrupted or unavailable. Check the target status before retrying. "
+                "Keep the SQLite installation stopped.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print("Cutover committed. Starting Pullbox on PostgreSQL. Keep SQLite stopped.", flush=True)
+        os.execv(sys.executable, [sys.executable, "-m", "pullbox.docker_entrypoint"])
+    elif args.command == "migration-check-first-start":
+        from pullbox.services.migration_approval import verify_deployment
+        from pullbox.services.migration_first_start import BindingError, check_binding
+
+        blockers = {}
+        if bool(args.approval_file) != bool(args.restored_backup):
+            parser.error("--approval-file and --restored-backup must be used together")
+        try:
+            if args.approval_file:
+                asyncio.run(
+                    verify_deployment(
+                        get_settings(),
+                        args.restored_backup,
+                        args.approval_file,
+                        args.token_file,
+                        args.snapshot_sha256,
+                    )
+                )
+            else:
+                asyncio.run(
+                    check_binding(get_settings().db_url, args.token_file, args.snapshot_sha256)
+                )
+        except BindingError as exc:
+            blockers["first_start_binding"] = str(exc)
+        except Exception:
+            # Connection and settings exceptions can contain credentials.
+            blockers["configuration"] = "Could not verify the deployment settings or connection."
+        print(
+            json.dumps(
+                {
+                    "first_start_binding_verified": not blockers,
+                    "deployment_approval_verified": bool(args.approval_file) and not blockers,
+                    "cutover_ready": False,
+                    "blockers": blockers,
+                },
+                sort_keys=True,
+            )
+        )
+        if blockers:
+            sys.exit(1)
+    elif args.command == "migration-check-restore":
+        from pullbox.services.migration_restore_config import check_restore
+
+        recovery = check_restore(
+            args.backup,
+            args.snapshot_sha256,
+            args.original_settings,
+            args.restored_settings,
+            args.key_source,
+            get_settings().db_url,
+            deployment_file=args.deployment_file,
+        )
+        print(json.dumps({**asdict(recovery), "next_step": recovery.next_step}, sort_keys=True))
+        if not recovery.restore_verified:
+            sys.exit(1)
+    elif args.command == "migration-check-assets":
+        from pullbox.services.migration_assets import check_assets
+
+        settings = get_settings()
+        assets = check_assets(
+            args.backup,
+            args.snapshot_sha256,
+            args.root,
+            compare=args.compare_sample,
+            all_files=args.all_files,
+            covers_dir=args.covers_dir,
+            legacy_covers_dir=args.legacy_covers_dir,
+            configured_url=settings.db_url,
+            config_path=settings.data_dir / "config.xml",
+        )
+        output = asdict(assets)
+        output["credential_stores_with_errors"] = sorted(assets.credential_stores_with_errors)
+        output["next_step"] = assets.next_step
+        print(json.dumps(output, sort_keys=True))
+        if not assets.checks_passed:
+            sys.exit(1)
+    elif args.command == "migration-preflight":
+        from pullbox.services.database_migration_preflight import inspect_migration_backup
+
+        report = inspect_migration_backup(args.backup, configured_url=get_settings().db_url)
+        if args.json:
+            print(json.dumps(asdict(report), sort_keys=True))
+        else:
+            print(
+                "SQLite backup: "
+                + ("source checks passed" if report.source_checks_passed else "blocked")
+            )
+            print(
+                f"Schema: {report.source_revision or 'unknown'} "
+                f"(supported: {report.supported_revision})"
+            )
+            if report.tables:
+                print(
+                    f"{len(report.tables)} application tables; "
+                    f"{sum(report.tables.values()):,} rows; "
+                    f"{report.database_bytes:,} database bytes."
+                )
+            for reason in report.blockers.values():
+                print(f"- {reason}")
+            print(report.next_step)
+        if not report.source_checks_passed:
+            sys.exit(1)
+    elif args.command == "reset-password":
         candidate_secret = _read_password(password_stdin=args.password_stdin)
         asyncio.run(_reset_password(args.user, candidate_secret))
     elif args.command in {"recheck-import", "reconcile-import-paths"}:

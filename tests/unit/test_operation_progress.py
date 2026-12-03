@@ -172,6 +172,25 @@ async def test_publish_operation_progress_keeps_overall_percentage_monotonic(db_
     assert result.operation.overall_percent == 60
 
 
+async def test_repeated_completion_does_not_restart_activity_expiry_but_a_real_retry_does(
+    db_session,
+) -> None:
+    start = datetime(2026, 8, 28, 12, tzinfo=UTC)
+    later = start + timedelta(minutes=1)
+    finished = replace(_update(revision=1, state=OperationProgressState.COMPLETED), event_at=start)
+    await publish_operation_progress(db_session, finished)
+    repeated = await publish_operation_progress(
+        db_session, replace(finished, revision=2, event_at=later, message="Client confirmed")
+    )
+    assert repeated.accepted and repeated.operation.last_event_at == later
+    assert (await list_operation_activity(db_session, now=later)).total_count == 0
+    assert repeated.operation.completed_at == start
+    await publish_operation_progress(db_session, replace(_update(revision=3), event_at=later))
+    await publish_operation_progress(db_session, replace(finished, revision=4, event_at=later))
+    visible = await list_operation_activity(db_session, now=later)
+    assert visible.total_count == 1 and visible.refresh_after_ms == 15000
+
+
 async def test_new_active_phase_resets_completed_overall_percentage(db_session) -> None:
     await publish_operation_progress(
         db_session,

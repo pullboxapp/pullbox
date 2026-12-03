@@ -1,4 +1,4 @@
-"""Explicit, bounded sidecar writes; no provider calls or archive mutations."""
+"""Bounded sidecar writes; no provider calls or archive mutations."""
 
 import asyncio
 import hashlib
@@ -10,16 +10,24 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from pydantic import TypeAdapter
 from sqlalchemy import or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.exceptions import ValidationError
+from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.metadata_identity import MetadataEntityKind
-from pullbox.core.series_sidecar import MAX_SIDECAR_BYTES, render_series_sidecar
+from pullbox.core.metadata_plain_text import plain_description_snapshot
+from pullbox.core.series_sidecar import (
+    MAX_SIDECAR_BYTES,
+    render_series_sidecar,
+    series_sidecar_is_current,
+)
 from pullbox.models import Issue, LibraryFile, LibraryRoot, Series
+from pullbox.models.config import SystemConfig
 from pullbox.models.library import LibraryFileStorageMode
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.series_sidecar import (
@@ -36,6 +44,9 @@ from pullbox.services.library_mutation_coordination import (
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
+
+if TYPE_CHECKING:
+    from pullbox.services.metadata_series_adoption import SeriesAdoptionResult
 
 _MAX_FILES = 10000
 _MAX_FOLDERS = 50
@@ -354,7 +365,7 @@ def _inspect(
                 updated_at=binding.updated_at,
                 edited_fields=edited_fields,
             )
-            unchanged = previous is not None and json.loads(previous) == json.loads(content)
+            unchanged = series_sidecar_is_current(previous, content)
             read = SeriesSidecarTargetRead(
                 directory=location.directory,
                 action="unchanged" if unchanged else "update" if previous is not None else "create",
@@ -398,7 +409,7 @@ async def prepare_series_sidecar(session: AsyncSession, series_id: int) -> Prepa
         targets,
         SeriesSidecarPreview(
             series_id=series_id,
-            snapshot=binding.snapshot,
+            snapshot=plain_description_snapshot(binding.snapshot),
             aliases=list(binding.aliases),
             targets=[target.read for target in targets],
             ready=any(target.read.action in {"create", "update"} for target in targets),
@@ -563,21 +574,91 @@ async def write_series_sidecar(
         raise ValueError("The metadata, folders, or sidecars changed after preview. Preview again.")
     if not prepared.preview.ready:
         raise ValueError("No writable series sidecars need updating. Review the preview first.")
+    return await _write_targets(session, prepared.binding, prepared.targets)
+
+
+async def create_added_series_sidecar(
+    session: AsyncSession, added: "SeriesAdoptionResult"
+) -> Literal["created", "review"]:
+    """Create only in the exact leaf created by the committed Add, never replace."""
+    receipt = added.created_folder
+    if not added.created or receipt is None or not added.snapshot or not added.snapshot.identities:
+        return "review"
+    try:
+        binding = await _binding(session, added.series.id)
+        await session.commit()
+        if not set(added.snapshot.identities) <= set(binding.snapshot.identities):
+            return "review"
+        for location in binding.locations:
+            if not location.managed or (Path(location.directory), Path(location.root)) != (
+                receipt.folder_path,
+                receipt.ownership_boundary_path,
+            ):
+                continue
+            target = await asyncio.to_thread(_inspect, binding, location)
+            if (
+                target.read.action != "create"
+                or (receipt.folder_path, *target.directories[-1][:2])
+                not in receipt.created_directory_identities
+            ):
+                return "review"
+            result = await _write_targets(session, binding, (target,))
+            return "created" if result.written else "review"
+    except (ValueError, ValidationError, NotFoundError, OSError, SQLAlchemyError):
+        await session.rollback()
+    return "review"
+
+
+@dataclass(frozen=True)
+class SidecarRefreshResult:
+    outcome: Literal["updated", "current", "review", "no-folders"]
+    counts: dict[str, int] | None = None
+
+
+async def sync_refreshed_series_sidecars(
+    session: AsyncSession, series_id: int
+) -> SidecarRefreshResult | None:
+    """After an interactive refresh commits, publish only to eligible managed folders."""
+    try:
+        setting = await session.get(SystemConfig, "series_sidecars_on_refresh")
+        if setting is None or setting.value.lower() not in {"true", "1"}:
+            await session.rollback()
+            return None
+        binding = await _binding(session, series_id)
+        await session.commit()
+        targets = await inspect_series_sidecar_binding(binding)
+        if not targets:
+            return SidecarRefreshResult("no-folders")
+        result = await _write_targets(session, binding, targets)
+    except (ValueError, ValidationError, NotFoundError, OSError, SQLAlchemyError):
+        # The library refresh is already committed. Only sidecar output needs review.
+        await session.rollback()
+        return SidecarRefreshResult("review")
+    blocked = sum(target.action == "blocked" for target in result.targets)
+    return SidecarRefreshResult(
+        "review" if blocked else "updated" if result.written else "current",
+        {"updated": result.written, "current": result.unchanged, "blocked": blocked},
+    )
+
+
+async def _write_targets(
+    session: AsyncSession, binding: SidecarBinding, targets: tuple[SidecarTarget, ...]
+) -> SeriesSidecarWriteRead:
     results = []
     written = 0
-    for target in prepared.targets:
+    for target in targets:
         if target.read.action not in {"create", "update"}:
             results.append(target.read)
             continue
         # Join the whole short item, including stage cleanup, before releasing its session.
         result = await finish_short_mutation(
-            asyncio.create_task(_write_target(session, prepared.binding, target))
+            asyncio.create_task(_write_target(session, binding, target))
         )
         written += result.action == "unchanged"
         results.append(result)
     return SeriesSidecarWriteRead(
         written=written,
-        unchanged=sum(target.read.action == "unchanged" for target in prepared.targets),
+        unchanged=sum(target.read.action == "unchanged" for target in targets),
         targets=results,
     )
 
@@ -592,6 +673,9 @@ async def _write_target(
         descriptor = stage_descriptor
         await lock_file_mutation_admission(session)
         await ensure_no_active_import_file_mutation(session)
+        await session.execute(
+            select(Series.id).where(Series.id == binding.series_id).with_for_update()
+        )
         if await _binding(session, binding.series_id) != binding:
             raise ValueError("The series metadata or locations changed. Preview again.")
         await require_no_archive_publication(

@@ -42,6 +42,7 @@ from pullbox.services.direct_artifact_quarantine import (
     DirectArtifactValidationError,
     validate_direct_resource_approval,
 )
+from pullbox.services.direct_pack_review import requires_retained_pack
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -287,6 +288,8 @@ class InterventionService:
         self,
         session: AsyncSession,
         attempt: DirectAcquisitionAttempt,
+        *,
+        compared_fields: dict[str, dict[str, str]] | None = None,
     ) -> PendingMatch:
         """Create or reopen an intervention row for a failed direct attempt."""
         locator = f"pullbox-direct://attempt/{attempt.id}"
@@ -325,6 +328,10 @@ class InterventionService:
         safety_review = (attempt.plan_snapshot or {}).get("safety_review")
         if isinstance(safety_review, dict):
             details["safety_block"] = dict(safety_review)
+        details.pop("pack_compared_fields", None)
+        details.pop("pack_review_reason", None)
+        if attempt.failure_code == "direct_pack_member_metadata" and compared_fields:
+            details["pack_compared_fields"] = compared_fields
         if attempt.failure_code in RECOVERABLE_PACK_FAILURES:
             details["pack_review_reason"] = attempt.error_message
         if pending_match is None:
@@ -479,7 +486,7 @@ class InterventionService:
                 )
 
         initial_source = None
-        if attempt.failure_code in RECOVERABLE_PACK_FAILURES:
+        if requires_retained_pack(attempt):
             selected = [item for item in attempt.artifact_attempts if item.is_selected]
             if (
                 len(selected) != 1
@@ -493,6 +500,17 @@ class InterventionService:
                         "correct issue file. No new download was started."
                     ),
                 )
+        elif (
+            attempt.failure_code == "direct_metadata_review_required"
+            and not is_pack_ownership_failure(attempt)
+        ):
+            raise DirectArtifactValidationError(
+                code="direct_metadata_review_required",
+                message=(
+                    "This file needs individual metadata review. Refresh Recovery and "
+                    "choose Review metadata. No new download was queued."
+                ),
+            )
         if not attempt.artifact_attempts:
             if attempt.failure_class is DirectArtifactFailureClass.SAFETY:
                 raise ValueError("Safety recovery requires a retained artifact, not a new download")

@@ -14,6 +14,7 @@ from pullbox.api.v1 import whats_new as whats_new_api
 from pullbox.core.exceptions import PullboxError
 from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from pullbox.services.whats_new_cache_service import WhatsNewCacheService
 from pullbox.services.whats_new_refresh_queue import RefreshQueueResult, RefreshQueueStatus
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -134,6 +135,44 @@ async def test_whats_new_api_allows_nullable_upstream_release_fields(
     assert issue["publisher"]["locg_publisher_id"] is None
     assert issue["series"]["locg_series_id"] is None
     assert issue["series"]["locg_url"] is None
+
+
+@pytest.mark.parametrize("upcoming", [False, True], ids=["current", "upcoming"])
+async def test_legacy_release_without_series_keeps_the_whole_week(
+    authenticated_client, sec_db, upcoming
+):
+    day = date(2026, 3, 25)
+    named = _issue_summary()
+    sparse = {
+        **named,
+        "locg_issue_id": 1514021,
+        "title": "Legacy edition #1",
+        "display_title": "Legacy edition #1",
+        "locg_url": "https://leagueofcomicgeeks.com/comic/1514021/legacy-edition-1",
+        "series": None,
+    }
+    week = {"store_date": day.isoformat(), "count": 2, "issues": [sparse, named]}
+    cache = WhatsNewCacheService()
+    async with sec_db.begin() as session:
+        if upcoming:
+            await cache.upsert_upcoming(session, payload={"lookahead_weeks": 1, "weeks": [week]})
+        else:
+            await cache.upsert_current_week(session, store_date=day, payload=week)
+
+    response = await authenticated_client.get("/api/v1/whats-new", params={"upcoming": upcoming})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    group = payload["weeks"][0] if upcoming else payload
+    first, second = group["issues"]
+    assert group["count"] == 2
+    assert first["locg_issue_id"] == 1514021 and first["series"] is None
+    assert second["series"]["title"] == "Absolute Flash"
+    view = await authenticated_client.get(
+        "/whats-new", params={"window": "upcoming" if upcoming else "current"}
+    )
+    assert view.status_code == 200
+    assert 'href="https://leagueofcomicgeeks.com/comic/1514021/legacy-edition-1"' in view.text
+    assert 'href="https://leagueofcomicgeeks.com/comic/1514020/absolute-flash-1"' in view.text
 
 
 @pytest.mark.asyncio

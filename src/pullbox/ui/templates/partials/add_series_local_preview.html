@@ -1,0 +1,10 @@
+{% if search_results %}
+  <section data-testid="add-series-local-matches" class="add-series-results-shell space-y-3">
+    <p class="inline-alert inline-alert-info" role="status">You can open a local match now. Other sources are still searching.</p>
+    <div class="add-series-results-list">
+      {% for r in search_results %}
+        {% with result_card_prefix="pending-" %}{% include "partials/search_result_card.html" %}{% endwith %}
+      {% endfor %}
+    </div>
+  </section>
+{% endif %}

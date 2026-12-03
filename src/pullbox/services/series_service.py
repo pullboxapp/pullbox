@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from pullbox.core.events import EventBus, IssueWanted, SeriesAdded
 from pullbox.core.exceptions import NotFoundError, ValidationError
@@ -64,6 +64,10 @@ from pullbox.services.series_delete_targets import (
     reclaim_transient_series_folder,
     trash_relative_path,
 )
+from pullbox.services.story_arc_series_detachment import (
+    check_series_arc_work,
+    detach_series_arc_entries,
+)
 from pullbox.utilities.settings import move_path_to_utility_trash
 
 if TYPE_CHECKING:
@@ -74,6 +78,23 @@ if TYPE_CHECKING:
     from pullbox.services.metadata_service import MetadataService
 
 logger = structlog.get_logger(__name__)
+
+
+async def want_auto_skipped_issues(
+    session: AsyncSession, series_ids: list[int]
+) -> list[tuple[int, int]]:
+    """Return only issues actually transitioned by this monitoring action."""
+    changed = await session.execute(
+        update(Issue)
+        .where(
+            Issue.series_id.in_(series_ids),
+            Issue.status == IssueStatus.SKIPPED,
+            Issue.manual_skip.is_(False),
+        )
+        .values(status=IssueStatus.WANTED)
+        .returning(Issue.id, Issue.series_id)
+    )
+    return [(issue_id, series_id) for issue_id, series_id in changed]
 
 
 @dataclass(frozen=True, slots=True)
@@ -988,6 +1009,7 @@ class SeriesService:
             raise NotFoundError("Series", series_id)
 
         series_title = series.title
+        await check_series_arc_work(session, [series_id])
         root = (
             await session.get(LibraryRoot, series.library_root_id)
             if trash_dir is not None and series.library_root_id is not None
@@ -1052,6 +1074,10 @@ class SeriesService:
             else delete_target.folder_paths
         )
         moved_folder_keys: set[str] = set()
+        if effective_delete_files:
+            # Target discovery can take time. Recheck before unlinking anything,
+            # not after a later database rollback can no longer help.
+            await detach_series_arc_entries(session, series)
         if delete_folder:
             for folder_path in folder_paths:
                 folder_references = await referenced_library_files_for_target(
@@ -1135,6 +1161,8 @@ class SeriesService:
         for download_id in download_ids:
             await retire_download_operations(session, download_id)
         await purge_series_cover_cache(session, series_id)
+        if not effective_delete_files:
+            await detach_series_arc_entries(session, series)
         await session.delete(series)
         logger.info(
             "series_deleted",
@@ -1157,18 +1185,8 @@ class SeriesService:
         Issues with manual_skip=True are left as SKIPPED.
         OWNED issues are never touched.
         """
-        result = await session.execute(
-            select(Issue).where(
-                Issue.series_id == series.id,
-                Issue.status == IssueStatus.SKIPPED,
-                Issue.manual_skip.is_(False),
-            )
-        )
-        issues = list(result.scalars().all())
-
-        for issue in issues:
-            issue.status = IssueStatus.WANTED
-            await self._event_bus.emit(IssueWanted(issue_id=issue.id, series_id=series.id))
+        for issue_id, series_id in await want_auto_skipped_issues(session, [series.id]):
+            await self._event_bus.emit(IssueWanted(issue_id=issue_id, series_id=series_id))
 
     async def _apply_monitoring_off(
         self,

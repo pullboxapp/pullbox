@@ -9,16 +9,92 @@ Open **Edit metadata** from series details. **Differences** shows saved-value
 disagreements; **All fields** also exposes unchanged, empty and protected fields.
 Select fields and choose a saved value, enter a correction, intentionally clear
 an optional value, or remove a manual override. Preview before applying.
+**Select all eligible** defaults empty library fields to **Leave unchanged**.
+They receive no new override. A provider can fill the gap later unless you
+explicitly choose **Clear value** to keep it empty.
 
 The default destination is **Library and eligible series.json files**. **Library only** is an
 explicit choice, including for reference-only libraries. Preview lists actual
 sidecar destinations and blocked locations. No remote provider is queried, and
 the editor does not claim to have fetched new source values.
 
+**Saved source** beside a library value identifies where that particular value
+came from, not every provider linked to the series. It can name a provider,
+cached LOCG release data, embedded XML, or a value calculated by Pullbox (such
+as issue count). Manual corrections keep their own label. Empty fields and
+values without a recorded source do not get a source label. Previewing a new
+value does not change the source shown for the currently saved value.
+
+GCD Local and GCD API notes are plain text in the editor, the compiled preview
+and the written `series.json`. For example, `R&D` stays `R&D` and a literal
+`&amp;` stays `&amp;`. **Keep library value** keeps the text shown. Existing
+sidecars are not rewritten on opening the editor. An approved write updates
+eligible managed folders only; custom JSON and keep-in-place folders are preserved.
+
+To change which linked provider supplies a series description, open
+**Settings > Metadata > Advanced domain priorities**, enable **Use a separate
+order for Core metadata**, move the preferred provider up, and save. On the
+series page, choose **Refresh metadata**, then **Edit metadata > All fields**.
+Under **Description**, compare **Library** with **Saved source**. The separate
+order changes core priority without editing the global setting or granting
+permission to rewrite comic files. Turn it off and save to use global priority again.
+
+If another linked source can supply a complete issue list, **Refresh metadata**
+can still succeed during an outage. **Series partially refreshed** in
+**Metadata sources** identifies the unavailable source and what to do next.
+The separate `series.json` report describes only folder writes. If no source
+can supply a complete catalog, the refresh stops before changing the library
+or writing sidecars. Bring the source back or wait for its reported retry
+interval, then refresh again. A healthy refresh clears the source warning.
+
 Manual corrections and intentional clears survive provider refresh. Removing an
 override keeps the current value until configured refresh supplies a replacement.
+To return a corrected description to provider control, select **Update
+Description > Remove manual override**, preview and apply, then refresh the series.
 Missing source values cannot silently erase data. Required values cannot be
 cleared. User choices remain available after validation errors.
+
+If the editor cannot confirm a save, use **Check saved values**. This reads
+only the library and shows each reviewed field beside its saved value and
+current override status. A matching value is not proof that this particular
+request saved it. No job is created and no sidecar is checked or written.
+If sidecars were selected, **View sidecar jobs** opens Utilities. To apply
+another edit, choose **Review changes again** to preview the retained draft,
+then explicitly apply it.
+
+**Add Series** and **What's New > Find & Add** offer **Create series.json in
+the new folder**. The choice applies to that add only and starts unchecked.
+Only after the series and catalog commit can the writer create the file, using
+the new folder's recorded identity and the saved provider identities. An
+already-tracked series, pre-existing sidecar, replaced directory, changed
+identity or active import never triggers a replacement write. If output is
+blocked, **Review series folder** opens the saved series for sidecar review;
+do not repeat Add. Import review, automatic Watch additions, and legacy/API-key
+adds do not create sidecars. This option is independent of manual refresh.
+
+**Settings > Metadata > Refresh policy > Write series.json on manual refresh** is
+off by default. When enabled, clicking **Refresh metadata** on a series saves
+the library metadata first, then updates eligible managed folders from the same
+saved snapshot. Unchanged sidecars are not rewritten. This does not change
+comic files, run during scheduled refresh or import, or grant file writes to
+API-key clients.
+
+Checking a provider again can advance the library's observation time without
+changing its metadata. That alone counts as **already current** and leaves the
+sidecar's bytes and modification time untouched. A changed value, verified ID,
+field source, provider-supplied revision date, or user override still counts as
+a change. An explicit editor save still publishes its reviewed provenance;
+recovery continues to check exact file contents, not this comparison.
+
+If a folder is skipped, **Review series.json folders** opens the existing
+read-only preview. It explains each folder's status, including files kept in
+place. After correcting a writable folder, use **Write series.json** in that
+preview; there is no need to contact a provider or repeat the catalog refresh.
+
+Starting another preview clears the previous approval. If a write response is
+lost, **Check series.json folders** reads the current files without writing.
+**Up to date** describes what is on disk, not which request wrote it. Only a
+fresh preview with remaining changes enables **Write series.json** again.
 
 ## Field Inventory
 
@@ -29,6 +105,8 @@ cleared. User choices remain available after validation errors.
 | Start/end year, status and series type | Validated series values and canonical sidecar |
 | Archive format | Publication format, distinct from Pullbox's internal series type |
 | Volume and language | Canonical baseline and sidecar; no member comic propagation |
+| Total volumes | Positive number of volumes, not the volume number or catalog issue count. Saving updates only the chosen library/sidecar destinations. |
+| Alternate publication titles | Ordered title/language pairs (for example, `Le Port` / `fr`). Save to the library only or also to the verified Pullbox snapshot in `series.json`. Reordering, clearing or restoring these titles does not change matching aliases, provider identities or comic files. |
 | Issue count | Protected catalog value; editing metadata cannot create catalog rows |
 | Provider IDs and cover artwork | Protected; use validated provider linking or artwork workflow |
 | Aliases and safe custom JSON | Preserved; not a raw JSON editor |
@@ -47,11 +125,20 @@ are not one atomic transaction. Results must distinguish a saved library record
 from completed, blocked or still-pending sidecar writes. A retry must preserve
 completed output and never silently broaden the approved destinations.
 
+Reopening **Edit metadata** after a successful save starts a fresh preview.
+Ongoing work and incomplete results remain visible, including blocked folders
+that need a new preview rather than a retry. Closing and reopening an unsaved
+draft does not discard it.
+
 The library update and retained sidecar job are committed together. Sidecar work
 uses the existing background utility queue. Closing the dialog does not cancel
 it; cancelling stops unfinished sidecars, not the already-saved library update.
 **Retry unfinished sidecars** rechecks the original destinations without applying
-the library correction again. An output published before an interrupted receipt
+the library correction again. New retries retain the earlier folder results:
+folders already written stay listed as **Written**, and a reference-only folder
+stays listed as **Left unchanged** with its reason, even after reloading the page.
+Neither kind of folder is written again. A new preview is needed to reconsider
+a folder that was ineligible. An output published before an interrupted receipt
 is recognized by its exact contents and is not rewritten. Changed library values,
 folder ownership or unexpected sidecar contents require a new preview.
 

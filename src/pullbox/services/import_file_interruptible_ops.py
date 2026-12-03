@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pullbox.utilities.executors.archive_subprocess import (
@@ -66,7 +67,9 @@ async def embed_import_comicinfo_interruptible(
     embedder: EmbedComicInfoInterruptible | None = None,
 ) -> bool:
     """Run a killable ComicInfo archive rewrite for one active Step 4 file."""
-    selected_embedder = embedder or default_embed_comicinfo_in_cbz_interruptible
+    selected_embedder = embedder or partial(
+        default_embed_comicinfo_in_cbz_interruptible, protect_import_pair=True
+    )
     return await selected_embedder(
         artifact_path,
         comicinfo_payload,

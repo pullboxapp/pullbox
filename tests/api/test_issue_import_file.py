@@ -123,9 +123,15 @@ async def client(
 # ── Helpers ────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("container", ["cbz", "zip_named_cbr", "tar_named_cbz"])
 async def test_manual_import_metadata_preview_and_approval(
-    client, _db_factory, tmp_path, monkeypatch
+    client, _db_factory, tmp_path, monkeypatch, container
 ):
+    import tarfile
+    from io import BytesIO
+    from pathlib import Path
+    from zipfile import ZipFile
+
     from pullbox.config import get_settings
     from tests.integration.metadata_identity.test_manual_import_metadata_review import gargoyle_case
 
@@ -133,6 +139,16 @@ async def test_manual_import_metadata_preview_and_approval(
     get_settings.cache_clear()
     try:
         issue_id, source = await gargoyle_case(_db_factory, tmp_path)
+        if container == "zip_named_cbr":
+            source = source.rename(source.with_suffix(".cbr"))
+        elif container == "tar_named_cbz":
+            with ZipFile(source) as z:
+                members = [(name, z.read(name)) for name in z.namelist()]
+            with tarfile.open(source, "w") as tar:
+                for name, data in members:
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    tar.addfile(member, BytesIO(data))
         original = source.read_bytes()
         endpoint = f"/api/v1/issues/{issue_id}/import-file"
         response = await client.post(
@@ -140,6 +156,7 @@ async def test_manual_import_metadata_preview_and_approval(
         )
         assert response.status_code == 200, response.text
         assert not response.json()["ready"]
+        assert "X-Pullbox-Import-Recovery" not in response.headers
         choices = {item["key"]: "library" for item in response.json()["conflicts"]}
         response = await client.post(
             endpoint + "/metadata-preview", json={"file_path": str(source), "choices": choices}
@@ -157,13 +174,194 @@ async def test_manual_import_metadata_preview_and_approval(
             },
         )
         assert response.status_code == 201, response.text
+        destination = Path(response.json()["file_path"])
+        assert destination != source and destination.suffix == ".cbz"
+        with ZipFile(destination) as managed:
+            assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(managed.namelist())
+            assert [managed.read(f"page-{p:03}.jpg") for p in range(54)] == [
+                f"page {p}".encode() for p in range(54)
+            ]
         assert source.read_bytes() == original
     finally:
         get_settings.cache_clear()
 
 
+@pytest.mark.parametrize(
+    ("namespace", "state", "linked"),
+    [
+        ("metron", "verified", True),
+        ("gcd", "verified", False),
+        ("metron", None, False),
+        ("metron", "stale", False),
+        ("metron", "conflicted", False),
+    ],
+)
+async def test_preview_only_links_a_verified_owner_of_the_embedded_issue(
+    client, _db_factory, tmp_path, monkeypatch, namespace, state, linked
+):
+    from zipfile import ZipFile
+
+    from sqlalchemy import select
+
+    from pullbox.config import get_settings
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from tests.integration.metadata_identity.test_manual_import_metadata_review import gargoyle_case
+
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        selected, source = await gargoyle_case(_db_factory, tmp_path)
+        async with _db_factory.begin() as session:
+            series_id = await session.scalar(select(Issue.series_id).where(Issue.id == selected))
+            owner = Issue(series_id=series_id, issue_number=51)
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+            if state:
+                session.add(
+                    IssueExternalIdentity(
+                        issue_id=owner_id,
+                        identity_namespace=namespace,
+                        external_id="43",
+                        verification_state=state,
+                        evidence_kind="provider_result",
+                    )
+                )
+        with ZipFile(source, "w") as archive:
+            archive.writestr("page.jpg", b"page")
+            archive.writestr(
+                "MetronInfo.xml",
+                '<MetronInfo><IDS><ID source="Metron" primary="true">43</ID></IDS></MetronInfo>',
+            )
+        before = source.read_bytes()
+        response = await client.post(
+            f"/api/v1/issues/{selected}/import-file/metadata-preview",
+            json={"file_path": str(source)},
+        )
+        assert response.status_code == 409 and "Metron issue ID 43" in response.json()["detail"]
+        assert response.headers["X-Pullbox-Import-Recovery"] == "choose-file"
+        assert response.headers.get("X-Pullbox-Linked-Issue-Id") == (
+            str(owner_id) if linked else None
+        )
+        assert source.read_bytes() == before
+        async with _db_factory() as session:
+            assert await session.scalar(select(LibraryFile.id)) is None
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_kind", "wrong", "linked"),
+    [
+        ("metron", "issue", "43", True),
+        ("foreign_only", "issue", "43", True),
+        ("metron_series", "series", "999", False),
+        ("comicinfo", "issue", "333", True),
+        ("flag_only", "issue", "43", True),
+        ("policy_only", "issue", "43", True),
+        ("unknown", None, None, False),
+        ("matching", None, None, False),
+        ("untagged", None, None, False),
+    ],
+)
+async def test_manual_import_checks_identity_independently_of_writing(
+    client, _db_factory, tmp_path, monkeypatch, case, expected_kind, wrong, linked
+):
+    from zipfile import ZipFile
+
+    from sqlalchemy import delete, select
+
+    from pullbox.config import get_settings
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from tests.integration.metadata_identity.test_manual_import_metadata_review import gargoyle_case
+    from tests.integration.test_metron_folder_import import _archive
+
+    monkeypatch.setenv(
+        "PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", str(case == "policy_only").lower()
+    )
+    get_settings.cache_clear()
+    try:
+        selected, source = await gargoyle_case(_db_factory, tmp_path)
+        async with _db_factory.begin() as session:
+            setting = await session.get(
+                SystemConfig, "update_embedded_comicinfo_from_match_on_import"
+            )
+            setting.value = str(case == "flag_only").lower()
+            current = await session.get(Issue, selected)
+            initial_status = current.status
+            owner = Issue(series_id=current.series_id, issue_number=51)
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+            if case == "foreign_only":
+                await session.execute(
+                    delete(IssueExternalIdentity).where(
+                        IssueExternalIdentity.issue_id == selected,
+                        IssueExternalIdentity.identity_namespace == "metron",
+                    )
+                )
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=owner_id,
+                    identity_namespace="comicvine" if case == "comicinfo" else "metron",
+                    external_id="333" if case == "comicinfo" else "43",
+                    verification_state="verified",
+                    evidence_kind="provider_result",
+                )
+            )
+        from io import BytesIO
+
+        from PIL import Image
+
+        image = BytesIO()
+        Image.new("RGB", (8, 8)).save(image, format="JPEG")
+        pages = (image.getvalue(), image.getvalue())
+        if case in {"untagged", "comicinfo"}:
+            with ZipFile(source, "w") as z:
+                z.writestr("page001.jpg", pages[0])
+                z.writestr("page002.jpg", pages[1])
+                if case == "comicinfo":
+                    z.writestr(
+                        "ComicInfo.xml", "<ComicInfo><Notes>[cv_issue_id:333]</Notes></ComicInfo>"
+                    )
+        else:
+            _archive(
+                source,
+                pages=pages,
+                primary="GCD" if case == "unknown" else "Metron",
+                issue_id="42" if case in {"metron_series", "matching"} else "43",
+                series_id="999" if case == "metron_series" else "12",
+            )
+        before = source.read_bytes()
+        body = {"file_path": str(source), "preserve_source": True}
+        endpoint = f"/api/v1/issues/{selected}/import-file"
+        preview = await client.post(endpoint + "/metadata-preview", json=body)
+        imported = await client.post(endpoint, json=body)
+        if expected_kind:
+            for response in (preview, imported):
+                assert response.status_code == 409, response.text
+                assert f"{expected_kind} ID {wrong}" in response.json()["detail"]
+                assert response.headers["X-Pullbox-Import-Recovery"] == "choose-file"
+                assert response.headers.get("X-Pullbox-Linked-Issue-Id") == (
+                    str(owner_id) if linked else None
+                )
+            async with _db_factory() as session:
+                assert (await session.get(Issue, selected)).status == initial_status
+                assert await session.scalar(select(LibraryFile.id)) is None
+        else:
+            assert preview.status_code == 200 and preview.json() is None
+            assert imported.status_code == 201, imported.text
+            from pathlib import Path
+
+            assert Path(imported.json()["file_path"]).read_bytes() == before
+        assert source.read_bytes() == before
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("content", [b"broken zip", b"%PDF-1.4\nnot a comic archive"])
 async def test_manual_metadata_preview_reports_unreadable_archive(
-    client, _db_factory, tmp_path, monkeypatch
+    client, _db_factory, tmp_path, monkeypatch, content
 ):
     from pullbox.config import get_settings
     from tests.integration.metadata_identity.test_manual_import_metadata_review import gargoyle_case
@@ -172,14 +370,15 @@ async def test_manual_metadata_preview_reports_unreadable_archive(
     get_settings.cache_clear()
     try:
         issue_id, source = await gargoyle_case(_db_factory, tmp_path)
-        source.write_bytes(b"broken zip")
+        source.write_bytes(content)
         response = await client.post(
             f"/api/v1/issues/{issue_id}/import-file/metadata-preview",
             json={"file_path": str(source)},
         )
         assert response.status_code == 409, response.text
         assert "cannot be read" in response.json()["detail"]
-        assert source.read_bytes() == b"broken zip"
+        assert "X-Pullbox-Import-Recovery" not in response.headers
+        assert source.read_bytes() == content
     finally:
         get_settings.cache_clear()
 
@@ -1087,3 +1286,107 @@ async def test_get_manual_issue_import_progress_returns_snapshot(
     assert data["state"] == "running"
     assert data["current_file_stage"] == "transferring"
     assert data["current_file_progress_pct"] == 68
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["request", "worker"])
+async def test_reviewed_import_refuses_new_or_changed_target(
+    client, _db_factory, tmp_path, monkeypatch, background
+):
+    from pathlib import Path
+
+    from pullbox.config import get_settings
+    from pullbox.tasks import issue_import_task
+    from tests.integration.metadata_identity.test_manual_import_preserved_pair import (
+        tagged_manual_source,
+    )
+
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        issue, source, _ = await tagged_manual_source(_db_factory, tmp_path, 2, "copy")
+        endpoint = f"/api/v1/issues/{issue}/import-file"
+        body = {"file_path": str(source)}
+        original = source.read_bytes()
+        first = await client.post(endpoint + "/metadata-preview", json=body)
+        assert first.status_code == 200 and first.json() is None
+        assert first.headers.get("X-Pullbox-Import-Target") == "unowned"
+        owned = await client.post(endpoint, json={**body, "reviewed_target": "unowned"})
+        assert owned.status_code == 201, owned.text
+        path = Path(owned.json()["file_path"])
+        preview = await client.post(endpoint + "/metadata-preview", json=body)
+        revision = preview.headers["X-Pullbox-Import-Target"]
+        assert len(revision) == 64
+        # The registry ID and path stay the same when a file is edited in place.
+        before = path.read_bytes() + b"new library edit"
+        path.write_bytes(before)
+        for stale in ("unowned", revision):
+            request = {**body, "reviewed_target": stale}
+            if background:
+                monkeypatch.setattr(issue_import_task, "get_session_factory", lambda: _db_factory)
+                await issue_import_task._run_issue_import(issue, request)
+                result = issue_import_task.get_issue_import_progress_state(issue)
+                assert result.state == "failed" and "changed after preview" in result.error_message
+            else:
+                blocked = await client.post(endpoint, json=request)
+                assert blocked.status_code == 409 and "changed after preview" in blocked.text
+            assert path.read_bytes() == before and source.read_bytes() == original
+            assert not list((tmp_path / "trash").rglob("*.cbz"))
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("case", ["changed_during_conversion", "kept_in_place"])
+async def test_manual_replacement_preserves_current_file(
+    client, _db_factory, tmp_path, monkeypatch, case
+):
+    from pathlib import Path
+
+    from pullbox.config import get_settings
+    from pullbox.core import file_ops
+    from pullbox.models.library import LibraryFileStorageMode
+    from tests.integration.metadata_identity.test_manual_import_preserved_pair import (
+        tagged_manual_source,
+    )
+    from tests.unit.test_nonzip_metadata_writing import nonzip_archive
+
+    monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        issue, source, members = await tagged_manual_source(_db_factory, tmp_path, 2, "copy")
+        endpoint = f"/api/v1/issues/{issue}/import-file"
+        owned = await client.post(endpoint, json={"file_path": str(source)})
+        assert owned.status_code == 201, owned.text
+        path = Path(owned.json()["file_path"])
+        other = nonzip_archive(source.with_suffix(".cb7"), list(members.items()))
+        incoming, before = other.read_bytes(), path.read_bytes()
+        request = {"file_path": str(other)}
+        if case == "kept_in_place":
+            async with _db_factory.begin() as session:
+                file = await session.get(LibraryFile, owned.json()["library_file_id"])
+                file.storage_mode = LibraryFileStorageMode.REFERENCED
+            preview = await client.post(endpoint + "/metadata-preview", json=request)
+        else:
+            preview = await client.post(endpoint + "/metadata-preview", json=request)
+            request["reviewed_target"] = preview.headers["X-Pullbox-Import-Target"]
+            prepare = file_ops._prepare_source_artifact
+            before += b"changed while converting"
+
+            async def change_after_conversion(*args, **kwargs):
+                result = await prepare(*args, **kwargs)
+                path.write_bytes(before)
+                return result
+
+            monkeypatch.setattr(file_ops, "_prepare_source_artifact", change_after_conversion)
+        blocked = await client.post(endpoint, json=request)
+        if case == "kept_in_place":
+            assert (preview.status_code, blocked.status_code, path.read_bytes() == before) == (
+                409,
+                409,
+                True,
+            ), blocked.text
+            assert "kept in place" in preview.text and "kept in place" in blocked.text
+        assert blocked.status_code == 409, blocked.text
+        assert path.read_bytes() == before and other.read_bytes() == incoming
+        assert not list((tmp_path / "trash").rglob("*.cbz"))
+    finally:
+        get_settings.cache_clear()

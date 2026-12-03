@@ -1,9 +1,39 @@
-# Cached LOCG Series Enrichment
+# Cached LOCG Metadata Enrichment
 
-The existing source-aware series Refresh Metadata transaction can fill missing
-publisher, start year and volume from the public What's New release cache. This
-is passive release context, not a new executable provider, settings entry,
+Series **Refresh Metadata** can fill a missing publisher, start year, volume or
+proven issue store date from the public What's New release cache. This is
+passive release context, not a new executable provider, settings entry,
 credential, crawler or source-priority choice.
+
+## Adding From What's New
+
+For a published release, **Add Series** uses the configured managed default
+and normal search-on-add policy. It requires fresh, agreeing public release
+evidence and a configured source for at least one exact series ID. Rendering
+the table does not search providers. On click, one complete provider catalog
+must corroborate all supplied IDs; Pullbox rechecks the release and destination
+before saving. Repeat clicks do not create duplicate series. The selected
+release ID is discovery evidence, never a canonical issue ID.
+
+**Find & Add** remains available when the feed names the series but omits
+provider IDs. If the series record itself is missing, the edition is still
+listed. Existing verified library links remain usable, but the row cannot
+start a series action or a Grab. Such a row alone does not move a saved Watch
+to **Needs confirmation**.
+
+An existing series can show **Tracked** or **Paused** without a saved LOCG
+link: a fresh release feed must agree with a verified ComicVine, Metron or
+GCD series ID in the library. This read does not need a configured provider
+or import destination and does not save links or change monitoring. **Confirm
+series link** opens the explicit selection workflow. Until the LOCG series
+link is confirmed, the badge alone cannot identify an issue or offer **Grab**.
+
+On a paused series, **Track** turns monitoring on without adding a series or
+confirming its LOCG link. The server rechecks the release and its local owner.
+Automatically skipped issues become Wanted; owned, downloading and manually
+skipped issues keep their status. The table refreshes in place, including
+other releases for the series. If that refresh fails after the save, reload
+the page to see current issue status; there is no need to track it again.
 
 ## Admission
 
@@ -27,6 +57,17 @@ cannot overwrite existing values, deliberate user clears, embedded provenance or
 archive disagreement. A later explicit managed refresh may replace a passive
 value with stronger exact-provider metadata; user edits remain protected.
 
+An issue store date needs a confirmed local series, a verified local issue
+identity and consistent evidence for the issue. Without an exact provider issue
+crosswalk, the normalized issue number and date must corroborate the local
+issue. Disputed crosswalks do not fall back to a number match. Variants that
+disagree about the date cannot fill the gap.
+
+If the current and upcoming feeds identify the same issue but disagree about
+its store date, that issue stays unfilled. Independently proven dates for other
+issues in the series can still be used. If a repeated release ID points to
+different issues, Pullbox does not use the series' cached issue dates.
+
 `FieldOrigin.passive_release` records the confirmed series ID, distinct release
 IDs and oldest contributing cache fetch timestamp. It is separate from
 `MetadataSource`, requires the same verified series identity in the snapshot, and
@@ -43,9 +84,34 @@ before canonical mutation. No extra query occurs for an unlinked series.
 Refresh changes canonical database metadata, not archives or sidecars. Existing
 explicit paired-XML and series.json workflows consume the saved snapshot and
 retain their admission, preview and file-safety guarantees. Page rendering remains
-read-only. This slice does not fill issue dates/titles, price/currency, URLs or
-covers, promote Watch automatically, or alter import/recovery decisions.
+read-only. Enrichment does not create or promote Watches, attach identities,
+or alter import/recovery decisions. Watch promotion is a separate workflow.
+
+To verify a date, open the issue and select **Refresh metadata**, then **Field
+sources**. A date filled by What's New shows **LOCG release context**. To
+write the saved date to a managed comic, choose **Write file metadata**,
+review the preview, and select **Write both metadata files**. Only MetronInfo
+has a store date field. Pullbox does not use it as a ComicInfo cover date.
+
+### Public Feed Field Audit
+
+On November 23, 2026, the public [current-week feed](https://api.pullbox.app/api/v1/releases)
+returned 514 rows and the [upcoming feed](https://api.pullbox.app/api/v1/releases?upcoming=true)
+returned 3,089. None supplied a ComicVine, Metron or GCD issue or series ID.
+This is a sample of the public responses, not a guarantee that the optional
+fields are always absent. It does mean these releases alone cannot justify
+adding a new provider series without user confirmation.
+
+| Release evidence | Canonical use or boundary |
+| --- | --- |
+| Series publisher, start year, volume; issue store date | Supported where present and corroborated. The release-week grouping date is not an issue date. |
+| Series title, release title, display title, issue number | Identification and display context. A listing such as "Absolute Flash #21" is not evidence of a story title. |
+| Price and currency | 491 current rows had a price. The Metron price field requires a country. Currency does not establish it. |
+| Community score | 367 current and zero upcoming rows had scores. These are timestamped What's New observations, not canonical ratings, age ratings or XML values. Keep manually edited archive scores separate. |
+| LOCG URLs, cover URLs | Links belong to the release or edition. Provider URLs are protected identity references, not editable descriptive web links. A variant jacket is not necessarily the owned issue's cover. |
+| Publication state and date, variant count, community activity | Discovery and Watch context. They do not establish series completion, issue inventory or personal reading state. |
 
 Qualification lives in `test_locg_series_enrichment.py` (actual refresh on SQLite
-and disposable PostgreSQL), `test_metadata_locg_enrichment.py` (provenance and
+and disposable PostgreSQL), `test_locg_issue_enrichment.py` (store dates,
+variant ambiguity and stale evidence), `test_metadata_locg_enrichment.py` (provenance and
 protected values), and `test_series_sidecar.py` (existing output reuse).

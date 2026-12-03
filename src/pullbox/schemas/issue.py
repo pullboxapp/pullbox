@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.models.issue import IssueStatus
 from pullbox.schemas.issue_file_metadata import FileMetadataApproval, FileMetadataReview
+from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 
 
 class IssueUpdate(BaseModel):
@@ -41,10 +42,24 @@ class IssueResponse(BaseModel):
     updated_at: datetime
 
 
+class ManualMetadataApproval(FileMetadataApproval):
+    editor: IssueMetadataEditorReview | None = None
+    replace_file_id: int | None = Field(default=None, gt=0)
+
+
 class ManualFileImportRequest(BaseModel):
     """Request body for manually importing a file for an issue."""
 
     file_path: str = Field(..., min_length=1, description="Absolute path to the comic file")
+    reviewed_target: str | None = Field(
+        default=None,
+        pattern=r"^(unowned|[a-f0-9]{64})$",
+        max_length=64,
+        description="Library target version returned by the issue import preview.",
+    )
+    preserve_source: bool = Field(
+        False, description="Copy to a separate managed artifact; never move or link the source."
+    )
     move_to_library: bool | None = Field(
         None,
         description=(
@@ -55,11 +70,13 @@ class ManualFileImportRequest(BaseModel):
         False,
         description="Allow one explicit resource safety exception for this manual import attempt.",
     )
-    metadata_approval: FileMetadataApproval | None = None
+    metadata_approval: ManualMetadataApproval | None = None
 
 
 class ManualFileImportPreviewRequest(ManualFileImportRequest, FileMetadataReview):
-    """Inspect the selected file and choose only values read from that file or library."""
+    """Inspect a selected source without writing its library copy."""
+
+    editor: IssueMetadataEditorReview | None = None
 
 
 class ManualFileImportResponse(BaseModel):
@@ -105,6 +122,9 @@ class ManualFileImportProgressResponse(BaseModel):
     file_format: str | None = None
     match_confidence: str | None = None
     error_message: str | None = None
+    can_choose_another_file: bool = False
+    copy_instead_for: str | None = None
+    linked_issue_id: int | None = Field(default=None, gt=0)
     safety_exception: dict[str, object] | None = None
 
 

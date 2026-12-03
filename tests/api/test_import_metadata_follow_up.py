@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from pullbox.config import get_settings
 from pullbox.models.import_job import ImportedFile, ImportJobAction
 from tests.api.test_import_completed_cleanup_api import _csrf_header_for
 from tests.integration.metadata_identity.test_import_archive_publication import owned
@@ -13,11 +14,13 @@ pytest_plugins = ["conftest_security"]
 pytestmark = pytest.mark.usefixtures("paired_import_writer_setting")
 
 
+@pytest.mark.parametrize("pair_conflict", [False, True])
 async def test_followup_retry_commits_before_scheduling_and_never_reimports(
     authenticated_client,
     sec_db,
     tmp_path,
     monkeypatch,
+    pair_conflict,
 ):
     async with owned(sec_db, tmp_path) as (path, _, plan, ids, _):
         await fail_for_root(sec_db, plan, ids)
@@ -27,12 +30,40 @@ async def test_followup_retry_commits_before_scheduling_and_never_reimports(
         )
         monkeypatch.setattr("pullbox.database.get_session_factory", lambda: sec_db)
         before = path.read_bytes()
-        async with sec_db() as session:
+        async with sec_db.begin() as session:
             original = (await session.get(ImportJobAction, ids[2])).payload
+            if pair_conflict:
+                file = await session.get(ImportedFile, ids[1])
+                file.diagnostics = {
+                    **file.diagnostics,
+                    "comicinfo_enrichment": {
+                        **file.diagnostics["comicinfo_enrichment"],
+                        "error": "paired_xml_review_required",
+                        "requires_paired_writer": True,
+                    },
+                }
         detail = await authenticated_client.get(f"/import/{ids[0]}/metadata-writes")
         assert detail.status_code == 200
         assert 'class="btn-primary btn-sm"' in detail.text and "Retry metadata" in detail.text
-        assert "write permissions" in detail.text
+        if pair_conflict:
+            assert "keep it consistent with MetronInfo.xml" in detail.text
+            assert f'href="/issues/{file.matched_issue_id}"' in detail.text
+            with monkeypatch.context() as context:
+                context.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
+                get_settings.cache_clear()
+                try:
+                    stale = await authenticated_client.post(
+                        f"/import/{ids[0]}/files/{ids[1]}/retry-metadata",
+                        headers=_csrf_header_for(authenticated_client),
+                    )
+                    assert "A ComicInfo-only retry cannot resolve this conflict" in stale.text
+                    assert ">Retry metadata</button>" not in stale.text
+                    assert f'href="/issues/{file.matched_issue_id}"' in stale.text
+                    service.schedule_comicinfo_enrichment.assert_not_called()
+                finally:
+                    get_settings.cache_clear()
+        else:
+            assert "write permissions" in detail.text
         response = await authenticated_client.post(
             f"/import/{ids[0]}/files/{ids[1]}/retry-metadata",
             headers=_csrf_header_for(authenticated_client),

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import structlog
+from fastapi import Request, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from structlog.testing import capture_logs
@@ -29,6 +30,10 @@ from tests.integration.metadata_identity.test_series_adoption import (  # noqa: 
     configured_sources,
 )
 from tests.unit.test_metadata_source_reads import ReadAdapter, registry
+
+
+def operator_request():
+    return Request({"type": "http", "state": {"auth_method": "session"}})
 
 
 async def test_linked_metron_enriches_gcd_series_without_taking_over_issues(
@@ -173,6 +178,10 @@ class RefreshAdapter(ReadAdapter):
         if self.wait:
             await self.wait.wait()
         if self.profile_failure:
+            if self.profile_failure is not SourceStatus.NOT_FOUND:
+                from pullbox.services.metadata_discovery import MetadataSourceError
+
+                raise MetadataSourceError(self.profile_failure)
             return MetadataFetch(status=self.profile_failure)
         return MetadataFetch(status=SourceStatus.OK, data=self.data.series)
 
@@ -412,7 +421,9 @@ async def test_existing_refresh_endpoint_uses_native_identity_and_preserves_resp
     instance = refresh_registry(adapter)
     monkeypatch.setattr(refresh, "MetadataSourceRegistry", lambda *args, **kwargs: instance)
     async with factory() as session:
-        response = await routes.refresh_series(series_id, User(username="tester"), session)
+        response = await routes.refresh_series(
+            series_id, operator_request(), Response(), User(username="tester"), session
+        )
         assert response.description == "Endpoint refreshed"
         assert response.id == series_id
         await session.commit()
@@ -553,7 +564,9 @@ async def test_failed_response_rolls_back_actual_refresh_command(identity_probe_
     monkeypatch.setattr(routes, "_load_series_response", fail)
     async with factory() as session:
         with pytest.raises(RuntimeError, match="response failed"):
-            await routes.refresh_series(series_id, User(username="tester"), session)
+            await routes.refresh_series(
+                series_id, operator_request(), Response(), User(username="tester"), session
+            )
     async with factory() as session:
         assert (await load_metadata_baseline(session, Kind.SERIES, series_id)).revision == 1
         assert (await session.get(Series, series_id)).description == "Original provider description"
@@ -593,7 +606,9 @@ async def test_cover_fetch_occurs_after_commit_and_rechecks_url(
             return True
 
         monkeypatch.setattr(refresh.ProviderArtworkClient, "download_cover", download)
-        await routes.refresh_series(series_id, User(username="tester"), session)
+        await routes.refresh_series(
+            series_id, operator_request(), Response(), User(username="tester"), session
+        )
     assert (tmp_path / str(series_id) / "series.jpg").exists() is (not race)
     assert list(tmp_path.rglob(".*series.jpg")) == []
 
@@ -648,7 +663,9 @@ async def test_artwork_failure_does_not_report_committed_metadata_as_failed(
             refresh, "logger", structlog.wrap_logger(None, cache_logger_on_first_use=False)
         )
         async with factory() as session:
-            response = await routes.refresh_series(series_id, User(username="tester"), session)
+            response = await routes.refresh_series(
+                series_id, operator_request(), Response(), User(username="tester"), session
+            )
             assert response.description == "Committed metadata"
             assert not session.in_transaction()
     async with factory() as session:
@@ -770,10 +787,16 @@ async def test_failed_profile_is_not_retried_again_for_catalog_in_same_refresh(
     adapter = RefreshAdapter(data)
     adapter.profile_failure = failure
     async with factory() as session:
-        with pytest.raises(SeriesRefreshError):
+        with pytest.raises(SeriesRefreshError) as failure_result:
             await refresh_series_from_sources(
                 session, series_id, registry=refresh_registry(adapter)
             )
+        expected = {
+            SourceStatus.RATE_LIMITED: "rate limited",
+            SourceStatus.TIMEOUT: "timed out",
+            SourceStatus.NOT_FOUND: "review the provider match",
+        }[failure]
+        assert any(expected in notice for notice in failure_result.value.notices)
     assert adapter.calls == [("series", "42")]
 
 
@@ -906,8 +929,12 @@ async def test_changing_page_total_without_consistent_fallback_is_actionable_and
 
         adapters[Source.COMICVINE_API].issues = rate_limited
     async with factory() as session:
-        with pytest.raises(SeriesRefreshError, match="inconsistent issue counts"):
+        with pytest.raises(SeriesRefreshError, match="inconsistent issue counts") as blocked:
             await refresh_series_from_sources(session, series_id, registry=instance)
+        assert "ComicVine Local: catalog data was inconsistent" in " ".join(blocked.value.notices)
+        assert any("try again in 300 seconds" in notice for notice in blocked.value.notices) == (
+            fallback == "rate_limited"
+        )
         await session.commit()
     async with factory() as session:
         assert (await session.get(Series, series_id)).description == "Original description"

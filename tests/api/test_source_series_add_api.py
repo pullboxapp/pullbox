@@ -1,5 +1,6 @@
 """Source-aware Add Series uses server metadata, real auth and committed side effects."""
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -27,18 +28,21 @@ async def source_add_setup(authenticated_client, sec_db, monkeypatch, tmp_path):
     from pullbox.api.v1 import series as routes
     from pullbox.providers.metadata import sources
 
+    policies = await authenticated_client.get("/api/v1/metadata/sources")
+    assert policies.status_code == 200
+    current = next(row for row in policies.json() if row["source"] == "metron_api")
     saved = await authenticated_client.put(
         "/api/v1/metadata/sources/metron_api",
-        json=policy(credential="synthetic-token"),
+        json=policy(revision=current["revision"], credential="synthetic-token"),
         headers=csrf(authenticated_client),
     )
-    assert saved.status_code == 200
+    assert saved.status_code == 200, saved.text
     root_path = tmp_path / "managed"
     root_path.mkdir()
     async with sec_db.begin() as session:
         root = LibraryRoot(name="Test", path=str(root_path), allow_managed_writes=True)
         session.add(root)
-        session.add(SystemConfig(key="search_on_add_default", value="true"))
+        await session.merge(SystemConfig(key="search_on_add_default", value="true"))
         await session.flush()
         root_id = root.id
     calls = []
@@ -100,7 +104,7 @@ async def source_add_setup(authenticated_client, sec_db, monkeypatch, tmp_path):
         "body": {
             "source": "metron_api",
             "external_id": "8",
-            "source_revision": 1,
+            "source_revision": saved.json()["revision"],
             "library_root_id": root_id,
         },
         "calls": calls,
@@ -126,6 +130,7 @@ async def test_add_native_series_uses_full_server_catalog_and_is_repeat_safe(
     assert data["issue_count"] == 3 and data["issue_catalog_state"] == "complete"
     assert data["wanted_count"] == 3 and data["monitored"] is True
     assert Path(data["path"]).is_dir() and len(fixture["events"]) == 1
+    assert not (Path(data["path"]) / "series.json").exists()
     again = await authenticated_client.post(
         "/api/v1/series", json=fixture["body"], headers=csrf(authenticated_client)
     )
@@ -134,6 +139,263 @@ async def test_add_native_series_uses_full_server_catalog_and_is_repeat_safe(
     async with sec_db() as session:
         assert await session.scalar(select(func.count()).select_from(Series)) == 1
         assert await session.scalar(select(func.count()).select_from(Issue)) == 3
+
+
+@pytest.mark.parametrize("interruption", ["none", "sidecar", "folder", "import", "identity"])
+async def test_add_writes_only_first_sidecar_in_original_committed_folder(
+    authenticated_client, source_add_setup, sec_db, interruption
+):
+    from pullbox.api.v1 import series as routes
+    from pullbox.models.import_job import ImportJob, ImportJobStatus, ImportSourceType
+    from pullbox.models.metadata_baseline import SeriesMetadataBaseline
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+
+    fixture = source_add_setup
+    bus = routes.get_event_bus()
+    committed = []
+
+    async def between_commit_and_output(event):
+        async with sec_db.begin() as session:
+            folder = Path((await session.get(Series, event.series_id)).path)
+            assert not (folder / "series.json").exists()
+            if interruption == "sidecar":
+                (folder / "series.json").write_text('{"custom":"other writer"}')
+            elif interruption == "folder":
+                folder.rename(folder.with_name(folder.name + ".original"))
+                folder.mkdir()
+            elif interruption == "identity":
+                verified = await session.scalar(
+                    select(SeriesExternalIdentity).where(
+                        SeriesExternalIdentity.series_id == event.series_id
+                    )
+                )
+                verified.external_id = "9"
+                baseline = await session.scalar(
+                    select(SeriesMetadataBaseline).where(
+                        SeriesMetadataBaseline.series_id == event.series_id
+                    )
+                )
+                saved = json.loads(baseline.snapshot_json)
+                saved["identities"][0]["external_id"] = "9"
+                saved["origins"] = []
+                baseline.snapshot_json = json.dumps(saved)
+            elif interruption == "import":
+                session.add(
+                    ImportJob(
+                        source_path=str(folder),
+                        source_type=ImportSourceType.FILESYSTEM,
+                        status=ImportJobStatus.IMPORTING,
+                    )
+                )
+        committed.append(event.series_id)
+
+    bus.subscribe(SeriesAdded, between_commit_and_output)
+    body = {**fixture["body"], "create_series_json": True}
+    result = await authenticated_client.post(
+        "/api/v1/series", json=body, headers=csrf(authenticated_client)
+    )
+    assert result.status_code == 201, result.text
+    folder = Path(result.json()["path"])
+    assert committed == [result.json()["id"]]
+    sidecar = folder / "series.json"
+    if interruption == "none":
+        assert sidecar.is_file()
+        assert result.headers["X-Pullbox-Series-Json"] == "created"
+        data = json.loads(sidecar.read_bytes())["pullbox"]["snapshot"]
+        assert data["values"]["title"] == "Fixture 8"
+        assert {ref["namespace"]: ref["external_id"] for ref in data["identities"]} == {
+            "metron": "8"
+        }
+        sidecar.unlink()
+    else:
+        assert result.headers["X-Pullbox-Series-Json"] == "review"
+    if interruption == "identity":
+        assert not sidecar.exists()
+        return
+    again = await authenticated_client.post(
+        "/api/v1/series", json=body, headers=csrf(authenticated_client)
+    )
+    assert again.status_code == 201 and again.json()["id"] == result.json()["id"]
+    assert again.headers["X-Pullbox-Series-Json"] == "existing"
+    assert len(fixture["events"]) == 1
+    if interruption == "sidecar":
+        assert sidecar.read_text() == '{"custom":"other writer"}'
+    else:
+        assert not sidecar.exists()
+    assert not list(fixture["root"].rglob(".pullbox-series-*.tmp"))
+
+
+async def test_sidecar_add_requires_operator_and_root_before_provider_reads(
+    authenticated_client, unauthenticated_client, source_add_setup, sec_api_key
+):
+    fixture = source_add_setup
+    body = {**fixture["body"], "create_series_json": True}
+    forbidden = await unauthenticated_client.post(
+        "/api/v1/series", json=body, headers={"X-API-Key": sec_api_key}
+    )
+    assert forbidden.status_code in {401, 403}, forbidden.text
+    missing_root = await authenticated_client.post(
+        "/api/v1/series", json={**body, "library_root_id": None}, headers=csrf(authenticated_client)
+    )
+    assert missing_root.status_code == 422
+    assert not fixture["calls"] and not list(fixture["root"].iterdir())
+
+
+async def test_untagged_review_add_uses_real_catalog_then_explicit_issue_and_rollback(
+    authenticated_client, source_add_setup, sec_db, tmp_path, monkeypatch
+):
+    import zipfile
+    from unittest.mock import AsyncMock
+
+    from pullbox.models.import_job import ImportedFile, ImportedFileStatus
+    from pullbox.schemas.import_job import ConfirmImportRequest, ImportJobCreate
+    from tests.integration.test_metron_folder_import import _service
+    from tests.ui.test_import_library_search import discovery
+    from tests.ui.test_import_review_file_routes import token
+
+    fixture = source_add_setup
+    comic = tmp_path / "incoming" / "Unsorted" / "unidentified.cbz"
+    comic.parent.mkdir(parents=True)
+    with zipfile.ZipFile(comic, "w") as archive:
+        archive.writestr("001.jpg", b"synthetic page one")
+        archive.writestr("002.jpg", b"synthetic page two")
+    original = comic.read_bytes()
+    service = _service()
+    async with sec_db() as session:
+        job = await service.create_job(
+            session,
+            ImportJobCreate(
+                source_type="filesystem",
+                source_path=str(tmp_path / "incoming"),
+                target_library_root_id=fixture["body"]["library_root_id"],
+            ),
+        )
+        await service.start_scan(session, job.id)
+        file = await session.scalar(
+            select(ImportedFile).where(ImportedFile.import_job_id == job.id)
+        )
+        job_id, parent_id, file_id = job.id, file.import_series_id, file.id
+    monkeypatch.setattr(
+        "pullbox.ui.series_routes.search_snapshot",
+        AsyncMock(return_value=discovery(identifier="8")),
+    )
+    result = await authenticated_client.get(
+        f"/import/{job_id}/series/{parent_id}/review-library-search?q=Fixture"
+    )
+    assert result.status_code == 200
+    assert "Preview &amp; add" in result.text
+    preview = await authenticated_client.post(
+        "/api/v1/metadata/series/preview",
+        json={key: value for key, value in fixture["body"].items() if key != "source_revision"},
+        headers=csrf(authenticated_client),
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["issues"]["data"]["total"] == 3
+    added = await authenticated_client.post(
+        "/api/v1/series", json=fixture["body"], headers=csrf(authenticated_client)
+    )
+    assert added.status_code == 201, added.text
+    series_id = added.json()["id"]
+    async with sec_db() as session:
+        file = await session.get(ImportedFile, file_id)
+        assert file.status == ImportedFileStatus.NO_MATCH and not file.include_in_import
+        issue_id = await session.scalar(
+            select(Issue.id).where(
+                Issue.series_id == series_id, func.lower(Issue.issue_number_text) == "13a"
+            )
+        )
+    url = f"/import/{job_id}/series/{parent_id}/review-library"
+    choice = await authenticated_client.get(f"{url}?library_series_id={series_id}")
+    assert choice.status_code == 200
+    selected = await authenticated_client.post(
+        url,
+        data={"token": token(choice.text), "library_series_id": series_id},
+        headers=csrf(authenticated_client),
+    )
+    assert selected.status_code == 200
+    url = f"/import/{job_id}/files/{file_id}/assign-native"
+    choice = await authenticated_client.get(url + "?q=13a")
+    selected = await authenticated_client.post(
+        url,
+        data={"token": token(choice.text), "issue_id": issue_id},
+        headers=csrf(authenticated_client),
+    )
+    assert selected.status_code == 200, selected.text
+    async with sec_db() as session:
+        await service.update_file_selection(session, job_id, file_id, include_in_import=True)
+        await service.confirm_import(session, job_id, ConfirmImportRequest(series_ids=[parent_id]))
+        await service.run_import(session, job_id)
+        file = await session.get(ImportedFile, file_id)
+        assert file.status == ImportedFileStatus.IMPORTED, file.error_message
+        assert await service.rollback_import(session, job_id)
+        assert await session.get(Series, series_id) is not None
+    assert comic.read_bytes() == original
+
+
+async def test_add_from_metron_import_rechecks_same_job_and_preserves_series_on_rollback(
+    authenticated_client, source_add_setup, sec_db, tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from pullbox.models.import_job import ImportedFile, ImportedFileStatus, ImportedSeries
+    from pullbox.schemas.import_job import ConfirmImportRequest, ImportJobCreate
+    from tests.integration.test_metron_folder_import import _archive, _service
+
+    fixture = source_add_setup
+    source = tmp_path / "incoming"
+    comic = source / "Unsorted" / "unidentified.cbz"
+    original = _archive(comic, series_id="8", issue_id="101", number="13b")
+    service = _service()
+    async with sec_db() as session:
+        job = await service.create_job(
+            session,
+            ImportJobCreate(
+                source_type="filesystem",
+                source_path=str(source),
+                target_library_root_id=fixture["body"]["library_root_id"],
+            ),
+        )
+        await service.start_scan(session, job.id)
+        file = (await session.scalars(select(ImportedFile))).one()
+        job_id, group_id, file_id = job.id, file.import_series_id, file.id
+        assert file.status == ImportedFileStatus.NO_MATCH
+        await session.commit()
+    assert not fixture["calls"]
+    context = await authenticated_client.get(f"/import/{job_id}/series/{group_id}/metron-preview")
+    assert context.status_code == 200
+    payload = context.json()
+    preview = await authenticated_client.post(
+        "/api/v1/metadata/series/preview",
+        json={key: payload[key] for key in ("source", "external_id", "library_root_id")},
+        headers=csrf(authenticated_client),
+    )
+    assert preview.status_code == 200
+    added = await authenticated_client.post(
+        "/api/v1/series", json=fixture["body"], headers=csrf(authenticated_client)
+    )
+    assert added.status_code == 201, added.text
+    series_id = added.json()["id"]
+    trigger = Mock()
+    monkeypatch.setattr("pullbox.tasks.import_task.trigger_import_series_rematch", trigger)
+    recheck = await authenticated_client.post(
+        f"/import/{job_id}/series/{group_id}/metron-recheck", headers=csrf(authenticated_client)
+    )
+    assert recheck.status_code == 202, recheck.text
+    trigger.assert_called_once_with(job_id, group_id)
+    async with sec_db() as session:
+        await service.rematch_imported_series_files(session, job_id, group_id)
+        file = await session.get(ImportedFile, file_id)
+        group = await session.get(ImportedSeries, group_id)
+        assert file.status == ImportedFileStatus.MATCHED and not file.include_in_import
+        assert group.series_id == series_id
+        await service.update_file_selection(session, job_id, file_id, include_in_import=True)
+        await service.confirm_import(session, job_id, ConfirmImportRequest(series_ids=[group_id]))
+        await service.run_import(session, job_id)
+        await session.refresh(file)
+        assert file.status == ImportedFileStatus.IMPORTED
+        assert await service.rollback_import(session, job_id)
+        assert await session.get(Series, series_id) is not None
+        assert comic.read_bytes() == original
 
 
 @pytest.mark.parametrize("invalid_after_preview", [False, True])
@@ -217,13 +479,14 @@ async def test_rejects_client_metadata_or_ambiguous_identity(
     assert not fixture["calls"]
 
 
+@pytest.mark.parametrize("output", [{}, {"create_series_json": True}])
 async def test_failed_catalog_does_not_create_partial_library(
-    authenticated_client, source_add_setup, sec_db
+    authenticated_client, source_add_setup, sec_db, output
 ):
     fixture = source_add_setup
     fixture["responses"].append(httpx.Response(404))
     response = await authenticated_client.post(
-        "/api/v1/series", json=fixture["body"], headers=csrf(authenticated_client)
+        "/api/v1/series", json={**fixture["body"], **output}, headers=csrf(authenticated_client)
     )
     assert response.status_code == 409
     assert not fixture["events"] and not list(fixture["root"].iterdir())

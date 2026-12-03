@@ -5,12 +5,13 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from pullbox.models.series import SeriesType
+from pullbox.schemas.series_publication_titles import SeriesPublicationTitle
 from pullbox.services.archive_metadata_rendering import (
     ArchiveMetadataRenderError,
     render_archive_metadata,
 )
 from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
-from tests.unit.test_archive_metadata_rendering import files, snapshots
+from tests.unit.test_archive_metadata_rendering import files, origin, snapshots
 
 
 def source_pair():
@@ -119,6 +120,36 @@ def test_selected_publisher_never_discards_resource_identity():
     assert caught.value.code == "resource_metadata_change"
 
 
+def test_total_volumes_changes_only_selected_metron_series_value():
+    series, issue, source = source_pair()
+    mi = ET.fromstring(source.metroninfo.payload)
+    parent = mi.find("Series")
+    for tag, value in (("Volume", "2"), ("IssueCount", "12"), ("VolumeCount", "4")):
+        if parent.find(tag) is None:
+            ET.SubElement(parent, tag)
+        parent.find(tag).text = value
+    source = files(source.comicinfo.payload.decode(), ET.tostring(mi).decode())
+    from pullbox.services.issue_file_metadata import file_metadata_error
+
+    with pytest.raises(ArchiveMetadataRenderError) as caught:
+        render_series_propagation(series, issue, source, frozenset({"volume_count"}))
+    assert "Clear value" in file_metadata_error(caught.value)
+    for count in (7, None):
+        series = series.model_copy(
+            update={
+                "values": series.values.model_copy(update={"volume_count": count}),
+                "origins": (origin("volume_count", user=True),),
+            }
+        )
+        unchanged = render_series_propagation(series, issue, source, frozenset({"title"}))
+        assert ET.fromstring(unchanged.metroninfo).findtext("Series/VolumeCount") == "4"
+        result = render_series_propagation(series, issue, source, frozenset({"volume_count"}))
+        out = ET.fromstring(result.metroninfo)
+        assert out.findtext("Series/VolumeCount") == (str(count) if count else None)
+        assert out.findtext("Series/Volume") == "2" and out.findtext("Series/IssueCount") == "12"
+        assert result.comicinfo == unchanged.comicinfo
+
+
 def test_identity_and_issue_number_conflicts_are_not_overridden():
     series, issue, source = source_pair()
     ci = ET.fromstring(source.comicinfo.payload)
@@ -130,3 +161,158 @@ def test_identity_and_issue_number_conflicts_are_not_overridden():
             files(ET.tostring(ci).decode(), source.metroninfo.payload.decode()),
             frozenset({"title"}),
         )
+
+
+def _title_projection(existing, selected, *, clear=False):
+    series, issue, source = source_pair()
+    mi = ET.fromstring(source.metroninfo.payload)
+    mi.find("Series").append(
+        ET.fromstring(existing, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    )
+    # Formatting of the unselected ComicInfo member must survive the actual write.
+    source = files(source.comicinfo.payload.decode() + "\n", ET.tostring(mi).decode())
+    titles = (
+        tuple(SeriesPublicationTitle(name=name, language=lang) for name, lang in selected) or None
+    )
+    series = series.model_copy(
+        update={
+            "values": series.values.model_copy(update={"publication_titles": titles}),
+            "origins": (origin("publication_titles", user=True),) if clear or titles else (),
+        }
+    )
+    return series, issue, source
+
+
+def test_publication_titles_preserve_localized_ids_and_never_copy_them_to_new_names():
+    args = _title_projection(
+        '<AlternativeNames><AlternativeName id="a">Port</AlternativeName>'
+        '<AlternativeName lang="fr" id="b">Port</AlternativeName>'
+        '<AlternativeName lang="de">Old</AlternativeName></AlternativeNames>',
+        [("Port", "fr"), ("Port", "en"), ("Der Hafen", "de")],
+    )
+    chosen = frozenset({"publication_titles"})
+    result = render_series_propagation(*args, chosen)
+    nodes = ET.fromstring(result.metroninfo).findall("Series/AlternativeNames/AlternativeName")
+    assert [(n.text, n.attrib) for n in nodes] == [
+        ("Port", {"lang": "fr", "id": "b"}),
+        ("Port", {"id": "a"}),
+        ("Der Hafen", {"lang": "de"}),
+    ]
+    assert result.comicinfo == args[2].comicinfo.payload
+    assert (
+        render_series_propagation(
+            args[0], args[1], files(result.comicinfo.decode(), result.metroninfo.decode()), chosen
+        )
+        == result
+    )
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        '<AlternativeName id="a">Port</AlternativeName>'
+        '<AlternativeName id="b" lang="en">Port</AlternativeName>',
+        "<!--proof--><AlternativeName>Port</AlternativeName>",
+    ],
+)
+def test_ambiguous_or_annotated_publication_title_lists_are_not_replaced(inner):
+    args = _title_projection(f"<AlternativeNames>{inner}</AlternativeNames>", [("Port", "en")])
+    with pytest.raises(ArchiveMetadataRenderError) as caught:
+        render_series_propagation(*args, frozenset({"publication_titles"}))
+    assert caught.value.code in {"propagation_titles_ambiguous", "propagation_titles_annotated"}
+
+
+def test_titles_only_do_not_normalize_unselected_metron_fields():
+    series, issue, source = _title_projection("<AlternativeNames/>", [("Port", "en")])
+    mi = ET.fromstring(source.metroninfo.payload)
+    attr = "{http://www.w3.org/2001/XMLSchema-instance}noNamespaceSchemaLocation"
+    mi.set(attr, "local-copy.xsd")
+
+    def project():
+        return render_series_propagation(
+            series,
+            issue,
+            files(source.comicinfo.payload.decode(), ET.tostring(mi).decode()),
+            frozenset({"publication_titles"}),
+        )
+
+    assert ET.fromstring(project().metroninfo).get(attr) == "local-copy.xsd"
+    mi.set("version", "1.0")  # Requires unrelated normalization before it can validate as 1.1.
+    with pytest.raises(ArchiveMetadataRenderError) as caught:
+        project()
+    assert caught.value.code == "propagation_titles_legacy_xml"
+
+
+@pytest.mark.parametrize(
+    ("selected", "explicit_clear", "expected"),
+    [
+        ([], False, "identifier"),
+        ([], True, "identifier"),
+        ([("Port", "fr")], False, "identifier"),
+        ([("PORT", "en")], False, "identifier"),
+    ],
+)
+def test_missing_or_conflicting_title_identity_never_silently_rewrites(
+    selected, explicit_clear, expected
+):
+    from pullbox.services.issue_file_metadata import file_metadata_error
+
+    args = _title_projection(
+        '<AlternativeNames><AlternativeName id="a">Port</AlternativeName></AlternativeNames>',
+        selected,
+        clear=explicit_clear,
+    )
+    with pytest.raises(ArchiveMetadataRenderError) as caught:
+        render_series_propagation(*args, frozenset({"publication_titles"}))
+    assert expected in file_metadata_error(caught.value)
+
+
+def test_unidentified_titles_still_require_an_explicit_clear():
+    from pullbox.services.issue_file_metadata import file_metadata_error
+
+    args = _title_projection(
+        "<AlternativeNames><AlternativeName>Port</AlternativeName></AlternativeNames>", []
+    )
+    with pytest.raises(ArchiveMetadataRenderError) as caught:
+        render_series_propagation(*args, frozenset({"publication_titles"}))
+    assert "Clear value" in file_metadata_error(caught.value)
+
+
+def test_protected_title_evidence_is_bounded_and_only_reports_unmatched_editable_pairs():
+    from pullbox.services.series_metadata_propagation_rendering import (
+        ProtectedPublicationTitlesError,
+    )
+
+    entries = '<AlternativeName id="private-ok" lang="fr">Current</AlternativeName>'
+    entries += '<AlternativeName id="private-bad">4050-12345</AlternativeName>'
+    entries += "<AlternativeName>Unprotected</AlternativeName>"
+    entries += "".join(
+        f'<AlternativeName id="private-{i}">Title {i}</AlternativeName>' for i in range(130)
+    )
+    args = _title_projection(
+        "<AlternativeNames>" + entries + "</AlternativeNames>", [("Current", "fr")]
+    )
+    with pytest.raises(ProtectedPublicationTitlesError) as caught:
+        render_series_propagation(*args, frozenset({"publication_titles"}))
+    assert [(row.name, row.language) for row in caught.value.entries] == [
+        (f"Title {i}", "en") for i in range(128)
+    ]
+    assert caught.value.not_shown == 3
+    assert str(caught.value) == "propagation_titles_identity"
+
+
+def test_explicit_publication_title_clear_only_removes_unidentified_names():
+    args = _title_projection(
+        "<AlternativeNames><AlternativeName>Port</AlternativeName></AlternativeNames>",
+        [],
+        clear=True,
+    )
+    assert (
+        ET.fromstring(render_series_propagation(*args, frozenset({"title"})).metroninfo).findtext(
+            "Series/AlternativeNames/AlternativeName"
+        )
+        == "Port"
+    )
+    result = render_series_propagation(*args, frozenset({"publication_titles"}))
+    assert ET.fromstring(result.metroninfo).find("Series/AlternativeNames") is None
+    assert result.comicinfo == args[2].comicinfo.payload

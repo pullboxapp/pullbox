@@ -327,6 +327,51 @@ def _insert_story_arc_sync_work(
     return int(conn.execute(text("SELECT last_insert_rowid()")).scalar_one())
 
 
+def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg):
+    from sqlalchemy.orm import Session
+
+    from pullbox.models.story_arc import IssueStoryArc, StoryArc
+
+    cfg, url = alembic_cfg
+    command.upgrade(cfg, "k8e9f0123456")
+    engine = create_engine(url)
+    try:
+        with Session(engine) as db, db.begin():
+            kept = StoryArc(name="Retained arc")
+            removed = StoryArc(name="Removed arc")
+            db.add_all([kept, removed])
+            db.flush()
+            kept_id, old_id = kept.id, removed.id
+            db.add(IssueStoryArc(story_arc_id=kept_id, sequence_number=1, source_ordinal=1))
+
+        def schema():
+            inspector = inspect(engine)
+            return [
+                sorted(getattr(inspector, name)("story_arcs"), key=lambda item: item["name"])
+                for name in (
+                    "get_indexes",
+                    "get_foreign_keys",
+                    "get_check_constraints",
+                    "get_unique_constraints",
+                )
+            ]
+
+        original = schema()
+        command.upgrade(cfg, "head")
+        assert schema() == original
+        with Session(engine) as db, db.begin():
+            assert db.scalar(select(IssueStoryArc.story_arc_id)) == kept_id
+            db.execute(text("DELETE FROM story_arcs WHERE id=:id"), {"id": old_id})
+        with Session(engine) as db, db.begin():
+            new = StoryArc(name="Replacement")
+            db.add(new)
+            db.flush()
+            assert new.id > old_id
+            assert db.execute(text("PRAGMA foreign_key_check")).first() is None
+    finally:
+        engine.dispose()
+
+
 class TestMigrationChain:
     """Verify the full Alembic migration chain applies cleanly."""
 
@@ -1907,7 +1952,14 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["i6c7d8e9f012"]
+        assert script.get_heads() == ["p3d456789abc"]
+        assert script.get_revision("p3d456789abc").down_revision == "o2c3456789ab"
+        assert script.get_revision("o2c3456789ab").down_revision == "n1b23456789a"
+        assert script.get_revision("n1b23456789a").down_revision == "m0a123456789"
+        assert script.get_revision("m0a123456789").down_revision == "l9f012345678"
+        assert script.get_revision("l9f012345678").down_revision == "k8e9f0123456"
+        assert script.get_revision("k8e9f0123456").down_revision == "j7d8e9f01234"
+        assert script.get_revision("j7d8e9f01234").down_revision == "i6c7d8e9f012"
         assert script.get_revision("i6c7d8e9f012").down_revision == "h5b6c7d8e901"
         assert script.get_revision("h5b6c7d8e901").down_revision == "g4a5b6c7d890"
         assert script.get_revision("g4a5b6c7d890").down_revision == "f3z4a5b6c789"
@@ -2502,7 +2554,9 @@ class TestMigrationChain:
         assert "issue_type" in columns
 
     def test_issue_type_default_value(self, alembic_cfg) -> None:
-        """issue_type column defaults to 'issue'."""
+        """SQL inserts default to the label the issue reader can hydrate."""
+        from pullbox.models.issue import IssueType
+
         cfg, sync_url = alembic_cfg
         command.upgrade(cfg, "head")
 
@@ -2529,7 +2583,7 @@ class TestMigrationChain:
                 result = conn.execute(
                     text("SELECT issue_type FROM issues WHERE series_id = :sid"), {"sid": series_id}
                 ).scalar()
-                assert result == "issue"
+                assert result == IssueType.ISSUE.name
                 conn.commit()
         finally:
             engine.dispose()

@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from defusedxml.common import DefusedXmlException
 
 from pullbox.providers.download.nzbget import (
     NZBGetClient,
@@ -27,6 +28,22 @@ from pullbox.providers.download.nzbget import (
 
 # Fake NZB content that passes the content-type / body validation
 _FAKE_NZB_CONTENT = b"<?xml version='1.0'?><nzb>fake</nzb>"
+
+
+@pytest.mark.parametrize("internal", [False, True])
+def test_xmlrpc_preserves_unfetched_declaration_but_refuses_internal_subset(internal: bool) -> None:
+    subset = b" []" if internal else b""
+    xml = (
+        b'<!DOCTYPE methodResponse SYSTEM "urn:example:unfetched"' + subset + b">"
+        b"<methodResponse><params><param><value><string>ok</string></value>"
+        b"</param></params></methodResponse>"
+    )
+    transport = _TimeoutTransport()
+    if internal:
+        with pytest.raises(DefusedXmlException, match="internal DTD"):
+            transport.parse_response(io.BytesIO(xml))
+    else:
+        assert transport.parse_response(io.BytesIO(xml)) == ("ok",)
 
 
 def test_xmlrpc_transport_normalizes_response_before_expat(
@@ -557,6 +574,46 @@ class TestPostProcessingPhases:
 @pytest.mark.asyncio
 class TestSizeAndSpeedEdgeCases:
     """Edge cases for size, speed, and ETA mapping."""
+
+    @pytest.mark.parametrize("history", [False, True], ids=["queue", "history"])
+    @pytest.mark.parametrize(
+        ("total", "received"),
+        [(512 * 1024, 128 * 1024), (2**32 + 123, 2**31 + 61)],
+    )
+    async def test_exact_byte_pairs_take_precedence_over_rounded_mib(
+        self, total: int, received: int, history: bool
+    ) -> None:
+        client = _make_client()
+        item = {
+            "NZBID": 60,
+            "Status": "SUCCESS/ALL" if history else "DOWNLOADING",
+            "FileSizeHi": total >> 32,
+            "FileSizeLo": total & 0xFFFFFFFF,
+            "DownloadedSizeHi": received >> 32,
+            "DownloadedSizeLo": received & 0xFFFFFFFF,
+            "FileSizeMB": total // 2**20,
+            "DownloadedSizeMB": received // 2**20,
+        }
+        with patch.object(client, "_call", new_callable=AsyncMock) as call:
+            call.side_effect = [[], [item]] if history else [[item]]
+            result = await client.get_download_status("60")
+        assert result.size_bytes == total
+        assert result.progress == (1.0 if history else pytest.approx(received / total))
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"FileSizeLo": 9},
+            {"FileSizeLo": True, "FileSizeHi": 0},
+            {"FileSizeHi": -1, "FileSizeLo": 9},
+        ],
+    )
+    async def test_invalid_exact_pair_keeps_mib_fallback(self, fields: dict[str, int]) -> None:
+        client = _make_client()
+        item = {"NZBID": 61, "Status": "DOWNLOADING", "FileSizeMB": 2, **fields}
+        with patch.object(client, "_call", new_callable=AsyncMock, return_value=[item]):
+            result = await client.get_download_status("61")
+        assert result.size_bytes == 2 * 1024 * 1024
 
     async def test_file_size_zero(self) -> None:
         """FileSizeMB=0 for tiny NZBs → size_bytes=0, not None."""

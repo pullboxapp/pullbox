@@ -54,3 +54,4 @@ class IssueLinkPreview(BaseModel):
 class IssueRefreshRead(BaseModel):
     issue_id: int
     outcomes: list[SourceOutcome]
+    notices: list[str] = Field(default_factory=list)

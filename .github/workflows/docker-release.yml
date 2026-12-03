@@ -38,7 +38,9 @@ jobs:
       contents: read
       actions: read
       checks: read
+      pull-requests: read
     outputs:
+      edge-197: ${{ steps.edge-197.outputs.approved }}
       image-tags: ${{ steps.meta.outputs.tags }}
       candidate-tags: ${{ steps.release-metadata.outputs.candidate_tags }}
       development-tag: ${{ steps.release-metadata.outputs.development_tag }}
@@ -100,6 +102,17 @@ jobs:
           else
             echo "is_release=false" >> "$GITHUB_OUTPUT"
             echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Select the single approved edge inventory
+        id: edge-197
+        if: github.repository == 'pullboxapp/pullbox' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          merged="$(gh api repos/pullboxapp/pullbox/pulls/197 --jq 'select(.merged and .base.ref == "develop") | .merge_commit_sha')"
+          if [[ "$merged" == "$GITHUB_SHA" ]]; then
+            echo "approved=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Extract version
@@ -263,6 +276,12 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/digests"
           touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
 
+      - name: Verify approved edge inventory on AMD64
+        if: needs.build.outputs.edge-197 == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: bash scripts/check_edge_197_digest.sh amd64
+
       - name: Upload AMD64 digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -389,6 +408,12 @@ jobs:
             --entrypoint python "${GHCR_IMAGE}@${DIGEST}" - \
             < scripts/verify_container_security_runtime.py
 
+      - name: Verify approved edge inventory on ARM64
+        if: needs.build.outputs.edge-197 == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: bash scripts/check_edge_197_digest.sh arm64
+
       - name: Export ARM64 digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -454,7 +479,7 @@ jobs:
           fail-build: true
           severity-cutoff: high
           output-format: sarif
-          config: .grype.yaml
+          config: ${{ needs.build.outputs.edge-197 == 'true' && '.grype-ci.yaml' || '.grype.yaml' }}
 
       - name: Upload SARIF to GitHub Security
         if: always()

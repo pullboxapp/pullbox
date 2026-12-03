@@ -17,7 +17,8 @@
 </ol>
 {% endmacro %}
 
-<div x-data="metadataPriorityEditor()" @metadata-credentials-updated.window="sourceUpdated($event.detail)" data-testid="metadata-source-priority">
+<div x-data="metadataPriorityEditor()" @metadata-credentials-updated.window="sourceUpdated($event.detail)"
+     @metadata-source-health-loaded.window="applyHealth($event.detail)" data-testid="metadata-source-priority">
 {% call section_card(title="Metadata priority", title_style="plain", body_class="p-0") %}
   <div class="space-y-4 p-5">
     <p class="text-sm text-pb-text-sec">Put preferred sources first. Only enabled sources that support the requested information are used. Changing priority never changes a comic's identity.</p>
@@ -59,6 +60,9 @@
         <div class="min-w-0 space-y-1">
           <p class="text-sm font-medium text-pb-text" x-text="labels[item.source]"></p>
           <p class="text-sm text-pb-text-sec" x-text="status(item)"></p>
+          <template x-if="item.source === 'gcd_api_v2' && item.availability === 'feature_disabled'">
+            <p class="text-sm text-pb-text-sec">To show GCD API setup here, set <code class="break-all">PULLBOX_METADATA_GCD_API_V2_ENABLED=true</code> in your deployment configuration and apply the change.</p>
+          </template>
           <p class="text-sm text-pb-text-sec" x-show="holdMessage(item)" x-text="holdMessage(item)"></p>
           <p class="text-sm text-pb-text-sec" x-show="item.deferred_series > 0" x-text="item.deferred_series + (item.deferred_series === 1 ? ' series has' : ' series have') + ' deferred metadata work.'"></p>
         </div>

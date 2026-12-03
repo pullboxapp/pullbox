@@ -33,10 +33,11 @@ def _field(key, label, current, **kwargs):
 def editor_api(authed_page):
     page = authed_page
     fields = [
-        _field("title", "Title", "Batman", can_clear=False),
+        _field("title", "Title", "Batman", can_clear=False, current_source_label="Metron"),
         _field("sort_title", "Sort title", "Batman", overridden=True, can_clear=False),
         _field("description", "Description", "Keep this", input_type="textarea", overridden=True),
         _field("year_start", "Start year", "2016", input_type="number"),
+        _field("year_end", "End year", "", input_type="number"),
         _field(
             "status",
             "Status",
@@ -188,6 +189,69 @@ def _source(page, dialog, label, choice):
     page.get_by_role("option", name=choice, exact=True).click()
 
 
+@pytest.mark.parametrize("failure", ["lost", "server", "rejected"])
+def test_unconfirmed_save_checks_library_without_replaying(
+    authed_page, seeded_server, editor_api, failure
+):
+    page = authed_page
+    dialog = _open(page, seeded_server)
+    dialog.get_by_role("button", name="All fields", exact=True).click()
+    _source(page, dialog, "Title", "Enter correction")
+    dialog.get_by_label("New Title", exact=True).fill("My title")
+    dialog.get_by_role("button", name="Update preview", exact=True).click()
+    writes = []
+
+    def fail(route):
+        writes.append(route.request.post_data_json)
+        if failure == "lost":
+            editor_api["fields"][0].update(current="My title", overridden=True)
+            route.abort()
+        else:
+            route.fulfill(
+                status=409 if failure == "rejected" else 500, json={"detail": "Save rejected"}
+            )
+
+    page.route("**/metadata-editor/write", fail)
+    submit = dialog.get_by_role("button", name="Apply selected changes")
+    submit.click()
+    check = dialog.get_by_role("button", name="Check saved values")
+    if failure == "rejected":
+        expect(dialog.get_by_role("alert")).to_have_text("Save rejected")
+        expect(check).to_be_hidden()
+        expect(submit).to_be_disabled()
+        return
+    expect(dialog.get_by_role("alert")).to_contain_text("could not confirm")
+    expect(check).to_be_focused()
+    expect(submit).to_be_hidden()
+    expect(dialog.get_by_role("link", name="View sidecar jobs")).to_be_visible()
+    if failure == "server":
+        page.route("**/metadata-editor/preview", lambda route: route.fulfill(status=503), times=1)
+        check.click()
+        expect(dialog.get_by_role("alert")).to_contain_text("Could not check")
+        expect(dialog.get_by_role("button", name="Review changes again")).to_be_hidden()
+        expect(submit).to_be_hidden()
+    check.click()
+    saved = dialog.get_by_role("region", name="Saved values")
+    expect(saved.get_by_role("heading", name="Current library values")).to_be_focused()
+    expect(saved.get_by_text("Reviewed: My title", exact=True)).to_be_visible()
+    expect(
+        saved.get_by_text("Saved: " + ("My title" if failure == "lost" else "Batman"), exact=True)
+    ).to_be_visible()
+    expect(saved).not_to_contain_text("Sort title")
+    if failure == "server":
+        assert_no_axe_violations(
+            page,
+            name="unconfirmed-series-save",
+            include=['[aria-labelledby="series-editor-title"]'],
+        )
+    assert editor_api["previews"][-1] == {"mode": "library_only", "edits": {}}
+    expect(submit).to_be_hidden()
+    dialog.get_by_role("button", name="Review changes again").click()
+    expect(dialog.get_by_label("New Title", exact=True)).to_have_value("My title")
+    assert editor_api["previews"][-1]["mode"] == "library_and_sidecars"
+    assert len(writes) == 1 and not editor_api["retries"]
+
+
 def test_editor_is_available_on_series_without_a_conflict(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/series/1")
@@ -222,10 +286,26 @@ def test_editor_preview_exact_inputs_typed_controls_and_themes(
         dialog.get_by_label("Library and eligible series.json files", exact=True)
     ).to_be_checked()
     dialog.get_by_role("button", name="All fields", exact=True).click()
+    title = dialog.get_by_role("group", name="Title", exact=True)
+    expect(title.get_by_text("Saved source: Metron", exact=True)).to_be_visible()
+    expect(title.get_by_label("Update Title")).not_to_be_checked()
+    expect(dialog.get_by_role("group", name="Sort title", exact=True)).not_to_contain_text(
+        "Saved source:"
+    )
     expect(dialog.get_by_text("Issue inventory is protected.")).to_be_visible()
     expect(dialog.get_by_label("Update Issue count", exact=True)).to_have_count(0)
     dialog.get_by_role("button", name="Select all eligible", exact=True).click()
     expect(dialog.get_by_label("Update Description", exact=True)).to_be_checked()
+    with page.expect_response("**/metadata-editor/preview"):
+        dialog.get_by_role("button", name="Update preview", exact=True).click()
+    assert editor_api["previews"][-1]["edits"] == {
+        key: {"action": "library"}
+        for key in ("title", "sort_title", "description", "year_start", "status")
+    }
+    expect(dialog.get_by_role("button", name="Value source for End year")).to_contain_text(
+        "Leave unchanged"
+    )
+    assert not editor_api["writes"]
     dialog.get_by_role("button", name="Deselect all", exact=True).click()
     _source(page, dialog, "Title", "Enter correction")
     dialog.get_by_label("New Title", exact=True).fill("Rejected")
@@ -421,9 +501,8 @@ def test_editor_completed_job_can_start_a_fresh_review(authed_page, seeded_serve
         }
     )
     dialog = _open(page, seeded_server)
-    expect(dialog.get_by_text("Written", exact=True)).to_be_visible()
-    dialog.get_by_role("button", name="Preview again", exact=True).click()
     expect(dialog.get_by_role("button", name="All fields", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("Written", exact=True)).to_be_hidden()
     expect(dialog.get_by_role("button", name="Apply selected changes", exact=True)).to_be_disabled()
     assert editor_api["previews"] == [{"mode": "library_and_sidecars", "edits": {}}]
 
@@ -528,6 +607,23 @@ def test_editor_real_api_previews_typed_library_only_corrections(authed_page, se
     dialog.get_by_role("button", name="All fields", exact=True).click()
     _source(page, dialog, "Description", "Enter correction")
     dialog.get_by_label("New Description", exact=True).fill("A corrected series description.")
+    _source(page, dialog, "Total volumes", "Enter correction")
+    dialog.get_by_label("New Total volumes", exact=True).fill("7")
+    _source(page, dialog, "Alternate publication titles", "Enter correction")
+    dialog.get_by_label("Publication title 1", exact=True).fill("Le Port")
+    dialog.get_by_label("Title language 1", exact=True).fill("fr")
+    dialog.get_by_role("button", name="Add publication title").click()
+    dialog.get_by_label("Publication title 2", exact=True).fill("The Harbor")
+    expect(dialog.get_by_label("Title language 2", exact=True)).to_have_value("en")
+    dialog.get_by_role("button", name="Move publication title 2 up").click()
+    expect(dialog.get_by_label("Publication title 1", exact=True)).to_have_value("The Harbor")
+    dialog.get_by_role("button", name="Move publication title 1 down").click()
+    dialog.get_by_role("button", name="Add publication title").click()
+    dialog.get_by_role("button", name="Update preview", exact=True).click()
+    expect(
+        dialog.get_by_text("Enter a title and a two-letter language", exact=False)
+    ).to_be_visible()
+    dialog.get_by_role("button", name="Remove publication title 3").click()
     _source(page, dialog, "Status", "Enter correction")
     dialog.get_by_role("button", name="New Status", exact=True).click()
     page.get_by_role("option", name="Ended", exact=True).click()
@@ -536,6 +632,16 @@ def test_editor_real_api_previews_typed_library_only_corrections(authed_page, se
     assert response.value.status == 200
     body = response.value.json()
     assert body["mode"] == "library_only" and body["targets"] == []
+    assert (
+        next(f for f in body["editor_fields"] if f["key"] == "series.publication_titles")[
+            "proposed"
+        ]
+        == "Le Port (fr)\nThe Harbor (en)"
+    )
+    assert (
+        next(f for f in body["editor_fields"] if f["key"] == "series.volume_count")["proposed"]
+        == "7"
+    )
     assert (
         next(field for field in body["editor_fields"] if field["key"] == "series.description")[
             "proposed"

@@ -73,6 +73,35 @@ def origin(field, *, user=False):
     )
 
 
+@pytest.mark.parametrize(
+    "source,user,expected",
+    [
+        (MetadataSource.GCD_LOCAL, False, "A & B; literal &amp;."),
+        (MetadataSource.GCD_API_V2, False, "A & B; literal &amp;."),
+        (MetadataSource.METRON_API, False, "A &amp; B; literal &amp;amp;."),
+        (None, True, "A &amp; B; literal &amp;amp;."),
+    ],
+)
+def test_archive_summary_projects_only_provider_escaped_gcd_notes(source, user, expected):
+    stored = "A &amp; B; literal &amp;amp;."
+    series, issue = snapshots(description=stored)
+    description = origin("description", user=user).model_copy(update={"source": source})
+    issue = issue.model_copy(update={"origins": (description,)})
+    result = render_archive_metadata(series, issue, files())
+    assert ET.fromstring(result.comicinfo).findtext("Summary") == expected
+    assert parse_metroninfo(result.metroninfo).summary == expected
+    assert issue.values.description == stored
+
+
+def test_previous_escaped_xml_summary_requires_review_instead_of_silent_replacement():
+    series, issue = snapshots(description="A &amp; B")
+    source = origin("description").model_copy(update={"source": MetadataSource.GCD_LOCAL})
+    issue = issue.model_copy(update={"origins": (source,)})
+    embedded = files("<ComicInfo><Summary>A &amp;amp; B</Summary></ComicInfo>")
+    with pytest.raises(ArchiveMetadataRenderError, match="unreconciled_field"):
+        render_archive_metadata(series, issue, embedded, previous_issue=issue, replace_managed=True)
+
+
 def test_paired_core_output_uses_one_snapshot_and_validates_offline():
     series, issue = snapshots(
         title="Part <One>",
@@ -100,6 +129,22 @@ def test_paired_core_output_uses_one_snapshot_and_validates_offline():
     assert {e.identity for e in mi.evidence} == {CV_SERIES, CV_ISSUE}
     assert "[cv_issue_id:7]" in ci.findtext("Notes")
     assert "[cv_vol_id:42]" in ci.findtext("Notes")
+
+
+def test_reviewed_notes_keep_generated_ids_in_comicinfo_and_never_truncate():
+    series, issue = snapshots(notes="Reviewed")
+    issue = issue.model_copy(update={"origins": (origin("notes", user=True),)})
+    source = files(ci="<ComicInfo><Notes>Source [CVDB0014]</Notes></ComicInfo>")
+    result = render_archive_metadata(
+        series, issue, source, reviewed_xml_fields=frozenset({"notes"})
+    )
+    assert ET.fromstring(result.comicinfo).findtext("Notes") == (
+        "Reviewed [CVDB0014] [cv_vol_id:42] [cv_issue_id:7]"
+    )
+    assert ET.fromstring(result.metroninfo).findtext("Notes") == "Reviewed"
+    oversized = issue.model_copy(update={"values": MetadataValues(notes="x" * 4096)})
+    with pytest.raises(ArchiveMetadataRenderError, match="unsafe_note_edit"):
+        render_archive_metadata(series, oversized, source, reviewed_xml_fields=frozenset({"notes"}))
 
 
 def test_long_synopsis_round_trips_in_both_documents_without_truncation():
@@ -355,6 +400,20 @@ def test_exact_issue_anchor_allows_series_separator_aliases(embedded, canonical)
     pair = render_archive_metadata(series, issue, incoming)
     assert ET.fromstring(pair.comicinfo).findtext("Series") == canonical
     assert parse_metroninfo(pair.metroninfo).series == canonical
+
+
+def test_clearing_web_references_keeps_the_exact_comicvine_match():
+    series, issue = snapshots()
+    issue = issue.model_copy(update={"origins": (origin("web_links", user=True),)})
+    anchor = "https://comicvine.gamespot.com/issue/4000-7/"
+    pair = render_archive_metadata(
+        series,
+        issue,
+        files(ci=f"<ComicInfo><Web>https://example.org/notes {anchor}</Web></ComicInfo>"),
+        reviewed_xml_fields=frozenset({"web_links"}),
+    )
+    assert ET.fromstring(pair.comicinfo).findtext("Web") == anchor
+    assert ET.fromstring(pair.metroninfo).find("URLs") is None
 
 
 @pytest.mark.parametrize(
@@ -664,6 +723,39 @@ def test_unchanged_credit_resource_ids_survive_the_round_trip():
     assert ET.fromstring(result.metroninfo).find("Credits/Credit/Roles/Role").get("id") == "2"
 
 
+@pytest.mark.parametrize(
+    "reviewed,old_name,old_role,extra_credit",
+    [
+        (False, "Creator", "writer", ""),
+        (True, "Renamed", "writer", ""),
+        (True, "Creator", "penciller", ""),
+        (True, "Creator", "writer", '<Credit><Creator id="other">Creator</Creator></Credit>'),
+        (True, "Creator", "writer", '<Credit><Creator id="other">creator</Creator></Credit>'),
+    ],
+)
+def test_credit_addition_does_not_authorize_resource_changes(
+    reviewed, old_name, old_role, extra_credit
+):
+    series, issue = snapshots(
+        credits=(
+            {"name": old_name, "role": old_role},
+            {"name": "Translator", "role": "translator"},
+        )
+    )
+    issue = issue.model_copy(update={"origins": (origin("credits", user=True),)})
+    incoming = files(
+        mi=metron(
+            '<IDS><ID source="Comic Vine" primary="true">7</ID></IDS><Credits>'
+            '<Credit><Creator id="88">Creator</Creator><Roles>'
+            '<Role id="2">Writer</Role></Roles></Credit>' + extra_credit + "</Credits>"
+        )
+    )
+    with pytest.raises(ArchiveMetadataRenderError, match="resource_metadata_change"):
+        render_archive_metadata(
+            series, issue, incoming, reviewed_xml_fields=frozenset({"credits"} if reviewed else ())
+        )
+
+
 def test_old_schema_version_is_read_but_new_output_is_schema_11():
     incoming = files(mi=metron().replace("<MetronInfo>", '<MetronInfo version="1.0">'))
     result = render_archive_metadata(*snapshots(), incoming)
@@ -675,6 +767,25 @@ def test_unknown_role_is_reviewable_not_silently_changed_to_other():
     series, issue = snapshots(credits=({"name": "Creator", "role": "invented role"},))
     with pytest.raises(ArchiveMetadataRenderError, match="invalid_output"):
         render_archive_metadata(series, issue, files())
+
+
+def test_watchmen_gcd_illustrations_credit_survives_paired_edit():
+    series, issue = snapshots(
+        description="Reviewed summary",
+        credits=({"name": "Creator", "role": "cover, illustrations, inker, letterer, penciller"},),
+    )
+    pair = render_archive_metadata(series, issue, files())
+    validate_metroninfo_xml(pair.metroninfo)
+    assert {r.value for r in parse_metroninfo(pair.metroninfo).credits[0].roles} == {
+        "Cover",
+        "Illustrator",
+        "Inker",
+        "Letterer",
+        "Penciller",
+    }
+    parsed = reconcile_archive_metadata(files(pair.comicinfo.decode(), pair.metroninfo.decode()))
+    assert not parsed.differences
+    assert parsed.issue.credits == issue.values.credits
 
 
 def test_primary_cannot_be_selected_from_observed_ids():

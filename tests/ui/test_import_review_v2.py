@@ -221,7 +221,7 @@ async def test_v2_ready_table_and_gate_preserve_file_selection(authenticated_cli
         "Select all on this page",
         "Series",
         "Files",
-        "ComicVine match",
+        "Series match",
         "Confidence",
         "Actions",
     ]
@@ -231,6 +231,212 @@ async def test_v2_ready_table_and_gate_preserve_file_selection(authenticated_cli
     assert "Imports now" in gate
     assert "Stays behind" in gate
     assert "Follow-up" in gate
+
+
+@pytest.mark.parametrize("series_id", ["21", "999"])
+@pytest.mark.parametrize("namespace", ["metron", "gcd"])
+async def test_metron_folder_review_is_selectable_without_comicvine_controls(
+    authenticated_client, sec_db, tmp_path, series_id, namespace
+):
+    from pullbox.core.metadata_identity import IdentityNamespace
+    from pullbox.schemas.import_job import ImportJobCreate
+    from tests.integration.test_metron_folder_import import _archive, _service, _setup
+
+    async with sec_db() as session:
+        root, _, _ = await _setup(session, tmp_path, namespace=IdentityNamespace(namespace))
+        source = tmp_path / "source"
+        _archive(source / "Unsorted" / "unidentified.cbz", series_id=series_id, primary=namespace)
+        service = _service()
+        job = await service.create_job(
+            session,
+            ImportJobCreate(
+                source_path=str(source), source_type="filesystem", target_library_root_id=root.id
+            ),
+        )
+        await service.start_scan(session, job.id)
+        await session.commit()
+        job_id = job.id
+    lane = "ready" if series_id == "21" else "decide"
+    response = await authenticated_client.get(f"/import/{job_id}/review-partial?status={lane}")
+    assert response.status_code == 200
+    workspace = response.text.split('id="import-review-workspace"', 1)[1]
+    assert "Search ComicVine" not in workspace
+    assert "Change ComicVine match" not in workspace
+    assert 'data-testid="import-review-cv-id-link"' not in workspace
+    if series_id == "21":
+        assert f"{'GCD' if namespace == 'gcd' else 'Metron'} identity" in workspace
+        assert "data-import-review-duplicate-selectable" in workspace
+        assert 'data-testid="import-review-file-select"' in workspace
+        assert "1 ready" in workspace
+        assert "Harbor Lights" in workspace
+    else:
+        assert "Skip series" in workspace
+        assert "Recheck linked metadata" in workspace
+        assert 'data-testid="import-review-metron-recheck"' in workspace
+        if namespace == "metron":
+            assert 'data-testid="import-review-metron-preview"' in workspace
+            assert "Preview Metron series" in workspace
+            assert 'href="/series/add"' not in workspace
+        else:
+            assert 'data-testid="import-review-metron-preview"' not in workspace
+            assert 'data-testid="import-review-gcd-preview"' in workspace
+            assert "Preview GCD series" in workspace
+            assert 'href="/series/add"' not in workspace
+            assert "Metron identity" not in workspace
+        assert f"{'GCD' if namespace == 'gcd' else 'Metron'} identity needs review" in workspace
+        assert "More than one series fits" not in workspace
+
+
+async def test_gcd_review_recheck_uses_corrected_local_identity(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from sqlalchemy import select
+
+    from pullbox.core.metadata_identity import IdentityNamespace
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.import_job import ImportedFile, ImportedFileStatus
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.schemas.import_job import ImportJobCreate
+    from tests.integration.test_metron_folder_import import _archive, _service, _setup
+    from tests.ui.test_import_safety_bulk_ui import _csrf_header_for
+
+    trigger = Mock()
+    monkeypatch.setattr("pullbox.tasks.import_task.trigger_import_series_rematch", trigger)
+    async with sec_db() as session:
+        root, _, issue = await _setup(session, tmp_path, namespace=IdentityNamespace.GCD)
+        link = (await session.scalars(select(SeriesExternalIdentity))).one()
+        link.verification_state = IdentityVerificationState.STALE
+        source = tmp_path / "source"
+        _archive(source / "Unsorted" / "test.cbz", primary="GCD")
+        service = _service()
+        job = await service.create_job(
+            session,
+            ImportJobCreate(
+                source_path=str(source), source_type="filesystem", target_library_root_id=root.id
+            ),
+        )
+        await service.start_scan(session, job.id)
+        file = (await session.scalars(select(ImportedFile))).one()
+        job_id, group_id, file_id, issue_id = job.id, file.import_series_id, file.id, issue.id
+        assert file.status == ImportedFileStatus.NO_MATCH
+        link.verification_state = IdentityVerificationState.VERIFIED
+        await session.commit()
+    response = await authenticated_client.post(
+        f"/import/{job_id}/series/{group_id}/identity-recheck",
+        headers=_csrf_header_for(authenticated_client),
+    )
+    assert response.status_code == 202, response.text
+    trigger.assert_called_once_with(job_id, group_id)
+    async with sec_db() as session:
+        await service.rematch_imported_series_files(session, job_id, group_id)
+        file = await session.get(ImportedFile, file_id)
+        assert file.status == ImportedFileStatus.MATCHED
+        assert file.matched_issue_id == issue_id and not file.include_in_import
+
+
+async def test_metron_review_recheck_queues_local_rematch(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.import_job import ImportedFile, ImportedFileStatus
+    from tests.integration.test_metron_import_recheck import _unlinked_scan
+    from tests.ui.test_import_safety_bulk_ui import _csrf_header_for
+
+    trigger = Mock()
+    monkeypatch.setattr("pullbox.tasks.import_task.trigger_import_series_rematch", trigger)
+    async with sec_db() as session:
+        _, job, group, file, link, _, _, _ = await _unlinked_scan(session, tmp_path)
+        job_id, group_id, file_id = job.id, group.id, file.id
+        link.verification_state = IdentityVerificationState.VERIFIED
+        await session.commit()
+    response = await authenticated_client.post(
+        f"/import/{job_id}/series/{group_id}/metron-recheck",
+        headers=_csrf_header_for(authenticated_client),
+    )
+    assert response.status_code == 202
+    trigger.assert_called_once_with(job_id, group_id)
+    async with sec_db() as session:
+        file = await session.get(ImportedFile, file_id)
+        assert file.status == ImportedFileStatus.PENDING
+        assert file.include_in_import is False
+    # A duplicate click cannot start another worker while the first is pending.
+    response = await authenticated_client.post(
+        f"/import/{job_id}/series/{group_id}/metron-recheck",
+        headers=_csrf_header_for(authenticated_client),
+    )
+    assert response.status_code == 409
+    assert trigger.call_count == 1
+
+
+async def test_metron_review_recheck_without_verified_link_is_actionable(
+    authenticated_client, sec_db, tmp_path
+):
+    from tests.integration.test_metron_import_recheck import _unlinked_scan
+    from tests.ui.test_import_safety_bulk_ui import _csrf_header_for
+
+    async with sec_db() as session:
+        _, job, group, _, _, _, _, _ = await _unlinked_scan(session, tmp_path)
+        job_id, group_id = job.id, group.id
+    response = await authenticated_client.post(
+        f"/import/{job_id}/series/{group_id}/metron-recheck",
+        headers=_csrf_header_for(authenticated_client),
+    )
+    assert response.status_code == 409
+    assert "Add or link the correct Metron series" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("blocked", [None, "busy", "skipped", "mixed", "other_job", "mylar"])
+async def test_metron_import_add_preview_uses_saved_identity_and_review_scope(
+    authenticated_client, sec_db, tmp_path, blocked
+):
+    from pullbox.models.import_job import ImportJobStatus, ImportSeriesStatus, ImportSourceType
+    from tests.integration.test_metron_import_recheck import _unlinked_scan
+
+    async with sec_db() as session:
+        _, job, group, file, _, _, _, _ = await _unlinked_scan(session, tmp_path)
+        if blocked == "busy":
+            job.status = ImportJobStatus.IMPORTING
+        elif blocked == "skipped":
+            group.status = ImportSeriesStatus.SKIPPED
+        elif blocked == "mixed":
+            group.diagnostics = {
+                "metron_import": {
+                    "identities": [
+                        {"namespace": "metron", "id": "21"},
+                        {"namespace": "metron", "id": "22"},
+                    ]
+                }
+            }
+        elif blocked == "mylar":
+            job.source_type = ImportSourceType.MYLAR3
+        await session.commit()
+        job_id = job.id + (1 if blocked == "other_job" else 0)
+        group_id, root_id = group.id, job.target_library_root_id
+        before = (group.status, group.series_id, file.status, file.include_in_import)
+    response = await authenticated_client.get(f"/import/{job_id}/series/{group_id}/metron-preview")
+    if blocked:
+        assert response.status_code == (404 if blocked == "other_job" else 409)
+    else:
+        assert response.status_code == 200
+        assert response.json()["external_id"] == "21"
+        assert response.json()["source"] == "metron_api"
+        assert response.json()["library_root_id"] == root_id
+        assert "no-store" in response.headers["cache-control"]
+    async with sec_db() as session:
+        from pullbox.models.import_job import ImportedFile, ImportedSeries
+
+        current_group = await session.get(ImportedSeries, group_id)
+        current_file = await session.get(ImportedFile, file.id)
+        assert (
+            current_group.status,
+            current_group.series_id,
+            current_file.status,
+            current_file.include_in_import,
+        ) == before
 
 
 def _headers(html):

@@ -7,7 +7,8 @@ function seriesMetadataPropagation(seriesId) {
     options: [{key:"title",label:"Series name"}, {key:"publisher",label:"Publisher"},
       {key:"language",label:"Language"}, {key:"format",label:"Publication format"},
       {key:"sort_title",label:"Series sort name"}, {key:"year_start",label:"Series start year"},
-      {key:"volume",label:"Series volume"}],
+      {key:"volume",label:"Series volume"}, {key:"volume_count",label:"Total volumes"},
+      {key:"publication_titles",label:"Alternate publication titles"}],
     destroy() { this.disposed = true; this.generation++; clearTimeout(this.timer); },
     async request(url, body) {
       const response = await fetch(url, body === undefined ? {cache:"no-store"} : {
@@ -26,13 +27,28 @@ function seriesMetadataPropagation(seriesId) {
     },
     close() { this.open = false; if (this.trigger && this.trigger.isConnected) this.trigger.focus({preventScroll:true}); },
     active() { return !!this.report && this.report.job && !["COMPLETED","FAILED","CANCELLED"].includes(this.report.job.state); },
+    paused() { return this.report?.job?.state === "PAUSED"; },
+    statusText() {
+      if (this.paused()) return this.report.mode === "preview"
+        ? "Preview paused. Resume to finish checking files." : "Update paused. Resume to finish the approved files.";
+      if (!this.active()) return this.summary();
+      if (this.report.job.state === "CANCELLING") return "Cancelling unfinished files...";
+      return this.report.mode === "preview" ? "Checking comic files..." : "Updating approved files...";
+    },
     ready() { return this.report && this.report.mode === "preview" && !this.active() && this.approved; },
     invalidate() { this.approved = false; },
+    editSeriesMetadata() {
+      const editor = document.getElementById("series-metadata-edit-" + seriesId);
+      if (!editor || editor.disabled) { this.error = "The series editor is not ready yet. Try again shortly."; return; }
+      this.error = ""; this.invalidate(); this.close();
+      this.$nextTick(() => { editor.focus({preventScroll:true}); editor.click(); });
+    },
     count(key) { return this.report && this.report.counts ? this.report.counts[key] || 0 : 0; },
     summary() {
       const cancelled = this.count("cancelled") ? "; " + this.count("cancelled") + " cancelled" : "";
+      const unfinished = this.count("unfinished") ? "; " + this.count("unfinished") + " not finished" : "";
       return (this.report && this.report.mode === "write" ? this.count("written") + " updated; " + this.count("current") + " already current; " + this.count("attention") + " need attention" :
-        this.count("ready") + " ready; " + this.count("current") + " already current; " + this.count("attention") + " need attention") + cancelled;
+        this.count("ready") + " ready; " + this.count("current") + " already current; " + this.count("attention") + " need attention") + cancelled + unfinished;
     },
     toggle(id) { this.selected = this.selected.includes(id) ? this.selected.filter(value => value !== id) : this.selected.concat([id]); },
     async load() {
@@ -44,7 +60,7 @@ function seriesMetadataPropagation(seriesId) {
         this.report = data.job ? data : null;
         if (data.job && (!previous || previous.id !== data.job.id)) {
           this.fields = data.fields || []; this.selected = data.ready_ids || []; this.approved = data.mode === "preview";
-        } else if (data.job && data.mode === "preview" && previous && ["QUEUED","RUNNING","CANCELLING"].includes(previous.state)) {
+        } else if (data.job && data.mode === "preview" && previous && ["QUEUED","RUNNING","PAUSED","CANCELLING"].includes(previous.state)) {
           this.selected = data.ready_ids || [];
         }
       } catch (error) { if (!this.disposed && generation === this.generation) this.error = error.message; }
@@ -64,15 +80,15 @@ function seriesMetadataPropagation(seriesId) {
     preview() { if (this.fields.length) return this.start("preview", {fields:this.fields}); },
     write() { if (this.ready() && this.selected.length) return this.start("write", {job_id:this.report.job.id, issue_ids:this.selected}); },
     retry() { if (this.report && this.report.retryable) return this.start("retry", {job_id:this.report.job.id}); },
-    async cancel() {
-      if (this.busy || !this.active()) return;
+    async control(action) {
+      if (this.busy || !this.active() || (action === "resume" && !this.paused())) return;
       this.busy = true; this.error = "";
-      try { await this.request("/api/v1/utilities/jobs/" + this.report.job.id + "/cancel", {}); await this.load(); }
+      try { await this.request("/api/v1/utilities/jobs/" + this.report.job.id + "/" + action, {}); await this.load(); }
       catch (error) { this.error = error.message; }
       finally { this.busy = false; }
     },
     async turnPage(delta) { this.page += delta; await this.load(); },
-    label(outcome) { return {ready:"Ready to update", current:"Already current", written:"Updated", attention:"Needs attention", cancelled:"Cancelled", pending:"Pending", running:"Working"}[outcome] || outcome; },
+    label(outcome) { return {ready:"Ready to update", current:"Already current", written:"Updated", attention:"Needs attention", unfinished:"Not finished", cancelled:"Cancelled", pending:"Pending", running:"Working"}[outcome] || outcome; },
     escape(event) { if (this.open) { event.preventDefault(); event.stopPropagation(); this.close(); } },
     trapFocus(event) {
       if (!this.open) return;

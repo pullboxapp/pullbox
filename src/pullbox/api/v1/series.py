@@ -20,6 +20,7 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from pullbox.schemas.issue import IssueListResponse
+from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.schemas.series import (
     SeriesBulkDelete,
@@ -28,6 +29,7 @@ from pullbox.schemas.series import (
     SeriesDeleteContextRequest,
     SeriesDeleteContextResponse,
     SeriesListResponse,
+    SeriesRefreshResponse,
     SeriesResponse,
     SeriesUpdate,
     SourceSeriesCreate,
@@ -43,9 +45,15 @@ from pullbox.services.metadata_series_adoption import (
     fetch_source_series_bundle,
 )
 from pullbox.services.metadata_service import MetadataService
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.search_targets import load_series_wanted_search_targets
-from pullbox.services.series_service import SeriesService
+from pullbox.services.series_metadata_links import SOURCE_LABELS
+from pullbox.services.series_service import SeriesService, want_auto_skipped_issues
+from pullbox.services.series_sidecar import (
+    create_added_series_sidecar,
+    sync_refreshed_series_sidecars,
+)
 from pullbox.services.whats_new_actions import (
     WhatsNewSelectionError,
     link_confirmed_release,
@@ -283,17 +291,7 @@ async def bulk_update_series(
         updated += int(result.rowcount or 0)  # type: ignore[attr-defined]
 
         if body.monitored:
-            issue_result = await session.execute(
-                update(Issue)
-                .where(
-                    Issue.series_id.in_(chunk),
-                    Issue.status == IssueStatus.SKIPPED,
-                    Issue.manual_skip.is_(False),
-                )
-                .values(status=IssueStatus.WANTED)
-                .returning(Issue.id, Issue.series_id)
-            )
-            wanted_issues = list(issue_result.all())
+            wanted_issues = await want_auto_skipped_issues(session, chunk)
             issues_updated += len(wanted_issues)
             for issue_id, series_id in wanted_issues:
                 await event_bus.emit(IssueWanted(issue_id=issue_id, series_id=series_id))
@@ -326,6 +324,16 @@ async def bulk_delete_series(
     session: DbSession,
 ) -> dict[str, int]:
     """Bulk-delete multiple series."""
+    from pullbox.services.story_arc_series_detachment import (
+        check_series_arc_work,
+        reserve_series_arc_work,
+    )
+
+    if len(body.series_ids) > 1:
+        if body.delete_files or body.delete_folder:
+            await reserve_series_arc_work(session, body.series_ids)
+        else:
+            await check_series_arc_work(session, body.series_ids)
     deleted = 0
     skipped = 0
     for sid in body.series_ids:
@@ -394,6 +402,7 @@ async def add_series(
     _user: AuthenticatedUser,
     session: DbSession,
     request: Request,
+    response: Response,
 ) -> SeriesResponse:
     """Add a source-selected series, retaining the legacy ComicVine request."""
     search_on_add = await load_search_on_add_default(session)
@@ -401,13 +410,17 @@ async def add_series(
         raise ValidationError("Search on add is now controlled by the global import policy.")
 
     if isinstance(body, SourceSeriesCreate):
+        if body.create_series_json:
+            await require_interactive_auth(request, _user)
         actor_user_id = _user.id
         if body.whats_new_selection is not None:
             if not get_settings().metadata_whats_new_actions_enabled:
                 raise HTTPException(404, "Release discovery actions are not enabled.")
             await require_interactive_auth(request, _user)
             try:
-                await validate_release_selection(session, body.whats_new_selection)
+                selected = await validate_release_selection(session, body.whats_new_selection)
+                if body.whats_new_existing_link is not None and selected.locg_series_id is None:
+                    raise WhatsNewSelectionError("This release has no stable series ID to link.")
             except WhatsNewSelectionError as exc:
                 raise HTTPException(409, str(exc)) from exc
         gcd_enabled = get_settings().metadata_gcd_api_v2_enabled
@@ -434,14 +447,41 @@ async def add_series(
                 library_root_id=body.library_root_id,
                 search_on_add=search_on_add,
                 event_bus=get_event_bus(),
+                expected_existing_series_id=body.whats_new_existing_link.series_id
+                if body.whats_new_existing_link
+                else None,
             ) as result:
                 if body.whats_new_selection is not None:
                     await link_confirmed_release(
-                        session, body.whats_new_selection, result.series.id, actor_user_id
+                        session,
+                        body.whats_new_selection,
+                        result.series.id,
+                        actor_user_id,
+                        reviewed_link=body.whats_new_existing_link,
                     )
-                response = await _load_series_response(session, result.series.id)
-            return response
+                record = await _load_series_response(session, result.series.id)
+            if body.create_series_json:
+                outcome = (
+                    await create_added_series_sidecar(session, result)
+                    if result.created
+                    else "existing"
+                )
+                response.headers["X-Pullbox-Series-Json"] = outcome
+                logger.info("series_add_sidecar_result", series_id=record.id, outcome=outcome)
+            return record
         except SeriesAdoptionError as exc:
+            if exc.status is SourceStatus.RATE_LIMITED:
+                reason = source_access_detail(
+                    SourceOutcome(
+                        source=body.source,
+                        status=exc.status,
+                        retry_after_seconds=exc.retry_after_seconds,
+                    )
+                )
+                raise HTTPException(
+                    409,
+                    f"{SOURCE_LABELS[body.source]}: {reason}. Select Retry preview to continue.",
+                ) from exc
             raise HTTPException(409, str(exc)) from exc
         except (
             WhatsNewSelectionError,
@@ -629,12 +669,14 @@ async def search_series(
     }
 
 
-@router.post("/{series_id}/refresh", response_model=SeriesResponse)
+@router.post("/{series_id}/refresh", response_model=SeriesRefreshResponse)
 async def refresh_series(
     series_id: int,
+    request: Request,
+    response: Response,
     _user: AuthenticatedUser,
     session: DbSession,
-) -> SeriesResponse:
+) -> SeriesRefreshResponse:
     """Refresh metadata and the issue catalog from configured, verified sources."""
     from pullbox.services.metadata_series_refresh import (
         SeriesRefreshError,
@@ -650,11 +692,25 @@ async def refresh_series(
             detail="Initial metadata sync is already in progress.",
         )
     try:
-        async with source_series_refresh_transaction(session, series_id):
-            response = await _load_series_response(session, series_id)
-        return response
+        async with source_series_refresh_transaction(session, series_id) as notices:
+            record = await _load_series_response(session, series_id)
+            refreshed = SeriesRefreshResponse(**record.model_dump(), notices=notices)
     except SeriesRefreshError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        detail = " ".join((str(exc), *exc.notices))
+        raise HTTPException(status_code=409, detail=detail) from exc
+    if getattr(request.state, "auth_method", None) in {"session", "local_bypass"}:
+        sidecars = await sync_refreshed_series_sidecars(session, series_id)
+        if sidecars is not None:
+            response.headers["X-Pullbox-Series-Json"] = sidecars.outcome
+            if sidecars.counts is not None:
+                response.headers["X-Pullbox-Series-Json-Counts"] = json.dumps(sidecars.counts)
+            logger.info(
+                "series_refresh_sidecar_result",
+                series_id=series_id,
+                outcome=sidecars.outcome,
+                folders=sidecars.counts,
+            )
+    return refreshed
 
 
 @router.post("/{series_id}/rename-folder", status_code=200)

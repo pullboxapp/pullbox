@@ -1,0 +1,16 @@
+"""Run the activity expiry and owner reconciliation contracts on migrated PostgreSQL."""
+
+from tests.integration.test_postgres_mylar import db_session as db_session
+from tests.integration.test_postgres_mylar import migrated_database as migrated_database
+from tests.unit import test_download_operation_reconciliation as downloads
+from tests.unit import test_operation_activity as activity
+from tests.unit import test_operation_progress as progress
+
+test_expiry_and_real_retry = (
+    progress.test_repeated_completion_does_not_restart_activity_expiry_but_a_real_retry_does
+)
+test_new_failure = progress.test_materially_new_failure_clears_an_old_acknowledgement
+test_expiry_boundary = activity.test_completion_disappears_at_grace_boundary
+test_repair = downloads.test_repair_legacy_activity
+test_deleted_series = downloads.test_series_deletion_retires_durable_activity
+test_cancelled_owner = downloads.test_legacy_cancellation_is_not_left_as_actionable_failure

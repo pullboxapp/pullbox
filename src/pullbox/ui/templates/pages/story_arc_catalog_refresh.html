@@ -77,6 +77,9 @@
     <div role="alert" class="rounded-lg border border-pb-error/40 bg-pb-error/10 px-4 py-3 text-sm text-pb-text">
       <p class="font-semibold">Couldn't finish the update check</p>
       <p class="mt-1">{{ error_message }}</p>
+      {% if revalidate_gcd %}
+        <a class="btn-ghost mt-3" href="/settings?tab=metadata&amp;gcd_arc_check={{ story_arc_id }}.{{ source_revision }}#gcd-local-path">Review GCD Local settings</a>
+      {% endif %}
     </div>
   {% elif preview and not preview.membership_complete %}
     <div role="alert" class="rounded-lg border border-pb-warning/40 bg-pb-warning/10 px-4 py-3 text-sm text-pb-text">

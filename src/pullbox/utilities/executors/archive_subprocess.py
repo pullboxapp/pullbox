@@ -157,12 +157,14 @@ async def embed_comicinfo_in_cbz_interruptible(
     *,
     cancellation_check: ControlCheck | None = None,
     progress_callback: ProgressCallback | None = None,
+    protect_import_pair: bool = False,
 ) -> bool:
     """Rewrite ComicInfo.xml in a child process that can be terminated on cancel."""
     temp_path = cbz_path.with_name(f"{cbz_path.name}.pullbox-write.tmp")
     progress_state_path = _create_progress_state_path(cbz_path.parent)
     payload = {
         "cbz_path": str(cbz_path),
+        "protect_import_pair": protect_import_pair,
         "data": data,
         "temp_path": str(temp_path),
         "progress_path": str(progress_state_path),
@@ -250,6 +252,7 @@ async def _materialize_cbz_with_comicinfo_inline(
     progress_callback: ProgressCallback | None = None,
 ) -> bool:
     """Materialize a tiny CBZ without paying child Python startup cost."""
+    from pullbox.services.import_comicinfo_pair import render_open_import_pair
     from pullbox.utilities.comicinfo import materialize_cbz_with_comicinfo
 
     if cancellation_check is not None:
@@ -276,6 +279,7 @@ async def _materialize_cbz_with_comicinfo_inline(
         transfer_method=transfer_method,
         temp_path=temp_path,
         progress_callback=sync_progress_callback if progress_callback is not None else None,
+        pair_renderer=render_open_import_pair,
     )
     for future in progress_futures:
         await asyncio.wrap_future(future)
@@ -751,6 +755,11 @@ def _worker_transfer(payload: dict[str, Any]) -> dict[str, Any]:
 def _worker_embed(payload: dict[str, Any]) -> dict[str, Any]:
     from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz
 
+    renderer = None
+    if payload.get("protect_import_pair"):
+        from pullbox.services.import_comicinfo_pair import render_open_import_pair
+
+        renderer = render_open_import_pair
     cbz_path = Path(str(payload["cbz_path"]))
     data = dict(payload["data"])
     temp_path_raw = payload.get("temp_path")
@@ -759,6 +768,7 @@ def _worker_embed(payload: dict[str, Any]) -> dict[str, Any]:
     changed = embed_comicinfo_in_cbz(
         cbz_path,
         data,
+        pair_renderer=renderer,
         temp_path=temp_path,
         progress_callback=(
             None
@@ -776,6 +786,7 @@ def _worker_embed(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _worker_materialize_embed(payload: dict[str, Any]) -> dict[str, Any]:
+    from pullbox.services.import_comicinfo_pair import render_open_import_pair
     from pullbox.utilities.comicinfo import materialize_cbz_with_comicinfo
 
     source = Path(str(payload["source"]))
@@ -789,6 +800,7 @@ def _worker_materialize_embed(payload: dict[str, Any]) -> dict[str, Any]:
         source,
         target,
         data,
+        pair_renderer=render_open_import_pair,
         transfer_method=transfer_method,
         temp_path=temp_path,
         progress_callback=(

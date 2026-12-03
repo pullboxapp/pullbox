@@ -418,6 +418,31 @@ class TestCreatePendingMatch:
         assert pending.match_details["parsed_year"] == 2026
         assert pending.match_details["artifact_host_kind"] == "datanodes"
 
+    @pytest.mark.asyncio
+    async def test_reopening_attempt_replaces_pack_comparison(
+        self, db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.services.intervention_service import InterventionService
+
+        svc = InterventionService()
+        fields = {"Series issue count": {"Library": "5", "ComicInfo.xml": "7"}}
+        async with db_factory.begin() as session:
+            issue = await _seed_issue(session)
+            attempt = await _seed_direct_attempt(session, issue.id)
+            attempt.failure_code = "direct_pack_member_metadata"
+            row = await svc.create_direct_attempt_intervention(
+                session, attempt, compared_fields=fields
+            )
+            assert row.match_details["pack_compared_fields"] == fields
+            row = await svc.create_direct_attempt_intervention(session, attempt)
+            assert "pack_compared_fields" not in row.match_details
+            attempt.failure_code = "direct_metadata_review_required"
+            row = await svc.create_direct_attempt_intervention(
+                session, attempt, compared_fields=fields
+            )
+            assert "pack_compared_fields" not in row.match_details
+            assert "pack_review_reason" not in row.match_details
+
 
 # ── TestApproveMatch ──────────────────────────────────────────────────
 

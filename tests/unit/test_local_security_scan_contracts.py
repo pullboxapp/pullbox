@@ -1,5 +1,7 @@
 """Exercise local scan gates without Docker, network access, or real findings."""
 
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -117,13 +119,14 @@ def test_docker_security_runs_before_smoke_and_stops_on_failure(
 
     commands = Path(env["SCAN_TRACE"]).read_text().splitlines()
     runtime = "docker run --rm -i --entrypoint python pullbox:local -"
-    scan = "grype docker:pullbox:local --config .grype.yaml --fail-on high --output table"
+    scan = "grype docker:pullbox:local --config .grype-ci.yaml --fail-on high --output table"
     assert runtime in commands
     if failure == "RUNTIME_STATUS":
         assert commands[-1] == runtime
         assert scan not in commands
     else:
         assert commands.index(runtime) < commands.index(scan)
+        assert commands.index("bash scripts/check_ci_grype_review.sh") < commands.index(scan)
     assert (result.returncode == 0) == (failure is None)
     assert (commands[-1] == "smoke-started") == (failure is None)
 
@@ -144,33 +147,158 @@ def test_local_and_remote_scanners_share_pins_and_blocking_policy() -> None:
             assert scan["grype-version"] == "v0.110.0"
             assert scan["fail-build"] is True
             assert scan["severity-cutoff"] == "high"
-            assert scan["config"] == ".grype.yaml"
+            if name == "docker-validate.yml":
+                assert scan["config"] == ".grype-ci.yaml"
+                steps = [s for job in workflow["jobs"].values() for s in job.get("steps", [])]
+                guard = next(
+                    i
+                    for i, s in enumerate(steps)
+                    if s.get("run") == "bash scripts/check_ci_grype_review.sh"
+                )
+                assert guard < next(i for i, s in enumerate(steps) if s.get("with") is scan)
+            else:
+                assert scan["config"] == (
+                    "${{ needs.build.outputs.edge-197 == 'true' "
+                    "&& '.grype-ci.yaml' || '.grype.yaml' }}"
+                )
     makefile = (ROOT / "Makefile").read_text()
     assert 'bash scripts/run_secret_scans.sh "$(GITLEAKS)" "$(SECRET_SCAN_BASE)"' in makefile
 
 
-def test_release_exceptions_are_limited_to_seventeen_exact_matches() -> None:
-    config_text = (ROOT / ".grype.yaml").read_text()
+def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
+    grant = next((s for s in jobs["build"]["steps"] if s.get("id") == "edge-197"), None)
+    assert grant is not None, "the edge exception must be bound to the merged PR"
+    assert "workflow_dispatch" in grant["if"] and "refs/heads/develop" in grant["if"]
+    assert "pullboxapp/pullbox" in grant["if"] and "/pulls/197" in grant["run"]
+    assert ".merge_commit_sha" in grant["run"] and '"$GITHUB_SHA"' in grant["run"]
+    assert jobs["build"]["outputs"]["edge-197"] == "${{ steps.edge-197.outputs.approved }}"
+    for arch in ("amd64", "arm64"):
+        steps = jobs[f"build-{arch}"]["steps"]
+        check = next(s for s in steps if "check_edge_197_digest.sh" in s.get("run", ""))
+        assert check["if"] == "needs.build.outputs.edge-197 == 'true'"
+        assert check["env"]["DIGEST"] == "${{ steps.build.outputs.digest }}"
+        assert check["run"] == f"bash scripts/check_edge_197_digest.sh {arch}"
+        assert steps.index(check) < next(
+            i
+            for i, s in enumerate(steps)
+            if s.get("uses", "").startswith("actions/upload-artifact@")
+        )
+
+
+@pytest.mark.parametrize(
+    "change", ["none", "critical", "fix", "extra", "missing", "version", "arch", "revision"]
+)
+def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change: str) -> None:
+    reviewed = ROOT / ".grype-ci.yaml"
+    findings = [
+        {
+            "artifact": {
+                "type": rule["package"]["type"],
+                "name": rule["package"]["name"][1:-1].replace("\\+", "+"),
+                "version": rule["package"]["version"],
+            },
+            "vulnerability": {
+                "id": rule["vulnerability"],
+                "severity": "High",
+                "fix": {"state": rule["fix-state"], "versions": []},
+            },
+        }
+        for rule in yaml.safe_load(reviewed.read_text())["ignore"]
+    ]
+    if change == "critical":
+        findings[0]["vulnerability"]["severity"] = "Critical"
+    elif change == "fix":
+        findings[0]["vulnerability"]["fix"]["versions"] = ["fixed"]
+    elif change == "missing":
+        findings.pop()
+    elif change == "extra":
+        findings.append(
+            {**findings[0], "artifact": {**findings[0]["artifact"], "name": "unexpected"}}
+        )
+    elif change == "version":
+        findings[0]["artifact"]["version"] += "-other"
+    report = {
+        "descriptor": {"db": {"status": {"valid": True}}},
+        "source": {
+            "target": {
+                "os": "linux",
+                "architecture": "arm64" if change == "arch" else "amd64",
+                "labels": {
+                    "org.opencontainers.image.revision": "other"
+                    if change == "revision"
+                    else BASE_SHA
+                },
+            }
+        },
+        "matches": [],
+        "ignoredMatches": findings,
+    }
+    (tmp_path / "report.json").write_text(json.dumps(report))
+    shutil.copyfile(reviewed, tmp_path / reviewed.name)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "check_ci_grype_review.sh").write_text("exit 0\n")
+    (scripts / "install_ci_tool.sh").write_text('cp fake-grype "$2/grype"\n')
+    scanner = tmp_path / "fake-grype"
+    scanner.write_text("#!/bin/sh\ncat report.json\n")
+    scanner.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/check_edge_197_digest.sh"), "amd64"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_REF": "refs/heads/develop",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": BASE_SHA,
+            "DIGEST": "sha256:" + "1" * 64,
+            "GHCR_IMAGE": "example.invalid/pullbox",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if change == "none":
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+
+
+def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
+    config_text = (ROOT / ".grype-ci.yaml").read_text()
     config = yaml.safe_load(config_text)
     expected = (
         {
-            (cve, name, "14.2.0-19+dhi5")
+            (cve, name, "14.2.0-19+deb13u0+dhi9")
             for cve in ("CVE-2026-102010", "CVE-2026-95619")
             for name in ("gcc-14-base", "libgcc-s1", "libstdc++6")
         }
-        | {(cve, "libc6", "2.41-12+deb13u4+dhi1") for cve in ("CVE-2026-5435", "CVE-2026-19499")}
+        | {("CVE-2026-84243", "libc6", "2.41-12+deb13u5+dhi1")}
+        | {
+            (f"CVE-2026-{num}", "libexpat1", "2.9.0-1~deb13u1+dhi3")
+            for num in (113351, 115506, 117610, 118370, 137992)
+        }
+        | {
+            (f"CVE-2026-{num}", "libsqlite3-0", "3.46.1-7+deb13u2+dhi4")
+            for num in (119373, 119374, 119379)
+        }
+        | {
+            (f"CVE-2026-{num}", name, "3.5.9-1~deb13u1+dhi2")
+            for num in (107493, 107494, 107496, 121482, 124709, 84786, 88823, 95691, 95692)
+            for name in ("libssl3t64", "openssl", "openssl-provider-legacy")
+        }
         | {
             (cve, "libuuid1", "2.41.5-0+deb13u1+dhi3")
             for cve in ("CVE-2026-76642", "CVE-2026-78408", "CVE-2026-78409", "CVE-2026-78410")
         }
-        | {("CVE-2026-85091", "zlib1g", "1:1.3.dfsg+really1.3.1-1+dhi4")}
         | {
-            ("CVE-2025-69720", name, "6.5+20250216-2+dhi4")
+            ("CVE-2025-69720", name, "6.5+20250216-2+deb13u0+dhi5")
             for name in ("libncursesw6", "libtinfo6", "ncurses-base", "ncurses-bin")
         }
     )
     entries = config["ignore"]
-    assert len(entries) == 17
+    assert len(entries) == len(expected) == 50
     assert {
         (entry["vulnerability"], entry["package"]["name"], entry["package"]["version"])
         for entry in entries
@@ -179,7 +307,8 @@ def test_release_exceptions_are_limited_to_seventeen_exact_matches() -> None:
         for cve, name, version in expected
     }
     for entry in entries:
-        assert set(entry) == {"vulnerability", "package"}
+        assert set(entry) == {"vulnerability", "package", "fix-state"}
+        assert entry["fix-state"] in {"not-fixed", "wont-fix"}
         assert set(entry["package"]) == {"name", "version", "type"}
         assert entry["package"]["type"] == "deb"
         pattern = entry["package"]["name"]
@@ -188,15 +317,63 @@ def test_release_exceptions_are_limited_to_seventeen_exact_matches() -> None:
         assert not re.search(pattern, name + "-dev")
         if name == "libstdc++6":
             assert not re.search(pattern, "libstdcc6")
-    assert "Approved by Adam Hernandez on 2026-10-20" in config_text
-    assert "Re-review by 2026-10-31 or the next base-image refresh" in config_text
+    assert "Approved by Adam Hernandez on 2026-12-01 for shared CI only" in config_text
+    assert "Re-review by 2026-12-08 or the next base-image refresh" in config_text
     assert "Accepted risk, NOT fixes or false-positive claims" in config_text
     assert "dependency reachability remains unproven" in config_text
 
 
 def test_obsolete_container_exceptions_do_not_hide_regressions() -> None:
-    config = yaml.safe_load((ROOT / ".grype.yaml").read_text())
+    config = yaml.safe_load((ROOT / ".grype-ci.yaml").read_text())
     for entry in config["ignore"]:
         pattern = entry["package"]["name"]
-        for name in ("python", "libexpat1", "libexpat1-dev", "openssl", "libc6-dev", "zlib1g-dev"):
+        for name in ("python", "libexpat1-dev", "libssl-dev", "libc6-dev", "zlib1g", "zlib1g-dev"):
             assert not re.search(pattern, name)
+
+
+@pytest.mark.parametrize(
+    ("day", "changed", "allowed"),
+    [
+        ("2026-12-08", "", True),
+        ("2026-12-09", "", False),
+        ("2026-12-08", "runtime", False),
+        ("2026-12-08", "builder", False),
+        ("2026-12-08", "dockerfile", False),
+    ],
+)
+def test_temporary_ci_inventory_requires_current_review(
+    tmp_path: Path, day: str, changed: str, allowed: bool
+) -> None:
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    date = bins / "date"
+    date.write_text(f"#!/bin/sh\necho {day}\n")
+    date.chmod(0o755)
+    runtime = "814e5be216d2488f8df21303580f18d05273068841f0de5e1676e215c074ac5d"
+    builder = "7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
+    docker = bins / "docker"
+    docker.write_text(
+        '#!/bin/sh\ncase "$4" in\n'
+        f" *-dev) echo sha256:{'0' * 64 if changed == 'builder' else builder};;\n"
+        f" *) echo sha256:{'0' * 64 if changed == 'runtime' else runtime};;\nesac\n"
+    )
+    docker.chmod(0o755)
+    (tmp_path / "docker").mkdir()
+    dockerfile = (ROOT / "docker/Dockerfile").read_text()
+    if changed == "dockerfile":
+        dockerfile += "\nFROM different-base\n"
+    (tmp_path / "docker/Dockerfile").write_text(dockerfile)
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, str(ROOT / "scripts/check_ci_grype_review.sh")],
+        cwd=tmp_path,
+        env={"PATH": f"{bins}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert (result.returncode == 0) is allowed, result.stderr
+    if changed:
+        assert "changed" in result.stderr

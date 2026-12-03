@@ -12,10 +12,12 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from pullbox.config import get_settings
+from pullbox.models.config import SystemConfig
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
 from pullbox.models.publisher import Publisher
@@ -26,6 +28,7 @@ from pullbox.models.story_arc import (
     StoryArc,
     StoryArcLifecycle,
     StoryArcPlacement,
+    StoryArcPlacementMode,
     StoryArcPlacementOwnership,
     StoryArcPlacementState,
     StoryArcResolutionState,
@@ -59,7 +62,7 @@ def _enable_manual_story_arc_creation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         story_arc_routes,
         "get_settings",
-        lambda: SimpleNamespace(story_arc_manual_create_enabled=True),
+        lambda: get_settings().model_copy(update={"story_arc_manual_create_enabled": True}),
         raising=False,
     )
 
@@ -122,6 +125,29 @@ async def test_reorder_saves_once_without_confirmation(
     async with sec_db() as session:
         arc = await session.get(StoryArc, ids["arc"])
         assert arc is not None and arc.revision == revision + 1
+
+
+async def test_return_link_checks_existence_privately_without_rendering_the_arc(
+    authenticated_client: AsyncClient,
+    unauthenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await _seed_detail_arc(sec_db)
+    render = AsyncMock(side_effect=AssertionError("Checking a link must not load its issue list"))
+    monkeypatch.setattr(story_arc_routes, "_render_story_arc_detail", render)
+    url = f"/story-arcs/{ids['arc']}"
+    denied = await unauthenticated_client.head(url, follow_redirects=False)
+    assert denied.status_code in {401, 302, 303, 307}
+    async with sec_db.begin() as session:
+        arc = await session.get(StoryArc, ids["arc"])
+        assert arc
+        arc.lifecycle = StoryArcLifecycle.ARCHIVED
+    available = await authenticated_client.head(url)
+    assert available.status_code == 204 and not available.content
+    assert "no-store" in available.headers["cache-control"]
+    assert (await authenticated_client.head("/story-arcs/999999")).status_code == 404
+    render.assert_not_awaited()
 
 
 async def test_detail_does_not_inspect_placement_files_for_removed_cards(
@@ -744,6 +770,189 @@ async def _seed_placement_arc(
         }
 
 
+@pytest.mark.parametrize("archived", [True, False])
+async def test_delete_only_review_preserves_shared_issue_and_both_files(
+    authenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    archived: bool,
+) -> None:
+    async with sec_db.begin() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+    ids = await _seed_placement_arc(sec_db, tmp_path)
+    canonical = Path(str(ids["canonical"]))
+    copy = Path(str(ids["destination"])) / "001.cbz"
+    copy.write_bytes(canonical.read_bytes())
+    async with sec_db.begin() as session:
+        arc = await session.get(StoryArc, ids["arc"])
+        if archived:
+            arc.lifecycle = StoryArcLifecycle.ARCHIVED
+        file = (await session.scalars(select(LibraryFile))).one()
+        issue_id, file_id = file.issue_id, file.id
+        other = StoryArc(name="Another reading order")
+        session.add(other)
+        await session.flush()
+        session.add(
+            IssueStoryArc(
+                story_arc_id=other.id,
+                issue_id=issue_id,
+                sequence_number=1,
+                source_ordinal=1,
+                resolution_state=StoryArcResolutionState.RESOLVED,
+            )
+        )
+        other_id = other.id
+        session.add(
+            StoryArcPlacement(
+                issue_story_arc_id=ids["membership"],
+                library_file_id=file_id,
+                library_root_id=ids["root"],
+                placement_path=str(copy),
+                mode=StoryArcPlacementMode.COPY,
+                ownership=StoryArcPlacementOwnership.MANAGED,
+                state=StoryArcPlacementState.CURRENT,
+            )
+        )
+    url = f"/story-arcs/{ids['arc']}/delete"
+    preview_response = await authenticated_client.get(url + "/preview")
+    assert preview_response.status_code == 200
+    preview = preview_response.json()
+    assert (
+        preview["entries"],
+        preview["issues"],
+        preview["series"],
+        preview["files"],
+        preview["shared_issues"],
+        preview["placements"],
+    ) == (1, 1, 1, 1, 1, 1)
+    assert preview["token"] and not preview["blocker"]
+    headers = _csrf_header_for(authenticated_client)
+    assert (
+        await authenticated_client.post(url, json={"token": preview["token"]})
+    ).status_code == 403
+    assert (
+        await authenticated_client.post(
+            url, headers=headers, json={"token": preview["token"], "delete_files": True}
+        )
+    ).status_code == 422
+    async with sec_db.begin() as session:
+        arc = await session.get(StoryArc, ids["arc"])
+        arc.revision += 1
+    stale = await authenticated_client.post(url, headers=headers, json={"token": preview["token"]})
+    assert stale.status_code == 409
+    token = (await authenticated_client.get(url + "/preview")).json()["token"]
+    result = await authenticated_client.post(url, headers=headers, json={"token": token})
+    assert result.status_code == 200 and result.json()["deleted"] is True
+    assert (
+        await authenticated_client.post(url, headers=headers, json={"token": token})
+    ).status_code == 404
+    async with sec_db() as session:
+        assert await session.get(StoryArc, ids["arc"]) is None
+        assert await session.get(StoryArc, other_id)
+        member = (await session.scalars(select(IssueStoryArc))).one()
+        assert member.story_arc_id == other_id and member.issue_id == issue_id
+        assert await session.get(LibraryFile, file_id)
+        assert (await session.get(Issue, issue_id)).status == IssueStatus.OWNED
+    assert copy.read_bytes() == canonical.read_bytes() == b"canonical story arc issue"
+
+
+async def test_delete_preview_pages_only_this_arcs_paths_and_marks_library_registrations(
+    authenticated_client: AsyncClient, sec_db: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    ids = await _seed_placement_arc(sec_db, tmp_path)
+    directory = Path(str(ids["destination"]))
+    async with sec_db.begin() as session:
+        other = StoryArc(name="Other arc")
+        member = IssueStoryArc(story_arc=other, sequence_number=1, source_ordinal=1)
+        session.add(member)
+        await session.flush()
+        for n in range(23):
+            path = directory / f"{n:02d}.cbz"
+            session.add(
+                StoryArcPlacement(
+                    issue_story_arc_id=member.id if n == 21 else ids["membership"],
+                    library_root_id=ids["root"],
+                    placement_path=str(path),
+                    mode=StoryArcPlacementMode.COPY
+                    if n == 0
+                    else StoryArcPlacementMode.REFERENCE_ONLY,
+                    ownership=StoryArcPlacementOwnership.MANAGED
+                    if n == 0
+                    else StoryArcPlacementOwnership.REFERENCED,
+                )
+            )
+        session.add(
+            LibraryFile(
+                library_root_id=ids["root"],
+                file_path=str(directory / "00.cbz"),
+                file_name="00.cbz",
+                file_size=1,
+                file_modified_at=datetime.now(UTC),
+                file_format=FileFormat.CBZ,
+            )
+        )
+    url = f"/story-arcs/{ids['arc']}/delete"
+    a = await authenticated_client.get(url + "/placements")
+    assert a.status_code == 200 and "no-store" in a.headers["cache-control"].split(", ")
+    first = a.json()
+    assert len(first["items"]) == 20 and first["next_after"] == first["items"][-1]["id"]
+    assert first["items"][0]["registered"] is True and first["items"][0]["mode"] == "copy"
+    assert (
+        first["items"][1]["registered"] is False and first["items"][1]["ownership"] == "referenced"
+    )
+    second = (
+        await authenticated_client.get(url + f"/placements?after={first['next_after']}")
+    ).json()
+    assert [Path(p["path"]).name for p in second["items"]] == ["20.cbz", "22.cbz"]
+    assert second["next_after"] is None
+    preview = (await authenticated_client.get(url + "/preview")).json()
+    assert (preview["managed_placements"], preview["referenced_placements"]) == (1, 21)
+    assert not list(directory.iterdir())
+
+
+async def test_delete_only_waits_for_arc_work_even_after_review(
+    authenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    async with sec_db.begin() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+    ids = await _seed_placement_arc(sec_db, tmp_path)
+    url = f"/story-arcs/{ids['arc']}/delete"
+    review = await authenticated_client.get(url + "/preview")
+    assert review.status_code == 200
+    await _seed_sync_work_summary(sec_db, ids)
+    response = await authenticated_client.post(
+        url, json={"token": review.json()["token"]}, headers=_csrf_header_for(authenticated_client)
+    )
+    assert response.status_code == 409
+    blocked = (await authenticated_client.get(url + "/preview")).json()
+    assert blocked["blocker"] and not blocked["token"]
+    async with sec_db() as session:
+        assert await session.get(StoryArc, ids["arc"])
+        assert len((await session.scalars(select(StoryArcSyncWork))).all()) == 5
+
+
+async def test_delete_refuses_to_leave_orphans_when_sqlite_cascades_are_off(
+    authenticated_client: AsyncClient, sec_db: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    ids = await _seed_placement_arc(sec_db, tmp_path)
+    url = f"/story-arcs/{ids['arc']}/delete"
+    async with sec_db.begin() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+    token = (await authenticated_client.get(url + "/preview")).json()["token"]
+    async with sec_db.begin() as session:
+        await session.execute(text("PRAGMA foreign_keys=OFF"))
+    result = await authenticated_client.post(
+        url, json={"token": token}, headers=_csrf_header_for(authenticated_client)
+    )
+    assert result.status_code == 409
+    assert "foreign key" in result.json()["detail"]
+    async with sec_db() as session:
+        assert await session.get(StoryArc, ids["arc"])
+        assert await session.get(IssueStoryArc, ids["membership"])
+
+
 async def _seed_sync_work_summary(
     factory: async_sessionmaker[AsyncSession],
     ids: dict[str, int | str],
@@ -1054,7 +1263,7 @@ class TestStoryArcManagementUI:
         monkeypatch.setattr(
             story_arc_routes,
             "get_settings",
-            lambda: SimpleNamespace(story_arc_manual_create_enabled=False),
+            lambda: get_settings().model_copy(update={"story_arc_manual_create_enabled": False}),
             raising=False,
         )
 
@@ -1447,11 +1656,13 @@ class TestStoryArcManagementUI:
         assert str(ids["destination"]) in detail.text
         assert "Defaults for new arcs" in detail.text
 
+    @pytest.mark.parametrize("trash_enabled", [True, False])
     async def test_managed_placement_actions_keep_working_without_diagnostic_cards(
         self,
         authenticated_client: AsyncClient,
         sec_db: async_sessionmaker[AsyncSession],
         tmp_path: Path,
+        trash_enabled: bool,
     ) -> None:
         ids = await _seed_placement_arc(sec_db, tmp_path)
         placement_service = StoryArcPlacementSyncService()
@@ -1543,6 +1754,48 @@ class TestStoryArcManagementUI:
         assert unconfirmed.headers["location"].endswith("?error=placement")
         assert target.exists()
 
+        stale = await authenticated_client.post(
+            f"/story-arcs/{ids['arc']}/placements/{placement_id}/remove",
+            data={"confirm_managed_artifact_removal": "true", "expected_trash_enabled": "true"},
+            headers=_csrf_header_for(authenticated_client),
+            follow_redirects=False,
+        )
+        assert stale.headers["location"].endswith("?error=placement-trash-changed")
+        assert target.exists()
+
+        trash = tmp_path / "trash"
+        if trash_enabled:
+            async with sec_db.begin() as session:
+                await session.merge(
+                    SystemConfig(key="utility_trash_folder", value=str(trash), value_type="string")
+                )
+            unavailable = await authenticated_client.post(
+                f"/story-arcs/{ids['arc']}/placements/{placement_id}/remove",
+                data={"confirm_managed_artifact_removal": "true", "expected_trash_enabled": "true"},
+                headers=_csrf_header_for(authenticated_client),
+                follow_redirects=False,
+            )
+            assert unavailable.headers["location"].endswith("?error=placement-trash")
+            assert target.exists()
+            trash.mkdir()
+        preview = await authenticated_client.post(
+            f"/story-arcs/{ids['arc']}/placement-policy/preview",
+            data={
+                "mode": "copy",
+                "expected_revision": 1,
+                "target_library_root_id": ids["root"],
+                "destination_root": str(ids["destination"]),
+            },
+            headers=_csrf_header_for(authenticated_client),
+        )
+        assert preview.status_code == 200
+        if trash_enabled:
+            assert "The arc copy or link will go to Trash." in preview.text
+            assert "Retry removal" in preview.text
+            assert "confirmText: 'Move to Trash'" in preview.text
+        else:
+            assert "Trash is off. The arc copy or link will be permanently removed." in preview.text
+            assert "confirmText: 'Remove arc file'" in preview.text
         removed = await authenticated_client.post(
             f"/story-arcs/{ids['arc']}/placements/{placement_id}/remove",
             data={"confirm_managed_artifact_removal": "true"},
@@ -1550,7 +1803,11 @@ class TestStoryArcManagementUI:
             follow_redirects=False,
         )
         assert removed.status_code == 303
-        assert removed.headers["location"].endswith("?notice=placement-managed-removed")
+        if trash_enabled:
+            assert removed.headers["location"].endswith("?notice=placement-trashed")
+            assert next(trash.rglob(target.name)).read_bytes() == b"canonical story arc issue"
+        else:
+            assert removed.headers["location"].endswith("?notice=placement-managed-removed")
         assert not target.exists()
         assert Path(str(ids["canonical"])).read_bytes() == b"canonical story arc issue"
         async with sec_db() as session:
@@ -1707,6 +1964,22 @@ class TestStoryArcManagementUI:
             )
         assert preview.items[0].classification == "untracked_identical"
 
+        async def preview_actions() -> str:
+            response = await authenticated_client.post(
+                f"/story-arcs/{ids['arc']}/placement-policy/preview",
+                data={
+                    "mode": "copy",
+                    "expected_revision": ids["revision"],
+                    "target_library_root_id": ids["root"],
+                    "destination_root": ids["destination"],
+                },
+                headers=_csrf_header_for(authenticated_client),
+            )
+            assert response.status_code == 200
+            return response.text
+
+        assert "confirmText: 'Reference artifact'" in await preview_actions()
+
         adopted = await authenticated_client.post(
             f"/story-arcs/{ids['arc']}/memberships/{ids['membership']}/placement-sync",
             data={"adopt_identical_existing": "true"},
@@ -1727,6 +2000,7 @@ class TestStoryArcManagementUI:
                 session, int(ids["arc"]), limit=10, offset=0
             )
         assert preview.items[0].classification == "referenced_current"
+        assert "confirmText: 'Forget reference'" in await preview_actions()
 
         forgotten = await authenticated_client.post(
             f"/story-arcs/{ids['arc']}/placements/{placement_id}/remove",

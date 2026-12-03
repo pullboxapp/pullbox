@@ -23,6 +23,7 @@ from pullbox.core.metadata_archive_source import MetadataArchiveSource, open_met
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import SharedXmlChoices
+from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import (
     assemble_archive_metadata_state,
@@ -57,6 +58,7 @@ def write_cbz_metadata(
     pdf_quality: PdfQuality = "medium",
     metadata_state: SeriesRefreshState | None = None,
     shared_choices: SharedXmlChoices | None = None,
+    reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
 ) -> bool:
     """Write a verified pair in one CBZ construction, off the event loop.
@@ -103,7 +105,7 @@ def write_cbz_metadata(
             source_path,
             limit=max_uncompressed_bytes,
             scratch_parent=target_path.parent,
-            validate=lambda entries: _validate_members(
+            validate=lambda entries: validate_metadata_archive_members(
                 entries, max_uncompressed_bytes, block_dangerous
             ),
             check_cancelled=lambda: _check_cancelled(check_cancelled),
@@ -124,7 +126,9 @@ def write_cbz_metadata(
                     or metadata_state.issues[0].identities != issue.identities
                 ):
                     raise ValueError("Conversion metadata disagrees with its verified binding")
-                archive = reconcile_archive_metadata(files)
+                archive = reconcile_archive_metadata(
+                    files, story_baseline=metadata_state.issues[0].baseline
+                )
                 series, issue = assemble_archive_metadata_state(
                     metadata_state, archive, now=datetime.now(UTC)
                 )
@@ -140,6 +144,7 @@ def write_cbz_metadata(
                 previous_issue=previous_issue,
                 replace_managed=replace_managed,
                 shared_choices=shared_choices,
+                reviewed_xml_fields=reviewed_xml_fields,
                 propagation_fields=propagation_fields,
             )
             outputs = {"ComicInfo.xml": pair.comicinfo, "MetronInfo.xml": pair.metroninfo}
@@ -233,7 +238,10 @@ def _metadata_member(entry: zipfile.ZipInfo) -> bool:
     return PurePosixPath(entry.filename.replace("\\", "/")).name.casefold() in _METADATA_NAMES
 
 
-def _validate_members(entries: list[zipfile.ZipInfo], limit: int, block_dangerous: bool) -> None:
+def validate_metadata_archive_members(
+    entries: list[zipfile.ZipInfo], limit: int, block_dangerous: bool
+) -> None:
+    """Validate the open ZIP directory before a metadata writer reads or preserves its entries."""
     seen: set[str] = set()
     total = 0
     for entry in entries:

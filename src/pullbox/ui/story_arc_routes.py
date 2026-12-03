@@ -7,10 +7,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal
 from urllib.parse import urlencode
+from uuid import UUID  # noqa: TC003 - FastAPI resolves this route parameter at runtime.
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from starlette.responses import Response
@@ -18,10 +20,11 @@ from starlette.responses import Response
 from pullbox.api.deps import (  # noqa: TC001 - FastAPI resolves route annotations at runtime.
     AuthenticatedUser,
     DbSession,
+    InteractiveOperatorUser,
 )
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError, ValidationError
-from pullbox.core.metadata_identity import MetadataSource  # noqa: TC001
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.story_arc_naming import (
     DEFAULT_STORY_ARC_FILE_TEMPLATE,
     DEFAULT_STORY_ARC_FOLDER_TEMPLATE,
@@ -31,6 +34,14 @@ from pullbox.models.story_arc import (
     StoryArc,
     StoryArcLifecycle,
     StoryArcSourceKind,
+)
+from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
+from pullbox.services.reader_arc_bookmarks import load_arc_read_action
+from pullbox.services.story_arc_cleanup import enqueue_reviewed_cleanup, preview_cleanup
+from pullbox.services.story_arc_deletion import (
+    delete_reviewed_arc,
+    preview_arc_deletion,
+    review_arc_placement_paths,
 )
 from pullbox.services.story_arc_editing_policy import (
     StoryArcManualEditingDisabledError,
@@ -42,6 +53,8 @@ from pullbox.services.story_arc_managed_reorder import (
     StoryArcManagedReorderService,
     StoryArcReorderPreview,
 )
+from pullbox.services.story_arc_member_cleanup import enqueue_member_recovery
+from pullbox.services.story_arc_member_review import member_files, sharing_arcs
 from pullbox.services.story_arc_placement_integration import (
     STORY_ARC_PLACEMENT_POLICY_SCHEMA_VERSION,
     StoryArcPlacementIntegrationError,
@@ -49,6 +62,12 @@ from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementPolicyMode,
     StoryArcPlacementSyncService,
     validate_story_arc_placement_policy_input,
+)
+from pullbox.services.story_arc_series_review import (
+    outside_issues,
+    related_series,
+    series_files,
+    series_peers,
 )
 from pullbox.services.story_arc_service import (
     StoryArcConflictError,
@@ -125,6 +144,7 @@ _NOTICE_MESSAGES = {
     "placement-synchronized": "Story Arc placement synchronized.",
     "placement-retried": "Story Arc placement retry completed.",
     "placement-repaired": "Managed Story Arc placement repaired.",
+    "placement-trashed": "The arc copy or link is in Trash. The original library comic was kept.",
     "placement-managed-removed": (
         "Pullbox-managed Story Arc artifact removed. The canonical library file was preserved."
     ),
@@ -145,6 +165,16 @@ _ERROR_MESSAGES = {
     "not-found": "That story arc entry is no longer available.",
     "validation": "That change could not be saved. Review the fields and try again.",
     "placement": "Placement failed. Review the policy and placement state.",
+    "placement-trash": "Could not verify the arc file in Trash. Check the trash folder and retry.",
+    "placement-trash-changed": "Trash settings changed. Review the removal before confirming.",
+    "placement-protect-library": "This arc path is also a registered library file. It was kept.",
+    "placement-protect-import": (
+        "Import rollback still tracks this placement. Its file and history were kept."
+    ),
+    "placement-protect-root": (
+        "The placement is no longer in an approved writable arc location. "
+        "Check its library root and Story Arc Files settings before retrying. No file was removed."
+    ),
     "reorder": "That reorder could not be completed. Review the placement state and try again.",
     "reorder-recovery": (
         "This reorder has unfinished managed-file work. Use the same preview below to retry "
@@ -353,7 +383,14 @@ async def _render_story_arc_detail(
         request,
         _StoryArcTemplateUser(username=username),
         story_arc=detail,
+        arc_read_action=(
+            await load_arc_read_action(session, user_id=user_id, arc_id=story_arc_id)
+            if get_settings().reader_enabled
+            else None
+        ),
         placement_ui=placement_ui,
+        placement_trash_enabled=placement_ui is not None
+        and await resolve_configured_utility_trash_dir(session) is not None,
         placement_policy=placement_policy,
         pagination_base_url=f"/story-arcs/{story_arc_id}?{urlencode({'per_page': per_page})}",
         placement_pagination_base_url=(
@@ -508,6 +545,7 @@ async def story_arc_list(
         request,
         user,
         story_arc_page=result,
+        arc_deleted=request.query_params.get("notice") == "arc-deleted",
         query=q or "",
         lifecycle_filter=lifecycle_value.value if lifecycle_value is not None else "",
         monitored_filter=(str(monitored_value).lower() if monitored_value is not None else ""),
@@ -566,9 +604,29 @@ async def story_arc_add(
     template = (
         "partials/story_arc_add_results_bundle.html"
         if request.headers.get("HX-Request")
+        and request.headers.get("HX-History-Restore-Request") != "true"
         else "pages/story_arc_add.html"
     )
     return _templates().TemplateResponse(request, template, context)
+
+
+@router.get("/htmx/story-arcs/local-preview", response_class=HTMLResponse, include_in_schema=False)
+async def local_story_arc_preview(
+    request: Request,
+    _user: AuthenticatedUser,
+    session: DbSession,
+    q: Annotated[str, Query(min_length=2, max_length=200)],
+) -> Response:
+    context = await arc_search_context(
+        request,
+        session,
+        q=q,
+        page=1,
+        source=MetadataSource.GCD_LOCAL,
+        base_url="/story-arcs/add",
+        pending_local=True,
+    )
+    return _templates().TemplateResponse(request, "partials/story_arc_local_matches.html", context)
 
 
 @router.post("/story-arcs", include_in_schema=False)
@@ -612,6 +670,18 @@ async def story_arc_create(
         await session.rollback()
         return _redirect(request, _add_url(error=_error_code(exc)))
     return _redirect(request, _detail_url(story_arc_id, notice="created"))
+
+
+@router.head("/story-arcs/{story_arc_id}", include_in_schema=False)
+async def check_story_arc_return(
+    story_arc_id: int, _user: AuthenticatedUser, session: DbSession
+) -> Response:
+    """Check a reader return link without loading files, members, or their counts."""
+    exists = await session.scalar(select(StoryArc.id).where(StoryArc.id == story_arc_id))
+    return Response(
+        status_code=204 if exists is not None else 404,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/story-arcs/{story_arc_id}", response_class=HTMLResponse, include_in_schema=False)
@@ -822,6 +892,7 @@ async def story_arc_placement_remove(
     _user: AuthenticatedUser,
     session: DbSession,
     confirm_managed_artifact_removal: bool = Form(False),
+    expected_trash_enabled: bool | None = Form(None),
 ) -> Response:
     """Remove managed artifacts or forget references under ownership safeguards."""
     try:
@@ -830,15 +901,28 @@ async def story_arc_placement_remove(
             story_arc_id,
             placement_id,
             confirm_managed_artifact_removal=confirm_managed_artifact_removal,
+            expected_trash_enabled=expected_trash_enabled,
         )
-    except StoryArcPlacementIntegrationError:
+    except StoryArcPlacementIntegrationError as exc:
         await session.rollback()
-        return _redirect(request, _detail_url(story_arc_id, error="placement"))
+        error = {
+            "trash_policy_changed": "placement-trash-changed",
+            "trash_unavailable": "placement-trash",
+            "placement_registered_as_library_file": "placement-protect-library",
+            "placement_import_protected": "placement-protect-import",
+            "placement_root_changed": "placement-protect-root",
+            "target_library_root_unavailable": "placement-protect-root",
+            "destination_root_unavailable": "placement-protect-root",
+            "destination_root_outside_library_root": "placement-protect-root",
+        }.get(exc.code, "placement")
+        return _redirect(request, _detail_url(story_arc_id, error=error))
     notice = (
         "placement-reference-forgotten"
         if removed.referenced_artifact_preserved
         else "placement-managed-removed"
     )
+    if removed.trash_path is not None:
+        notice = "placement-trashed"
     return _redirect(request, _detail_url(story_arc_id, notice=notice))
 
 
@@ -1189,3 +1273,208 @@ async def story_arc_archive(
         await session.rollback()
         return _redirect(request, _detail_url(story_arc_id, error=_error_code(exc)))
     return _redirect(request, _detail_url(story_arc_id, notice="archived"))
+
+
+class _DeleteArcConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(min_length=1, max_length=512)
+
+
+class _ArcFileSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    series_file_ids: list[Annotated[int, Field(strict=True, gt=0, le=9223372036854775807)]] = Field(
+        default_factory=list, max_length=1000
+    )
+    series_ids: list[Annotated[int, Field(strict=True, gt=0, le=9223372036854775807)]] = Field(
+        default_factory=list, max_length=100
+    )
+    ids: list[Annotated[int, Field(strict=True, gt=0, le=9223372036854775807)]] = Field(
+        max_length=1000
+    )
+    member_ids: list[Annotated[int, Field(strict=True, gt=0, le=9223372036854775807)]] = Field(
+        default_factory=list, max_length=1000
+    )
+
+
+class _ConfirmArcFiles(_ArcFileSelection):
+    allow_shared: bool = Field(default=False, strict=True)
+    token: str = Field(min_length=1, max_length=512)
+
+
+@router.post("/story-arcs/{story_arc_id}/delete/cleanup/preview", include_in_schema=False)
+async def preview_selected_arc_files(
+    story_arc_id: int, body: _ArcFileSelection, user: InteractiveOperatorUser, session: DbSession
+) -> Response:
+    try:
+        plan = await preview_cleanup(
+            session,
+            story_arc_id,
+            user.id,
+            body.ids,
+            member_ids=body.member_ids,
+            series_ids=body.series_ids,
+            series_file_ids=body.series_file_ids,
+        )
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (StoryArcConflictError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return JSONResponse(plan, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/story-arcs/{story_arc_id}/delete/cleanup", include_in_schema=False)
+async def confirm_selected_arc_files(
+    story_arc_id: int, body: _ConfirmArcFiles, user: InteractiveOperatorUser, session: DbSession
+) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    manager = _get_manager()
+    try:
+        job = await enqueue_reviewed_cleanup(
+            session,
+            manager,
+            story_arc_id,
+            user.id,
+            user.username,
+            body.ids,
+            body.token,
+            member_ids=body.member_ids,
+            allow_shared=body.allow_shared,
+            series_ids=body.series_ids,
+            series_file_ids=body.series_file_ids,
+        )
+        job_id = job.id
+        await session.commit()
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (StoryArcConflictError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _schedule_dispatch(manager)
+    return JSONResponse({"job_id": job_id}, status_code=202, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/story-arcs/{story_arc_id}/delete/recover/{operation}", include_in_schema=False)
+async def finish_arc_member_journal(
+    story_arc_id: int, operation: UUID, user: InteractiveOperatorUser, session: DbSession
+) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    manager = _get_manager()
+    try:
+        job = await enqueue_member_recovery(
+            session, manager, story_arc_id, operation, user.username
+        )
+        job_id = job.id
+        await session.commit()
+    except StoryArcConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _schedule_dispatch(manager)
+    return JSONResponse({"job_id": job_id}, status_code=202, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/story-arcs/{story_arc_id}/delete/preview", include_in_schema=False)
+async def story_arc_delete_preview(
+    story_arc_id: int, user: InteractiveOperatorUser, session: DbSession
+) -> Response:
+    try:
+        preview = await preview_arc_deletion(session, story_arc_id, user.id)
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(preview, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/story-arcs/{story_arc_id}/delete/placements", include_in_schema=False)
+async def story_arc_delete_placements(
+    story_arc_id: int,
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+) -> Response:
+    try:
+        page = await review_arc_placement_paths(session, story_arc_id, after)
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/story-arcs/{story_arc_id}/delete/member-files", include_in_schema=False)
+async def story_arc_member_files(
+    story_arc_id: int,
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+) -> Response:
+    try:
+        page = await member_files(session, story_arc_id, after)
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/story-arcs/{story_arc_id}/delete/related-series", include_in_schema=False)
+async def story_arc_related_series(
+    story_arc_id: int,
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+) -> Response:
+    try:
+        page = await related_series(session, story_arc_id, after)
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@router.get(
+    "/story-arcs/{story_arc_id}/delete/related-series/{series_id}/{detail}", include_in_schema=False
+)
+async def story_arc_related_series_detail(
+    story_arc_id: int,
+    series_id: int,
+    detail: Literal["outside-issues", "other-arcs", "files"],
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+) -> Response:
+    read = {"outside-issues": outside_issues, "other-arcs": series_peers, "files": series_files}[
+        detail
+    ]
+    try:
+        page = await read(session, story_arc_id, series_id, after)
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@router.get(
+    "/story-arcs/{story_arc_id}/delete/member-files/{file_id}/shared-arcs", include_in_schema=False
+)
+async def story_arc_member_file_sharing(
+    story_arc_id: int,
+    file_id: int,
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+    after: Annotated[int, Query(ge=0, le=9223372036854775807)] = 0,
+) -> Response:
+    try:
+        page = await sharing_arcs(session, story_arc_id, file_id, after)
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/story-arcs/{story_arc_id}/delete", include_in_schema=False)
+async def story_arc_delete(
+    story_arc_id: int,
+    confirmation: _DeleteArcConfirmation,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+) -> Response:
+    try:
+        await delete_reviewed_arc(session, story_arc_id, user.id, confirmation.token)
+        await session.commit()
+    except StoryArcNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except StoryArcConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return JSONResponse({"deleted": True})

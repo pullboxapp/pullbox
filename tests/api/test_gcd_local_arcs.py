@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from pullbox.models import Issue, Series, StoryArc, StoryArcExternalIdentity
 from pullbox.models.library import LibraryRoot
 from pullbox.models.story_arc import IssueStoryArc
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from tests.api.test_gcd_local import activate
 from tests.api.test_metadata_sources_api import csrf
 from tests.api.test_source_arc_catalog_api import BASE
@@ -19,6 +20,46 @@ from tests.unit.test_gcd_local_arcs import arc_dump
 pytest_plugins = ["conftest_security"]
 sec_db = _sec_db
 PREVIEW = "/story-arcs/catalog/gcd_local/4"
+
+
+async def test_pending_arc_matches_require_login(unauthenticated_client, sec_user):
+    response = await unauthenticated_client.get(
+        "/htmx/story-arcs/local-preview?q=Event", headers={"HX-Request": "true"}
+    )
+    assert response.status_code == 401
+
+
+async def test_pending_arc_page_cannot_replace_full_results_or_bypass_catalog_validation(
+    authenticated_client, tmp_path, monkeypatch
+):
+    client = authenticated_client
+    path = arc_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany(
+            "INSERT INTO gcd_story_arc VALUES (?,?,?,'','','',1,0)",
+            [(1000 + i, f"Event {i:03}", f"Event {i:03}") for i in range(101)],
+        )
+    assert (await activate(client, path)).status_code == 200
+    pages = []
+    original = GcdLocalSource.story_arcs
+
+    async def tracked(self, query, *, page=1):
+        pages.append(page)
+        return await original(self, query, page=page)
+
+    monkeypatch.setattr(GcdLocalSource, "story_arcs", tracked)
+    url = "/htmx/story-arcs/local-preview?q=Event&source=metron_api&page=2"
+    early = await client.get(url)
+    assert early.status_code == 200 and pages == [1]
+    assert early.text.count('data-testid="story-arc-result-card"') == 20
+    assert 'href="/story-arcs/catalog/gcd_local/1000"' in early.text
+    assert "hx-swap-oob" not in early.text
+    full = await client.get("/story-arcs/add?q=Event&source=gcd_local&page=6")
+    assert 'href="/story-arcs/catalog/gcd_local/1100"' in full.text
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_story_arc SET name='Replaced' WHERE id=1000")
+    changed = await client.get(url)
+    assert changed.status_code == 200 and not changed.text.strip()
 
 
 async def test_gcd_arc_without_description_has_no_literal_none_text(authenticated_client, tmp_path):

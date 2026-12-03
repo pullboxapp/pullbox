@@ -40,6 +40,31 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+def group_series_matches(
+    snapshot: SeriesDiscoveryRead, *, invalid: Mapping[MetadataSource, SourceStatus] | None = None
+) -> SeriesDiscoveryRead:
+    """Choose the preferred valid row without attributing one source's metadata to another."""
+    invalid = invalid or {}
+    grouped = {}
+    for row in snapshot.results:
+        if row.source in invalid:
+            continue
+        key = (row.identity_namespace, row.external_id)
+        if key not in grouped:
+            grouped[key] = row.model_copy(deep=True)
+        elif row.source != grouped[key].source and row.source not in grouped[key].also_from:
+            grouped[key].also_from.append(row.source)
+    return SeriesDiscoveryRead(
+        results=list(grouped.values()),
+        sources=[
+            SourceOutcome(source=outcome.source, status=invalid[outcome.source], truncated=True)
+            if outcome.source in invalid
+            else outcome
+            for outcome in snapshot.sources
+        ],
+    )
+
+
 def describe_source_policies(
     policies: Sequence[SourcePolicyRead], *, gcd_api_enabled: bool
 ) -> list[SourceDescriptor]:
@@ -194,7 +219,10 @@ class MetadataSourceRegistry:
                 if attempt.blocked is not None:
                     return SourcePage([]), attempt.blocked
                 page, outcome = await self._run_admitted(source, query, deadline, handle, attempt)
-                attempt.outcome = outcome
+                # Keep an explicit provider hint on a connection check; searches and
+                # checks without a hint advertise the wait committed by account_request.
+                has_check_hint = query is None and outcome.retry_after_seconds is not None
+                attempt.outcome = outcome.model_copy() if has_check_hint else outcome
                 return page, outcome
         except TimeoutError:
             return SourcePage([]), SourceOutcome(source=source, status=SourceStatus.TIMEOUT)
@@ -315,26 +343,21 @@ class MetadataSourceRegistry:
         return self._unavailable(source, capability=capability)
 
     @staticmethod
-    def _group_pages(pages: Sequence[tuple[SourcePage, SourceOutcome]]) -> SeriesDiscoveryRead:
-        grouped = {}
-        for page, _ in pages:
-            for item in page.results:
-                key = (item.identity_namespace, item.external_id)
-                if key not in grouped:
-                    grouped[key] = item.model_copy(deep=True)
-                elif (
-                    item.source != grouped[key].source and item.source not in grouped[key].also_from
-                ):
-                    grouped[key].also_from.append(item.source)
-        return SeriesDiscoveryRead(
-            results=list(grouped.values()), sources=[outcome for _, outcome in pages]
+    def _series_result(
+        pages: Sequence[tuple[SourcePage, SourceOutcome]], *, keep_source_rows: bool
+    ) -> SeriesDiscoveryRead:
+        snapshot = SeriesDiscoveryRead(
+            results=[item for page, _ in pages for item in page.results],
+            sources=[outcome for _, outcome in pages],
         )
+        return snapshot if keep_source_rows else group_series_matches(snapshot)
 
     async def discover(
         self,
         query: SeriesDiscoveryQuery,
         *,
         satisfied_by: Callable[[SourcePage], bool] | None = None,
+        keep_source_rows: bool = False,
     ) -> SeriesDiscoveryRead:
         """Cascade only stops when the caller proves its requirements are met."""
         sources = self._ordered_sources(query)
@@ -365,7 +388,7 @@ class MetadataSourceRegistry:
                     if not task.done():
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-        return self._group_pages(pages)
+        return self._series_result(pages, keep_source_rows=keep_source_rows)
 
     async def check(
         self, source: MetadataSource, *, retry_authentication: bool = False
@@ -380,7 +403,11 @@ class MetadataSourceRegistry:
         return outcome
 
     async def discover_all(
-        self, query: SeriesDiscoveryQuery, *, max_results_per_source: int = 1000
+        self,
+        query: SeriesDiscoveryQuery,
+        *,
+        max_results_per_source: int = 1000,
+        keep_source_rows: bool = False,
     ) -> SeriesDiscoveryRead:
         """Collect a bounded candidate set for interactive sorting and pagination."""
         if query.mode != "interactive" or query.offsets:
@@ -413,7 +440,7 @@ class MetadataSourceRegistry:
             await asyncio.gather(*tasks, return_exceptions=True)
         # Group only after collecting each source: a preferred source's later
         # page must still win over the same identity on another source's first.
-        return self._group_pages(pages)
+        return self._series_result(pages, keep_source_rows=keep_source_rows)
 
     async def _collect_source(
         self,

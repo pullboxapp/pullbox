@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypedDict
 from typing import cast as type_cast
 
 from pydantic import TypeAdapter
@@ -13,6 +14,7 @@ from sqlalchemy import JSON, Text, cast, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.series_sidecar import read_series_sidecar, render_series_sidecar
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.models import Series
@@ -32,6 +34,7 @@ from pullbox.schemas.series_metadata_editor import (
     SeriesMetadataEditorReview,
     SeriesMetadataEditorSource,
 )
+from pullbox.schemas.series_publication_titles import SeriesPublicationTitle
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
@@ -39,6 +42,7 @@ from pullbox.services.library_mutation_coordination import (
 )
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.metadata_editor_origins import saved_field_sources
 from pullbox.services.metadata_entity_values import apply_series_metadata_values
 from pullbox.services.metadata_series_refresh_state import (
     SeriesRefreshState,
@@ -58,6 +62,7 @@ from pullbox.utilities.models import ItemState, JobType, UtilityJob, UtilityJobI
 FIELDS = {
     "title": ("Title", "text"),
     "sort_title": ("Sort title", "text"),
+    "publication_titles": ("Alternate publication titles", "titles"),
     "publisher": ("Publisher", "text"),
     "description": ("Description", "textarea"),
     "year_start": ("Start year", "number"),
@@ -66,10 +71,20 @@ FIELDS = {
     "series_type": ("Type", "select"),
     "archive_format": ("Publication format", "select"),
     "volume": ("Volume", "text"),
+    "volume_count": ("Total volumes", "number"),
     "language": ("Language", "text"),
 }
 REQUIRED = frozenset({"title", "sort_title", "status", "series_type"})
 _MAX_PLAN_BYTES = 4 * 1024 * 1024
+
+
+class _FolderResult(TypedDict):
+    directory: str
+    state: str
+    reason: str | None
+
+
+_SETTLED = frozenset({ItemState.COMPLETED, ItemState.SKIPPED})
 
 
 @dataclass(frozen=True)
@@ -81,6 +96,8 @@ class SeriesEditorPlan:
     edited_fields: frozenset[str]
     mode: str
     warnings: tuple[str, ...] = ()
+    # Report only. The executor builds its items exclusively from targets.
+    previous_results: tuple[_FolderResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -90,12 +107,15 @@ class PreparedSeriesEditor:
     binding: SidecarBinding | None
     targets: tuple[SidecarTarget, ...]
     preview: SeriesMetadataEditorPreview
+    edited_fields: frozenset[str]
 
 
 PLAN = TypeAdapter(SeriesEditorPlan)
 
 
 def _display(value: object) -> str:
+    if isinstance(value, tuple) and all(isinstance(v, SeriesPublicationTitle) for v in value):
+        return "\n".join(f"{v.name} ({v.language})" for v in value)
     return "" if value is None else str(value)
 
 
@@ -197,11 +217,15 @@ def _saved_sources(
                 aliases = {
                     "title": {"name", "series", "title"},
                     "year_start": {"year", "year_start"},
+                    "volume_count": {"volume_count", "volumecount"},
                     "description": {"summary", "description"},
                     "series_type": {"type", "booktype", "series_type"},
                     "status": {"status", "series_status"},
                 }
                 for field in FIELDS:
+                    # Only a verified Pullbox snapshot defines localized titles.
+                    if field == "publication_titles":
+                        continue
                     found = [
                         value
                         for key, value in layer.items()
@@ -248,6 +272,7 @@ def _render_targets(
                 updated_at=binding.updated_at,
                 edited_fields=edited_fields,
             )
+            # An explicit edit publishes the reviewed provenance, including observation times.
             unchanged = target.previous is not None and json.loads(target.previous) == json.loads(
                 content
             )
@@ -306,15 +331,27 @@ async def prepare_series_editor(
                 "Library metadata can still be saved."
             )
     sources = _saved_sources(binding, targets)
+    edited_fields = frozenset(
+        key
+        for key, edit in review.edits.items()
+        if not (
+            edit.action == "library"
+            and getattr(state.series.values, key) in (None, "")
+            and all(source.get(key) in (None, "") for _, source in sources.values())
+        )
+    )
     original = targets
-    values = snapshot.values.model_dump()
+    values = {key: getattr(snapshot.values, key) for key in MetadataValues.model_fields}
     origins = {origin.field: origin for origin in snapshot.origins}
+    field_sources = saved_field_sources(state.series)
     fields = []
     for field, (label, input_type) in FIELDS.items():
         current = getattr(state.series.values, field)
+        if field == "description" and field not in state.series.overrides:
+            current = plain_description(state.series.baseline, state.series.values.description)
         previous = origins.get(field)
         edit = review.edits.get(type_cast("EditableSeriesField", field))
-        if edit is not None:
+        if edit is not None and field in edited_fields:
             if edit.action == "reset":
                 if previous is None or not previous.user_override:
                     raise ValueError(f"{label} has no manual override to remove.")
@@ -335,16 +372,11 @@ async def prepare_series_editor(
                     else sources.get(edit.source or "", ("", {}))[1].get(field)
                 )
                 if selected is None or selected == "":
-                    if current not in (None, "") or any(
-                        source.get(field) not in (None, "") for _, source in sources.values()
-                    ):
-                        raise ValueError(
-                            f"{label} has no value in that saved source. "
-                            "Choose Clear value to remove it."
-                        )
-                    values[field] = selected
-                else:
-                    values[field] = _validated(field, selected)
+                    raise ValueError(
+                        f"{label} has no value in that saved source. Leave it unchanged "
+                        "or choose Clear value to keep it empty."
+                    )
+                values[field] = _validated(field, selected)
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(snapshot.entity_kind, field),
@@ -366,11 +398,22 @@ async def prepare_series_editor(
                 key=f"series.{field}",
                 label=label,
                 current=_display(current),
-                proposed=_display(values[field]),
+                current_source_label=field_sources.get(field),
+                proposed=_display(
+                    plain_description(snapshot, snapshot.values.description)
+                    if field == "description" and field not in edited_fields
+                    else values.get(field)
+                ),
                 input_type=input_type,
+                title_draft=(state.series.values.publication_titles or ())
+                if field == "publication_titles"
+                else (),
+                reason="These titles do not change the alternate names used for search and import."
+                if field == "publication_titles"
+                else "",
                 overridden=bool(previous and previous.user_override),
                 selected=edit is not None,
-                changed=edit is not None,
+                changed=field in edited_fields,
                 can_clear=field not in REQUIRED,
                 options=[
                     SeriesMetadataEditorOption(value=value, label=value.replace("_", " ").title())
@@ -401,9 +444,7 @@ async def prepare_series_editor(
         {**snapshot.model_dump(), "values": proposed, "origins": tuple(origins.values())}
     )
     if binding is not None:
-        targets = _render_targets(
-            replace(binding, snapshot=snapshot), targets, frozenset(review.edits)
-        )
+        targets = _render_targets(replace(binding, snapshot=snapshot), targets, edited_fields)
     protected = [
         ("issue_count", "Issue count", state.series.values.issue_count),
         ("image_url", "Cover artwork", state.series.values.image_url),
@@ -421,6 +462,7 @@ async def prepare_series_editor(
             key=f"series.{field}",
             label=label,
             current=_display(value),
+            current_source_label=field_sources.get(field),
             proposed=_display(value),
             editable=False,
             can_clear=False,
@@ -439,13 +481,13 @@ async def prepare_series_editor(
         series_id=series_id,
         mode=review.mode,
         editor_fields=fields,
-        editor_changed=bool(review.edits),
+        editor_changed=bool(edited_fields),
         targets=[target.read for target in targets],
-        ready=bool(review.edits),
+        ready=bool(edited_fields),
         review_key=hashlib.sha256(evidence).hexdigest(),
         warnings=warnings,
     )
-    return PreparedSeriesEditor(state, snapshot, binding, targets, preview)
+    return PreparedSeriesEditor(state, snapshot, binding, targets, preview, edited_fields)
 
 
 async def save_series_editor(
@@ -477,7 +519,7 @@ async def save_series_editor(
         update={
             "origins": tuple(
                 origin.model_copy(update={"observed_at": now})
-                if origin.field in review.edits
+                if origin.field in prepared.edited_fields
                 else origin
                 for origin in prepared.snapshot.origins
             )
@@ -486,7 +528,7 @@ async def save_series_editor(
     async with metadata_write_scope(session):
         series = await session.get(Series, series_id)
         assert series is not None
-        if {"status", "year_end"} & review.edits.keys():
+        if {"status", "year_end"} & prepared.edited_fields:
             # The legacy pin owns both fields. Assembly retained the unselected pin as provenance.
             series.status_override = None
         await apply_series_metadata_values(session, series, snapshot.values)
@@ -503,13 +545,13 @@ async def save_series_editor(
             binding = replace(
                 await read_series_sidecar_binding(session, series_id), snapshot=snapshot
             )
-            targets = _render_targets(binding, targets, frozenset(review.edits))
+            targets = _render_targets(binding, targets, prepared.edited_fields)
         plan = SeriesEditorPlan(
             state,
             snapshot,
             binding,
             targets,
-            frozenset(review.edits),
+            prepared.edited_fields,
             review.mode,
             tuple(prepared.preview.warnings),
         )
@@ -522,21 +564,28 @@ def read_editor_plan(config: dict[str, object]) -> SeriesEditorPlan:
     if set(config) != {"series_id", "series_editor"} or type(config["series_id"]) is not int:
         raise ValueError("Invalid series metadata job.")
     plan = PLAN.validate_python(config["series_editor"])
+    directories = [t.location.directory for t in plan.targets] + [
+        row["directory"] for row in plan.previous_results
+    ]
     if (
         plan.state.series.local_id != config["series_id"]
         or plan.state.issues
         or plan.snapshot != plan.state.series.baseline
         or not plan.edited_fields <= FIELDS.keys()
         or plan.mode not in {"library_only", "library_and_sidecars"}
-        or len(plan.targets) > 50
-        or len({target.location.directory for target in plan.targets}) != len(plan.targets)
-        or (plan.mode == "library_only" and (plan.binding is not None or plan.targets))
-        or (plan.targets and plan.binding is None)
+        or len(directories) > 50
+        or len(set(directories)) != len(directories)
+        or any(row["state"] not in _SETTLED for row in plan.previous_results)
+        or (plan.mode == "library_only" and (plan.binding is not None or directories))
+        or (directories and plan.binding is None)
         or (
             plan.binding is not None
             and (
                 plan.binding.snapshot != plan.snapshot
                 or plan.binding.series_id != plan.state.series.local_id
+                or not {row["directory"] for row in plan.previous_results}.issubset(
+                    location.directory for location in plan.binding.locations
+                )
             )
         )
         or len(PLAN.dump_json(plan)) > _MAX_PLAN_BYTES
@@ -587,8 +636,9 @@ async def latest_editor_job(session: AsyncSession, series_id: int) -> UtilityJob
     )
 
 
-async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str, object]:
-    plan = read_editor_plan(json.loads(job.config))
+async def _current_folder_results(
+    session: AsyncSession, job: UtilityJob, plan: SeriesEditorPlan
+) -> list[_FolderResult]:
     items = list(
         await session.scalars(
             select(UtilityJobItem)
@@ -598,7 +648,7 @@ async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str
         )
     )
     indexed = {json.loads(item.before_state or "{}").get("target_index"): item for item in items}
-    targets = []
+    targets: list[_FolderResult] = []
     for index, target in enumerate(plan.targets):
         item = indexed.get(index)
         targets.append(
@@ -614,20 +664,24 @@ async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str
                 "reason": item.error_message if item else target.read.reason,
             }
         )
-    unfinished = [target for target in targets if target["state"] not in {"COMPLETED", "SKIPPED"}]
-    blocked = any(target.read.action == "blocked" for target in plan.targets)
+    return targets
+
+
+async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str, object]:
+    plan = read_editor_plan(json.loads(job.config))
+    current = await _current_folder_results(session, job, plan)
+    targets = [*plan.previous_results, *current]
+    unfinished = any(row["state"] not in _SETTLED for row in current)
+    blocked = any(row["state"] == ItemState.SKIPPED for row in targets)
     warnings = list(plan.warnings)
     if blocked:
-        warnings.append(
-            "Some folders were ineligible and were not written. "
-            "Review their reasons before a new preview."
-        )
+        warnings.append("Some folders were not written. Review their reasons before a new preview.")
     return {
         "library_saved": True,
         "mode": plan.mode,
         "targets": targets,
-        "partial": bool(unfinished) or blocked or bool(warnings),
-        "retryable": bool(unfinished) and job.is_terminal,
+        "partial": unfinished or blocked or bool(warnings),
+        "retryable": unfinished and job.is_terminal,
         "warnings": warnings,
     }
 
@@ -643,21 +697,16 @@ async def retry_editor_plan(session: AsyncSession, series_id: int, job_id: str) 
         raise ValueError(
             "Library metadata changed. Preview again; retry will not reapply old edits."
         )
-    items = list(
-        await session.scalars(
-            select(UtilityJobItem).where(UtilityJobItem.job_id == job.id).limit(51)
-        )
-    )
-    completed = {
-        json.loads(item.before_state or "{}").get("target_index")
-        for item in items
-        if item.state in {ItemState.COMPLETED, ItemState.SKIPPED}
-    }
+    current = await _current_folder_results(session, job, plan)
     remaining = tuple(
         target
-        for index, target in enumerate(plan.targets)
-        if index not in completed and target.read.action in {"create", "update"}
+        for target, row in zip(plan.targets, current, strict=True)
+        if row["state"] not in _SETTLED and target.read.action in {"create", "update"}
     )
     if not remaining:
         raise ValueError("No unfinished approved sidecars remain.")
-    return replace(plan, targets=remaining)
+    previous_results = (
+        *plan.previous_results,
+        *(row for row in current if row["state"] in _SETTLED),
+    )
+    return replace(plan, targets=remaining, previous_results=previous_results)

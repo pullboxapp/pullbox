@@ -36,6 +36,7 @@ from pullbox.core.config_resolver import (
     is_container_runtime,
     load_system_config_values,
 )
+from pullbox.core.db_utils import database_backend_label
 from pullbox.core.events import (
     DownloadCompleted,
     DownloadFailed,
@@ -52,7 +53,7 @@ from pullbox.core.subscribers import (
     on_series_added,
     recover_recent_search_on_add_misses,
 )
-from pullbox.database import dispose_engine, get_session_factory
+from pullbox.database import dispose_engine, get_engine, get_session_factory
 from pullbox.logging import configure_logging
 from pullbox.services.debug_logging_service import (
     expire_debug_logging_override_if_needed,
@@ -237,6 +238,11 @@ async def _run_debug_logging_expiry_enforcer() -> None:
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Application startup and shutdown lifecycle."""
     settings = get_runtime_settings()
+    if database_backend_label(settings.db_url) == "PostgreSQL":
+        from pullbox.services.migration_first_start import require_startable_target
+
+        async with get_engine().connect() as connection:
+            await connection.run_sync(require_startable_target)
     configure_logging(
         "info",
         debug=settings.debug,
@@ -418,7 +424,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         bind_address=settings.bind_address,
         port=settings.port,
         debug=settings.debug,
-        db_url=settings.db_url,
+        database=database_backend_label(settings.db_url),
         data_dir=str(settings.data_dir),
         library_root=str(settings.library_root),
         logs_dir=str(settings.logs_dir),
@@ -770,12 +776,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     from pullbox.utilities.executors.mass_rename import MassRenameExecutor
     from pullbox.utilities.executors.rollback_executor import RollbackExecutor
     from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
+    from pullbox.utilities.executors.story_arc_cleanup import StoryArcCleanupExecutor
     from pullbox.utilities.job_queue import JobQueueManager
     from pullbox.utilities.router import set_queue_manager
 
     queue_mgr = JobQueueManager(session_factory=get_session_factory())
     queue_mgr.register_executor("file_convert", FileConverterExecutor)
     queue_mgr.register_executor("file_metadata", FileMetadataExecutor)
+    queue_mgr.register_executor("story_arc_cleanup", StoryArcCleanupExecutor)
     queue_mgr.register_executor("mass_convert_pipeline", MassConvertPipelineExecutor)
     queue_mgr.register_executor("mass_rename", MassRenameExecutor)
     queue_mgr.register_executor("integrity_check", IntegrityCheckerExecutor)
@@ -785,7 +793,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     queue_mgr.register_executor("export_library", ExportLibraryExecutor)
     queue_mgr.register_executor("rollback", RollbackExecutor)
     set_queue_manager(queue_mgr)
-    logger.debug("utility_queue_manager_initialized", executor_count=8)
+    logger.debug("utility_queue_manager_initialized")
 
     utility_queue_task = asyncio.create_task(queue_mgr.recover_and_dispatch())
     _startup_background_tasks.add(utility_queue_task)

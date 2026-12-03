@@ -11,6 +11,7 @@ from alembic import context
 
 # Import all models so autogenerate detects them.
 from pullbox.models import Base
+from pullbox.services.migration_first_start import require_startable_target
 
 config = context.config
 
@@ -21,7 +22,8 @@ if config.config_file_name is not None:
 # Override sqlalchemy.url from the PULLBOX_DB_URL environment variable.
 db_url = os.environ.get("PULLBOX_DB_URL", "")
 if db_url:
-    config.set_main_option("sqlalchemy.url", db_url)
+    # ConfigParser interpolates percent signs; SQLAlchemy needs the original URL escapes.
+    config.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 
@@ -45,6 +47,13 @@ def run_migrations_offline() -> None:
 
 def do_run_migrations(connection: Connection) -> None:
     """Configure context and run migrations within a connection."""
+    if connection.dialect.name == "postgresql":
+        already_in_transaction = connection.in_transaction()
+        require_startable_target(
+            connection, stage_initializer=config.attributes.get("closed_stage_initializer") is True
+        )
+        if not already_in_transaction:
+            connection.rollback()
     # SQLite table rebuilds must not cascade into existing child tables. Keep
     # embedded Alembic callers consistent with the standalone migration process.
     sqlite_fk_enabled = False
@@ -83,7 +92,12 @@ async def run_async_migrations() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode with an async engine."""
-    asyncio.run(run_async_migrations())
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        # An offline transfer must stay on the one session admitted before the target closed.
+        do_run_migrations(connection)
+    else:
+        asyncio.run(run_async_migrations())
 
 
 if context.is_offline_mode():

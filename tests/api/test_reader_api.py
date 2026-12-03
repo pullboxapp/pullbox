@@ -25,6 +25,12 @@ from pullbox.models.library import (
 )
 from pullbox.models.reader import IssueReaderState
 from pullbox.models.series import Series, SeriesStatus, SeriesType
+from pullbox.models.story_arc import (
+    IssueStoryArc,
+    StoryArc,
+    StoryArcLifecycle,
+    StoryArcResolutionState,
+)
 from pullbox.models.user import User
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from pullbox.services.reader_content_service import ReaderContentService, ReaderWorkerBusyError
@@ -88,6 +94,8 @@ async def _seed_adjacent_reader_issue(
     *,
     current_issue_id: int,
     source: Path,
+    number: int = 2,
+    exact_number: str | None = None,
 ) -> int:
     async with factory() as session:
         current = await session.get(Issue, current_issue_id)
@@ -101,10 +109,12 @@ async def _seed_adjacent_reader_issue(
         ).scalar_one()
         issue = Issue(
             series_id=current.series_id,
-            issue_number=2,
+            issue_number=number,
             title="Adjacent Issue",
             status=IssueStatus.OWNED,
         )
+        if exact_number is not None:
+            issue.issue_number_text = exact_number
         session.add(issue)
         await session.flush()
         stat = source.stat()
@@ -441,6 +451,326 @@ async def test_manifest_builds_server_owned_adjacent_issue_links(
         "issue_detail_url": f"/issues/{next_issue_id}",
         "download_url": f"/api/v1/issues/{next_issue_id}/download-file",
     }
+
+
+@pytest.mark.parametrize(("number", "suffixes"), [(13, ("A", "B", "C")), (50, ("", "-O", "-X"))])
+async def test_reader_navigates_exact_issue_numbers_in_series_order(
+    authenticated_client, sec_db, sec_app, tmp_path, number, suffixes
+):
+    source = tmp_path / "last.cbz"
+    _write_cbz(source)
+    last = await _seed_reader_issue(sec_db, source)
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, last)
+        issue.issue_number = number
+        issue.issue_number_text = f"{number}{suffixes[2]}"
+        series_id = issue.series_id
+    ids = [last]
+    for suffix in reversed(suffixes[:2]):
+        source = tmp_path / f"{number}{suffix}.cbz"
+        _write_cbz(source)
+        ids.insert(
+            0,
+            await _seed_adjacent_reader_issue(
+                sec_db,
+                current_issue_id=last,
+                source=source,
+                number=number,
+                exact_number=f"{number}{suffix}",
+            ),
+        )
+    if not suffixes[0]:  # Older libraries may have only the numeric value on a bare issue.
+        async with sec_db.begin() as session:
+            (await session.get(Issue, ids[0])).issue_number_text = None
+    sec_app.state.reader_content_service = ReaderContentService(cache_dir=tmp_path / "cache")
+    for index, current in enumerate(ids):
+        response = await authenticated_client.get(f"/api/v1/reader/issues/{current}/manifest")
+        assert response.status_code == 200
+        manifest = response.json()
+        for field, target in [("previous_issue", index - 1), ("next_issue", index + 1)]:
+            neighbor = manifest[field]
+            if target < 0 or target >= len(ids):
+                assert neighbor is None
+            else:
+                assert neighbor["issue_id"] == ids[target]
+                assert neighbor["issue_label"] == f"#{number}{suffixes[target]}"
+    detail = await authenticated_client.get(f"/series/{series_id}")
+    assert f'href="/issues/{ids[0]}?read=1"' in detail.text
+
+
+@pytest.mark.asyncio
+async def test_shared_page_save_advances_only_an_exact_arc_bookmark(
+    authenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    sec_app: object,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "chapter.cbz"
+    _write_cbz(path, page_count=3)
+    issue_id = await _seed_reader_issue(sec_db, path)
+    sec_app.state.reader_content_service = ReaderContentService(cache_dir=tmp_path / "cache")
+    async with sec_db.begin() as session:
+        arc = StoryArc(name="Crossover")
+        session.add(arc)
+        await session.flush()
+        member = IssueStoryArc(
+            story_arc_id=arc.id,
+            issue_id=issue_id,
+            sequence_number=1,
+            source_ordinal=1,
+            resolution_state=StoryArcResolutionState.RESOLVED,
+        )
+        session.add(member)
+        await session.flush()
+        arc_id, entry_id = arc.id, member.id
+    manifest_url = f"/api/v1/reader/issues/{issue_id}/manifest"
+    manifest = (await authenticated_client.get(manifest_url)).json()
+    assert (
+        await authenticated_client.get(f"{manifest_url}?reading_series_id=999999")
+    ).status_code == 409
+    payload = {
+        "page_count": 3,
+        "page_index": 0,
+        "revision": manifest["revision"],
+        "story_arc": {"id": arc_id, "entry_id": entry_id},
+    }
+    resp = await authenticated_client.put(
+        manifest["progress_url"], json=payload, headers=_csrf_headers(authenticated_client)
+    )
+    assert resp.status_code == 200
+    assert resp.json().get("arc_bookmark_saved") is True
+    assert resp.json().get("series_bookmark_saved") is None
+    payload.update(page_index=1, story_arc={"id": arc_id, "entry_id": entry_id + 999})
+    stale = await authenticated_client.put(
+        manifest["progress_url"], json=payload, headers=_csrf_headers(authenticated_client)
+    )
+    assert stale.status_code == 200 and stale.json()["arc_bookmark_saved"] is False
+    assert (await authenticated_client.get(manifest_url)).json()["initial_page_index"] == 1
+    del payload["story_arc"]
+    payload["reading_series_id"] = manifest["reading_series_id"] + 999
+    moved = await authenticated_client.put(
+        manifest["progress_url"], json=payload, headers=_csrf_headers(authenticated_client)
+    )
+    assert moved.status_code == 200
+    assert moved.json()["series_bookmark_saved"] is False and moved.json()["page_index"] == 1
+    payload["reading_series_id"] = manifest["reading_series_id"]
+    direct = await authenticated_client.put(
+        manifest["progress_url"], json=payload, headers=_csrf_headers(authenticated_client)
+    )
+    assert direct.json().get("series_bookmark_saved") is True
+    assert direct.json().get("arc_bookmark_saved") is None
+
+
+@pytest.mark.asyncio
+async def test_arc_manifest_follows_saved_cross_series_order_without_skipping_gaps(
+    authenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    sec_app: object,
+    tmp_path: Path,
+) -> None:
+    first, second = tmp_path / "first.cbz", tmp_path / "second.cbz"
+    for path in (first, second):
+        _write_cbz(path)
+    a = await _seed_reader_issue(sec_db, first)
+    b = await _seed_adjacent_reader_issue(sec_db, current_issue_id=a, source=second)
+    other = await _seed_catalog_issue_without_file(sec_db)
+    async with sec_db() as session:
+        book = await session.get(Issue, b)
+        parent = await session.get(Issue, other)
+        assert book and parent
+        book.series_id = parent.series_id
+        arc = StoryArc(name="Crossover")
+        session.add(arc)
+        await session.flush()
+        entries = [
+            IssueStoryArc(
+                story_arc_id=arc.id,
+                issue_id=issue,
+                sequence_number=number,
+                source_ordinal=i,
+                source_issue_title="Lost chapter" if issue is None else None,
+                resolution_state=(
+                    StoryArcResolutionState.RESOLVED if issue else StoryArcResolutionState.MISSING
+                ),
+            )
+            for i, (number, issue) in enumerate([(30, a), (10, None), (20, b)], 1)
+        ]
+        session.add_all(entries)
+        archive = StoryArc(name="Archived arc", lifecycle=StoryArcLifecycle.ARCHIVED)
+        unresolved = StoryArc(name="Unconfirmed arc")
+        session.add_all([archive, unresolved])
+        await session.flush()
+        confirmed = IssueStoryArc(
+            story_arc_id=archive.id,
+            issue_id=b,
+            sequence_number=1,
+            source_ordinal=1,
+            resolution_state=StoryArcResolutionState.RESOLVED,
+        )
+        session.add_all(
+            [
+                confirmed,
+                IssueStoryArc(
+                    story_arc_id=unresolved.id,
+                    issue_id=b,
+                    sequence_number=1,
+                    source_ordinal=1,
+                    resolution_state=StoryArcResolutionState.AMBIGUOUS,
+                ),
+            ]
+        )
+        await session.commit()
+        arc_id, a_entry, b_entry = arc.id, entries[0].id, entries[2].id
+    sec_app.state.reader_content_service = ReaderContentService(cache_dir=tmp_path / "cache")
+    url = f"/api/v1/reader/issues/{b}/manifest"
+    direct = (await authenticated_client.get(url)).json()
+    assert direct["next_issue"] is None
+    assert direct["story_arc"] is None
+    assert direct["reading_arcs"] == [
+        {"id": archive.id, "entry_id": confirmed.id, "name": "Archived arc"},
+        {"id": arc_id, "entry_id": b_entry, "name": "Crossover"},
+    ]
+    response = await authenticated_client.get(f"{url}?story_arc_id={arc_id}&entry_id={b_entry}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["next_issue"] and data["next_issue"]["issue_id"] == a
+    assert data["story_arc"]["name"] == "Crossover"
+    assert (data["story_arc"]["position"], data["story_arc"]["total"]) == (2, 3)
+    assert data["previous_issue"] is None
+    assert "Lost chapter" in data["story_arc"]["previous_gap"]
+    assert data["progress_url"] == direct["progress_url"]
+    forward = (await authenticated_client.get(data["next_issue"]["manifest_url"])).json()
+    assert forward["story_arc"]["entry_id"] == a_entry
+    assert forward["previous_issue"]["issue_id"] == b
+    assert forward["next_issue"] is None and forward["story_arc"]["next_gap"] is None
+    assert f"story_arc_id={arc_id}" in forward["issue_detail_url"]
+    # Reassign the originating membership without moving it. A stale browser
+    # must not treat a different comic at the same entry as the one on screen.
+    async with sec_db.begin() as session:
+        origin = await session.get(IssueStoryArc, a_entry)
+        assert origin is not None
+        origin.issue_id = other
+    wrong_origin = await authenticated_client.get(forward["previous_issue"]["manifest_url"])
+    assert wrong_origin.status_code == 409
+    assert wrong_origin.json()["detail"]["code"] == "arc_order_changed"
+    async with sec_db.begin() as session:
+        origin = await session.get(IssueStoryArc, a_entry)
+        assert origin is not None
+        origin.issue_id = a
+    for invalid in (f"story_arc_id={arc_id}&entry_id={a_entry}", "story_arc_id=999999"):
+        missing = await authenticated_client.get(f"{url}?{invalid}")
+        assert missing.status_code == 409
+        assert missing.json()["detail"]["code"] == "arc_entry_unavailable"
+    async with sec_db.begin() as session:
+        chapter = await session.get(IssueStoryArc, a_entry)
+        assert chapter
+        chapter.sequence_number = 1
+    stale_next = await authenticated_client.get(data["next_issue"]["manifest_url"])
+    assert stale_next.status_code == 409
+    assert "reading order changed" in stale_next.json()["detail"]["message"]
+    # Reordering put the unresolved chapter between A and B. Ordinary navigation
+    # must remain blocked even when a distinct, explicitly authorized jump exists.
+    a_url = f"/api/v1/reader/issues/{a}/manifest?story_arc_id={arc_id}&entry_id={a_entry}"
+    start = (await authenticated_client.get(a_url)).json()
+    assert start["next_issue"] is None
+    jump = start["story_arc"]["next_available"]
+    assert jump["issue_id"] == b
+    dest = (await authenticated_client.get(jump["manifest_url"])).json()
+    assert dest["previous_issue"] is None
+    back = dest["story_arc"]["previous_available"]
+    assert (await authenticated_client.get(back["manifest_url"])).json()["issue_id"] == a
+    assert (await authenticated_client.get(a_url + "&across_gap_from_issue=1")).status_code == 422
+    async with sec_db.begin() as session:
+        gap = await session.get(IssueStoryArc, entries[1].id)
+        recovered = await session.get(Issue, other)
+        assert gap and recovered
+        assert gap.resolution_state == StoryArcResolutionState.MISSING
+        assert not await session.scalar(select(IssueReaderState.id))
+        gap.issue_id = other
+        gap.resolution_state = StoryArcResolutionState.RESOLVED
+        recovered.status = IssueStatus.OWNED
+        root_id = await session.scalar(
+            select(LibraryFile.library_root_id).where(LibraryFile.issue_id == a)
+        )
+        ready = tmp_path / "recovered.cbz"
+        _write_cbz(ready)
+        session.add(
+            LibraryFile(
+                issue_id=other,
+                library_root_id=root_id,
+                file_path=str(ready),
+                file_name=ready.name,
+                file_size=ready.stat().st_size,
+                file_format=FileFormat.CBZ,
+                file_modified_at=datetime.now(UTC),
+                match_confidence=MatchConfidence.HIGH,
+            )
+        )
+    assert (await authenticated_client.get(jump["manifest_url"])).status_code == 409
+    assert (await authenticated_client.get(back["manifest_url"])).status_code == 409
+    refreshed = (await authenticated_client.get(a_url)).json()
+    assert refreshed["next_issue"]["issue_id"] == other
+    assert refreshed["story_arc"]["next_available"] is None
+
+
+@pytest.mark.asyncio
+async def test_damaged_chapter_offers_only_a_current_directed_arc_neighbor(
+    authenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    sec_app: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    files = [tmp_path / f"{n}.cbz" for n in range(3)]
+    for path in files:
+        _write_cbz(path)
+    a = await _seed_reader_issue(sec_db, files[0])
+    b = await _seed_adjacent_reader_issue(sec_db, current_issue_id=a, source=files[1])
+    c = await _seed_adjacent_reader_issue(sec_db, current_issue_id=a, source=files[2], number=3)
+    async with sec_db.begin() as session:
+        arc = StoryArc(name="Damaged chapter")
+        session.add(arc)
+        await session.flush()
+        entries = [
+            IssueStoryArc(
+                story_arc_id=arc.id,
+                issue_id=issue,
+                sequence_number=i,
+                source_ordinal=i,
+                resolution_state=StoryArcResolutionState.RESOLVED,
+            )
+            for i, issue in enumerate((a, b, c), 1)
+        ]
+        session.add_all(entries)
+    service = ReaderContentService(cache_dir=tmp_path / "cache")
+    sec_app.state.reader_content_service = service
+    url = f"/api/v1/reader/issues/{b}/manifest"
+    context = f"{url}?story_arc_id={arc.id}&entry_id={entries[1].id}"
+    forward = f"{context}&after_entry={entries[0].id}&from_issue={a}"
+    backwards = f"{context}&before_entry={entries[2].id}&from_issue={c}"
+    # Links from an older tab that lack the origin issue must fail closed.
+    assert (
+        await authenticated_client.get(f"{context}&after_entry={entries[0].id}")
+    ).status_code == 409
+    get = authenticated_client.get
+    files[1].unlink()
+    assert "arc_continuation" not in (await get(url)).json()["detail"]
+    assert "arc_continuation" not in (await get(context)).json()["detail"]
+    for origin, expected in [(forward, c), (backwards, a)]:
+        failure = await get(origin)
+        assert failure.status_code == 404
+        target = failure.json()["detail"]["arc_continuation"]
+        assert target["issue_id"] == expected
+        assert (await get(target["manifest_url"])).json()["issue_id"] == expected
+    assert (await get(f"{context}&after_entry={entries[2].id}")).status_code == 409
+    _write_cbz(files[1])
+    assert (await get(forward)).json()["issue_id"] == b
+    monkeypatch.setattr(service, "get_page", AsyncMock(side_effect=ReaderWorkerBusyError))
+    busy = await get(forward)
+    assert busy.status_code == 503
+    assert "arc_continuation" not in busy.json()["detail"]
+    async with sec_db() as session:
+        assert not await session.scalar(select(IssueReaderState.id))
 
 
 @pytest.mark.asyncio

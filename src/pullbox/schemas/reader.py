@@ -32,10 +32,30 @@ class ReaderAdjacentIssueResponse(BaseModel):
     download_url: str
 
 
+class ReaderStoryArcOption(BaseModel):
+    """A confirmed membership used to select an issue's reading order."""
+
+    id: int
+    name: str
+    entry_id: int
+
+
+class ReaderStoryArcResponse(ReaderStoryArcOption):
+    """Active saved arc position, including neighbors that cannot be opened."""
+
+    position: int
+    total: int
+    previous_gap: str | None
+    next_gap: str | None
+    previous_available: ReaderAdjacentIssueResponse | None = None
+    next_available: ReaderAdjacentIssueResponse | None = None
+
+
 class ReaderManifestResponse(BaseModel):
     """Thin manifest consumed by the embedded web reader."""
 
     issue_id: int
+    reading_series_id: int
     title: str
     issue_label: str
     format: FileFormat
@@ -51,6 +71,13 @@ class ReaderManifestResponse(BaseModel):
     state: ReaderStateResponse
     previous_issue: ReaderAdjacentIssueResponse | None
     next_issue: ReaderAdjacentIssueResponse | None
+    story_arc: ReaderStoryArcResponse | None = None
+    reading_arcs: list[ReaderStoryArcOption] = Field(default_factory=list)
+
+
+class ReaderArcPosition(BaseModel):
+    id: int = Field(gt=0)
+    entry_id: int = Field(gt=0)
 
 
 class ReaderProgressUpdate(BaseModel):
@@ -61,6 +88,8 @@ class ReaderProgressUpdate(BaseModel):
     page_count: int = Field(ge=1)
     completion_candidate: bool = False
     reread_started: StrictBool = False
+    story_arc: ReaderArcPosition | None = None
+    reading_series_id: int | None = Field(default=None, gt=0)
 
 
 class ReaderProgressResponse(BaseModel):
@@ -72,6 +101,8 @@ class ReaderProgressResponse(BaseModel):
     completed_at: datetime | None
     updated_at: datetime
     state: ReaderStateResponse
+    arc_bookmark_saved: bool | None = None
+    series_bookmark_saved: bool | None = None
 
 
 class ReaderCompletionUpdate(BaseModel):

@@ -5,12 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select, true, tuple_
+from sqlalchemy.orm import aliased
 
+from pullbox.core.issue_numbers import format_issue_number
 from pullbox.core.page_sources import SUPPORTED_READER_FORMATS
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile
-from pullbox.models.reader import IssueReaderState
+from pullbox.models.reader import IssueReaderState, SeriesReaderBookmark
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArcResolutionState
 from pullbox.services.reader_state_service import (
@@ -136,7 +138,7 @@ class AdjacentIssueReference:
     """Path-free identity for a readable issue beside the active issue."""
 
     issue_id: int
-    issue_number: float
+    issue_number: str
     title: str | None
 
 
@@ -386,36 +388,60 @@ async def load_story_arc_reading_aggregates(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class SeriesReadAction:
+    resume: bool
+    issue_id: int | None
+
+
+async def load_series_read_action(
+    session: AsyncSession, *, user_id: int, series_id: int
+) -> SeriesReadAction:
+    """Start in normal series order, but never substitute for a lost bookmark."""
+    saved = (
+        await session.execute(
+            select(SeriesReaderBookmark.issue_id).where(
+                SeriesReaderBookmark.user_id == user_id, SeriesReaderBookmark.series_id == series_id
+            )
+        )
+    ).one_or_none()
+    if saved is not None and saved.issue_id is None:
+        return SeriesReadAction(True, None)
+    target = await session.scalar(
+        _adjacent_statement(
+            series_id=series_id,
+            boundary=Issue.id == saved.issue_id if saved else true(),
+            descending=False,
+        )
+    )
+    return SeriesReadAction(saved is not None, target)
+
+
 async def load_adjacent_readable_issues(
     session: AsyncSession,
     *,
     series_id: int,
-    current_issue_number: float,
     current_issue_id: int,
 ) -> AdjacentIssues:
+    current = aliased(Issue)
+    # Read the current key from the row: legacy numeric-only issues have no exact text.
+    anchor = (
+        select(*_series_reader_key(current))
+        .where(current.series_id == series_id, current.id == current_issue_id)
+        .scalar_subquery()
+    )
+    key = tuple_(*_series_reader_key(Issue))
     previous_result = await session.execute(
         _adjacent_statement(
             series_id=series_id,
-            boundary=or_(
-                Issue.issue_number < current_issue_number,
-                and_(
-                    Issue.issue_number == current_issue_number,
-                    Issue.id < current_issue_id,
-                ),
-            ),
+            boundary=key < anchor,
             descending=True,
         )
     )
     next_result = await session.execute(
         _adjacent_statement(
             series_id=series_id,
-            boundary=or_(
-                Issue.issue_number > current_issue_number,
-                and_(
-                    Issue.issue_number == current_issue_number,
-                    Issue.id > current_issue_id,
-                ),
-            ),
+            boundary=key > anchor,
             descending=False,
         )
     )
@@ -571,16 +597,25 @@ def _state_projection(state: IssueReaderState) -> ReadingStateProjection:
     )
 
 
+def _series_reader_key(
+    issue: type[Issue],
+) -> tuple[ColumnElement[float], ColumnElement[str], ColumnElement[int]]:
+    return (
+        issue.issue_number.expression,
+        func.coalesce(issue.issue_number_text, ""),
+        issue.id.expression,
+    )
+
+
 def _adjacent_statement(
     *,
     series_id: int,
     boundary: ColumnElement[bool],
     descending: bool,
-) -> Select[int, float, str | None]:
-    issue_order = Issue.issue_number.desc() if descending else Issue.issue_number.asc()
-    id_order = Issue.id.desc() if descending else Issue.id.asc()
+) -> Select[int, float, str | None, str | None]:
+    order = _series_reader_key(Issue)
     return (
-        select(Issue.id, Issue.issue_number, Issue.title)
+        select(Issue.id, Issue.issue_number, Issue.issue_number_text, Issue.title)
         .join(
             LibraryFile,
             and_(
@@ -593,19 +628,19 @@ def _adjacent_statement(
             Issue.status == IssueStatus.OWNED,
             boundary,
         )
-        .order_by(issue_order, id_order)
+        .order_by(*(column.desc() if descending else column.asc() for column in order))
         .limit(1)
     )
 
 
 def _adjacent_reference(
-    row: Row[int, float, str | None] | None,
+    row: Row[int, float, str | None, str | None] | None,
 ) -> AdjacentIssueReference | None:
     if row is None:
         return None
-    issue_id, issue_number, title = row
+    issue_id, issue_number, exact_number, title = row
     return AdjacentIssueReference(
         issue_id=int(issue_id),
-        issue_number=float(issue_number),
+        issue_number=exact_number or format_issue_number(issue_number),
         title=title,
     )

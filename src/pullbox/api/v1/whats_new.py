@@ -10,7 +10,9 @@ from pydantic import BaseModel, ConfigDict
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser  # noqa: TC001
 from pullbox.config import get_settings
-from pullbox.core.exceptions import PullboxError
+from pullbox.core.events import IssueWanted, get_event_bus
+from pullbox.core.exceptions import PullboxError, ValidationError
+from pullbox.core.metadata_identity_state import IdentityReviewRequiredError
 from pullbox.schemas.search import (
     DcGrabRequest,
     DcGrabResponse,
@@ -23,28 +25,42 @@ from pullbox.schemas.whats_new import (
     WhatsNewCacheMetadata,
     WhatsNewCurrentWeekResponse,
     WhatsNewIssueSelection,
+    WhatsNewSeriesSelection,
+    WhatsNewTrackSelection,
     WhatsNewUpcomingResponse,
     WhatsNewWatchRequest,
 )
 from pullbox.services.library_root_management import available_add_series_roots
+from pullbox.services.metadata_identity_attachment import IdentityAttachmentConflictError
+from pullbox.services.metadata_series_adoption import SeriesAdoptionError
 from pullbox.services.series_interest import (
     ACTIVE_STATES,
     cancel_watch,
     find_watch,
+    resolve_watched_release,
     save_watch,
+    unavailable_watch_destination,
     watch_response,
 )
-from pullbox.services.whats_new_actions import WhatsNewSelectionError, load_release_selection
+from pullbox.services.whats_new_actions import (
+    WhatsNewSelectionError,
+    can_offer_watch,
+    load_release_selection,
+)
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
+from pullbox.services.whats_new_exact_add import add_exact_release
 from pullbox.services.whats_new_grab import validate_issue_selection
 from pullbox.services.whats_new_refresh_queue import (
     RefreshQueueStatus,
     WhatsNewRefreshCoordinator,
     run_whats_new_refresh,
 )
+from pullbox.services.whats_new_track import track_release_series
+from pullbox.services.whats_new_watch_add import PublishedCatalogDeferredError
 
 if TYPE_CHECKING:
     from pullbox.models.whats_new import WhatsNewReleaseCache
+    from pullbox.services.whats_new_actions import ReleaseSelection
 
 router = APIRouter(prefix="/whats-new", tags=["whats-new"], include_in_schema=False)
 refresh_coordinator = WhatsNewRefreshCoordinator(runner=run_whats_new_refresh)
@@ -117,9 +133,49 @@ async def create_release_watch(
     if not get_settings().metadata_whats_new_actions_enabled:
         raise HTTPException(404, "Release discovery actions are not enabled.")
     try:
-        return watch_response(await save_watch(session, body, user.id))
+        result = watch_response(await save_watch(session, body, user.id))
+        await session.commit()
+        return result
     except WhatsNewSelectionError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/track")
+async def track_local_series(
+    body: WhatsNewTrackSelection, session: DbSession, _user: InteractiveOperatorUser
+) -> dict[str, object]:
+    if not get_settings().metadata_whats_new_actions_enabled:
+        raise HTTPException(404, "Release discovery actions are not enabled.")
+    try:
+        wanted = await track_release_series(session, body)
+        await session.commit()
+    except WhatsNewSelectionError as exc:
+        await session.rollback()
+        raise HTTPException(409, str(exc)) from exc
+    for issue_id, series_id in wanted:
+        await get_event_bus().emit(IssueWanted(issue_id=issue_id, series_id=series_id))
+    return {"id": body.expected_series_id, "monitored": True}
+
+
+@router.post("/add-series")
+async def add_published_series(
+    body: WhatsNewSeriesSelection, session: DbSession, user: InteractiveOperatorUser
+) -> dict[str, object]:
+    if not get_settings().metadata_whats_new_actions_enabled:
+        raise HTTPException(404, "Release discovery actions are not enabled.")
+    try:
+        return await add_exact_release(session, body, user.id)
+    except (WhatsNewSelectionError, PublishedCatalogDeferredError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (
+        SeriesAdoptionError,
+        IdentityAttachmentConflictError,
+        IdentityReviewRequiredError,
+        ValidationError,
+    ) as exc:
+        raise HTTPException(
+            409, "The exact catalog or library could not be confirmed. Use Find & Add."
+        ) from exc
 
 
 @router.post("/watch/{interest_id}/cancel")
@@ -131,7 +187,9 @@ async def cancel_release_watch(
     if not get_settings().metadata_whats_new_actions_enabled:
         raise HTTPException(404, "Release discovery actions are not enabled.")
     try:
-        return watch_response(await cancel_watch(session, interest_id, user.id))
+        result = watch_response(await cancel_watch(session, interest_id, user.id))
+        await session.commit()
+        return result
     except WhatsNewSelectionError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -150,6 +208,34 @@ async def resolve_release_context(
         context = await load_release_selection(session, cache_id, release_id)
     except WhatsNewSelectionError as exc:
         raise HTTPException(409, str(exc)) from exc
+    return await _release_context_response(session, context)
+
+
+@router.get("/watch/{interest_id}/resolve")
+async def resolve_watch_context(
+    interest_id: Annotated[int, Path(gt=0, le=2**31 - 1)],
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    expected_root_id: Annotated[int | None, Query(gt=0, le=2**31 - 1)] = None,
+) -> dict[str, object]:
+    if not get_settings().metadata_whats_new_actions_enabled:
+        raise HTTPException(404, "Release discovery actions are not enabled.")
+    try:
+        context = await resolve_watched_release(session, interest_id)
+    except WhatsNewSelectionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return await _release_context_response(
+        session, context, interest_id=interest_id, expected_root_id=expected_root_id
+    )
+
+
+async def _release_context_response(
+    session: DbSession,
+    context: ReleaseSelection,
+    *,
+    interest_id: int | None = None,
+    expected_root_id: int | None = None,
+) -> dict[str, object]:
     watch_roots = await available_add_series_roots(session, require_default=False)
     default_id = (
         watch_roots[0]["id"]
@@ -158,8 +244,19 @@ async def resolve_release_context(
     )
     roots = watch_roots if default_id else []
     interest = await find_watch(session, context.locg_series_id) if context.locg_series_id else None
+    if interest_id is not None and (
+        interest is None or interest.id != interest_id or interest.state not in ACTIVE_STATES
+    ):
+        raise HTTPException(409, "This Watch is no longer active. Reload the Pull List.")
+    destination_problem = None
     if interest is not None and interest.state in ACTIVE_STATES:
+        if expected_root_id is not None and interest.target_library_root_id != expected_root_id:
+            raise HTTPException(
+                409, "The watched destination changed. Close and reopen Find & Add."
+            )
         roots = [root for root in watch_roots if root["id"] == interest.target_library_root_id]
+        if not roots:
+            destination_problem = await unavailable_watch_destination(session, interest)
     return {
         "selection": context.selection.model_dump(),
         "title": context.title,
@@ -168,10 +265,15 @@ async def resolve_release_context(
         "can_link": context.locg_series_id is not None,
         "locg_series_id": context.locg_series_id,
         "roots": roots,
+        "watch_destination_problem": destination_problem,
+        "active_watch_id": interest.id if interest and interest.state in ACTIVE_STATES else None,
         "watch_roots": watch_roots,
         "watch_default_id": default_id,
-        "can_watch": bool(
-            context.locg_series_id and context.store_date and context.store_date > date.today()
+        "can_watch": can_offer_watch(
+            context.locg_series_id,
+            context.store_date,
+            today=date.today(),
+            series_published=context.series_published,
         ),
     }
 

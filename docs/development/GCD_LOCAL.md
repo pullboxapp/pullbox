@@ -7,6 +7,35 @@ Settings > Metadata validates a candidate before replacing the active snapshot.
 Reads retain signature checks, query-only connections, cancellation, and the
 existing five-second disk-operation budget.
 
+Settings shows the last validated catalog and, when available, the previous
+catalog at a different path. Each entry includes its filename, byte size,
+validation and modification times, and saved SHA-256. Opening Settings checks
+file attributes, not the contents: it does not reopen SQLite, recompute the
+checksum, or change provider health. Disabled sources skip the file check.
+Revalidating the same path updates its evidence without discarding the other
+catalog. To keep an older dump available, mount the replacement at a separate
+path; Pullbox does not back up the file itself.
+When activating a third path, Pullbox prefers the outgoing catalog as the restore
+choice if it still matches. If it cannot be verified and the earlier saved file
+still matches, Pullbox keeps that earlier file as the restore choice instead.
+
+During replacement, other tabs continue searching the active dump. Normal
+activation checks the candidate's file attributes again under the policy lock;
+it does not repeat the full hash there. If the file changed, the mount cannot
+be checked promptly, or a disconnect has been observed before activation, the
+transaction leaves the old source revision and history in place. Cancelling
+is not an undo for a switch already committed. After losing a response, use
+**Load saved GCD settings** to see which path is active.
+
+**Restore previous catalog** selects only a server-recorded previous dump.
+The operator supplies the displayed policy revision and SHA-256, never a path.
+Restore requires an enabled source, a read-only catalog query against the
+saved file identity, and one final attribute check after obtaining the policy
+lock. A change, unreadable mount, or stale revision leaves the current
+selection untouched. Success rotates the two descriptors and advances the
+source revision without changing the original validation timestamps, source
+priority, comic files, or the dumps.
+
 ## Structured Creator Credits
 
 Exact issue reads and issue-list pages now preserve the optional official
@@ -60,6 +89,15 @@ read-only hashes, bounded text, schema errors, batched indexed pages, Add,
 refresh, local edits/clears, and reconciled offline-validated paired XML.
 Integration cases run against SQLite and the dedicated disposable PostgreSQL
 database. CI uses deterministic dump-shaped fixtures, not live GCD requests.
+
+On a populated v1.3 SQLite upgrade, linking GCD to a series does not claim
+an owned issue on the strength of its number. If refresh asks for a verified
+issue, open a known issue, select **Link provider**, choose **GCD Local**,
+and confirm the matching issue before refreshing the series again.
+`tests/e2e/test_upgraded_library_linked_catalog.py` exercises this in a browser,
+including a repeat refresh: a paused series stays paused, new issues are skipped,
+and the existing owned comic, custom sidecar, and library-only correction survive
+with automatic sidecar writing off.
 
 ## Story Arcs
 

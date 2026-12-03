@@ -36,6 +36,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.services.import_comicinfo_metadata import is_retryable_provider_error
+from pullbox.services.import_comicinfo_pair import ImportPairReviewError
 from pullbox.services.import_metadata_priority import wait_for_comicinfo_turn
 from pullbox.services.import_metadata_progress import track_import_metadata_progress
 from pullbox.services.metadata_sources import read_source_policies
@@ -259,6 +260,9 @@ async def _run_import_comicinfo_enrichment_while_fenced(
                 imported_file_id=imported_file_id,
                 error=str(exc),
                 log_event=log_event,
+                review_details=exc.diagnostics()
+                if isinstance(exc, ImportPairReviewError)
+                else None,
             )
 
 
@@ -487,6 +491,9 @@ async def _prepare_pending_imported_file(
 
     details_value = imported_file.diagnostics.get(COMICINFO_ENRICHMENT_DIAGNOSTIC_KEY, {})
     details = details_value if isinstance(details_value, dict) else {}
+    if details.get("requires_paired_writer"):
+        # A queued paired retry must not fall back to a single-document rewrite.
+        raise ImportPairReviewError
     recorded_library_file_id = _recorded_positive_int(details, "library_file_id")
     library_file_id = imported_file.library_file_id or recorded_library_file_id
     if library_file_id is None:
@@ -668,6 +675,7 @@ async def _mark_pending_file_failed(
     imported_file_id: int,
     error: str,
     log_event: ImportComicInfoLogEvent,
+    review_details: dict[str, object] | None = None,
 ) -> bool:
     """Record a non-transient failure without letting a lock abort the queue."""
     for attempt in range(1, SQLITE_LOCK_RETRY_ATTEMPTS + 1):
@@ -699,6 +707,14 @@ async def _mark_pending_file_failed(
                     status="failed",
                     error=error,
                     failed_at=datetime.now(UTC).isoformat(),
+                    **(
+                        review_details
+                        or (
+                            {"requires_paired_writer": True}
+                            if error == ImportPairReviewError.code
+                            else {}
+                        )
+                    ),
                 )
                 await log_event(
                     session,

@@ -35,6 +35,10 @@ if TYPE_CHECKING:
     from pullbox.services.metadata_account_admission import MetadataAccountAdmission
 
 
+# A separate encrypted slot keeps beta and production tokens apart on upgrades and downgrades.
+_GCD_PRODUCTION_SETTING = "gcd_www_comics_org_api_token"
+
+
 class SourceConfigurationConflictError(ValueError):
     """Source policy was edited after the displayed revision."""
 
@@ -70,8 +74,14 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
             select(MetadataSourceConfig).execution_options(populate_existing=True)
         )
     }
-    cv_row = await session.get(SystemConfig, "comicvine_api_key", populate_existing=True)
-    cv_configured = bool((cv_row and cv_row.value) or get_settings().comicvine_api_key)
+    configured = set(
+        await session.scalars(
+            select(SystemConfig.key).where(
+                SystemConfig.key.in_(("comicvine_api_key", _GCD_PRODUCTION_SETTING)),
+                SystemConfig.value != "",
+            )
+        )
+    )
     result = []
     for source in MetadataSource:
         policy = default_policy(source)
@@ -103,11 +113,17 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
                         "configuration_status": SourceStatus.INVALID_CONFIG,
                     }
                 )
-        policy.credential_configured = (
-            cv_configured
-            if source is MetadataSource.COMICVINE_API
-            else bool(row and row.credential_secret)
-        )
+        if source is MetadataSource.COMICVINE_API:
+            policy.credential_configured = "comicvine_api_key" in configured or bool(
+                get_settings().comicvine_api_key
+            )
+        elif source is MetadataSource.GCD_API_V2:
+            policy.credential_configured = _GCD_PRODUCTION_SETTING in configured
+            if row and row.credential_secret and not policy.credential_configured:
+                policy.enabled = False
+                policy.last_success_at = policy.last_tested_at = policy.last_status = None
+        else:
+            policy.credential_configured = bool(row and row.credential_secret)
         result.append(policy)
     return sorted(result, key=lambda item: (item.priority, item.source.value))
 
@@ -196,6 +212,24 @@ async def save_source_policy(
                     await save_comicvine_api_key(
                         session, body.credential.get_secret_value() if body.credential else ""
                     )
+            elif source is MetadataSource.GCD_API_V2 and (
+                encrypted is not None or body.clear_credential
+            ):
+                token_row = await session.get(
+                    SystemConfig, _GCD_PRODUCTION_SETTING, populate_existing=True
+                )
+                if encrypted is not None:
+                    if token_row is None:
+                        session.add(
+                            SystemConfig(
+                                key=_GCD_PRODUCTION_SETTING, value_type="secret", value=encrypted
+                            )
+                        )
+                    else:
+                        token_row.value = encrypted
+                elif token_row is not None:
+                    await session.delete(token_row)
+                row.credential_secret = None
             elif encrypted is not None or body.clear_credential:
                 row.credential_secret = encrypted if encrypted is not None else None
             await session.flush()
@@ -231,8 +265,14 @@ async def load_source_runtime(
                     token = await get_comicvine_api_key(session)
                     credential = SecretStr(token) if token else None
                 elif policy.source in {MetadataSource.METRON_API, MetadataSource.GCD_API_V2}:
-                    row = rows.get(policy.source.value)
-                    encrypted = row.credential_secret if row else None
+                    if policy.source is MetadataSource.GCD_API_V2:
+                        token_row = await session.get(
+                            SystemConfig, _GCD_PRODUCTION_SETTING, populate_existing=True
+                        )
+                        encrypted = token_row.value if token_row else None
+                    else:
+                        row = rows.get(policy.source.value)
+                        encrypted = row.credential_secret if row else None
                     if encrypted and not is_encrypted(encrypted):
                         raise ValueError("Source credential is not encrypted")
                     token = decrypt_secret(encrypted) if encrypted else ""

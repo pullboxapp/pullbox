@@ -1,0 +1,76 @@
+{% from "partials/story_arc_kept_comics.html" import review_controls %}
+<section x-show="deletePreview.series" x-data="storyArcReviewPage(deleteUrl + '/related-series')"
+         aria-label="Related series impact" class="space-y-2">
+  <button type="button" class="btn-secondary btn-sm" @click="toggleReview()"
+          :aria-expanded="expanded.toString()" aria-controls="arc-related-series">Review related series</button>
+  <div id="arc-related-series" x-show="expanded" class="space-y-2">
+    <p class="text-pb-text-sec">Removing a selected series deletes every issue record, including issues outside this reading order. Files stay on disk unless you separately select their paths.</p>
+    <p x-show="selectedMembers.length">Clear your library comic selections to choose series records instead. You can select individual originals under each series.</p>
+    <p x-show="selectedSeries.length >= 100">You can review up to 100 series at a time.</p>
+    <ul class="space-y-3">
+      <template x-for="series in records" :key="series.id">
+        <li class="space-y-1">
+          <label class="flex items-center gap-2">
+            <input type="checkbox" :aria-label="'Remove series record: ' + series.title"
+                   :checked="selectedSeries.includes(series.id)"
+                   :disabled="!!deletePhase || !deletePreview.token || !!selectedMembers.length || (selectedSeries.length >= 100 && !selectedSeries.includes(series.id))"
+                   @change="selectSeries(series.id, $event.target.checked)">
+            <strong x-text="series.title"></strong> <span x-show="series.year" x-text="'(' + series.year + ')'"></span>
+          </label>
+          <p><span x-text="series.members + (series.members === 1 ? ' confirmed issue' : ' confirmed issues') + ' in this arc'"></span>;
+            <span x-text="series.outside + ' outside'"></span>.
+            <span x-text="series.files + (series.files === 1 ? ' registered file' : ' registered files') + ' across the series.'"></span>
+          </p>
+          <template x-if="selectedSeries.includes(series.id) && series.files">
+            <div x-data="storyArcReviewPage(deleteUrl + '/related-series/' + series.id + '/files')" class="space-y-1">
+              <button type="button" class="btn-secondary btn-sm" @click="toggleReview()"
+                      :aria-expanded="expanded.toString()" :aria-controls="'series-files-' + series.id">Choose series files</button>
+              <div x-show="expanded" :id="'series-files-' + series.id">
+                <ul class="space-y-2"><template x-for="book in records" :key="book.id">
+                  <li><span class="block break-all font-mono text-xs" x-text="book.path"></span>
+                    <template x-if="book.ownership === 'managed' && book.root_enabled && book.root_writable && !book.import_linked">
+                      <label class="flex items-center gap-2"><input type="checkbox" :aria-label="'Remove series file ' + book.path"
+                             :checked="seriesFiles.some(x => x.file === book.id)"
+                             :disabled="!!deletePhase || (fileCount >= 1000 && !seriesFiles.some(x => x.file === book.id))"
+                             @change="selectSeriesFile(series.id, book.id, $event.target.checked)">
+                        <span x-text="'Remove file for #' + book.issue"></span></label>
+                    </template>
+                    <span class="text-xs text-pb-text-sec" x-text="book.import_linked ? 'Kept: import history' : book.ownership === 'referenced' ? 'Kept: referenced file' : !book.root_enabled || !book.root_writable ? 'Kept: root does not allow writes' : ''"></span>
+                  </li>
+                </template></ul>
+                {{ review_controls('series files', 'No registered files for this series.') }}
+              </div>
+            </div>
+          </template>
+          <template x-if="series.outside">
+            <div x-data="storyArcReviewPage(deleteUrl + '/related-series/' + series.id + '/outside-issues')" class="space-y-1">
+              <button type="button" class="btn-secondary btn-sm" @click="toggleReview()"
+                      :aria-expanded="expanded.toString()" :aria-controls="'outside-' + series.id">Review outside issues</button>
+              <div x-show="expanded" :id="'outside-' + series.id">
+                <ul aria-label="Outside issues"><template x-for="issue in records" :key="issue.id">
+                  <li x-text="'#' + issue.number + (issue.title ? ': ' + issue.title : '')"></li>
+                </template></ul>
+                {{ review_controls('outside issues', 'No issues outside this arc.') }}
+              </div>
+            </div>
+          </template>
+          <template x-if="series.other_arcs">
+            <div x-data="storyArcReviewPage(deleteUrl + '/related-series/' + series.id + '/other-arcs')" class="space-y-1">
+              <span x-text="series.other_arcs + (series.other_arcs === 1 ? ' other arc links' : ' other arcs link') + ' to this series.'"></span>
+              <button type="button" class="btn-secondary btn-sm" @click="toggleReview()"
+                      :aria-expanded="expanded.toString()" :aria-controls="'series-peers-' + series.id">Review other reading orders</button>
+              <div x-show="expanded" :id="'series-peers-' + series.id">
+                <ul><template x-for="peer in records" :key="peer.id">
+                  <li><span x-text="peer.name"></span> <span x-show="peer.lifecycle === 'archived'">(Archived)</span>:
+                    <span x-text="peer.linked + (peer.linked === 1 ? ' linked entry' : ' linked entries')"></span></li>
+                </template></ul>
+                {{ review_controls('other reading orders', 'No other reading orders link to this series.') }}
+              </div>
+            </div>
+          </template>
+        </li>
+      </template>
+    </ul>
+    {{ review_controls('related series', 'No confirmed series remain for this arc.') }}
+  </div>
+</section>

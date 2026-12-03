@@ -5,6 +5,8 @@ import os
 import re
 import sys
 
+import pytest
+
 from pullbox.core.encryption import encrypt_secret
 from pullbox.models.metadata_source import MetadataSourceConfig
 
@@ -36,6 +38,8 @@ async def test_metadata_settings_has_seeded_shared_order_and_preserves_existing_
     assert 'data-testid="gcd-local-access"' in response.text
     assert 'id="gcd-local-path"' in response.text
     assert "Validate and enable GCD" in response.text
+    assert "Return to Story Arc preview" not in response.text
+    assert "Return to update check" not in response.text
     assert "Read-only" in response.text
     assert 'href="https://www.comics.org/"' in response.text
     assert "licensed separately from Pullbox" in response.text
@@ -71,3 +75,29 @@ async def test_metadata_settings_htmx_keeps_source_controls_and_never_probes_on_
     assert 'data-testid="metadata-source-priority"' in response.text
     assert 'data-testid="metadata-source-health"' in response.text
     assert 'data-testid="metron-access"' in response.text
+
+
+@pytest.mark.parametrize("arc", ["0", "4/5", "other", "4" * 256, "//example.org"])
+async def test_metadata_settings_ignores_invalid_gcd_arc_context(authenticated_client, arc):
+    response = await authenticated_client.get(
+        "/settings", params={"tab": "metadata", "gcd_arc": arc}
+    )
+    assert response.status_code == 200
+    assert "Return to Story Arc preview" not in response.text
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"gcd_arc_check": "0.1"},
+        {"gcd_arc_check": "12.0"},
+        {"gcd_arc_check": "12/3"},
+        {"gcd_arc_check": f"{2**63}.3"},
+        {"gcd_arc_check": "12.3", "gcd_arc": "4"},
+    ],
+)
+async def test_metadata_settings_ignores_invalid_arc_check_context(authenticated_client, params):
+    response = await authenticated_client.get("/settings", params={"tab": "metadata", **params})
+    assert response.status_code == 200
+    assert "Return to update check" not in response.text
+    assert "Return to Story Arc preview" not in response.text

@@ -113,13 +113,39 @@ async def test_disconnected_settings_request_cancels_validation(monkeypatch):
         stopped.set()
         return None
 
-    async def disconnected():
-        return True
+    disconnect = asyncio.get_running_loop().create_future()
+    disconnect.set_result(None)
 
     monkeypatch.setattr(activation, "validate_candidate", validate)
     with pytest.raises(GcdDatabaseError, match="cancelled"):
-        await activation.validate_for_request("/candidate.db", disconnected)
+        await activation.validate_for_request("/candidate.db", disconnect)
     assert stopped.is_set()
+
+
+async def test_disconnect_joins_an_inflight_candidate_validation(monkeypatch):
+    from pullbox.services import gcd_local_activation as activation
+
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def validate(_path):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(activation, "validate_candidate", validate)
+    disconnect = asyncio.get_running_loop().create_future()
+    validation = asyncio.create_task(activation.validate_for_request("/candidate.db", disconnect))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        disconnect.set_result(None)
+        with pytest.raises(GcdDatabaseError, match="cancelled"):
+            await asyncio.wait_for(validation, timeout=2)
+        assert stopped.is_set()
+    finally:
+        validation.cancel()
+        await asyncio.gather(validation, return_exceptions=True)
 
 
 async def test_saturated_readers_report_temporary_unavailability(tmp_path, monkeypatch):

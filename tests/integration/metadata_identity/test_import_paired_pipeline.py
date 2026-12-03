@@ -5,7 +5,7 @@ import io
 import shutil
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from zipfile import ZipFile
 
 import pytest
@@ -14,7 +14,9 @@ from PIL import Image
 from py7zr import SevenZipFile
 from sqlalchemy import delete, select, update
 
+from pullbox.config import get_settings
 from pullbox.core.events import EventBus
+from pullbox.core.exceptions import ValidationError
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.models import Issue, LibraryFile, LibraryRoot, Series, SystemConfig
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -36,6 +38,10 @@ from pullbox.schemas.import_job import ConfirmImportRequest, ImportJobCreate
 from pullbox.services.import_catalog_hydration import run_pending_catalog_hydration
 from pullbox.services.import_comicinfo_enrichment import comicinfo_enrichment_tasks
 from pullbox.services.import_job_execution import _load_duplicate_import_series
+from pullbox.services.import_metadata_follow_up import (
+    count_failed_metadata_writes,
+    retry_import_metadata_write,
+)
 from pullbox.services.import_service import ImportService
 from pullbox.services.metadata_service import MetadataService
 from pullbox.services.series_service import SeriesService
@@ -147,42 +153,19 @@ async def test_duplicate_selection_deduplicates_ids_without_comparing_json(ident
         )
 
 
-@pytest.mark.parametrize(
-    "source_type,in_place,catalog_failure",
-    [
-        (source_type, in_place, False)
-        for source_type in ImportSourceType
-        for in_place in (False, True)
-    ]
-    + [pytest.param(ImportSourceType.FILESYSTEM, False, True, id="failed-catalog")],
-)
-@pytest.mark.parametrize(
-    "source_format",
-    [
-        "cbz",
-        "cb7",
-        pytest.param(
-            "cbr",
-            marks=pytest.mark.skipif(
-                not shutil.which("unrar"),
-                reason="Native UnRAR contract; required in Docker runtime qualification",
-            ),
-        ),
-        pytest.param("pdf", marks=native_pdf),
-    ],
-)
-async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
-    identity_probe_db,
+async def run_pipeline_import(
+    factory,
     tmp_path,
     monkeypatch,
+    *,
     source_type,
-    in_place,
-    catalog_failure,
-    source_format,
+    in_place=False,
+    source_format="cbz",
     size_approval=False,
     changed_source=False,
+    legacy_pair=False,
 ):
-    _, factory, _ = identity_probe_db
+    """Scan, confirm and import the same archives for service and browser qualification."""
     source_root = tmp_path / "source"
     source_folder = source_root / "Example (2024) [123]"
     source_folder.mkdir(parents=True)
@@ -198,6 +181,20 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
                 f"<Title>My local title {number}</Title></ComicInfo>"
             ).encode(),
         }
+        if legacy_pair:
+            for name, color in (("001.jpg", "white"), ("002.jpg", "blue")):
+                page = io.BytesIO()
+                Image.new("RGB", (16, 16), color).save(page, "JPEG")
+                members[name] = page.getvalue()
+            pages = 12 if number == 1 else 2
+            fields = f"<PageCount>{pages}</PageCount>"
+            members["ComicInfo.xml"] = members["ComicInfo.xml"].replace(
+                b"</ComicInfo>", f"{fields}</ComicInfo>".encode()
+            )
+            members["MetronInfo.xml"] = (
+                f"<MetronInfo><Series><Name>Example</Name></Series><Number>{number}</Number>"
+                f"<Stories><Story>My local title {number}</Story></Stories>{fields}</MetronInfo>"
+            ).encode()
         if source_format == "pdf":
             pdf_source(path)
         elif source_format == "cbr":
@@ -246,7 +243,10 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
             path=str(destination),
             enabled=True,
             allow_managed_writes=True,
-            is_default_managed_destination=True,
+            is_default_managed_destination=await session.scalar(
+                select(LibraryRoot.id).where(LibraryRoot.is_default_managed_destination.is_(True))
+            )
+            is None,
         )
         session.add_all(
             [
@@ -258,18 +258,13 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
                     allow_referenced_registrations=True,
                     allow_managed_writes=False,
                 ),
-                SystemConfig(
-                    key="convert_to_preferred_format_on_import",
-                    value="true",
-                    value_type="bool",
-                ),
-                SystemConfig(
-                    key="update_embedded_comicinfo_from_match_on_import",
-                    value="true",
-                    value_type="bool",
-                ),
             ]
         )
+        for key in (
+            "convert_to_preferred_format_on_import",
+            "update_embedded_comicinfo_from_match_on_import",
+        ):
+            await session.merge(SystemConfig(key=key, value="true", value_type="bool"))
     provider = _mock_cv_provider(
         search_map={
             "Example": [
@@ -345,7 +340,11 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
             assert all(file.status is ImportedFileStatus.MATCHED for file in files)
             assert all(file.diagnostics["safety_exception"]["allowed_once"] for file in files)
         assert job.total_files_found == job.total_files_matched == 2
-        items = list(await session.scalars(select(ImportedSeries)))
+        items = list(
+            await session.scalars(
+                select(ImportedSeries).where(ImportedSeries.import_job_id == job_id)
+            )
+        )
         await service.confirm_import(
             session, job_id, ConfirmImportRequest(series_ids=[item.id for item in items])
         )
@@ -356,6 +355,61 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
                 path.write_bytes(originals[path])
         result = await service.run_import(session, job_id)
         await session.commit()
+    return job_id, originals, destination, service, provider, result
+
+
+@pytest.mark.parametrize(
+    "source_type,in_place,catalog_failure",
+    [
+        (source_type, in_place, False)
+        for source_type in ImportSourceType
+        for in_place in (False, True)
+    ]
+    + [pytest.param(ImportSourceType.FILESYSTEM, False, True, id="failed-catalog")],
+)
+@pytest.mark.parametrize(
+    "source_format",
+    [
+        "cbz",
+        "cb7",
+        pytest.param(
+            "cbr",
+            marks=pytest.mark.skipif(
+                not shutil.which("unrar"),
+                reason="Native UnRAR contract; required in Docker runtime qualification",
+            ),
+        ),
+        pytest.param("pdf", marks=native_pdf),
+    ],
+)
+async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
+    identity_probe_db,
+    tmp_path,
+    monkeypatch,
+    source_type,
+    in_place,
+    catalog_failure,
+    source_format,
+    size_approval=False,
+    changed_source=False,
+    legacy_pair=False,
+):
+    _, factory, _ = identity_probe_db
+    job_id, originals, destination, service, provider, result = await run_pipeline_import(
+        factory,
+        tmp_path,
+        monkeypatch,
+        source_type=source_type,
+        in_place=in_place,
+        source_format=source_format,
+        size_approval=size_approval,
+        changed_source=changed_source,
+        legacy_pair=legacy_pair,
+    )
+    async with factory() as session:
+        if legacy_pair:
+            await _check_legacy_import(factory, service, job_id, originals, in_place)
+            return
         if changed_source:
             files = list(
                 await session.scalars(
@@ -484,6 +538,96 @@ async def test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
         assert await session.scalar(select(Issue)) is None
         if size_approval:
             assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+
+
+async def _check_legacy_import(factory, service, job_id, originals, in_place):
+    await service.recover_pending_comicinfo_enrichment(factory)
+    async with factory() as session:
+        assert (await session.get(ImportJob, job_id)).status is ImportJobStatus.COMPLETED
+        files = list(await session.scalars(select(ImportedFile).order_by(ImportedFile.file_name)))
+        libraries = list(await session.scalars(select(LibraryFile)))
+        assert len(files) == len(libraries) == 2
+        assert all(file.status is ImportedFileStatus.IMPORTED for file in files)
+        if in_place:
+            assert all(row.storage_mode is LibraryFileStorageMode.REFERENCED for row in libraries)
+            assert all("comicinfo_enrichment" not in file.diagnostics for file in files)
+            assert await service.rollback_import(session, job_id)
+            await session.commit()
+            assert all(path.read_bytes() == data for path, data in originals.items())
+            return
+        blocked, compatible = files
+        by_id = {row.id: Path(row.file_path) for row in libraries}
+        for file in files:
+            with ZipFile(by_id[file.library_file_id]) as managed, ZipFile(file.file_path) as src:
+                assert managed.read("MetronInfo.xml") == src.read("MetronInfo.xml")
+                if file is blocked:
+                    assert managed.read("ComicInfo.xml") == src.read("ComicInfo.xml")
+                else:
+                    assert managed.read("ComicInfo.xml") != src.read("ComicInfo.xml")
+                    assert (
+                        ElementTree.fromstring(managed.read("ComicInfo.xml")).findtext("PageCount")
+                        == "2"
+                    )
+        review = blocked.diagnostics["comicinfo_enrichment"]
+        assert review["status"] == "failed"
+        assert review["error"] == "paired_xml_review_required"
+        assert review["page_counts"] == {"proposed_comicinfo": 2, "existing_metroninfo": 12}
+        assert review["issue_id"] and review["action_id"]
+        assert compatible.diagnostics.get("comicinfo_enrichment", {}).get("status") != "failed"
+        assert await count_failed_metadata_writes(session, job_id) == 1
+        snapshot = by_id[blocked.library_file_id].read_bytes()
+        with pytest.raises(ValidationError, match="Open the issue"):
+            await retry_import_metadata_write(session, job_id, blocked.id, actor="operator")
+        paired_at_admission = patch(
+            "pullbox.services.import_metadata_follow_up.get_settings",
+            return_value=get_settings().model_copy(
+                update={"metadata_paired_import_writer_enabled": True}
+            ),
+        )
+        with paired_at_admission:
+            assert await retry_import_metadata_write(session, job_id, blocked.id, actor="operator")
+        await session.commit()
+    assert await service.recover_pending_comicinfo_enrichment(factory) == 1
+    async with factory() as session:
+        retried = await session.get(ImportedFile, blocked.id)
+        assert retried.diagnostics["comicinfo_enrichment"]["error"] == "paired_xml_review_required"
+        assert await count_failed_metadata_writes(session, job_id) == 1
+        assert by_id[blocked.library_file_id].read_bytes() == snapshot
+        # A replacement can be installed between queue admission and the worker's turn.
+        with paired_at_admission:
+            assert await retry_import_metadata_write(session, job_id, blocked.id, actor="operator")
+        await session.commit()
+    path = by_id[blocked.library_file_id]
+    saved = path.rename(path.with_suffix(".original"))
+    with ZipFile(path, "w") as replacement:
+        replacement.writestr("page.jpg", b"a different book")
+    replacement_bytes = path.read_bytes()
+    assert await service.recover_pending_comicinfo_enrichment(factory) == 1
+    assert path.read_bytes() == replacement_bytes
+    saved.replace(path)
+    async with factory() as session:
+        assert await service.rollback_import(session, job_id)
+        await session.commit()
+    assert all(path.read_bytes() == data for path, data in originals.items())
+    assert not any(path.exists() for path in by_id.values())
+
+
+@pytest.mark.parametrize("paired_import_writer_setting", [False], indirect=True)
+@pytest.mark.parametrize("source_type", list(ImportSourceType))
+@pytest.mark.parametrize("in_place", [False, True], ids=["copy", "in-place"])
+async def test_legacy_pair_import_preserves_both_documents(
+    identity_probe_db, tmp_path, monkeypatch, source_type, in_place
+):
+    await test_scan_confirm_import_enrichment_and_rollback_preserve_sources(
+        identity_probe_db,
+        tmp_path,
+        monkeypatch,
+        source_type,
+        in_place,
+        False,
+        "cbz",
+        legacy_pair=True,
+    )
 
 
 @pytest.mark.parametrize("source_type", list(ImportSourceType))

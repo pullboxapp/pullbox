@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 from pullbox.models.import_job import ImportJobStatus
+from pullbox.services.import_progress_runtime import default_phase_message, stage_label
 from pullbox.services.import_workflow_state import (
     WORKFLOW_SNAPSHOT_VERSION,
     import_control_state_for_job,
@@ -37,7 +38,7 @@ _MESSAGE_FALLBACK_BY_STATUS = {
     ImportJobStatus.IMPORTING: "Preparing the selected series for import...",
     ImportJobStatus.SCANNING: "Scanning your collection...",
     ImportJobStatus.ANALYZING: "Analyzing for duplicates...",
-    ImportJobStatus.MATCHING: "Matching against ComicVine...",
+    ImportJobStatus.MATCHING: default_phase_message("scan", "matching"),
     ImportJobStatus.FILE_MATCHING: "Matching files to issues...",
     ImportJobStatus.STALLED: stalled_message(),
 }
@@ -125,6 +126,12 @@ def build_import_progress_snapshot(
         progress_value = _PROGRESS_FALLBACK_BY_STATUS.get(job.status, 0)
     phase_value = _fallback_phase(job, effective_mode, snapshot)
     message_value = _fallback_message(job, effective_mode, snapshot)
+    # Older snapshots named ComicVine before any lookup. Keep specific item messages.
+    if effective_mode == "scan" and phase_value == "matching":
+        if message_value == "Matching against ComicVine...":
+            message_value = default_phase_message("scan", "matching")
+        if snapshot.get("current_item_stage") == "matching":
+            snapshot["current_item_stage_label"] = stage_label("matching")
 
     terminal_values = _terminal_snapshot_values(job)
     if terminal_values is not None:

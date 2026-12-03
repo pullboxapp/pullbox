@@ -14,11 +14,19 @@ reading from ``PullboxSettings`` directly unless it truly needs bootstrap
 runtime values.
 """
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+import pullbox
+
+
+def _stable_v2_default() -> bool:
+    """Expose stable v2 features by installed version, independently of saved source policies."""
+    return re.fullmatch(r"2\.[0-9]+\.[0-9]+", pullbox.__version__) is not None
 
 
 class PullboxSettings(BaseSettings):
@@ -104,8 +112,8 @@ class PullboxSettings(BaseSettings):
 
     # ── ComicVine ──────────────────────────────────────────────────────
     comicvine_api_key: str = ""
-    metadata_gcd_api_v2_enabled: bool = False
-    metadata_whats_new_actions_enabled: bool = False
+    metadata_gcd_api_v2_enabled: bool = Field(default_factory=_stable_v2_default)
+    metadata_whats_new_actions_enabled: bool = Field(default_factory=_stable_v2_default)
     # Keep paired archive publication opt-in until its import workflow is qualified.
     metadata_paired_import_writer_enabled: bool = False
     metadata_paired_conversion_writer_enabled: bool = False
@@ -145,6 +153,13 @@ class PullboxSettings(BaseSettings):
     library_root: Path = Path("/comics")
     naming_series_format: str = "{series} ({year})"
     naming_issue_format: str = "{series} ({year}) #{issue:03d}"
+
+    @field_validator(
+        "metadata_whats_new_actions_enabled", "metadata_gcd_api_v2_enabled", mode="before"
+    )
+    @classmethod
+    def _empty_flag_uses_release_default(cls, value: object) -> object:
+        return _stable_v2_default() if value == "" else value
 
 
 @lru_cache(maxsize=1)

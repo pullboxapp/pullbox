@@ -5,19 +5,21 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, update
 from sqlalchemy import func as sa_func
 from sqlalchemy import select as sa_select
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.core.release_parser import parse_release_title
 from pullbox.models.import_job import (
+    ImportControlRequest,
     ImportedFile,
     ImportedFileStatus,
     ImportedSeries,
     ImportJob,
     ImportJobStatus,
     ImportSeriesStatus,
+    ImportSourceType,
 )
 from pullbox.models.issue import Issue, IssueType
 from pullbox.models.series import Series
@@ -27,12 +29,21 @@ from pullbox.services.import_file_issue_signals import (
     candidate_issue_number_text,
     comicinfo_issue_number,
     filename_issue_number,
+    recovery_issue_number_text,
     volume_issue_number,
 )
 from pullbox.services.import_file_resolution import load_issue_lookup_for_series
 from pullbox.services.import_file_selection import set_review_file_selection
 from pullbox.services.import_job_actions import build_series_created_action_payload
 from pullbox.services.import_job_execution_items import ensure_target_issue_summary_for_import_file
+from pullbox.services.import_mylar_followup import (
+    conflict_file,
+    needs_mylar_conflict_review,
+    recorded_mylar_series,
+    registered_mylar_series,
+    skip_conflicts,
+)
+from pullbox.services.import_recovery_identity import conflicts_with_review_series
 from pullbox.services.import_retry_helpers import require_retained_import_destination
 from pullbox.services.import_review_recheck import prepare_retryable_failed_sources_for_retry
 from pullbox.services.import_terminal_recovery import allows_terminal_import_recovery
@@ -192,7 +203,13 @@ async def _resolve_proven_failed_target(
     else:
         issue_number = _failed_target_issue_number(file)
         issue = number_to_issue.get(issue_number) if issue_number is not None else None
-    return issue if issue is not None and _source_issue_type_matches(file, issue) else None
+    if (
+        issue is None
+        or recovery_issue_number_text(file, issue.issue_number) != issue.effective_issue_number_text
+        or conflicts_with_review_series(file, issue.series.title)
+    ):
+        return None
+    return issue if _source_issue_type_matches(file, issue) else None
 
 
 def _prepare_exact_target_retry(file: ImportedFile, issue: Issue) -> None:
@@ -326,18 +343,35 @@ async def _prepare_terminal_follow_up(
 
 def _active_issue_recovery_clause() -> ColumnElement[bool]:
     """Return the query clause for issue-only follow-up under imported series."""
-    return and_(
-        ImportedSeries.status == ImportSeriesStatus.IMPORTED,
-        sa_select(ImportedFile.id)
-        .where(
-            ImportedFile.import_series_id == ImportedSeries.id,
-            ImportedFile.status == ImportedFileStatus.NO_MATCH,
-        )
-        .exists(),
+    return or_(
+        and_(
+            or_(
+                ImportedSeries.status == ImportSeriesStatus.IMPORTED,
+                and_(
+                    ImportedSeries.status == ImportSeriesStatus.DUPLICATE,
+                    ImportedSeries.cv_match_method.in_(["metron_id", "gcd_id", "library_review"]),
+                ),
+            ),
+            sa_select(ImportedFile.id)
+            .where(
+                ImportedFile.import_series_id == ImportedSeries.id,
+                ImportedFile.status == ImportedFileStatus.NO_MATCH,
+            )
+            .exists(),
+        ),
+        and_(
+            ImportJob.source_type == ImportSourceType.MYLAR3,
+            ImportedSeries.status == ImportSeriesStatus.DUPLICATE,
+            ImportedSeries.cv_match_method == "mylar3_cv_id",
+            ImportedSeries.series_id.is_not(None),
+            sa_select(ImportedFile.id)
+            .where(ImportedFile.import_series_id == ImportedSeries.id, conflict_file())
+            .exists(),
+        ),
     )
 
 
-def _active_orphan_clause() -> ColumnElement[bool]:
+def active_orphan_clause() -> ColumnElement[bool]:
     """Return the combined query clause for all active unmatched follow-up rows."""
     return or_(
         ImportedSeries.status.in_(_ACTIVE_ORPHAN_STATUSES),
@@ -450,14 +484,50 @@ async def recover_orphan(
     recompute_series_counters: RecomputeSeriesCountersFunc,
     log_event: ImportEventLogger,
     progress_callback: ProgressCallback | None = None,
+    actor_id: int | None = None,
 ) -> dict[str, Any]:
     """Create/reuse the local series and import selected files for delayed recovery."""
+    if await needs_mylar_conflict_review(session, job, item):
+        skipped = await skip_conflicts(session, job, item, request)
+        await recompute_file_counters(session, job, series_ids=[item.id])
+        await log_event(
+            session,
+            job.id,
+            "INFO",
+            "mylar_conflicting_files_skipped",
+            imported_series_id=item.id,
+            skipped_count=skipped,
+        )
+        remaining = (
+            item.files_no_match
+            if item.status == ImportSeriesStatus.IMPORTED
+            else await session.scalar(
+                sa_select(sa_func.count())
+                .select_from(ImportedFile)
+                .where(ImportedFile.import_series_id == item.id, conflict_file())
+            )
+        )
+        return {
+            "imported_series_id": item.id,
+            "series_id": item.series_id,
+            "status": item.status,
+            "imported_count": 0,
+            "failed_count": 0,
+            "skipped_count": skipped,
+            "files_remaining": remaining,
+        }
     require_retained_import_destination(job)
     job_id = job.id
     item_id = item.id
+    from pullbox.services.import_metron_matching import native_review_source
+    from pullbox.services.import_native_recovery import native_recovery_row
+
+    native = native_review_source(job, item) and native_recovery_row(item)
     has_identified_series = (
-        item.status == ImportSeriesStatus.RECOVERY_PENDING and item.cv_id is not None
-    ) or (item.status == ImportSeriesStatus.IMPORTED and item.series_id is not None)
+        (item.status == ImportSeriesStatus.RECOVERY_PENDING and item.cv_id is not None)
+        or (item.status == ImportSeriesStatus.IMPORTED and item.series_id is not None)
+        or (native and item.series_id is not None)
+    )
     if not has_identified_series:
         raise ValidationError("Choose a ComicVine match before saving recovery decisions.")
 
@@ -465,10 +535,13 @@ async def recover_orphan(
         sa_select(ImportedFile)
         .where(ImportedFile.import_series_id == item.id)
         .order_by(ImportedFile.id.asc())
+        .execution_options(populate_existing=True)
     )
     files = list(files_result.scalars().all())
     active_files = [imp_file for imp_file in files if requires_orphan_issue_decision(imp_file)]
     decision_by_id = {decision.imported_file_id: decision for decision in request.decisions}
+    if recorded_mylar_series(job, item) and decision_by_id.keys() - {f.id for f in active_files}:
+        raise ValidationError("A file is no longer awaiting this decision. Reopen Follow-up.")
 
     missing_ids = [imp_file.id for imp_file in active_files if imp_file.id not in decision_by_id]
     if missing_ids:
@@ -482,7 +555,8 @@ async def recover_orphan(
 
     has_existing_import = any(imp_file.status == ImportedFileStatus.IMPORTED for imp_file in files)
     assign_count = sum(1 for decision in request.decisions if decision.action == "assign")
-    if assign_count == 0 and not has_existing_import:
+    already_registered = registered_mylar_series(job, item)
+    if assign_count == 0 and not (has_existing_import or native or already_registered):
         raise ValidationError("Assign at least one file before completing recovery.")
 
     if item.series_id is not None:
@@ -516,13 +590,18 @@ async def recover_orphan(
                 ),
             )
 
-    cv_id_to_issue, _, _ = await load_issue_lookup_for_series(session, series.id)
-    apply_orphan_recovery_decisions(
-        item=item,
-        files=files,
-        decisions=request.decisions,
-        cv_id_to_issue=cv_id_to_issue,
-    )
+    if native:
+        from pullbox.services.import_native_orphan_recovery import apply_native_orphan_decisions
+
+        await apply_native_orphan_decisions(session, job, item, files, request, actor_id)
+    else:
+        cv_id_to_issue, _, _ = await load_issue_lookup_for_series(session, series.id)
+        apply_orphan_recovery_decisions(
+            item=item,
+            files=files,
+            decisions=request.decisions,
+            cv_id_to_issue=cv_id_to_issue,
+        )
 
     await process_series_files(
         session,
@@ -545,9 +624,26 @@ async def recover_orphan(
         sa_select(ImportedFile)
         .where(ImportedFile.import_series_id == item.id)
         .order_by(ImportedFile.id.asc())
+        .execution_options(populate_existing=True)
     )
     refreshed_files = list(remaining_result.scalars().all())
-    recovery_summary = summarize_orphan_recovery_result(item=item, files=refreshed_files)
+    summary_files = refreshed_files
+    if native:
+        # Resolved alternates have no remaining decision and must not reopen the group.
+        summary_files = [
+            file
+            for file in refreshed_files
+            if file.status
+            not in {ImportedFileStatus.ALREADY_OWNED, ImportedFileStatus.DUPLICATE_FILE}
+        ]
+    recovery_summary = summarize_orphan_recovery_result(item=item, files=summary_files)
+    if (native or already_registered) and not (
+        recovery_summary["files_remaining"] or recovery_summary["imported_count"]
+    ):
+        item.status = (
+            ImportSeriesStatus.IMPORTED if already_registered else ImportSeriesStatus.SKIPPED
+        )
+        recovery_summary["status"] = item.status
     await log_event(
         session,
         job.id,
@@ -571,7 +667,7 @@ def _orphaned_series_query(*, job_id: int | None = None) -> Select[ImportedSerie
         sa_select(ImportedSeries)
         .join(ImportJob, ImportedSeries.import_job_id == ImportJob.id)
         .where(
-            _active_orphan_clause(),
+            active_orphan_clause(),
             ImportJob.status == ImportJobStatus.COMPLETED,
         )
     )
@@ -647,8 +743,51 @@ async def assign_cv_to_orphan(
             "This unmatched group already imported files and cannot change series matches."
         )
 
+    if isinstance(item.diagnostics.get("metron_import"), dict):
+        raise ValidationError(
+            "This group has an embedded native identity. Choose its verified library series "
+            "or correct the source metadata instead of replacing it with a ComicVine match."
+        )
+    native_choice = None
+    if item.diagnostics.get("manual_library_series"):
+        from pullbox.services.import_library_selection import library_selection_context
+
+        job, _, scope = await library_selection_context(
+            session, item.import_job_id, item.id, 0, follow_up=True
+        )
+        native_choice = (scope, job.progress_revision)
+
     try:
         metadata = await metadata_service.get_series_metadata(cv_id)
+        if native_choice is not None:
+            job, _, current = await library_selection_context(
+                session, item.import_job_id, item.id, 0, follow_up=True
+            )
+            if current != native_choice[0]:
+                raise ValidationError("This group changed during search. Reopen Find series.")
+            claimed = await session.scalar(
+                update(ImportJob)
+                .where(
+                    ImportJob.id == job.id,
+                    ImportJob.status == ImportJobStatus.COMPLETED,
+                    ImportJob.control_request == ImportControlRequest.NONE,
+                    ImportJob.archived_at.is_(None),
+                    ImportJob.progress_revision == native_choice[1],
+                )
+                .values(progress_revision=ImportJob.progress_revision + 1)
+                .returning(ImportJob.id)
+            )
+            if claimed is None:
+                raise ValidationError("This group changed during search. Reopen Find series.")
+            item.series_id = None
+            item.cv_match_method = "user_override"
+            item.cv_match_score = None
+            item.diagnostics = {
+                key: value
+                for key, value in item.diagnostics.items()
+                if key not in {"manual_library_series", "existing_series_id", "duplicate_reason"}
+            }
+            item.diagnostics = {**item.diagnostics, "kind": "orphan_recovery"}
         item.status = ImportSeriesStatus.RECOVERY_PENDING
         item.cv_id = cv_id
         item.cv_title = metadata.title

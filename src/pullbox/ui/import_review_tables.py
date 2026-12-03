@@ -14,6 +14,7 @@ from pullbox.models.import_job import (
     ImportSeriesStatus,
 )
 from pullbox.models.issue import Issue
+from pullbox.services.import_xml_identity_conflict import RECHECK_IDENTITY_MESSAGES
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -369,6 +370,9 @@ def _build_import_review_file_detail_row(
         "status": imp_file.status.value,
         "include_in_import": imp_file.include_in_import,
         "review_selected": dict(imp_file.diagnostics or {}).get("review_selection", True),
+        "source_identity_conflict": diagnostics
+        if diagnostics.get("conflict_type") in RECHECK_IDENTITY_MESSAGES
+        else None,
         "archive_format": diagnostics.get("archive_format", source.get("archive_format", {})),
         "page_count": diagnostics.get(
             "content_inspection", source.get("content_inspection", {})

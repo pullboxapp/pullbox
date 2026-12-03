@@ -32,6 +32,131 @@ async def save(factory, series_id, review):
     return plan
 
 
+async def test_publication_titles_do_not_become_matching_aliases(managed_series):
+    factory, series_id, _, folder, comic = managed_series
+    sidecar = folder / "series.json"
+    sidecar.write_text(json.dumps({"ComicID": 42, "publication_titles": "custom data"}))
+    original = comic.read_bytes(), comic.stat().st_mtime_ns
+    aliases = ["Matching alias"]
+    titles = [{"name": "Le Port", "language": "fr"}, {"name": "Le Port", "language": "en"}]
+    async with factory.begin() as session:
+        (await session.get(Series, series_id)).alternate_names = aliases
+
+    async def preview():
+        async with factory() as session:
+            result = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
+        field = next(
+            (f for f in result.preview.editor_fields if f.key == "series.publication_titles"), None
+        )
+        assert field is not None and field.editable
+        return result, field
+
+    base, field = await preview()
+    assert not field.current and not any(s.value for s in field.sources)
+    for choice, expected, pinned in (
+        ({"action": "set", "value": titles}, titles, True),
+        ({"action": "reset"}, titles, False),
+        ({"action": "clear"}, None, True),
+    ):
+        review = SeriesMetadataEditorReview.model_validate(
+            {"edits": {"publication_titles": choice}}
+        )
+        async with factory() as session:
+            previous = sidecar.read_bytes()
+            await prepare_series_editor(session, series_id, review)
+            assert sidecar.read_bytes() == previous
+        plan = await save(factory, series_id, review)
+        async with factory() as session:
+            assert (await run_series_editor_target(session, plan, 0))["outcome"] == "saved"
+            assert (await session.get(Series, series_id)).alternate_names == aliases
+        saved, field = await preview()
+        assert field.current == ("Le Port (fr)\nLe Port (en)" if expected else "")
+        assert field.overridden == pinned
+        assert saved.snapshot.identities == base.snapshot.identities
+        doc = json.loads(sidecar.read_bytes())
+        assert doc["pullbox"]["snapshot"]["values"].get("publication_titles") == expected
+        assert doc["pullbox"]["aliases"] == aliases and doc["publication_titles"] == "custom data"
+        assert (comic.read_bytes(), comic.stat().st_mtime_ns) == original
+
+
+async def test_publication_titles_can_be_restored_from_a_verified_sidecar(managed_series):
+    factory, series_id, _, folder, comic = managed_series
+    titles = [{"name": "The Harbor", "language": "en"}, {"name": "Le Port", "language": "fr"}]
+    original = comic.read_bytes(), comic.stat().st_mtime_ns
+
+    def edit(choice, *, mode="library_and_sidecars"):
+        return SeriesMetadataEditorReview.model_validate(
+            {"mode": mode, "edits": {"publication_titles": choice}}
+        )
+
+    plan = await save(factory, series_id, edit({"action": "set", "value": titles}))
+    async with factory() as session:
+        assert (await run_series_editor_target(session, plan, 0))["outcome"] == "saved"
+    sidecar = folder / "series.json"
+    before = sidecar.read_bytes(), sidecar.stat().st_mtime_ns
+    await save(factory, series_id, edit({"action": "clear"}, mode="library_only"))
+    async with factory() as session:
+        editor = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
+        field = next(
+            f for f in editor.preview.editor_fields if f.key == "series.publication_titles"
+        )
+        assert not field.current and field.overridden
+        source = next(s for s in field.sources if s.value == "The Harbor (en)\nLe Port (fr)")
+        assert "Pullbox snapshot" in source.label
+    restored = await save(factory, series_id, edit({"action": "sidecar", "source": source.token}))
+    assert restored.snapshot.values.publication_titles == plan.snapshot.values.publication_titles
+    async with factory() as session:
+        reopened = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
+        draft = next(f for f in reopened.preview.editor_fields if f.key == field.key)
+        assert [entry.model_dump() for entry in draft.title_draft] == titles
+        assert draft.overridden
+    assert (sidecar.read_bytes(), sidecar.stat().st_mtime_ns) == before
+    assert (comic.read_bytes(), comic.stat().st_mtime_ns) == original
+
+
+async def test_total_volumes_is_a_series_correction_not_an_issue_count(managed_series):
+    factory, series_id, _, folder, comic = managed_series
+    sidecar = folder / "series.json"
+    sidecar.write_text(json.dumps({"ComicID": 42, "VolumeCount": 3, "custom": {"VolumeCount": 8}}))
+    original = comic.read_bytes(), comic.stat().st_mtime_ns
+    async with factory() as session:
+        prepared = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
+        field = next(
+            (f for f in prepared.preview.editor_fields if f.key == "series.volume_count"), None
+        )
+        assert field is not None and field.editable and field.input_type == "number"
+        source = next(s.token for s in field.sources if s.value == "3")
+    count = prepared.snapshot.values.issue_count
+    for choice, expected in (
+        ({"action": "sidecar", "source": source}, 3),
+        ({"action": "set", "value": 5}, 5),
+        ({"action": "clear"}, None),
+    ):
+        review = SeriesMetadataEditorReview.model_validate({"edits": {"volume_count": choice}})
+        plan = await save(factory, series_id, review)
+        async with factory() as session:
+            assert (await run_series_editor_target(session, plan, 0))["outcome"] == "saved"
+            reopened = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
+            current = next(f for f in reopened.preview.editor_fields if f.key == field.key)
+            assert current.current == ("" if expected is None else str(expected))
+            assert current.overridden
+        data = json.loads(sidecar.read_bytes())
+        assert data["VolumeCount"] == data["volume_count"] == expected
+        assert data["custom"]["VolumeCount"] == 8 and data["ComicID"] == 42
+        assert (
+            data["total_issues"] == count
+            and plan.snapshot.values.volume == prepared.snapshot.values.volume
+        )
+        assert (comic.read_bytes(), comic.stat().st_mtime_ns) == original
+    for invalid in (0, -1, 2**31, "two"):
+        review = SeriesMetadataEditorReview.model_validate(
+            {"edits": {"volume_count": {"action": "set", "value": invalid}}}
+        )
+        async with factory() as session:
+            with pytest.raises(ValueError, match="valid total volumes"):
+                await prepare_series_editor(session, series_id, review)
+
+
 async def test_selected_fields_sidecar_and_replay_leave_comic_and_identity_untouched(
     managed_series,
 ):
@@ -91,6 +216,25 @@ async def test_changed_sidecar_is_not_overwritten_after_library_save(managed_ser
         assert (await session.get(Series, series_id)).title == "Reviewed title"
 
 
+async def test_empty_library_source_cannot_pin_an_absent_series_value(managed_series):
+    factory, series_id, _, folder, comic = managed_series
+    before = comic.read_bytes(), comic.stat().st_mtime_ns
+    review = SeriesMetadataEditorReview.model_validate(
+        {"edits": {"description": {"action": "library"}}}
+    )
+    async with factory() as session:
+        result = await prepare_series_editor(session, series_id, review)
+        assert not result.preview.editor_changed and not result.preview.ready
+        title = next(field for field in result.preview.editor_fields if field.key == "series.title")
+        assert title.current and title.current_source_label is None
+        assert len(result.state.series.identities) == 3
+        assert not any(
+            o.field == "description" and o.user_override for o in result.snapshot.origins
+        )
+    assert not (folder / "series.json").exists()
+    assert (comic.read_bytes(), comic.stat().st_mtime_ns) == before
+
+
 async def test_clear_and_override_reset_survive_database_round_trip(managed_series):
     factory, series_id, _, folder, comic = managed_series
     original = comic.read_bytes(), comic.stat()
@@ -102,6 +246,7 @@ async def test_clear_and_override_reset_survive_database_round_trip(managed_seri
                 "mode": "library_only",
                 "edits": {
                     "description": {"action": "clear"},
+                    "year_end": {"action": "library"},
                     "title": {"action": "set", "value": "My title"},
                 },
             }
@@ -109,7 +254,7 @@ async def test_clear_and_override_reset_survive_database_round_trip(managed_seri
     )
     source = MetadataSource.COMICVINE_API
     candidate = row(source).model_copy(
-        update={"title": "Provider title", "description": "Provider summary"}
+        update={"title": "Provider title", "description": "Provider summary", "year_end": 2026}
     )
 
     async def assembled():
@@ -130,6 +275,7 @@ async def test_clear_and_override_reset_survive_database_round_trip(managed_seri
     protected = await assembled()
     assert protected.values.title == "My title"
     assert protected.values.description is None
+    assert protected.values.year_end == 2026
     await save(
         factory,
         series_id,

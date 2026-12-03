@@ -392,6 +392,10 @@ class OrphanRecoveryDecision(BaseModel):
         gt=0,
         description="ComicVine issue ID to assign when action=assign",
     )
+    library_issue_id: int | None = Field(None, gt=0, description="Reviewed native library issue")
+    review_token: str | None = Field(
+        None, max_length=16384, description="Signed native issue choice"
+    )
 
 
 class ImportReconcileDecision(BaseModel):
@@ -897,9 +901,17 @@ class OrphanRecoveryIssueOption(BaseModel):
 
     issue_cv_id: int
     issue_number: float
+    issue_number_text: str | None = None
     title: str | None = None
     release_date: str | None = None
     already_imported: bool = False
+
+
+class OrphanRecoveryProviderIssue(BaseModel):
+    """A currently verified local issue offered for inspection, not assignment."""
+
+    provider: Literal["metron", "gcd"]
+    library_issue_id: int
 
 
 class OrphanRecoveryFileRead(BaseModel):
@@ -910,6 +922,7 @@ class OrphanRecoveryFileRead(BaseModel):
     file_path: str
     file_format: str
     parsed_issue_number: float | None = None
+    parsed_issue_number_text: str | None = None
     parsed_year: int | None = None
     comicvine_issue_id: int | None = None
     status: ImportedFileStatus
@@ -917,7 +930,11 @@ class OrphanRecoveryFileRead(BaseModel):
     matched_issue_cv_id: int | None = None
     suggested_issue_cv_id: int | None = None
     suggested_issue_label: str | None = None
+    conflicting_comicinfo_series: str | None = None
+    recorded_issue_unavailable: bool = False
     decision_locked: bool = False
+    recorded_issue_id: int | None = None
+    provider_issues: list[OrphanRecoveryProviderIssue] = Field(default_factory=list)
     diagnostics: dict[str, object] = Field(default_factory=dict)
 
 
@@ -925,6 +942,9 @@ class OrphanRecoveryResponse(BaseModel):
     """Recovery modal payload for an orphaned import series."""
 
     imported_series: ImportedSeriesRead
+    selected_series_title: str | None = None
+    native_recovery: bool = False
+    mylar_conflicts_only: bool = False
     issue_options: list[OrphanRecoveryIssueOption] = Field(default_factory=list)
     files: list[OrphanRecoveryFileRead] = Field(default_factory=list)
     requires_library_root: bool = False

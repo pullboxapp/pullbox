@@ -1,5 +1,5 @@
 function discoverySeriesCover(result, revision) {
-  const cover = metronSeriesCover({ externalId: result.external_id, sourceRevision: revision });
+  const cover = metadataSeriesCover({ externalId: result.external_id, sourceRevision: revision });
   return {
     ...cover,
     init() {
@@ -41,7 +41,8 @@ function seriesWatchActions() {
       try {
         const data = await this.watchRequest(`/api/v1/whats-new/resolve/${cacheId}/${releaseId}`);
         if (this.disposed) return;
-        if (!data.can_watch || data.locg_series_id !== identity) throw new Error('This release changed. Reload before watching it.');
+        if (data.locg_series_id !== identity) throw new Error('This release changed. Reload before watching it.');
+        if (!data.can_watch) throw new Error('Watch is no longer available for this release. Reload or use Find & Add.');
         this.pendingWatch = { selection: data.selection, identity };
         if (data.watch_default_id) {
           await this.savePendingWatch(data.watch_default_id);
@@ -72,7 +73,7 @@ function seriesWatchActions() {
       this.pendingWatch = null;
       this.watchFeedback = data.state === 'needs_confirmation'
         ? 'Needs confirmation. Use Find & Add to choose the series.'
-        : 'Watching. Refresh checks release dates; use Find & Add to confirm the series.';
+        : 'Watching. Refresh checks for publication and an exact series match.';
     },
 
     async confirmWatchRoot() {
@@ -150,6 +151,8 @@ function seriesWatchActions() {
             : this.startWatch(Number(cell.dataset.watchCache), Number(cell.dataset.watchRelease), data.locg_series_id, button));
           nodes.push(button);
           if (cell.contains(this.watchTrigger)) focus = button;
+        } else if (cell.contains(this.watchTrigger)) {
+          focus = cell.closest('[data-discovery-series]')?.querySelector('[data-discovery-find-add]');
         }
         cell.replaceChildren(...nodes);
       }
@@ -184,14 +187,100 @@ function whatsNewFindAdd() {
     findResults: [], findMessages: [], findPage: 1, findPages: 1, findTotal: 0,
     findSources: [['all', 'All enabled sources']], findRevisions: {}, findSequence: 0, findController: null,
     releaseContext: null, releaseTrigger: null, releaseCompleted: false,
+    findDestinationProblem: null, findRootRecheckUrl: '',
 
-    async findRelease(cacheId, releaseId, trigger) {
-      if (this.adding) return;
+    findRelease(cacheId, releaseId, trigger) {
+      return this.openReleaseFinder(`/api/v1/whats-new/resolve/${cacheId}/${releaseId}`, trigger);
+    },
+
+    async trackRelease(trigger, seriesId) {
+      if (trigger.disabled) return;
+      const cell = trigger.closest('[data-discovery-series]');
+      const cacheId = Number(cell.dataset.releaseCache), releaseId = Number(cell.dataset.releaseId);
+      const surface = trigger.closest('[data-testid="whats-new-page"]');
+      if (!Number.isSafeInteger(releaseId) || !Number.isSafeInteger(cacheId) || !releaseId || !cacheId) {
+        this.watchFeedback = 'Open the series page to turn on monitoring.';
+        return;
+      }
+      const url = window.location.pathname + window.location.search;
+      trigger.disabled = true;
+      this.watchFeedback = 'Turning on series monitoring...';
+      let saved = false;
+      try {
+        const result = await this.watchRequest('/api/v1/whats-new/track', {
+          cache_id: cacheId, release_id: releaseId, fingerprint: cell.dataset.releaseFingerprint,
+          expected_series_id: seriesId,
+        });
+        if (this.disposed) return;
+        if (result.id !== seriesId || result.monitored !== true) throw new Error('Reload to check the series monitoring status.');
+        saved = true;
+        this.watchFeedback = 'Series tracking is on.';
+        if (!trigger.isConnected || url !== window.location.pathname + window.location.search) return;
+        for (const badge of surface.querySelectorAll(`[data-monitor-series="${seriesId}"]`)) {
+          badge.textContent = 'Tracked';
+          const button = badge.parentElement.querySelector('[data-testid="whats-new-track"]');
+          if (button) button.disabled = true;
+        }
+        // Monitoring can change issue badges and Grab eligibility across multiple rows.
+        await htmx.ajax('GET', url, {source: surface, target: '#whats-new-results-body', swap: 'outerHTML'});
+        if (trigger.isConnected) throw new Error('The release rows did not refresh.');
+        if (!this.disposed && document.activeElement === document.body) {
+          surface.querySelector(`[data-release-cache="${cacheId}"][data-release-id="${releaseId}"] a[href="/series/${seriesId}"]`)?.focus({preventScroll: true});
+        }
+      } catch (error) {
+        if (!this.disposed) this.watchFeedback = saved
+          ? 'Tracking is on. Reload to refresh issue status.'
+          : error.name === 'AbortError' ? 'Tracking timed out. Reload to check the series before retrying.' : error.message;
+      } finally {
+        if (trigger.isConnected) {
+          trigger.disabled = saved;
+          if (document.activeElement === document.body) {
+            const focus = saved ? cell.querySelector('a') : trigger;
+            focus?.focus({preventScroll: true});
+          }
+        }
+      }
+    },
+
+    async addExactRelease(trigger) {
+      if (this.watchBusy || this.adding || this.findOpen) return;
+      const cell = trigger.closest('[data-discovery-series]');
+      const identity = cell?.dataset.discoverySeries;
+      this.watchBusy = true;
+      this.watchFeedback = 'Adding series...';
+      try {
+        const result = await this.watchRequest('/api/v1/whats-new/add-series', JSON.parse(trigger.dataset.releaseOffer));
+        if (this.disposed) return;
+        if (!identity || result.locg_series_id !== identity) throw new Error('Reload to check the series match.');
+        this.patchAddedRelease(result, identity);
+        this.watchFeedback = result.monitored ? 'Series added and tracked.' : 'Series added. Monitoring is paused.';
+        this.$nextTick(() => cell.querySelector('a')?.focus({ preventScroll: true }));
+      } catch (error) {
+        if (!this.disposed) this.watchFeedback = error.name === 'AbortError'
+          ? 'Add Series timed out. Reload to check your library before retrying.' : error.message;
+      } finally { this.watchBusy = false; }
+    },
+
+    findWatched(interestId, trigger) {
+      return this.openReleaseFinder(`/api/v1/whats-new/watch/${interestId}/resolve`, trigger);
+    },
+
+    recheckFindLibrary() {
+      const problem = this.findDestinationProblem;
+      if (this.findRootRecheckUrl) return this.openReleaseFinder(this.findRootRecheckUrl, this.releaseTrigger);
+      if (!Number.isSafeInteger(problem?.watch_id) || !Number.isSafeInteger(problem.library_root_id)) return;
+      return this.openReleaseFinder(`/api/v1/whats-new/watch/${problem.watch_id}/resolve?expected_root_id=${problem.library_root_id}`, this.releaseTrigger);
+    },
+
+    async openReleaseFinder(url, trigger) {
+      if (this.adding || this.watchBusy) return;
       this.findController?.abort();
       const sequence = ++this.findSequence;
       const controller = new AbortController();
       this.findController = controller;
       this.releaseContext = null;
+      this.findDestinationProblem = null;
+      this.findRootRecheckUrl = '';
       this.releaseCompleted = false;
       this.releaseTrigger = trigger;
       this.findOpen = true;
@@ -199,23 +288,37 @@ function whatsNewFindAdd() {
       this.findError = '';
       this.findResults = [];
       this.findMessages = [];
+      this.findTotal = 0;
       this.findSource = 'all';
       this.findQuery = '';
       this.$nextTick(() => requestAnimationFrame(() => {
-        if (this.findOpen && !this.disposed) this.$refs.findQuery?.focus({ preventScroll: true });
+        if (this.findOpen && !this.disposed && !this.findDestinationProblem) this.$refs.findQuery?.focus({ preventScroll: true });
       }));
       const timeout = setTimeout(() => controller.abort(), 30000);
       try {
-        const response = await fetch(`/api/v1/whats-new/resolve/${cacheId}/${releaseId}`, { signal: controller.signal });
+        const response = await fetch(url, { signal: controller.signal, cache: 'no-store' });
         const data = await response.json();
         if (sequence !== this.findSequence || this.disposed || !this.findOpen) return;
         if (!response.ok) throw new Error(data.detail || data.error?.message || 'Reload the release list and retry.');
-        this.releaseContext = data;
-        this.findQuery = data.title;
         const roots = data.roots || [];
         this.libraryRootId = roots[0]?.id || null;
         this.rootLabel = roots[0] ? roots[0].path + ' - ' + roots[0].name : '';
         this.rootPaths = Object.fromEntries(roots.map(root => [root.id, root.path]));
+        if (data.watch_destination_problem || !this.libraryRootId) {
+          this.findDestinationProblem = data.watch_destination_problem || {
+            message: 'No default managed library is available. In Library roots, choose Make default for a writable managed folder, or restore access to your existing default. Then return here and recheck.',
+          };
+          if (!data.watch_destination_problem) this.findRootRecheckUrl = url;
+          this.findBusy = false;
+          this.$nextTick(() => requestAnimationFrame(() => {
+            if (sequence !== this.findSequence || !this.findOpen || this.disposed) return;
+            const focus = this.findDestinationProblem.removed ? this.$refs.findDialog : this.$refs.findRecheck;
+            focus?.focus({ preventScroll: true });
+          }));
+          return;
+        }
+        this.releaseContext = data;
+        this.findQuery = data.title;
         this.findBusy = false;
         await this.searchReleaseSeries();
       } catch (error) {
@@ -262,6 +365,10 @@ function whatsNewFindAdd() {
 
     selectDiscoveryResult(result, trigger) {
       if (this.findBusy || this.adding || !this.releaseContext || result.identity_needs_review) return;
+      if (result.already_added && (!this.releaseContext.can_link ||
+          !Number.isSafeInteger(result.library_series_id) || result.library_series_id <= 0)) return;
+      this.existingReleaseSeriesId = result.already_added ? result.library_series_id : null;
+      this.createSeriesJson = false;
       this.findOpen = false;
       this.selectedSource = result.source;
       this.selectedExternalId = String(result.external_id);
@@ -293,8 +400,15 @@ function whatsNewFindAdd() {
         this.findOpen = true;
         this.$nextTick(() => this.$refs.findQuery.focus({ preventScroll: true }));
       } else {
-        const focus = this.$root.querySelector('[data-testid="whats-new-local-series"]') || this.releaseTrigger;
-        focus?.isConnected && focus.focus({ preventScroll: true });
+        if (this.$refs.watchHeading) {
+          // Re-read the saved Watch and monitored series without resubmitting Add.
+          this.$refs.watchHeading.focus({ preventScroll: true });
+          htmx.ajax('GET', window.location.pathname + window.location.search, {target:'#pull-list-results-body', swap:'outerHTML'})
+            .then(() => document.querySelector('[data-testid="pull-list-watching"] h3')?.focus({preventScroll:true}))
+            .catch(() => { this.watchFeedback = 'Series added. Reload the Pull List to see its saved state.'; });
+          return;
+        }
+        if (this.releaseTrigger?.isConnected) this.releaseTrigger.focus({ preventScroll: true });
       }
     },
 
@@ -312,11 +426,19 @@ function whatsNewFindAdd() {
     },
 
     afterSeriesAdded(data) {
+      const cell = this.releaseTrigger?.closest('[data-discovery-series]');
+      this.patchAddedRelease(data, this.releaseContext.locg_series_id);
+      // The same series can appear more than once. Follow only the control we replaced.
+      if (cell?.isConnected && !this.releaseTrigger.isConnected) {
+        this.releaseTrigger = cell.querySelector('[data-testid="whats-new-local-series"]');
+      }
+      this.releaseCompleted = true;
+    },
+
+    patchAddedRelease(data, identity) {
       if (!Number.isSafeInteger(data.id) || data.id < 1 || typeof data.monitored !== 'boolean') {
         throw new Error('The Add response could not be verified. Reload the release list.');
       }
-      this.releaseCompleted = true;
-      const identity = this.releaseContext.locg_series_id;
       if (!identity) return;
       // Patch only confirmed rows, keeping the release table, scroll and filters intact.
       for (const cell of this.$root.querySelectorAll('[data-discovery-series]')) {
@@ -328,8 +450,16 @@ function whatsNewFindAdd() {
         link.textContent = 'Added';
         const status = document.createElement('span');
         status.className = 'badge badge-muted';
+        status.dataset.monitorSeries = String(data.id);
         status.textContent = data.monitored ? 'Tracked' : 'Paused';
         cell.replaceChildren(link, document.createTextNode(' '), status);
+        if (!data.monitored && cell.dataset.releaseId) {
+          const track = document.createElement('button');
+          track.type = 'button'; track.className = 'btn-ghost btn-sm';
+          track.dataset.testid = 'whats-new-track'; track.textContent = 'Track';
+          track.addEventListener('click', () => this.trackRelease(track, data.id));
+          cell.append(document.createTextNode(' '), track);
+        }
       }
     },
 
