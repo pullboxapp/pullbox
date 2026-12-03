@@ -1,5 +1,6 @@
 """Follow a production-shaped GCD series from Settings into the library, without a dump."""
 
+import asyncio
 import io
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from pullbox.models import Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.providers.metadata import gcd_thumbnail, sources
 from pullbox.providers.metadata.gcd_api_v2 import GcdApiV2Source
-from tests.e2e.conftest import _run_async_blocking, _running_live_server
+from tests.e2e.conftest import _running_live_server
 from tests.e2e.test_gcd_api_settings import TOKEN, save
 from tests.e2e.test_gcd_api_settings import gcd_flag as gcd_flag
 from tests.e2e.test_gcd_api_settings import gcd_page as gcd_page
@@ -88,7 +89,8 @@ def gcd_wire(monkeypatch):
     return calls
 
 
-async def identities(series_id):
+async def identities(series_id, server_loop):
+    assert asyncio.get_running_loop() is server_loop, "query the pool on its owning server loop"
     async with get_session_factory()() as session:
         return (
             await session.execute(
@@ -156,7 +158,7 @@ def test_settings_to_series_refresh_without_a_local_dump(
     record = added.value.json()
     result.get_by_test_id("add-series-existing-title-link").click()
     expect(page).to_have_url(f"{seeded_server}/series/{record['id']}")
-    before = _run_async_blocking(identities(record["id"]))
+    before = seeded_server.run_on_server(identities(record["id"], seeded_server.loop))
     assert [external for _, external in before] == ["765609", "765610"]
     gcd_wire.clear()
     with page.expect_navigation(), page.expect_response("**/refresh") as refreshed:
@@ -164,7 +166,7 @@ def test_settings_to_series_refresh_without_a_local_dump(
     assert refreshed.value.ok
     assert set(gcd_wire) >= {"/api/v2/series/50494/", "/api/v2/issues/"}
     expect(page.get_by_test_id("series-detail-issues-summary")).to_contain_text("2 total")
-    assert _run_async_blocking(identities(record["id"])) == before
+    assert seeded_server.run_on_server(identities(record["id"], seeded_server.loop)) == before
     table = page.get_by_test_id("series-detail-issues-table")
     for number, (issue_id, _) in enumerate(before, 1):
         table.get_by_role("link", name=f"#{number}", exact=True).click()

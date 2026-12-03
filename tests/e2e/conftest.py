@@ -33,7 +33,8 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Coroutine, Generator
+    from typing import Any
 
     from playwright.sync_api import Browser, Page
 
@@ -1146,6 +1147,14 @@ class _LiveServerURL(str):
 
     loop: asyncio.AbstractEventLoop
 
+    def run_on_server[T](self, coro: Coroutine[Any, Any, T]) -> T:
+        future = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        try:
+            return future.result(timeout=30)
+        except TimeoutError:
+            future.cancel()
+            raise
+
 
 @contextlib.contextmanager
 def _running_live_server(
@@ -1409,12 +1418,7 @@ def seeded_server(live_server: _LiveServerURL) -> Generator[str, None, None]:
         await _seed_series_library_data()
         await _seed_usage_stats_choice()
 
-    seeded = asyncio.run_coroutine_threadsafe(seed(), live_server.loop)
-    try:
-        seeded.result(timeout=30)
-    except TimeoutError:
-        seeded.cancel()
-        raise
+    live_server.run_on_server(seed())
 
     yield live_server
 
