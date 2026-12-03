@@ -778,7 +778,10 @@ def test_docker_release_workflow_is_tag_or_manual_only_and_scans_before_publish(
     assert isinstance(validate_job, dict)
 
     assert "anchore/scan-action@" in docker_workflow
-    assert "config: .grype.yaml" in docker_workflow
+    assert (
+        "config: ${{ needs.build.outputs.edge-197 == 'true' && '.grype-ci.yaml' || '.grype.yaml' }}"
+        in docker_workflow
+    )
     assert validate_job.get("needs") == ["build", "build-amd64"]
     assert push_job.get("needs") == [
         "build",

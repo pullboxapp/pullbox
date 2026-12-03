@@ -1,5 +1,7 @@
 """Exercise local scan gates without Docker, network access, or real findings."""
 
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -155,9 +157,112 @@ def test_local_and_remote_scanners_share_pins_and_blocking_policy() -> None:
                 )
                 assert guard < next(i for i, s in enumerate(steps) if s.get("with") is scan)
             else:
-                assert scan["config"] == ".grype.yaml"
+                assert scan["config"] == (
+                    "${{ needs.build.outputs.edge-197 == 'true' "
+                    "&& '.grype-ci.yaml' || '.grype.yaml' }}"
+                )
     makefile = (ROOT / "Makefile").read_text()
     assert 'bash scripts/run_secret_scans.sh "$(GITLEAKS)" "$(SECRET_SCAN_BASE)"' in makefile
+
+
+def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
+    grant = next((s for s in jobs["build"]["steps"] if s.get("id") == "edge-197"), None)
+    assert grant is not None, "the edge exception must be bound to the merged PR"
+    assert "workflow_dispatch" in grant["if"] and "refs/heads/develop" in grant["if"]
+    assert "pullboxapp/pullbox" in grant["if"] and "/pulls/197" in grant["run"]
+    assert ".merge_commit_sha" in grant["run"] and '"$GITHUB_SHA"' in grant["run"]
+    assert jobs["build"]["outputs"]["edge-197"] == "${{ steps.edge-197.outputs.approved }}"
+    for arch in ("amd64", "arm64"):
+        steps = jobs[f"build-{arch}"]["steps"]
+        check = next(s for s in steps if "check_edge_197_digest.sh" in s.get("run", ""))
+        assert check["if"] == "needs.build.outputs.edge-197 == 'true'"
+        assert check["env"]["DIGEST"] == "${{ steps.build.outputs.digest }}"
+        assert check["run"] == f"bash scripts/check_edge_197_digest.sh {arch}"
+        assert steps.index(check) < next(
+            i
+            for i, s in enumerate(steps)
+            if s.get("uses", "").startswith("actions/upload-artifact@")
+        )
+
+
+@pytest.mark.parametrize(
+    "change", ["none", "critical", "fix", "extra", "missing", "version", "arch", "revision"]
+)
+def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change: str) -> None:
+    reviewed = ROOT / ".grype-ci.yaml"
+    findings = [
+        {
+            "artifact": {
+                "type": rule["package"]["type"],
+                "name": rule["package"]["name"][1:-1].replace("\\+", "+"),
+                "version": rule["package"]["version"],
+            },
+            "vulnerability": {
+                "id": rule["vulnerability"],
+                "severity": "High",
+                "fix": {"state": rule["fix-state"], "versions": []},
+            },
+        }
+        for rule in yaml.safe_load(reviewed.read_text())["ignore"]
+    ]
+    if change == "critical":
+        findings[0]["vulnerability"]["severity"] = "Critical"
+    elif change == "fix":
+        findings[0]["vulnerability"]["fix"]["versions"] = ["fixed"]
+    elif change == "missing":
+        findings.pop()
+    elif change == "extra":
+        findings.append(
+            {**findings[0], "artifact": {**findings[0]["artifact"], "name": "unexpected"}}
+        )
+    elif change == "version":
+        findings[0]["artifact"]["version"] += "-other"
+    report = {
+        "descriptor": {"db": {"status": {"valid": True}}},
+        "source": {
+            "target": {
+                "os": "linux",
+                "architecture": "arm64" if change == "arch" else "amd64",
+                "labels": {
+                    "org.opencontainers.image.revision": "other"
+                    if change == "revision"
+                    else BASE_SHA
+                },
+            }
+        },
+        "matches": [],
+        "ignoredMatches": findings,
+    }
+    (tmp_path / "report.json").write_text(json.dumps(report))
+    shutil.copyfile(reviewed, tmp_path / reviewed.name)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "check_ci_grype_review.sh").write_text("exit 0\n")
+    (scripts / "install_ci_tool.sh").write_text('cp fake-grype "$2/grype"\n')
+    scanner = tmp_path / "fake-grype"
+    scanner.write_text("#!/bin/sh\ncat report.json\n")
+    scanner.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/check_edge_197_digest.sh"), "amd64"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_REF": "refs/heads/develop",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": BASE_SHA,
+            "DIGEST": "sha256:" + "1" * 64,
+            "GHCR_IMAGE": "example.invalid/pullbox",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if change == "none":
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
 
 
 def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:

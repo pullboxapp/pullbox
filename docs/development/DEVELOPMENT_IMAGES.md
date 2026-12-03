@@ -59,6 +59,13 @@ aggregates, preflight-only checks, release-sync shortcuts, skipped jobs, older
 successful runs superseded by failures, and another commit's checks do not
 qualify. Missing or malformed API evidence blocks publication.
 
+Only the edge built from PR #197's exact merge commit may use its reviewed
+inventory of 50 High findings, through 2026-12-08 UTC or the next base refresh,
+whichever comes first. Both final architecture digests must match that inventory
+including package versions and fix states. A new Critical, an available fix,
+or a different inventory blocks promotion. Stable tags and other edge commits
+continue using the ordinary publication scan policy.
+
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful
 whole workflow runs: an informational CodeQL job failure may therefore prevent
