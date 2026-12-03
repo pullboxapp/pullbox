@@ -135,6 +135,14 @@ async def load_arc_reader_order(
                 if row.status == IssueStatus.OWNED and not row.has_file and row.registered_format:
                     fmt = row.registered_format.value.upper()
                     gap = f"{label} is in {fmt} format, which the reader does not support."
+            elif row.source_issue_number_text == "[nn]":
+                label = row.source_issue_title or row.source_series_name or "This entry"
+                reason = (
+                    "marked skipped in this story arc"
+                    if row.resolution_state == StoryArcResolutionState.SKIPPED
+                    else "with no confirmed issue match"
+                )
+                gap = f"{label} is an unnumbered chapter {reason}."
             else:
                 label = (
                     row.source_issue_title
