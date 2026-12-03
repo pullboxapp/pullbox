@@ -281,9 +281,17 @@ focus on the comic, Space turns to the next page and Shift+Space goes back.
 ### Finish interrupted Story Arc file cleanup
 
 If a job stops while removing a library comic from a Story Arc, reopen that
-arc and choose **Delete Story Arc** to see its preview. If a file needs
-recovery, the dialog shows its original path and offers **Finish interrupted
-cleanup**. This finishes only that file, not the arc or the rest of the job.
+arc and choose **Delete Story Arc** to see its preview.
+
+After a server restart, the original job may be **Paused**. If the dialog
+shows **View cleanup job**, follow that link to **Utilities**. To stop the
+batch and recover only the interrupted file, choose **Cancel job** on that
+cleanup job, then reopen **Delete Story Arc**. Cancelling the job does not
+undo removals it already finished.
+
+If a file needs recovery, the dialog shows its original path and offers
+**Finish interrupted cleanup**. This finishes only that file, not the arc
+or the rest of the job.
 
 If the removal was not committed, Pullbox keeps or restores the original.
 Otherwise, it finishes the Trash or permanent-delete action you already
