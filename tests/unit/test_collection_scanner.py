@@ -1025,6 +1025,33 @@ class TestMetadataGrouping:
         assert results[0].raw_series_name == "Batman"
         assert results[0].file_count == 3
 
+    @pytest.mark.parametrize("select_series_folder", [True, False], ids=["series", "parent"])
+    async def test_issue_month_year_filenames_stay_in_the_series(
+        self, tmp_path: Path, select_series_folder: bool
+    ) -> None:
+        folder = tmp_path / "Monstress (2015)"
+        folder.mkdir()
+        monstress = {
+            "Monstress (2015) #061.cbz": 61.0,
+            "Monstress #062 (May 2026).cbz": 62.0,
+            "Monstress #054 (Aug 2024).cbz": 54.0,
+        }
+        other_series = "Monstress Field Notes #001.cbz"
+        for name in [*monstress, other_series]:
+            _make_cbz(folder / name)
+
+        root = folder if select_series_folder else tmp_path
+        results = await _scan_all(CollectionScanner(), root)
+
+        assert len(results) == 2
+        groups = {result.raw_series_name: result for result in results}
+        assert set(groups) == {"Monstress", "Monstress Field Notes"}
+        assert groups["Monstress"].raw_year == 2015
+        assert {
+            file.file_name: file.parsed_issue_number for file in groups["Monstress"].files
+        } == monstress
+        assert [file.file_name for file in groups["Monstress Field Notes"].files] == [other_series]
+
     @pytest.mark.asyncio
     async def test_distinct_titles_in_same_folder_still_split(self, tmp_path: Path) -> None:
         _make_series_dir(

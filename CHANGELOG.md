@@ -290,6 +290,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Collection Import keeps files such as `Monstress #062 (May 2026).cbz` with
+  their series instead of treating the issue's publication month as part of
+  the series title.
+
 - In Collection Import, choosing a series now matches the files whose ComicVine
   issue IDs are in the local catalog, even if another file's ID is missing.
   That file stays in review and can be matched after a catalog update without
