@@ -82,6 +82,112 @@ def test_switch_order_preserves_the_displayed_page_and_validates_before_switchin
     expect(page.get_by_test_id("issue-detail-back-link")).to_have_text("Back to series")
 
 
+@pytest.mark.parametrize("scenario", ["arc-same-length", "series-shorter", "arc-entry-removed"])
+def test_retry_after_file_replacement_revalidates_the_active_issue_and_order(
+    authed_page: Page,
+    seeded_server: _LiveServerURL,
+    seeded_reader_state_guard: None,
+    arc_reader: int,
+    tmp_path: Path,
+    scenario: str,
+) -> None:
+    path = tmp_path / "Batman Beyond 091.cbz"
+    assert path.is_file()
+
+    def replace_copy(pages: int, version: bytes) -> None:
+        replacement = path.with_suffix(".tmp")
+        with ZipFile(replacement, "w") as cbz:
+            cbz.comment = version
+            for n in range(pages):
+                cbz.writestr(f"{n:03d}.png", _TEST_COVER_PNG)
+        replacement.replace(path)
+
+    async def chapter() -> tuple[int, int]:
+        async with get_session_factory()() as db:
+            row = (
+                await db.execute(
+                    select(IssueStoryArc.issue_id, IssueStoryArc.id).where(
+                        IssueStoryArc.story_arc_id == arc_reader, IssueStoryArc.sequence_number == 2
+                    )
+                )
+            ).one()
+            return int(row[0]), row[1]
+
+    issue_id, entry_id = seeded_server.run_on_server(chapter())
+    replace_copy(8, b"first copy")
+    page = authed_page
+    in_arc = scenario.startswith("arc-")
+    book = IssueDetailPage(page, seeded_server)
+    if in_arc:
+        page.goto(f"{seeded_server}/story-arcs/{arc_reader}")
+        page.get_by_role("link", name="Read story arc", exact=True).click()
+        page.get_by_test_id("comic-reader-next-issue").click()
+    else:
+        book.goto(issue_id)
+        book.open_reader()
+    expect(book.reader_status).to_have_text("Page 1 of 8")
+    with page.expect_response(
+        lambda r: (
+            r.url.endswith(f"/{issue_id}/progress")
+            and r.request.method == "PUT"
+            and r.request.post_data_json["page_index"] == 1
+        )
+    ) as saved:
+        page.get_by_test_id("comic-reader-next").click()
+    assert saved.value.ok
+    old_image = book.reader_page.get_attribute("src")
+    replace_copy(2 if scenario == "series-shorter" else 8, b"replacement copy")
+    with page.expect_response(lambda r: f"/{issue_id}/pages/7?" in r.url) as stale:
+        page.get_by_test_id("comic-reader-viewport").press("End")
+    assert stale.value.status == 409
+    error = page.get_by_test_id("comic-reader-error")
+    expect(error).to_be_visible()
+    if scenario == "arc-entry-removed":
+
+        async def remove_entry() -> None:
+            async with get_session_factory().begin() as db:
+                await db.execute(delete(IssueStoryArc).where(IssueStoryArc.id == entry_id))
+
+        seeded_server.run_on_server(remove_entry())
+    retry = page.get_by_test_id("comic-reader-retry")
+    if scenario == "arc-entry-removed":
+        retry.click()
+        expect(error).to_contain_text("no longer a confirmed entry")
+        expect(book.reader_page).to_have_attribute("src", old_image)
+        expect(book.reader_dialog.get_by_role("link", name="Back to story arc")).to_be_visible()
+    else:
+        old_revision = saved.value.json()["revision"]
+        with page.expect_response(
+            lambda r: (
+                r.url.endswith(f"/{issue_id}/progress")
+                and r.request.method == "PUT"
+                and r.request.post_data_json["revision"] != old_revision
+            )
+        ) as resumed:
+            retry.click()
+        assert resumed.value.ok
+        assert resumed.value.json()["page_index"] == (1 if in_arc else 0)
+        assert resumed.value.json()["completed_at"] is None
+        expect(error).not_to_be_visible()
+        expect(book.reader_status).to_have_text("Page 2 of 8" if in_arc else "Page 1 of 2")
+        expect(book.reader_page).not_to_have_attribute("src", old_image)
+        expect(page.get_by_test_id("comic-reader-issue-status")).to_contain_text("updated copy")
+        expect(page.get_by_role("combobox", name="Reading order")).to_have_value(
+            str(arc_reader) if in_arc else "series"
+        )
+    state = page.request.get(f"{seeded_server}/api/v1/reader/issues/{issue_id}/manifest").json()
+    assert state["state"]["completed_at"] is None
+    if scenario == "arc-entry-removed":
+        assert state["state"]["page_index"] == 1
+        with page.expect_response(
+            lambda r: r.url == f"{seeded_server}/api/v1/reader/issues/{issue_id}/manifest"
+        ) as series_manifest:
+            error.get_by_role("link", name="Read in series order").click()
+        assert series_manifest.value.json()["story_arc"] is None
+        expect(page).to_have_url(f"{seeded_server}/issues/{issue_id}")
+        expect(book.reader_status).to_have_text("Page 2 of 8")
+
+
 def test_switch_saves_displayed_page_or_leaves_order_unchanged(
     authed_page: Page, seeded_server: str, seeded_reader_state_guard: None, arc_reader: int
 ) -> None:

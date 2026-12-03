@@ -19581,12 +19581,59 @@ function readerMixin(config) {
       this.readerFullscreenActive = document.fullscreenElement === this.$refs.readerShell;
     },
 
-    retryReaderPage: function () {
-      if (this.readerManifest && this.readerFailedPageIndex !== null) {
-        this.loadReaderPage(this.readerFailedPageIndex, true);
+    retryReaderPage: async function () {
+      var current = this.readerManifest;
+      var failedPage = this.readerFailedPageIndex;
+      if (!current || failedPage === null) {
+        this.retryReader();
         return;
       }
-      this.retryReader();
+      if (cfg.previewOnly) {
+        await this.loadReaderPage(failedPage, true);
+        return;
+      }
+      if (this.readerIssueTransitioning || this.readerPageLoading) return;
+      var generation = this.readerIssueGeneration;
+      var arc = current.story_arc;
+      var url = "/api/v1/reader/issues/" + Number(current.issue_id) + "/manifest";
+      if (arc) url += "?story_arc_id=" + Number(arc.id) + "&entry_id=" + Number(arc.entry_id);
+      else if (current.reading_series_id) url += "?reading_series_id=" + Number(current.reading_series_id);
+      this.readerIssueTransitioning = true;
+      try {
+        var fresh = await this.fetchReaderManifest(url, generation);
+        if (!fresh) return;
+        var sameOrder = arc
+          ? fresh.story_arc && fresh.story_arc.id === arc.id && fresh.story_arc.entry_id === arc.entry_id
+          : !fresh.story_arc;
+        if (!sameOrder || fresh.issue_id !== current.issue_id || fresh.reading_series_id !== current.reading_series_id) {
+          throw new Error("This reading order changed. Reopen the issue to review it.");
+        }
+        if (fresh.revision === current.revision) {
+          this.readerIssueTransitioning = false;
+          await this.loadReaderPage(failedPage, true);
+          return;
+        }
+        // Use this reader's canonical resume position, not a page number from the old copy.
+        var previous = this.captureReaderIssue();
+        var loaded = await this.activateReaderManifest(fresh, true);
+        if (!this.readerOpen || this.readerIssueGeneration !== generation) return;
+        if (!loaded) {
+          this.restoreReaderIssue(previous);
+          this.readerFailedPageIndex = failedPage;
+          this.readerFatalError = true;
+          throw new Error("The updated copy could not be displayed. Check the comic file, then retry.");
+        }
+        this.readerIssueStatusMessage = "Opened the updated copy. " + this.readerPageStatus();
+      } catch (error) {
+        if (!this.readerOpen || this.readerIssueGeneration !== generation || error.name === "AbortError") return;
+        this.readerErrorMessage = error.message || "Could not recheck this comic. Try again.";
+        if (error.arcProblem) {
+          this.readerArcProblem = error.arcProblem;
+          this.readerArcRecovery = null;
+        }
+      } finally {
+        if (this.readerIssueGeneration === generation) this.readerIssueTransitioning = false;
+      }
     },
   };
 }

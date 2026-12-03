@@ -113,7 +113,7 @@
               @click="switchReaderIssue(readerArcRecovery.direction, true, true)"
               x-text="(readerArcRecovery.direction === 'next' ? 'Continue to next available: ' : 'Return to previous available: ') + readerArcRecovery.target.issue_label"></button>
           </template>
-          <template x-if="readerArcProblem">
+          <template x-if="readerArcProblem && !readerFatalError">
             <button type="button" class="comic-reader__button"
               :disabled="readerIssueTransitioning || readerCompletionUpdating || readerLoading || readerPageLoading"
               @click="switchReaderOrder('series')">Continue in series order</button>
@@ -167,7 +167,7 @@
         <div class="comic-reader__state-actions">
           <button type="button" data-testid="comic-reader-retry" class="comic-reader__button" @click="retryReaderPage()">Retry</button>
           {% if not reader_preview|default(false) %}
-          <a x-show="readerArcProblem && !readerManifest" href="/issues/{{ issue.id }}?read=1" hx-boost="false"
+          <a x-show="readerArcProblem" :href="'/issues/' + Number(readerActiveIssueId || {{ issue.id }}) + '?read=1'" hx-boost="false"
              class="comic-reader__button">Read in series order</a>
           <a x-show="readerManifest && readerManifest.download_url"
             data-testid="comic-reader-active-download"

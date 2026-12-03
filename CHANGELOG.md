@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Read 1/1**. Finishing the last available comic tells you how many chapters
   still lie beyond it.
 
+- If a comic is replaced while the reader is open, **Retry** can open the
+  updated copy in the same reading order. It resumes your saved page when
+  the page count matches, or starts at page one when it changes.
+
 - **Add Series** and **Add Story Arc** now show when another source returned
   the same catalog ID. Preview still opens the result from your preferred source.
 
