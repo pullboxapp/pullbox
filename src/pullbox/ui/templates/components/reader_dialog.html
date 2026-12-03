@@ -297,6 +297,7 @@
           <input
             x-model="readerPageDraft"
             x-ref="readerPageInput"
+            :disabled="readerLoading || readerPageLoading || readerIssueTransitioning"
             @input="readerPageInputError = ''"
             @keydown.enter.prevent="commitReaderPageJump()"
             @blur="restoreReaderPageDraft()"

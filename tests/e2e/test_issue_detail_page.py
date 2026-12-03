@@ -6,7 +6,7 @@ import base64
 import json
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from tests.e2e.pages.issue_detail import IssueDetailPage
 
@@ -736,6 +736,32 @@ class TestIssueDetailPage:
 
         assert progress_writes == []
         expect(authed_page.get_by_text("Page 1 could not be displayed.")).to_be_visible()
+
+    def test_reader_page_jump_waits_for_the_initial_image(
+        self, authed_page: Page, seeded_server: str
+    ) -> None:
+        _mock_reader(authed_page)
+        pending: list[Route] = []
+
+        def hold_first_page(route: Route) -> None:
+            pending.append(route)
+
+        authed_page.route("**/api/v1/reader/issues/1/pages/0?*", hold_first_page, times=1)
+        issue = IssueDetailPage(authed_page, seeded_server)
+        issue.goto(1)
+        with authed_page.expect_request("**/pages/0?*"):
+            issue.read_button.click()
+        jump = authed_page.get_by_role("textbox", name="Current page")
+        expect(authed_page.get_by_test_id("comic-reader-viewport")).to_have_attribute(
+            "aria-busy", "true"
+        )
+        expect(jump).to_be_disabled()
+        pending[0].fulfill(status=200, content_type="image/png", body=_READER_PAGE_PNG)
+        expect(issue.reader_page).to_be_visible()
+        expect(jump).to_be_enabled()
+        jump.fill("2")
+        jump.press("Enter")
+        expect(issue.reader_status).to_have_text("Page 2 of 3")
 
     def test_reader_page_jump_input_is_bounded_and_blocks_shortcuts_while_typing(
         self,

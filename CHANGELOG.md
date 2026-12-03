@@ -311,6 +311,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The reader waits until the comic page is ready before accepting a page
+  number, so a slow first page cannot overwrite the number you just typed.
+
 - Collection Import now flags an archive whose compressed ComicInfo.xml or
   MetronInfo.xml cannot be decoded and continues scanning the remaining comics.
 
