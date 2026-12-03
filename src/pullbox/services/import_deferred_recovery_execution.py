@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -26,6 +25,7 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue
 from pullbox.schemas.import_job import ImportProgressEvent
 from pullbox.services.catalog.contract import CatalogError
+from pullbox.services.catalog.lookup import catalog_summary_payload
 from pullbox.services.import_counters import recompute_file_counters, recompute_series_counters
 from pullbox.services.import_deferred_recovery import (
     apply_deferred_recovery,
@@ -75,15 +75,6 @@ def save_recovery_state(job: ImportJob, state: dict[str, Any]) -> None:
         **dict(job.progress_snapshot or {}),
         "deferred_recovery": compact_recovery_state(state),
     }
-
-
-def _catalog_summary_payload(summary: IssueSummary) -> dict[str, Any]:
-    """Return a durable JSON-safe catalog checkpoint payload."""
-    payload = asdict(summary)
-    source_cutoff_at = payload.get("source_cutoff_at")
-    if isinstance(source_cutoff_at, datetime):
-        payload["source_cutoff_at"] = source_cutoff_at.isoformat()
-    return payload
 
 
 def _filename_catalog_identity(
@@ -218,7 +209,7 @@ async def _search_exact_title_catalog(
                     "publisher": result.publisher,
                     "cover_url": result.cover_url,
                     "comicvine_url": result.comicvine_url,
-                    "summary": _catalog_summary_payload(summary),
+                    "summary": catalog_summary_payload(summary),
                 }
             )
     return dict(matches)
@@ -700,7 +691,7 @@ async def prepare_deferred_recovery(
                         "cv_id": cv_id,
                         "title": series.title,
                         "year": series.year_start,
-                        "summary": _catalog_summary_payload(summary),
+                        "summary": catalog_summary_payload(summary),
                     }
                 )
         completed.add(cv_id_text)

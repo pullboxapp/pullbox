@@ -1455,6 +1455,11 @@ async def run_import_file_matching(
             metadata_provider=metadata_provider,
             source_metadata_for_import_file=source_metadata_for_import_file,
             target_series=target_index.existing_series,
+            missing_catalog_issue_ids={
+                key
+                for key, parent in target_index.rejected_catalog_issue_parents.items()
+                if parent is None
+            },
             log_event=log_event,
         )
         if not files:
@@ -2190,6 +2195,24 @@ def _evaluate_file_match_candidate(
         imp_file, target_series, match_candidate.matched_issue if match_candidate else None
     ):
         return None, conflict
+
+    issue_id = imp_file.comicvine_issue_id
+    if issue_id is not None and issue_id in target_index.rejected_catalog_issue_parents:
+        other_parent = target_index.rejected_catalog_issue_parents[issue_id]
+        return None, {
+            "kind": "local_catalog_issue_review",
+            "reason": "catalog_issue_missing"
+            if other_parent is None
+            else "catalog_issue_wrong_series",
+            "requested_issue_cv_id": issue_id,
+            "rejection_reason": (
+                f"ComicVine issue ID {issue_id} is missing from the local catalog. "
+                "Check for a catalog update in Metadata settings, then choose the issue here."
+                if other_parent is None
+                else f"ComicVine issue ID {issue_id} belongs to a different series "
+                f"(volume {other_parent}). Review the series and issue before selecting a match."
+            ),
+        }
 
     if match_candidate is not None:
         cached_issue = target_index.cached_issue_metadata.get(imp_file.comicvine_issue_id or 0)

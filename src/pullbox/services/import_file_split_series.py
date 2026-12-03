@@ -39,6 +39,7 @@ async def split_explicit_issue_series_mismatches(
     metadata_provider: MetadataProvider | None,
     source_metadata_for_import_file: SourceMetadataForImportFileFunc,
     target_series: Series | None,
+    missing_catalog_issue_ids: set[int] | None = None,
     log_event: LogEventFunc,
 ) -> tuple[list[ImportedFile], list[int]]:
     """Move collection files into their own matched row when issue metadata proves it."""
@@ -64,6 +65,10 @@ async def split_explicit_issue_series_mismatches(
         issue_signal = metadata.signals.get("comicvine_issue_id")
         if (
             metadata.comicvine_issue_id is None
+            or (
+                missing_catalog_issue_ids
+                and metadata.comicvine_issue_id in missing_catalog_issue_ids
+            )
             or issue_signal not in {MetadataSignal.COMICINFO, MetadataSignal.SIDECAR}
             or issue_type_family(metadata.issue_type) != TypeFamily.COLLECTION
         ):

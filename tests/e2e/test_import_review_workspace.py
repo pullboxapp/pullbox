@@ -417,6 +417,15 @@ def test_review_lanes_and_refresh_preserve_controls(authed_page, seeded_server, 
         .buildOverrideOutcome({ status: 'no_match', cv_id: 123, files_no_match: 1 }, 'ready', {})""")
     assert "destinationView" not in outcome
     assert "Needs Issue Match" not in outcome["message"]
+    legacy = page.evaluate("""() => {
+        const workspace = document.querySelector('[data-import-review-workspace]');
+        workspace.removeAttribute('data-import-review-workspace');
+        try {
+            return importCvSearchModalData({jobId: 1, seriesId: 1}).buildOverrideOutcome(
+                {status: 'matched', cv_id: 123, files_matched: 1, files_no_match: 1}, 'ready', {});
+        } finally { workspace.setAttribute('data-import-review-workspace', ''); }
+    }""")
+    assert legacy["destinationView"] == "needs_issue"
     page.evaluate("""() => {
         window.reviewShell = document.getElementById('import-step-review-shell');
         window.reviewCancel = document.querySelector('[data-testid="import-review-cancel"]');

@@ -290,6 +290,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In Collection Import, choosing a series now matches the files whose ComicVine
+  issue IDs are in the local catalog, even if another file's ID is missing.
+  That file stays in review and can be matched after a catalog update without
+  rescanning or changing the other files.
+
 - Collection Import now flags an archive whose compressed ComicInfo.xml or
   MetronInfo.xml cannot be decoded and continues scanning the remaining comics.
 

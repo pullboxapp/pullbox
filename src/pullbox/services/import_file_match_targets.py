@@ -64,6 +64,8 @@ class FileMatchTargetIndex:
     existing_series: Series | None = None
     issue_entries: list[tuple[Issue, bool]] = field(default_factory=list)
     cached_issue_metadata: dict[int, IssueMetadata] = field(default_factory=dict)
+    # Present key + None means absent; a value identifies the verified other volume.
+    rejected_catalog_issue_parents: dict[int, str | None] = field(default_factory=dict)
     mylar_native_owners: dict[tuple[str, str, str], NativeIdentityOwner] = field(
         default_factory=dict
     )
@@ -153,6 +155,7 @@ async def load_file_match_target_index(
                 files=files,
                 issue_count=imp_series.cv_issue_count,
                 target_series_title=imp_series.cv_title or imp_series.raw_series_name,
+                rejected_catalog_issue_parents=target_index.rejected_catalog_issue_parents,
             )
         except Exception as exc:
             raise ImportProviderDegradedError(
@@ -162,7 +165,18 @@ async def load_file_match_target_index(
                 attempts=1,
                 last_error=str(exc),
             ) from exc
-        if not load_result.summaries and load_result.exhaustive and imp_series.cv_issue_count != 0:
+        if (
+            not load_result.summaries
+            and load_result.exhaustive
+            and imp_series.cv_issue_count != 0
+            and not (
+                files
+                and all(
+                    file.comicvine_issue_id in target_index.rejected_catalog_issue_parents
+                    for file in files
+                )
+            )
+        ):
             raise ImportProviderDegradedError(
                 provider="ComicVine",
                 query=imp_series.raw_series_name,
@@ -484,6 +498,7 @@ async def _load_provider_issue_summaries(
     files: list[ImportedFile] | None,
     issue_count: int | None,
     target_series_title: str | None,
+    rejected_catalog_issue_parents: dict[int, str | None],
 ) -> _IssueSummaryLoadResult:
     """Load just enough issue targets to match the incoming files when possible."""
     if not files:
@@ -507,6 +522,7 @@ async def _load_provider_issue_summaries(
                 metadata_provider,
                 series_provider_id,
                 requested_issue_ids,
+                rejected_catalog_issue_parents,
             )
         )
 
@@ -590,11 +606,28 @@ async def _load_issue_summaries_by_issue_ids(
     metadata_provider: MetadataProvider,
     series_provider_id: str,
     issue_ids: list[int],
+    rejected_catalog_issue_parents: dict[int, str | None],
 ) -> list[IssueSummary]:
+    lookup = (
+        explicit_provider_method(metadata_provider, "get_issue_batch_cached")
+        if getattr(metadata_provider, "is_local_catalog", False) is True
+        else None
+    )
+    local = await lookup([str(issue_id) for issue_id in issue_ids]) if lookup else None
     summaries: list[IssueSummary] = []
     for issue_id in issue_ids:
-        issue = await metadata_provider.get_issue(str(issue_id))
+        if local is None:
+            issue = await metadata_provider.get_issue(str(issue_id))
+        else:
+            issue = local.get(str(issue_id))
+            if issue is None:
+                rejected_catalog_issue_parents[issue_id] = None
+                continue
+            if str(issue.provider_id) != str(issue_id):
+                raise CatalogError("Catalog returned inconsistent issue identities.")
         if str(issue.series_provider_id) != str(series_provider_id):
+            if local is not None:
+                rejected_catalog_issue_parents[issue_id] = str(issue.series_provider_id)
             continue
         summaries.append(
             IssueSummary(

@@ -2461,7 +2461,8 @@ function importCvSearchModalData(config) {
 
       if (
         (normalizedStatus === "no_match" && hasKnownSeriesTarget) ||
-        (normalizedStatus === "duplicate" && filesNoMatch > 0)
+        (normalizedStatus === "duplicate" && filesNoMatch > 0) ||
+        (normalizedStatus === "matched" && filesNoMatch > 0 && filesConflict === 0)
       ) {
         return {
           message:

@@ -159,6 +159,13 @@ def apply_file_match_series_summary(
         and imp_series.files_matched == 0
         and imp_series.files_conflict == 0
         and imp_series.files_no_match == imp_series.files_total
+        and not (
+            imp_series.user_selected_cv_id is not None
+            and all(
+                (file.diagnostics or {}).get("kind") == "local_catalog_issue_review"
+                for file in files
+            )
+        )
     ):
         invalidation_diagnostics = (
             _build_metadata_conflict_series_diagnostics(

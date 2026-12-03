@@ -470,6 +470,7 @@ async def reset_series_group_files(
         sa_select(ImportedFile).where(
             ImportedFile.import_job_id == job_id,
             ImportedFile.import_series_id.in_(series_ids),
+            ImportedFile.status != ImportedFileStatus.SAFETY_BLOCKED,
         )
     )
     for imp_file in result.scalars().all():

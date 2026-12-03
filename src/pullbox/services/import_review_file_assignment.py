@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, true
@@ -20,6 +19,7 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
+from pullbox.services.catalog.lookup import catalog_summary_payload
 from pullbox.services.import_counters import recompute_file_counters, recompute_series_counters
 from pullbox.services.import_metron_matching import file_metron_evidence, uses_metron_identity
 from pullbox.services.import_review_scope import review_scope
@@ -216,10 +216,14 @@ async def apply_review_file_assignment(
     file.duplicate_of_file_id = None
     file.is_preferred = False
     file.error_message = None
+    diagnostics = dict(file.diagnostics or {})
+    if diagnostics.get("kind") == "local_catalog_issue_review":
+        for key in ("kind", "reason", "requested_issue_cv_id", "rejection_reason"):
+            diagnostics.pop(key, None)
     file.diagnostics = {
-        **file.diagnostics,
+        **diagnostics,
         "review_selection": not owned,
-        "target_issue_summary": asdict(summary),
+        "target_issue_summary": catalog_summary_payload(summary),
         "target_state": "already_owned" if owned else "missing",
         "manual_file_assignment": {
             "source_series_id": old_series_id,

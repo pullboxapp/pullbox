@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
@@ -17,6 +19,15 @@ if TYPE_CHECKING:
         SeriesSearchResult,
     )
     from pullbox.services.catalog.reader import CatalogReader
+
+
+def catalog_summary_payload(summary: IssueSummary) -> dict[str, Any]:
+    """Preserve the snapshot cutoff when saving an issue summary as JSON."""
+    payload = asdict(summary)
+    cutoff = payload.get("source_cutoff_at")
+    if isinstance(cutoff, datetime):
+        payload["source_cutoff_at"] = cutoff.isoformat()
+    return payload
 
 
 class CatalogLookupService:
