@@ -296,6 +296,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sidebar, background activity, and theme buttons keep their screen-reader
   names even when their dynamic labels are unavailable.
 
+- First-run setup now confirms account creation only after the account is
+  saved, so an immediate login does not reject the new admin's credentials.
+
 - **Recheck source** no longer reopens ComicInfo.xml on CBR, CB7 or CBT comics
   to compare the file with its folder. CBT filenames now keep their series
   name without the extension, so issue clues in page names work the same way

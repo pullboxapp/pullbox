@@ -339,6 +339,29 @@ class TestAccountRouteFunction:
 
 @pytest.mark.asyncio
 class TestSetupRouteFunction:
+    async def test_created_account_is_available_to_the_next_login(self, sec_db):
+        async with sec_db() as session:
+            response = await auth_api.setup(
+                SetupRequest(username="admin", password="Password@1"), session
+            )
+            assert response.status_code == 201
+
+        async with sec_db() as login_session:
+            user = await AuthService.authenticate(login_session, "admin", "Password@1")
+            assert user.username == "admin"
+
+    async def test_failed_commit_does_not_mark_setup_complete(self, sec_db, monkeypatch):
+        async def commit_failure():
+            raise RuntimeError("setup commit failed")
+
+        completed = []
+        monkeypatch.setattr(auth_api, "mark_setup_complete", lambda: completed.append(True))
+        async with sec_db() as session:
+            monkeypatch.setattr(session, "commit", commit_failure)
+            with pytest.raises(RuntimeError, match="setup commit failed"):
+                await auth_api.setup(SetupRequest(username="admin", password="Password@1"), session)
+        assert not completed
+
     async def test_setup_creates_first_user_and_rejects_completed_setup(
         self,
         sec_db: async_sessionmaker[AsyncSession],

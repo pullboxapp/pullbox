@@ -521,6 +521,7 @@ async def setup(
         raise AuthenticationError("Setup has already been completed.")
 
     user = await AuthService.create_user(session, body.username, body.password)
+    await session.commit()
     mark_setup_complete()
     logger.info("setup_account_created", username=user.username)
     return JSONResponse(
