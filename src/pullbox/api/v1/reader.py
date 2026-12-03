@@ -43,6 +43,7 @@ from pullbox.services.reader_arc_order import (
     ArcReaderOrder,
     list_reader_arcs,
     load_arc_reader_order,
+    reader_arc_exists,
 )
 from pullbox.services.reader_content_service import (
     ReaderContentService,
@@ -258,11 +259,15 @@ async def _validated_arc(
 ) -> ArcReaderOrder:
     arc = await load_arc_reader_order(session, arc_id, issue_id, entry_id)
     if arc is None:
+        arc_available = await reader_arc_exists(session, arc_id)
         raise HTTPException(
             409,
             {
                 "code": "arc_entry_unavailable",
-                "message": "This chapter is no longer a confirmed entry in this story arc.",
+                "arc_available": arc_available,
+                "message": "This chapter is no longer a confirmed entry in this story arc."
+                if arc_available
+                else "This story arc is no longer available.",
             },
         )
     if boundary := after or before:
@@ -539,6 +544,7 @@ async def reader_progress(
                 reread_started=payload.reread_started,
             )
             bookmark_saved = None
+            arc_available = None
             series_saved = None
             if payload.story_arc is not None:
                 bookmark_saved = await save_arc_bookmark(
@@ -548,6 +554,8 @@ async def reader_progress(
                     entry_id=payload.story_arc.entry_id,
                     issue_id=issue_id,
                 )
+                if not bookmark_saved:
+                    arc_available = await reader_arc_exists(session, payload.story_arc.id)
             else:
                 series_saved = await save_series_bookmark(
                     session,
@@ -577,6 +585,7 @@ async def reader_progress(
         completed_at=snapshot.completed_at,
         updated_at=snapshot.updated_at,
         arc_bookmark_saved=bookmark_saved,
+        arc_available=arc_available,
         series_bookmark_saved=series_saved,
         state=_state_response(snapshot),
     )

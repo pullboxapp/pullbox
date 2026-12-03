@@ -37,6 +37,7 @@ from pullbox.models.story_arc import (
 )
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.reader_arc_bookmarks import load_arc_read_action
+from pullbox.services.reader_arc_order import reader_arc_exists
 from pullbox.services.story_arc_cleanup import enqueue_reviewed_cleanup, preview_cleanup
 from pullbox.services.story_arc_deletion import (
     delete_reviewed_arc,
@@ -163,6 +164,8 @@ _ERROR_MESSAGES = {
     ),
     "conflict": "This story arc changed in another tab. Review the latest state and try again.",
     "not-found": "That story arc entry is no longer available.",
+    "reader-issue-gone": "This issue is no longer in your library. Choose another chapter to read.",
+    "reader-arc-gone": "This story arc is no longer available. Choose another story arc to read.",
     "validation": "That change could not be saved. Review the fields and try again.",
     "placement": "Placement failed. Review the policy and placement state.",
     "placement-trash": "Could not verify the arc file in Trash. Check the trash folder and retry.",
@@ -677,9 +680,9 @@ async def check_story_arc_return(
     story_arc_id: int, _user: AuthenticatedUser, session: DbSession
 ) -> Response:
     """Check a reader return link without loading files, members, or their counts."""
-    exists = await session.scalar(select(StoryArc.id).where(StoryArc.id == story_arc_id))
+    exists = await reader_arc_exists(session, story_arc_id)
     return Response(
-        status_code=204 if exists is not None else 404,
+        status_code=204 if exists else 404,
         headers={"Cache-Control": "private, no-store"},
     )
 

@@ -1117,6 +1117,57 @@ def test_finish_interrupted_cleanup_keeps_arc_and_unselected_files(
         _run_async_blocking(set_trash(prior))
 
 
+@pytest.mark.parametrize("removed", ["current", "next"])
+def test_removed_chapter_keeps_return_to_surviving_arc(
+    authed_page: Page,
+    seeded_server: str,
+    seeded_reader_state_guard: None,
+    arc_reader: int,
+    removed: str,
+) -> None:
+    page = authed_page
+    url = f"{seeded_server}/story-arcs/{arc_reader}?page=1&per_page=25"
+    page.goto(url)
+    with page.expect_response(
+        lambda r: r.url.endswith("/1/progress") and r.request.method == "PUT"
+    ):
+        page.get_by_role("link", name="Read story arc", exact=True).click()
+    issue = IssueDetailPage(page, seeded_server)
+    expect(issue.reader_status).to_have_text("Page 2 of 3")
+    original_image = issue.reader_page.get_attribute("src")
+    with page.context.new_page() as edit:
+        edit.goto(url)
+        number = 1 if removed == "current" else 91
+        opener = edit.get_by_role(
+            "button", name=f"Remove issue {number} from Story Arc", exact=True
+        )
+        opener.click()
+        edit.get_by_role("dialog", name="Remove issue from Story Arc?").get_by_role(
+            "button", name="Remove from arc"
+        ).click()
+        expect(opener).to_have_count(0)
+    expect(issue.reader_page).to_have_attribute("src", original_image)
+    if removed == "current":
+        with page.expect_response(
+            lambda r: r.url.endswith("/1/progress") and r.request.method == "PUT"
+        ) as saved:
+            page.get_by_test_id("comic-reader-previous").click()
+        assert saved.value.json()["arc_bookmark_saved"] is False
+        expect(issue.reader_status).to_have_text("Page 1 of 3")
+    else:
+        page.get_by_test_id("comic-reader-next-issue").click()
+        expect(issue.reader_page).to_have_attribute("src", original_image)
+        expect(issue.reader_status).to_have_text("Page 2 of 3")
+    expect(page.get_by_role("button", name="Continue in series order")).to_be_visible()
+    back = issue.reader_dialog.get_by_role("link", name="Back to story arc", exact=True)
+    expect(back).to_be_visible()
+    back.press("Enter")
+    expect(page).to_have_url(url)
+    expect(
+        page.get_by_role("button", name=f"Remove issue {number} from Story Arc", exact=True)
+    ).to_have_count(0)
+
+
 @pytest.mark.parametrize("change", ["arc", "membership"])
 def test_lost_arc_context_keeps_page_and_explicitly_recovers_series_order(
     authed_page: Page,

@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The reader identifies an unnumbered chapter by name and tells you whether it
   has no confirmed match or was skipped in this arc.
 
+- Removing a chapter in another tab no longer hides **Back to story arc** in
+  the reader when the arc still exists. If the library issue itself was removed,
+  its arc link takes you back to the reading order with an explanation instead
+  of dropping you on the Series list.
+
 - **Add Series** and **Add Story Arc** now show when another source returned
   the same catalog ID. Preview still opens the result from your preferred source.
 

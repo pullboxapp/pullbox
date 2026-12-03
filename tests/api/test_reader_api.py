@@ -539,12 +539,20 @@ async def test_shared_page_save_advances_only_an_exact_arc_bookmark(
     )
     assert resp.status_code == 200
     assert resp.json().get("arc_bookmark_saved") is True
+    assert resp.json().get("arc_available") is None
     assert resp.json().get("series_bookmark_saved") is None
     payload.update(page_index=1, story_arc={"id": arc_id, "entry_id": entry_id + 999})
     stale = await authenticated_client.put(
         manifest["progress_url"], json=payload, headers=_csrf_headers(authenticated_client)
     )
     assert stale.status_code == 200 and stale.json()["arc_bookmark_saved"] is False
+    assert stale.json()["arc_available"] is True
+    payload["story_arc"]["id"] = arc_id + 999
+    absent = await authenticated_client.put(
+        manifest["progress_url"], json=payload, headers=_csrf_headers(authenticated_client)
+    )
+    assert absent.status_code == 200 and absent.json()["arc_bookmark_saved"] is False
+    assert absent.json()["arc_available"] is False
     assert (await authenticated_client.get(manifest_url)).json()["initial_page_index"] == 1
     del payload["story_arc"]
     payload["reading_series_id"] = manifest["reading_series_id"] + 999
@@ -657,10 +665,14 @@ async def test_arc_manifest_follows_saved_cross_series_order_without_skipping_ga
         origin = await session.get(IssueStoryArc, a_entry)
         assert origin is not None
         origin.issue_id = a
-    for invalid in (f"story_arc_id={arc_id}&entry_id={a_entry}", "story_arc_id=999999"):
+    for invalid, arc_available in (
+        (f"story_arc_id={arc_id}&entry_id={a_entry}", True),
+        ("story_arc_id=999999", False),
+    ):
         missing = await authenticated_client.get(f"{url}?{invalid}")
         assert missing.status_code == 409
         assert missing.json()["detail"]["code"] == "arc_entry_unavailable"
+        assert missing.json()["detail"]["arc_available"] is arc_available
     async with sec_db.begin() as session:
         chapter = await session.get(IssueStoryArc, a_entry)
         assert chapter

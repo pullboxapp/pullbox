@@ -18354,7 +18354,8 @@ function readerMixin(config) {
         var error = new Error(typeof detail === "string" ? detail : (detail && detail.message) || fallback);
         if (response.status === 409 && detail &&
             (detail.code === "arc_entry_unavailable" || detail.code === "arc_order_changed")) {
-          error.arcProblem = detail.code;
+          error.arcProblem = detail.code === "arc_entry_unavailable" && detail.arc_available === true
+            ? "arc_membership_changed" : detail.code;
         }
         if (detail && Object.prototype.hasOwnProperty.call(detail, "arc_continuation")) {
           error.arcContinuation = detail.arc_continuation;
@@ -18867,9 +18868,11 @@ function readerMixin(config) {
         var canonical = await response.json();
         self.readerProgressSaveFailed = false;
         if (canonical.arc_bookmark_saved === false && self.readerManifest === manifest) {
-          self.readerArcProblem = "arc_entry_unavailable";
+          self.readerArcProblem = canonical.arc_available === true ? "arc_membership_changed" : "arc_entry_unavailable";
           self.readerArcRecovery = null;
-          self.readerIssueSwitchError = "Your page was saved. This issue is no longer a confirmed chapter in this story arc.";
+          self.readerIssueSwitchError = canonical.arc_available === false
+            ? "Your page was saved. This story arc is no longer available."
+            : "Your page was saved. This issue is no longer a confirmed chapter in this story arc.";
           if (self.readerOpen) self.showReaderControls();
         }
         if (canonical.series_bookmark_saved === false && self.readerManifest === manifest) {

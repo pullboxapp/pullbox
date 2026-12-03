@@ -494,6 +494,41 @@ class TestIssueDetailRouteContracts:
         assert response.status_code == 302
         assert response.headers["location"] == "/series"
 
+    @pytest.mark.parametrize("survives", [True, False])
+    async def test_missing_issue_from_arc_returns_to_reading_order_or_arc_list(
+        self,
+        authenticated_client,
+        sec_db,
+        survives: bool,
+    ) -> None:
+        from pullbox.models.story_arc import StoryArc
+
+        async with sec_db.begin() as session:
+            arc = StoryArc(name="Reader origin")
+            session.add(arc)
+            await session.flush()
+            arc_id = arc.id
+            if not survives:
+                await session.delete(arc)
+        response = await authenticated_client.get(
+            f"/issues/999999?read=1&source=story-arc&story_arc_id={arc_id}"
+            "&entry_id=4&story_arc_page=2&story_arc_per_page=10",
+            follow_redirects=False,
+        )
+        destination = (
+            f"/story-arcs/{arc_id}?page=2&per_page=10&error=reader-issue-gone"
+            if survives
+            else "/story-arcs?error=reader-arc-gone"
+        )
+        assert response.headers.get("location") == destination
+        shown = await authenticated_client.get(destination)
+        assert shown.status_code == 200
+        assert (
+            "This issue is no longer in your library."
+            if survives
+            else "This story arc is no longer available."
+        ) in shown.text
+
     async def test_toggle_route_can_render_skipped_issue_row(
         self,
         authenticated_client,

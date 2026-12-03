@@ -102,6 +102,7 @@ class ReaderProgressResponse(BaseModel):
     updated_at: datetime
     state: ReaderStateResponse
     arc_bookmark_saved: bool | None = None
+    arc_available: bool | None = None
     series_bookmark_saved: bool | None = None
 
 

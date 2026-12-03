@@ -35,6 +35,11 @@ class ArcReaderOrder:
     next_available: ArcNeighbor | None
 
 
+async def reader_arc_exists(session: AsyncSession, arc_id: int) -> bool:
+    """An archived arc still has a reading order; a removed membership does not delete it."""
+    return await session.scalar(select(StoryArc.id).where(StoryArc.id == arc_id)) is not None
+
+
 async def list_reader_arcs(session: AsyncSession, issue_id: int) -> Sequence[tuple[int, int, str]]:
     """Return only confirmed memberships for this issue, including archived arcs."""
     result = await session.execute(
