@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Update comic metadata** no longer offers to erase a comic's publisher,
+  language, series start year, or volume just because the series catalog is
+  missing that value. Intentional clears still work on the files you select.
+
 - When deleting a Story Arc, you can select both its automatically created copy
   and the library original once copying has finished. Leaving the copy unchecked
   still protects the original, as do active downloads and other arcs' copies.

@@ -120,6 +120,55 @@ def test_selected_publisher_never_discards_resource_identity():
     assert caught.value.code == "resource_metadata_change"
 
 
+@pytest.mark.parametrize(
+    ("field", "embedded", "label"),
+    [
+        ("language", "fr", "Language"),
+        ("publisher", "Local press", "Publisher"),
+        ("year_start", 1986, "Start year"),
+        ("volume", "2", "Volume"),
+    ],
+)
+def test_missing_optional_series_value_is_not_permission_to_clear(field, embedded, label):
+    from pullbox.services.issue_file_metadata import file_metadata_error
+
+    series, issue, source = source_pair()
+    selected = frozenset({field})
+
+    def snapshot(value, *origins):
+        return series.model_copy(
+            update={"values": series.values.model_copy(update={field: value}), "origins": origins}
+        )
+
+    def archive(pair):
+        return files(pair.comicinfo.decode(), pair.metroninfo.decode())
+
+    tagged = render_series_propagation(snapshot(embedded), issue, source, selected)
+    with pytest.raises(ArchiveMetadataRenderError) as exc:
+        render_series_propagation(snapshot(None), issue, archive(tagged), selected)
+    message = file_metadata_error(exc.value)
+    assert label in message and "Clear value" in message
+    assert (
+        render_series_propagation(snapshot(None), issue, archive(tagged), frozenset({"title"}))
+        == tagged
+    )
+    if isinstance(embedded, str):
+        with pytest.raises(ArchiveMetadataRenderError, match="propagation_value_unset"):
+            render_series_propagation(snapshot(""), issue, archive(tagged), selected)
+
+    cleared = render_series_propagation(
+        snapshot(None, origin(field, user=True)), issue, archive(tagged), selected
+    )
+    ci, mi = ET.fromstring(cleared.comicinfo), ET.fromstring(cleared.metroninfo)
+    if field == "language":
+        assert ci.find("LanguageISO") is None and mi.find("Series").get("lang") is None
+    elif field == "publisher":
+        assert ci.find("Publisher") is None and mi.find("Publisher") is None
+    else:
+        assert mi.find("Series/" + ("StartYear" if field == "year_start" else "Volume")) is None
+    assert render_series_propagation(snapshot(None), issue, archive(cleared), selected) == cleared
+
+
 def test_total_volumes_changes_only_selected_metron_series_value():
     series, issue, source = source_pair()
     mi = ET.fromstring(source.metroninfo.payload)

@@ -7,6 +7,7 @@ import pytest
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
 from pullbox.schemas.series_metadata_propagation import PropagationReview
+from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
 from pullbox.services.series_metadata_editor import prepare_series_editor, save_series_editor
 from pullbox.services.series_metadata_propagation import KEY, job_details, latest_job, preview_plan
@@ -15,6 +16,30 @@ from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobType
 from tests.api.test_series_metadata_propagation import seed_pair, seed_protected_titles
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+
+
+async def test_lost_library_year_is_not_the_editors_explicit_clear(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, staged, plan):
+        await seed_pair(factory, path, staged, plan)
+        series_id = plan.target.binding.metadata.series.local_id
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        edit = SeriesMetadataEditorReview.model_validate(
+            {"mode": "library_only", "edits": {"year_start": {"action": "set", "value": 1996}}}
+        )
+        async with factory() as session:
+            key = (await prepare_series_editor(session, series_id, edit)).preview.review_key
+            await save_series_editor(session, series_id, edit, key)
+            await session.commit()
+        async with factory.begin() as session:
+            (await session.get(Series, series_id)).year_start = None
+        before = path.read_bytes()
+        async with factory() as session:
+            with pytest.raises(ArchiveMetadataRenderError, match="propagation_library_value_lost"):
+                await prepare_file_metadata(
+                    session, issue_id, propagation_fields=frozenset({"year_start"})
+                )
+        assert path.read_bytes() == before
 
 
 async def test_blocked_reason_survives_reopening_preview_on_both_databases(

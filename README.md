@@ -369,6 +369,22 @@ on Import**. Writing `series.json` on manual refresh has its own switch in
 **Settings > Metadata**, separate from comic archive writing. To turn a flag
 off, set it to `false` and recreate Pullbox; this does not undo previous writes.
 
+### Apply a series correction to selected comics
+
+On the series page, choose **Edit metadata**. Choose **Library only** to
+change the library record, or **Library and eligible series.json files** to
+update the listed managed folders as well. **Update preview** shows which
+sidecars will be created, updated, or left alone. **Apply selected changes**
+does not rewrite any comic.
+
+To copy the correction into comics, open **Update comic metadata** on the
+same series. Choose a field and **Preview comic files**. Uncheck any ready
+files you want to keep as they are, then update the selected files. A
+protected issue-level correction is not overwritten. If the comic has a
+publisher, language, start year, or volume that the series lacks, leave the
+field unchecked to keep it. To remove it intentionally, choose **Clear
+value** for that field in the series editor, then preview the comics again.
+
 ### Watching an upcoming series
 
 With What's New actions enabled, choose **Watch** on an upcoming release.

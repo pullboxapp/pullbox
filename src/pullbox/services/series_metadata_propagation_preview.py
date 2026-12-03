@@ -59,6 +59,19 @@ def prepare_projection(
     origins = bound.issues[0].baseline.origins if bound.issues[0].baseline else ()
     if protected & (bound.issues[0].overrides | {o.field for o in origins if o.user_override}):
         raise ArchiveMetadataRenderError("propagation_issue_override")
+    baseline = bound.series.baseline
+    if baseline is not None:
+        for origin in baseline.origins:
+            if (
+                origin.user_override
+                and origin.field in fields
+                and origin.field in {"publisher", "year_start"}
+                and getattr(baseline.values, origin.field) is not None
+                and getattr(bound.series.values, origin.field) is None
+            ):
+                # These two fields come from live library columns. A formerly
+                # pinned value disappearing is not a saved manual clear.
+                raise ArchiveMetadataRenderError("propagation_library_value_lost", origin.field)
     series = canonical_snapshot(bound.series, MetadataEntityKind.SERIES)
     issue = canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE)
     pair = render_series_propagation(series, issue, files, fields)
