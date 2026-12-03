@@ -24,7 +24,11 @@ from pullbox.models.story_arc import (
     StoryArcPlacement,
     StoryArcResolutionState,
 )
-from pullbox.models.story_arc_sync import StoryArcSyncWork
+from pullbox.models.story_arc_sync import (
+    StoryArcSyncReason,
+    StoryArcSyncWork,
+    StoryArcSyncWorkState,
+)
 from pullbox.services.archive_metadata_publication import _fingerprint
 from pullbox.services.library_conversion_files import matches
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
@@ -118,6 +122,54 @@ def _check_nested_roots(copy: _Copy, other_roots: Sequence[str]) -> None:
         raise StoryArcConflictError("Library root locations could not be verified.") from exc
 
 
+async def _has_protected_sync(db: AsyncSession, book: LibraryFile, arc_id: int) -> bool:
+    # A finished copy receipt for this very arc disappears with its membership.
+    # It is not a lease or import journal. Placements are checked independently.
+    w = StoryArcSyncWork
+    ordinary_copy = (
+        (IssueStoryArc.story_arc_id == arc_id)
+        & (IssueStoryArc.issue_id == book.issue_id)
+        & (w.state == StoryArcSyncWorkState.COMPLETED)
+        & (w.reason == StoryArcSyncReason.CANONICAL_REGISTERED)
+        & (w.source_file_path == book.file_path)
+        & w.claimable
+        & (w.attempt_count > 0)
+        & w.claim_token.is_(None)
+        & w.claimed_at.is_(None)
+        & w.cancel_requested_at.is_(None)
+        & w.next_attempt_at.is_(None)
+        & w.last_error_code.is_(None)
+        & w.last_error_category.is_(None)
+        & w.last_error_detail.is_(None)
+        & w.origin_import_job_id.is_(None)
+        & w.origin_import_action_id.is_(None)
+        & w.origin_imported_story_arc_id.is_(None)
+        & w.origin_imported_story_arc_entry_id.is_(None)
+    )
+    query = (
+        select(ordinary_copy, w.last_result)
+        .select_from(w)
+        .outerjoin(IssueStoryArc, IssueStoryArc.id == w.issue_story_arc_id)
+        .where(w.library_file_id == book.id)
+        .execution_options(yield_per=32)
+    )
+    rows = await db.stream(query)
+    try:
+        async for ordinary, receipt in rows:
+            if not (
+                ordinary
+                and isinstance(receipt, dict)
+                and receipt.keys() == {"schema_version", "outcome"}
+                and type(receipt["schema_version"]) is int
+                and receipt["schema_version"] == 1
+                and receipt["outcome"] in ("created", "idempotent")
+            ):
+                return True
+        return False
+    finally:
+        await rows.close()
+
+
 async def _guard_work(
     db: AsyncSession,
     issue_id: int,
@@ -157,15 +209,15 @@ async def _guard_work(
             ),
         )
         .exists(),
-        select(StoryArcSyncWork.id).where(StoryArcSyncWork.library_file_id == book.id).exists(),
     )
     placement = (
         select(StoryArcPlacement.id)
         .where(or_(uses_original, StoryArcPlacement.placement_path == target))
         .exists()
     )
-    keep, in_arc = (await db.execute(select(or_(*retained), placement))).one()
-    if keep:
+    sync = select(StoryArcSyncWork.id).where(StoryArcSyncWork.library_file_id == book.id).exists()
+    keep, in_arc, has_sync = (await db.execute(select(or_(*retained), placement, sync))).one()
+    if keep or (has_sync and await _has_protected_sync(db, book, arc_id)):
         raise StoryArcConflictError(
             "This file is linked to import history or arc file work. Keep its original in place."
         )

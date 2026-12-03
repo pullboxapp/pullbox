@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When deleting a Story Arc, you can select both its automatically created copy
+  and the library original once copying has finished. Leaving the copy unchecked
+  still protects the original, as do active downloads and other arcs' copies.
+
 - If a Story Arc copy changes after review, cleanup leaves it in place.
   When the change is detected before anything goes to Trash, **Delete arc
   only** remains available and keeps the files.
