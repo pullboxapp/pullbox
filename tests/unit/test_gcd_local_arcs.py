@@ -12,7 +12,9 @@ import pytest
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.providers.metadata.gcd_local_database import open_readonly, rows, validate_candidate
 from pullbox.schemas.metadata_sources import SourceStatus, StoryArcDiscoveryQuery
+from pullbox.services.metadata_arc_catalog import fetch_source_arc_catalog
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.story_arc_catalog_types import StoryArcCatalogError
 from tests.unit.test_gcd_local_credits import EXPECTED, credited_dump
 from tests.unit.test_metadata_discovery import runtime
 
@@ -86,6 +88,16 @@ async def test_gcd_arcs_are_native_distinct_and_readonly_with_no_curated_order_c
     assert (await source.story_arc_issues(Source.GCD_LOCAL, "999")).status is SourceStatus.NOT_FOUND
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
     assert [item.name for item in tmp_path.iterdir()] == ["gcd.db"]
+
+
+async def test_unknown_gcd_designation_still_requires_review(tmp_path):
+    path = arc_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET number='[unknown]' WHERE id=10")
+    with pytest.raises(StoryArcCatalogError, match="designation needs review"):
+        await fetch_source_arc_catalog(
+            await registry(path), Source.GCD_LOCAL, "4", source_revision=1
+        )
 
 
 async def test_gcd_arc_pages_are_stable_bounded_and_search_terms_are_bound(tmp_path):

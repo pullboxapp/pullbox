@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Add Story Arc** can now preview and save GCD Local arcs such as *Countdown*
+  that include unnumbered chapters (`[nn]`). Those entries keep their place in
+  your reading order without creating library issues or starting downloads.
+  A catalog refresh won't silently match them, even if GCD later assigns a number.
+  The reader identifies an unnumbered chapter by name and tells you whether it
+  has no confirmed match or was skipped in this arc.
+
+- Removing a chapter in another tab no longer hides **Back to story arc** in
+  the reader when the arc still exists. If the library issue itself was removed,
+  its arc link takes you back to the reading order with an explanation instead
+  of dropping you on the Series list.
+
+- Story Arc reading counts now include every chapter in the saved order. An
+  arc with one read comic and two missing chapters shows **Read 1/3**, not
+  **Read 1/1**. Finishing the last available comic tells you how many chapters
+  still lie beyond it.
+
+- If a comic is replaced while the reader is open, **Retry** can open the
+  updated copy in the same reading order. It resumes your saved page when
+  the page count matches, or starts at page one when it changes.
+
 - **Add Series** and **Add Story Arc** now show when another source returned
   the same catalog ID. Preview still opens the result from your preferred source.
 
@@ -289,6 +310,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for incomplete story-only downloads.
 
 ### Fixed
+
+- Collection Import keeps files such as `Monstress #062 (May 2026).cbz` with
+  their series instead of treating the issue's publication month as part of
+  the series title.
+
+- Newznab indexer tests and searches now accept either the base URL or the
+  full `/api` endpoint without appending `/api` twice.
+
+- Import Follow-up no longer suggests a folder's issue when the filename names
+  another series. A settled provisional reference with matching file evidence
+  no longer inflates the recheck count. After a device-only remount, an approved
+  archive without a saved issue match can recover when its embedded issue ID
+  confirms the library target. The source file stays unchanged.
+
+- Direct downloads for a single issue no longer go to intervention when the
+  filename year conflicts with both the issue's known publication dates and
+  the series start year. The release remains available for the correct series.
+
+- In import Step 3, **Skip** now retries a briefly busy SQLite library. If the
+  library is still busy, the file stays blocked and the page prompts you to
+  try again instead of showing a server error.
+
+- Numbered book series such as *Bone* can now use **Edit metadata** to preview
+  and change eligible issue records to **Volume**, without rewriting comics.
+  Searching for one book no longer accepts a differently numbered volume
+  just because its subtitle matches.
+
+- Volume searches now recognize dated scene release tags such as
+  `2019.Retail.Comic.eBook-Group` without mistaking them for a subtitle.
+  Other volume numbers and conflicting subtitles still do not match, and
+  release-group blocks apply to these results.
+
+- Selecting a series during import no longer fails when the local ComicVine
+  catalog is missing one of the files' embedded issue IDs. Verified files are
+  ready to import; the remaining files show which ID needs review. After
+  updating the catalog, use **Choose issue** on the affected file without
+  restarting the import or changing its siblings.
+
+- **Update comic metadata** no longer offers to erase a comic's publisher,
+  language, series start year, or volume just because the series catalog is
+  missing that value. Intentional clears still work on the files you select.
+
+- Standalone Convert keeps the issue linked to its converted file and restores
+  the link on rollback. ComicInfo rewrites preserve ordinary file permissions
+  where the filesystem supports them. Import and Mass Convert can fill a
+  missing ComicVine issue link, and Mass Convert includes stored creator
+  credits. Thanks to [bbutlerau](https://github.com/bbutlerau) for the reports
+  and proposed fixes in [#159](https://github.com/pullboxapp/pullbox/pull/159),
+  [#160](https://github.com/pullboxapp/pullbox/pull/160), and
+  [#161](https://github.com/pullboxapp/pullbox/pull/161).
+
+- When deleting a Story Arc, you can select both its automatically created copy
+  and the library original once copying has finished. Leaving the copy unchecked
+  still protects the original, as do active downloads and other arcs' copies.
+
+- If a Story Arc copy changes after review, cleanup leaves it in place.
+  When the change is detected before anything goes to Trash, **Delete arc
+  only** remains available and keeps the files.
+
+- The reader waits until the comic page is ready before accepting a page
+  number, so a slow first page cannot overwrite the number you just typed.
 
 - Collection Import now flags an archive whose compressed ComicInfo.xml or
   MetronInfo.xml cannot be decoded and continues scanning the remaining comics.

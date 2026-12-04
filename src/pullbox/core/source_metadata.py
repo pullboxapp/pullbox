@@ -14,7 +14,12 @@ from pullbox.core.archive import ArchiveError, ArchiveReader
 from pullbox.core.comicinfo import ComicInfoData
 from pullbox.core.issue_numbers import format_issue_number, parse_issue_number_text
 from pullbox.core.naming import detect_issue_type
-from pullbox.core.release_parser import ParsedRelease, normalize_issue_number, parse_release_title
+from pullbox.core.release_parser import (
+    ParsedRelease,
+    normalize_issue_number,
+    parse_release_title,
+    split_scene_ebook_suffix,
+)
 from pullbox.core.series_sidecar import MAX_SIDECAR_BYTES, read_compiled_series_identity
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.core.type_semantics import TypeFamily, issue_type_family
@@ -158,6 +163,7 @@ def volume_subtitle_hint_from_filename(
         normalized_stem,
         flags=re.IGNORECASE,
     )
+    _, normalized_stem = split_scene_ebook_suffix(normalized_stem)
     normalized_stem = re.sub(r"[_\.]+", " ", normalized_stem)
     normalized_stem = re.sub(r"\s+", " ", normalized_stem).strip()
     volume_number = re.search(r"(\d+(?:\.\d+)?)", volume)

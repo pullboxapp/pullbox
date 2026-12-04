@@ -832,6 +832,7 @@ async def _summarize_import_series_files(
     trusted_identity_conflict_files: list[dict[str, object]] = []
     after_id = 0
     total_files = 0
+    missing_local_ids = 0
     while True:
         await raise_if_cancelled(session, job_id)
         page = await _load_import_series_file_page(
@@ -848,6 +849,11 @@ async def _summarize_import_series_files(
             representative_by_status.setdefault(imp_file.status, imp_file)
             diagnostics = dict(imp_file.diagnostics or {})
             kind = str(diagnostics.get("kind") or "")
+            if (
+                imp_file.status == ImportedFileStatus.NO_MATCH
+                and diagnostics.get("reason") == "local_issue_id_missing"
+            ):
+                missing_local_ids += 1
             conflict_type = str(diagnostics.get("conflict_type") or "")
             if kind in {"metadata_conflict", "source_layout_review"}:
                 preserve_series_match = bool(diagnostics.get("preserve_series_match"))
@@ -904,6 +910,7 @@ async def _summarize_import_series_files(
             duplicate_series=duplicate_series,
             duplicate_merge_profile=duplicate_merge_profile,
             cv_match_threshold=cv_match_threshold,
+            all_files_missing_local_ids=missing_local_ids == total_files,
         )
     else:
         summary = FileMatchSeriesSummary(0, 0, 0, 0, 0, 0)
@@ -2190,6 +2197,26 @@ def _evaluate_file_match_candidate(
         imp_file, target_series, match_candidate.matched_issue if match_candidate else None
     ):
         return None, conflict
+
+    cv_id = imp_file.comicvine_issue_id
+    if cv_id is not None and cv_id in target_index.unavailable_local_issue_ids:
+        other_series = target_index.unavailable_local_issue_ids[cv_id]
+        return None, {
+            "kind": "provider_issue_target_missing",
+            "reason": "local_issue_id_missing"
+            if other_series is None
+            else "local_issue_wrong_series",
+            "preserve_series_match": True,
+            "requested_issue_cv_id": cv_id,
+            "rejection_reason": (
+                f"ComicVine issue ID {cv_id} is not in the local catalog. "
+                "Check for a catalog update in Settings > Metadata, then choose the issue again."
+                if other_series is None
+                else f"ComicVine issue ID {cv_id} belongs to a different series "
+                f"(volume {other_series}). "
+                "Check the file and the selected series before assigning an issue."
+            ),
+        }
 
     if match_candidate is not None:
         cached_issue = target_index.cached_issue_metadata.get(imp_file.comicvine_issue_id or 0)

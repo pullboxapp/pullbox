@@ -281,9 +281,17 @@ focus on the comic, Space turns to the next page and Shift+Space goes back.
 ### Finish interrupted Story Arc file cleanup
 
 If a job stops while removing a library comic from a Story Arc, reopen that
-arc and choose **Delete Story Arc** to see its preview. If a file needs
-recovery, the dialog shows its original path and offers **Finish interrupted
-cleanup**. This finishes only that file, not the arc or the rest of the job.
+arc and choose **Delete Story Arc** to see its preview.
+
+After a server restart, the original job may be **Paused**. If the dialog
+shows **View cleanup job**, follow that link to **Utilities**. To stop the
+batch and recover only the interrupted file, choose **Cancel job** on that
+cleanup job, then reopen **Delete Story Arc**. Cancelling the job does not
+undo removals it already finished.
+
+If a file needs recovery, the dialog shows its original path and offers
+**Finish interrupted cleanup**. This finishes only that file, not the arc
+or the rest of the job.
 
 If the removal was not committed, Pullbox keeps or restores the original.
 Otherwise, it finishes the Trash or permanent-delete action you already
@@ -360,6 +368,22 @@ imports, also check **Settings > Media Management > Update Embedded ComicInfo.xm
 on Import**. Writing `series.json` on manual refresh has its own switch in
 **Settings > Metadata**, separate from comic archive writing. To turn a flag
 off, set it to `false` and recreate Pullbox; this does not undo previous writes.
+
+### Apply a series correction to selected comics
+
+On the series page, choose **Edit metadata**. Choose **Library only** to
+change the library record, or **Library and eligible series.json files** to
+update the listed managed folders as well. **Update preview** shows which
+sidecars will be created, updated, or left alone. **Apply selected changes**
+does not rewrite any comic.
+
+To copy the correction into comics, open **Update comic metadata** on the
+same series. Choose a field and **Preview comic files**. Uncheck any ready
+files you want to keep as they are, then update the selected files. A
+protected issue-level correction is not overwritten. If the comic has a
+publisher, language, start year, or volume that the series lacks, leave the
+field unchecked to keep it. To remove it intentionally, choose **Clear
+value** for that field in the series editor, then preview the comics again.
 
 ### Watching an upcoming series
 

@@ -1764,6 +1764,12 @@ function fileBrowserMixin(config) {
       parent: null,
       dirs: [],
       files: [],
+      pageDirs: [],
+      pageFiles: [],
+      pageSize: 100,
+      page: 1,
+      pageCount: 1,
+      filter: "",
       quickLinks: [],
       loading: false,
       error: "",
@@ -1813,7 +1819,9 @@ function fileBrowserMixin(config) {
       this.fileBrowser.multiSelect = selectionMode === "files" || selectionMode === "directories";
       this.fileBrowser._multiSelected = new Set();
       this.fileBrowser.allowedRoots = allowedRoots;
+      this.fileBrowser.dirs = [];
       this.fileBrowser.files = [];
+      this.setFileBrowserPage(1, "");
       this.fileBrowser.show = true;
       if (
         this.fileBrowser.fileMode &&
@@ -1859,8 +1867,10 @@ function fileBrowserMixin(config) {
         .then(function (data) {
           self.fileBrowser.path = data.path;
           self.fileBrowser.parent = data.parent;
-          self.fileBrowser.dirs = data.directories;
-          self.fileBrowser.files = data.files || [];
+          // The listing is a read-only snapshot. Only the visible page needs DOM rows.
+          self.fileBrowser.dirs = Object.freeze(data.directories);
+          self.fileBrowser.files = Object.freeze(data.files || []);
+          self.setFileBrowserPage(1, "");
           self.fileBrowser.quickLinks = data.quick_links || [];
         })
         .catch(function (err) {
@@ -1869,6 +1879,22 @@ function fileBrowserMixin(config) {
         .finally(function () {
           self.fileBrowser.loading = false;
         });
+    },
+
+    setFileBrowserPage: function (number, filter) {
+      var b = this.fileBrowser;
+      if (filter !== undefined) b.filter = filter;
+      var needle = b.filter.trim().toLowerCase();
+      var matches = function (entry) { return entry.name.toLowerCase().includes(needle); };
+      var dirs = needle ? b.dirs.filter(matches) : b.dirs;
+      var files = needle ? b.files.filter(matches) : b.files;
+      b.pageCount = Math.max(1, Math.ceil((dirs.length + files.length) / b.pageSize));
+      b.page = Math.min(Math.max(1, number), b.pageCount);
+      var start = (b.page - 1) * b.pageSize;
+      var end = start + b.pageSize;
+      b.pageDirs = dirs.slice(start, end);
+      b.pageFiles = files.slice(Math.max(0, start - dirs.length), Math.max(0, end - dirs.length));
+      if (this.$refs && this.$refs.fileBrowserListing) this.$refs.fileBrowserListing.scrollTop = 0;
     },
 
     applyFileBrowserSelection: function (selection) {
@@ -2461,6 +2487,7 @@ function importCvSearchModalData(config) {
 
       if (
         (normalizedStatus === "no_match" && hasKnownSeriesTarget) ||
+        (normalizedStatus === "matched" && filesNoMatch > 0 && filesConflict === 0) ||
         (normalizedStatus === "duplicate" && filesNoMatch > 0)
       ) {
         return {
@@ -18354,7 +18381,8 @@ function readerMixin(config) {
         var error = new Error(typeof detail === "string" ? detail : (detail && detail.message) || fallback);
         if (response.status === 409 && detail &&
             (detail.code === "arc_entry_unavailable" || detail.code === "arc_order_changed")) {
-          error.arcProblem = detail.code;
+          error.arcProblem = detail.code === "arc_entry_unavailable" && detail.arc_available === true
+            ? "arc_membership_changed" : detail.code;
         }
         if (detail && Object.prototype.hasOwnProperty.call(detail, "arc_continuation")) {
           error.arcContinuation = detail.arc_continuation;
@@ -18867,9 +18895,11 @@ function readerMixin(config) {
         var canonical = await response.json();
         self.readerProgressSaveFailed = false;
         if (canonical.arc_bookmark_saved === false && self.readerManifest === manifest) {
-          self.readerArcProblem = "arc_entry_unavailable";
+          self.readerArcProblem = canonical.arc_available === true ? "arc_membership_changed" : "arc_entry_unavailable";
           self.readerArcRecovery = null;
-          self.readerIssueSwitchError = "Your page was saved. This issue is no longer a confirmed chapter in this story arc.";
+          self.readerIssueSwitchError = canonical.arc_available === false
+            ? "Your page was saved. This story arc is no longer available."
+            : "Your page was saved. This issue is no longer a confirmed chapter in this story arc.";
           if (self.readerOpen) self.showReaderControls();
         }
         if (canonical.series_bookmark_saved === false && self.readerManifest === manifest) {
@@ -19046,6 +19076,13 @@ function readerMixin(config) {
       }
     },
 
+    readerArcTrailingGapText: function (arc) {
+      if (!arc.next_gap || arc.next_available) return "";
+      var remaining = arc.total - arc.position;
+      return "No later readable entry. " + remaining +
+        (remaining === 1 ? " entry remains unavailable." : " entries remain unavailable.");
+    },
+
     readerArcGapText: function () {
       if (this.readerArcProblem) return "";
       var arc = this.readerManifest && this.readerManifest.story_arc;
@@ -19057,11 +19094,8 @@ function readerMixin(config) {
       }
       if (arc.next_gap) {
         parts.push("Next: " + arc.next_gap);
-        if (!arc.next_available) {
-          var remaining = arc.total - arc.position;
-          parts.push("No later readable entry. " + remaining +
-            (remaining === 1 ? " entry remains unavailable." : " entries remain unavailable."));
-        }
+        var trailing = this.readerArcTrailingGapText(arc);
+        if (trailing) parts.push(trailing);
       }
       return parts.join(" ");
     },
@@ -19070,7 +19104,7 @@ function readerMixin(config) {
       if (this.readerArcProblem) return "The story arc reading order has changed.";
       var arc = this.readerManifest && this.readerManifest.story_arc;
       if (!arc) return "You’re caught up in this series.";
-      return arc.next_gap || "You reached the last entry in this story arc.";
+      return this.readerArcTrailingGapText(arc) || arc.next_gap || "You reached the last entry in this story arc.";
     },
 
     readerIssueControlLabel: function (direction) {
@@ -19574,12 +19608,59 @@ function readerMixin(config) {
       this.readerFullscreenActive = document.fullscreenElement === this.$refs.readerShell;
     },
 
-    retryReaderPage: function () {
-      if (this.readerManifest && this.readerFailedPageIndex !== null) {
-        this.loadReaderPage(this.readerFailedPageIndex, true);
+    retryReaderPage: async function () {
+      var current = this.readerManifest;
+      var failedPage = this.readerFailedPageIndex;
+      if (!current || failedPage === null) {
+        this.retryReader();
         return;
       }
-      this.retryReader();
+      if (cfg.previewOnly) {
+        await this.loadReaderPage(failedPage, true);
+        return;
+      }
+      if (this.readerIssueTransitioning || this.readerPageLoading) return;
+      var generation = this.readerIssueGeneration;
+      var arc = current.story_arc;
+      var url = "/api/v1/reader/issues/" + Number(current.issue_id) + "/manifest";
+      if (arc) url += "?story_arc_id=" + Number(arc.id) + "&entry_id=" + Number(arc.entry_id);
+      else if (current.reading_series_id) url += "?reading_series_id=" + Number(current.reading_series_id);
+      this.readerIssueTransitioning = true;
+      try {
+        var fresh = await this.fetchReaderManifest(url, generation);
+        if (!fresh) return;
+        var sameOrder = arc
+          ? fresh.story_arc && fresh.story_arc.id === arc.id && fresh.story_arc.entry_id === arc.entry_id
+          : !fresh.story_arc;
+        if (!sameOrder || fresh.issue_id !== current.issue_id || fresh.reading_series_id !== current.reading_series_id) {
+          throw new Error("This reading order changed. Reopen the issue to review it.");
+        }
+        if (fresh.revision === current.revision) {
+          this.readerIssueTransitioning = false;
+          await this.loadReaderPage(failedPage, true);
+          return;
+        }
+        // Use this reader's canonical resume position, not a page number from the old copy.
+        var previous = this.captureReaderIssue();
+        var loaded = await this.activateReaderManifest(fresh, true);
+        if (!this.readerOpen || this.readerIssueGeneration !== generation) return;
+        if (!loaded) {
+          this.restoreReaderIssue(previous);
+          this.readerFailedPageIndex = failedPage;
+          this.readerFatalError = true;
+          throw new Error("The updated copy could not be displayed. Check the comic file, then retry.");
+        }
+        this.readerIssueStatusMessage = "Opened the updated copy. " + this.readerPageStatus();
+      } catch (error) {
+        if (!this.readerOpen || this.readerIssueGeneration !== generation || error.name === "AbortError") return;
+        this.readerErrorMessage = error.message || "Could not recheck this comic. Try again.";
+        if (error.arcProblem) {
+          this.readerArcProblem = error.arcProblem;
+          this.readerArcRecovery = null;
+        }
+      } finally {
+        if (this.readerIssueGeneration === generation) this.readerIssueTransitioning = false;
+      }
     },
   };
 }
@@ -22264,14 +22345,14 @@ document.body.addEventListener("htmx:configRequest", function (e) {
   }
 });
 
-function databaseUnavailableMessage(xhr) {
-  if (!xhr || xhr.status !== 503) return "";
+function retryableDatabaseError(xhr) {
+  if (!xhr || xhr.status !== 503) return null;
   try {
     var error = JSON.parse(xhr.responseText).error;
-    return error && error.code === "DATABASE_UNAVAILABLE" && typeof error.message === "string"
-      ? error.message : "";
+    return error && (error.code === "DATABASE_UNAVAILABLE" || error.code === "IMPORT_REVIEW_SKIP_BUSY")
+      && typeof error.message === "string" ? error : null;
   } catch (_) {
-    return "";
+    return null;
   }
 }
 
@@ -22279,7 +22360,7 @@ function databaseUnavailableMessage(xhr) {
 // Redirect the swap to #content so the shell remains stable.
 // Also serves as safety fallback: if response lacks #content, do a full page load.
 document.body.addEventListener("htmx:beforeSwap", function (e) {
-  if (databaseUnavailableMessage(e.detail.xhr)) {
+  if (retryableDatabaseError(e.detail.xhr)) {
     e.detail.shouldSwap = false;
     return;
   }
@@ -23916,9 +23997,10 @@ document.addEventListener("htmx:responseError", function (e) {
     return;
   }
   var message = "Request failed";
-  var offline = databaseUnavailableMessage(detail.xhr);
-  if (offline) {
-    showToast({ id: "database-unavailable", message: offline, level: "error" });
+  var databaseError = retryableDatabaseError(detail.xhr);
+  if (databaseError) {
+    var id = databaseError.code === "DATABASE_UNAVAILABLE" ? "database-unavailable" : "import-skip-busy";
+    showToast({ id: id, message: databaseError.message, level: "error" });
     return;
   }
   if (detail.xhr && detail.xhr.status) {

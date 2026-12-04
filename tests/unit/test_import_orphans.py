@@ -565,7 +565,7 @@ async def test_get_orphan_recovery_context_prefers_issue_id_then_unique_issue_nu
         job,
         name="Absolute Wonder Woman",
         status=ImportSeriesStatus.RECOVERY_PENDING,
-        file_count=2,
+        file_count=3,
     )
     orphan.cv_id = 162966
     orphan.cv_title = "Absolute Wonder Woman"
@@ -592,6 +592,16 @@ async def test_get_orphan_recovery_context_prefers_issue_id_then_unique_issue_nu
                 parsed_issue_number=2.0,
                 status=ImportedFileStatus.PENDING,
             ),
+            ImportedFile(
+                import_job_id=job.id,
+                import_series_id=orphan.id,
+                file_path="/tmp/Absolute Wonder Woman 002.cbz",
+                file_name="Absolute Wonder Woman 002.cbz",
+                file_size=1024,
+                file_format="cbz",
+                parsed_issue_number=2.0,
+                status=ImportedFileStatus.PENDING,
+            ),
         ]
     )
     await db_session.flush()
@@ -599,9 +609,10 @@ async def test_get_orphan_recovery_context_prefers_issue_id_then_unique_issue_nu
     payload = await service.get_orphan_recovery_context(db_session, orphan.id)
 
     assert payload["requires_library_root"] is True
-    assert payload["files_remaining"] == 2
+    assert payload["files_remaining"] == 3
     assert payload["files"][0]["suggested_issue_cv_id"] == 501
-    assert payload["files"][1]["suggested_issue_cv_id"] == 502
+    assert payload["files"][1]["suggested_issue_cv_id"] is None
+    assert payload["files"][2]["suggested_issue_cv_id"] == 502
 
 
 @pytest.mark.parametrize("local", [True, False])
@@ -624,18 +635,21 @@ async def test_follow_up_number_suggestion_respects_embedded_series(db_session, 
             IssueSummary("501", 21, None, None, None, "issue")
         ]
     cases = [
-        ("Thunderbolts", None, None, None),
-        (title, None, None, 501),
-        ("Thunderbolts", 501, None, 501),
-        ("Thunderbolts", None, 501, 501),
+        ("021.cbz", "Thunderbolts", None, None, None),
+        ("021.cbz", title, None, None, 501),
+        ("021.cbz", "Thunderbolts", 501, None, 501),
+        ("021.cbz", "Thunderbolts", None, 501, 501),
+        ("042 - Thunderbolts 021 (converted).cbz", None, None, None, None),
+        ("Thunderbolts 021 (notes).cbz", None, 501, None, 501),
+        ("Fritzi Ritz 021 (notes).cbz", None, None, None, 501),
     ]
-    for index, (embedded, recorded, confirmed, _) in enumerate(cases):
+    for index, (filename, embedded, recorded, confirmed, _) in enumerate(cases):
         db_session.add(
             ImportedFile(
                 import_job_id=job.id,
                 import_series_id=group.id,
-                file_path=f"/imports/{index}/021.cbz",
-                file_name="021.cbz",
+                file_path=f"/imports/{index}/{filename}",
+                file_name=filename,
                 file_size=1024,
                 file_format="cbz",
                 parsed_issue_number=21,
@@ -650,7 +664,9 @@ async def test_follow_up_number_suggestion_respects_embedded_series(db_session, 
         db_session, group.id
     )
     response = OrphanRecoveryResponse.model_validate(payload)
-    assert [row.suggested_issue_cv_id for row in response.files] == [case[3] for case in cases]
+    by_path = {row.file_path: row for row in response.files}
+    for index, (filename, _, _, _, expected) in enumerate(cases):
+        assert by_path[f"/imports/{index}/{filename}"].suggested_issue_cv_id == expected
     assert response.selected_series_title == title
     assert response.imported_series.raw_series_name == "Mixed Shelf"
     if local:

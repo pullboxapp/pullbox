@@ -3,7 +3,7 @@ function seriesMetadataEditor(seriesId) {
   const endpoint = "/api/v1/series/" + seriesId + "/metadata-editor";
   return {
     open: false, busy: false, checkingJob: true, error: "", preview: null, drafts: {},
-    mode: "library_and_sidecars", allFields: false, reviewedInputs: null,
+    mode: "library_and_sidecars", allFields: false, reviewedInputs: null, applyVolume: false,
     unconfirmed: null, savedValues: null, nextTitleRow: 0,
     job: null, librarySaved: false, jobTargets: [], jobWarnings: [], partial: false, retryable: false,
     trigger: null, timer: null, generation: 0, jobGeneration: 0, disposed: false,
@@ -34,7 +34,17 @@ function seriesMetadataEditor(seriesId) {
       this.generation += 1;
       if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
     },
-    invalidate() { this.reviewedInputs = null; },
+    volumeSelected() {
+      const field = this.preview?.editor_fields.find(field => field.key === "series.series_type");
+      const draft = field && this.drafts[field.key];
+      if (!draft?.selected) return false;
+      const value = draft.source === "custom" ? draft.value : field.sources.find(source => source.token === draft.source)?.value;
+      return value === "volume";
+    },
+    invalidate() {
+      this.reviewedInputs = null;
+      if (!this.volumeSelected()) this.applyVolume = false;
+    },
     titleRow(title = {}) { return { key: ++this.nextTitleRow, name: title.name || "", language: title.language || "en" }; },
     moveTitle(rows, index, step) {
       const next = index + step;
@@ -82,7 +92,7 @@ function seriesMetadataEditor(seriesId) {
         else edit = { action: "sidecar", source: draft.source };
         edits[field.key.slice(7)] = edit;
       });
-      return { mode: this.mode, edits: edits };
+      return { mode: this.mode, edits: edits, ...(this.applyVolume && this.volumeSelected() ? { apply_volume_to_issues: true } : {}) };
     },
     canWrite() {
       return !this.busy && !this.checkingJob && !this.unconfirmed && !this.job && this.preview && this.preview.ready && this.preview.editor_changed &&
@@ -120,7 +130,7 @@ function seriesMetadataEditor(seriesId) {
         const initialize = reset || !this.preview;
         this.preview = data;
         if (initialize) {
-          this.drafts = {}; this.allFields = false;
+          this.drafts = {}; this.allFields = false; this.applyVolume = false;
           data.editor_fields.filter(field => field.editable).forEach(field => {
             const hasLibrary = this.sourceOptions(field).some(option => option.value === "library");
             const value = field.input_type === "titles"

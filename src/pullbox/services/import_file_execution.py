@@ -1102,7 +1102,21 @@ async def process_import_series_files(
         registration_library_root_id = None if in_place else target_library_root_id
         try:
             await raise_if_cancelled(session, job_id)
-            await refresh_recovery_source(session, current_job, item, imp_file)
+            recovery_candidate = None
+            if (
+                imp_file.matched_issue_id is None
+                and imp_file.matched_issue_cv_id is None
+                and (imp_file.diagnostics or {}).get("safety_exception")
+            ):
+                recovery_candidate = _resolve_import_file_issue_id(
+                    imp_file,
+                    cv_id_to_issue_id=cv_id_to_issue_id,
+                    exact_number_to_issue_id=exact_number_to_issue_id,
+                    number_to_issue_id=number_to_issue_id,
+                )
+            await refresh_recovery_source(
+                session, current_job, item, imp_file, resolved_issue_id=recovery_candidate
+            )
             if in_place and current_job.source_type == ImportSourceType.MYLAR3:
                 registration_library_root_id = await revalidate_mylar_in_place_file_root(
                     session,

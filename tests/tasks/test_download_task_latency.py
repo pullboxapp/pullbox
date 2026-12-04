@@ -1691,6 +1691,89 @@ class TestPostProcessingIntegrityCheck:
         assert summaries[0]["transferred_bytes"] == alt_dest_path.stat().st_size
 
     @pytest.mark.asyncio
+    async def test_nzbget_missing_remote_path_can_retry_the_same_completed_download(
+        self,
+        db_factory: async_sessionmaker[AsyncSession],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pullbox.tasks import download_post_processing_sources, download_task
+
+        remote_root = "/rpool/media/comics_download"
+        local_root = tmp_path / "downloads"
+        release_dir = "Absolute Superman 009"
+        source = _create_valid_cbz(local_root / release_dir / "Absolute Superman 009.cbz")
+        library = tmp_path / "comics"
+        library.mkdir()
+        monkeypatch.setattr(
+            download_post_processing_sources, "_POST_PROCESSING_SOURCE_RETRY_DELAYS", (0.0,)
+        )
+
+        async with db_factory() as session:
+            root = LibraryRoot(name="Comics", path=str(library), enabled=True)
+            client = DownloadClientConfig(
+                name="NZBGet",
+                client_type=DownloadClientType.NZBGET,
+                url="http://nzbget:6789",
+                download_dir=str(local_root),
+            )
+            session.add_all(
+                [
+                    root,
+                    client,
+                    SystemConfig(key="comics_directory", value=str(library), value_type="string"),
+                ]
+            )
+            await session.flush()
+            series = Series(
+                title="Absolute Superman",
+                sort_title="absolute superman",
+                year_start=2025,
+                library_root_id=root.id,
+            )
+            session.add(series)
+            await session.flush()
+            issue = Issue(series_id=series.id, issue_number=9.0, status=IssueStatus.DOWNLOADING)
+            session.add(issue)
+            await session.flush()
+            download = DownloadHistory(
+                title=release_dir,
+                state=DownloadState.COMPLETED,
+                download_client=DownloadClientType.NZBGET,
+                download_client_config_id=client.id,
+                downloaded_path=f"{remote_root}/{release_dir}",
+                issue_id=issue.id,
+                download_url="https://example.invalid/superman.nzb",
+                completed_at=datetime.now(UTC),
+            )
+            session.add(download)
+            await session.commit()
+
+            with pytest.raises(FileNotFoundError) as caught:
+                await download_task._run_post_processing(session, download)
+            message = str(caught.value)
+            assert f"NZBGet reported: {remote_root}/{release_dir}" in message
+            assert "Remote Path" in message and "Download Directory" in message
+            assert "retry post-processing" in message.lower()
+            assert source.is_file() and download.final_path is None
+
+            client.remote_path = remote_root
+            client.download_dir = str(tmp_path / "unmounted")
+            await session.commit()
+            with pytest.raises(FileNotFoundError) as mapped_missing:
+                await download_task._run_post_processing(session, download)
+            assert f"NZBGet reported: {remote_root}/{release_dir}" in str(mapped_missing.value)
+            assert f"Pullbox checked: {tmp_path / 'unmounted' / release_dir}" in str(
+                mapped_missing.value
+            )
+
+            client.download_dir = str(local_root)
+            await session.commit()
+            await download_task._run_post_processing(session, download)
+            assert download.final_path and Path(download.final_path).is_file()
+            assert issue.status == IssueStatus.OWNED
+
+    @pytest.mark.asyncio
     async def test_run_post_processing_missing_source_and_destination_logs_failure_summary(
         self,
         db_factory: async_sessionmaker[AsyncSession],

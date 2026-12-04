@@ -38,6 +38,7 @@ from pullbox.services.airdcpp_route_tokens import (
     get_airdcpp_route_token_store,
 )
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
+from pullbox.services.reader_arc_order import reader_arc_exists
 from pullbox.services.reader_state_service import load_reader_state
 from pullbox.services.reading_query_service import (
     load_series_read_action,
@@ -353,6 +354,17 @@ async def issue_detail(
     if reading_series_id is not None and (issue is None or issue.series_id != reading_series_id):
         return RedirectResponse(url=f"/series/{reading_series_id}", status_code=303)
     if issue is None:
+        if source == "story-arc" and story_arc_id is not None:
+            if not await reader_arc_exists(session, story_arc_id):
+                return RedirectResponse("/story-arcs?error=reader-arc-gone", status_code=303)
+            query = urlencode(
+                {
+                    "page": story_arc_page,
+                    "per_page": story_arc_per_page,
+                    "error": "reader-issue-gone",
+                }
+            )
+            return RedirectResponse(f"/story-arcs/{story_arc_id}?{query}", status_code=303)
         return RedirectResponse(url="/series", status_code=302)
 
     story_arc_origin = None

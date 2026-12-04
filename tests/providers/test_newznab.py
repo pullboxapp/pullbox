@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import httpx
 import pytest
@@ -164,7 +164,37 @@ class TestSearch:
 
 @pytest.mark.asyncio
 class TestRequest:
-    """Tests for Newznab request failure mapping."""
+    """Tests for Newznab requests and failure mapping."""
+
+    @pytest.mark.parametrize(
+        ("configured", "endpoint"),
+        [
+            ("https://indexer.example", "https://indexer.example/api"),
+            ("https://indexer.example/api", "https://indexer.example/api"),
+            ("https://indexer.example/api/", "https://indexer.example/api"),
+            ("http://api", "http://api/api"),
+            (
+                "https://proxy.example:8443/api/indexer/",
+                "https://proxy.example:8443/api/indexer/api",
+            ),
+            ("https://proxy.example:8443/indexer/api/", "https://proxy.example:8443/indexer/api"),
+        ],
+    )
+    async def test_health_and_search_use_same_api_endpoint(
+        self, configured: str, endpoint: str
+    ) -> None:
+        indexer = _make_indexer(url=configured)
+        get = AsyncMock(
+            side_effect=[_make_response(text=_caps_xml()), _make_response(text=_rss_with_item())]
+        )
+        indexer._client.get = get  # type: ignore[method-assign]
+
+        assert (await indexer.test_connection()).healthy
+        assert len(await indexer.search(SearchQuery(series_title="Batman"))) == 1
+        assert get.await_args_list == [
+            call(endpoint, params={"apikey": "secret", "t": "caps"}),
+            call(endpoint, params={"apikey": "secret", "t": "search", "q": "Batman"}),
+        ]
 
     async def test_request_omits_empty_api_key(self) -> None:
         indexer = NewznabIndexer(

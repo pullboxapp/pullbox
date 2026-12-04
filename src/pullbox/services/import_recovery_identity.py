@@ -39,7 +39,9 @@ def conflicting_comicinfo_series(file: ImportedFile, title: str) -> str | None:
     return None
 
 
-def conflicts_with_review_series(file: ImportedFile, title: str) -> bool:
+def conflicts_with_review_series(
+    file: ImportedFile, title: str, *, allow_trailing_issue_note: bool = False
+) -> bool:
     """Veto number-only suggestions without redirecting a file to another series."""
     if conflicting_comicinfo_series(file, title):
         return True
@@ -49,6 +51,24 @@ def conflicts_with_review_series(file: ImportedFile, title: str) -> bool:
     # An undated filename cannot identify a catalog target, but its title can
     # still contradict the selected folder. Never promote this hint to a match.
     parsed = _parse_file_title(file.file_name or "", (title,))
+    if (
+        allow_trailing_issue_note
+        and parsed
+        and parsed.issue_number is not None
+        and not parsed.is_pack
+    ):
+        name, removed = re.subn(r"\s+\([^()]+\)(?=\.[^.]+$)", "", file.file_name or "")
+        if removed:
+            plain = _parse_file_title(name, (title,))
+            if (
+                plain
+                and not plain.is_pack
+                and plain.issue_type == parsed.issue_type
+                and plain.issue_number_text == parsed.issue_number_text
+                and plain.issue_number == parsed.issue_number
+                and NameMatcher.normalize(plain.series_name or "") == NameMatcher.normalize(title)
+            ):
+                return False
     return bool(
         parsed
         and parsed.issue_number is not None

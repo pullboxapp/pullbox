@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.core.library_file_ownership import build_file_identity_signature
@@ -54,6 +54,11 @@ if TYPE_CHECKING:
 
 def reference_candidate_ids(job_id: int) -> Select[int]:
     """Bound the existing recheck preview to potentially misplaced references."""
+    selected_title = func.coalesce(
+        func.nullif(ImportedSeries.cv_title, ""), ImportedSeries.raw_series_name
+    )
+    embedded_title = ImportedFile.diagnostics["source_metadata"]["comicinfo"]["series"].as_string()
+    series_signal = ImportedFile.diagnostics["metadata_signals"]["series_name"].as_string()
     return (
         select(ImportedFile.id)
         .join(ImportedSeries, ImportedSeries.id == ImportedFile.import_series_id)
@@ -74,14 +79,20 @@ def reference_candidate_ids(job_id: int) -> Select[int]:
                 ),
             ),
             or_(
-                ImportedFile.parsed_series != ImportedSeries.raw_series_name,
-                ImportedFile.diagnostics["source_metadata"]["comicinfo"]["series"].as_string()
-                != ImportedSeries.raw_series_name,
-                ImportedFile.match_method == "import_reconcile_provisional_issue",
+                ImportedFile.parsed_series != selected_title,
+                embedded_title != selected_title,
+                # Older provisional rows can carry a folder title rather than a file title.
                 and_(
-                    ImportedSeries.files_no_match > 0,
-                    ImportedFile.diagnostics["metadata_signals"]["issue_number"].as_string()
-                    == "release_title",
+                    func.coalesce(embedded_title, "") == "",
+                    func.coalesce(series_signal, "").not_in(("release_title", "sidecar")),
+                    or_(
+                        ImportedFile.match_method == "import_reconcile_provisional_issue",
+                        and_(
+                            ImportedSeries.files_no_match > 0,
+                            ImportedFile.diagnostics["metadata_signals"]["issue_number"].as_string()
+                            == "release_title",
+                        ),
+                    ),
                 ),
             ),
         )

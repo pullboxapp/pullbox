@@ -21,6 +21,25 @@ class TestBugRegressions:
     def setup_method(self) -> None:
         self.validator = ReleaseValidator()
 
+    @pytest.mark.parametrize("count", [9, None])
+    def test_bone_numbered_volumes_do_not_match_a_sibling_by_subtitle(self, count) -> None:
+        releases = [
+            make_release(f"Cartoon.Books-Bone.Vol.{number}.Out.From.Boneville.2014")
+            for number in ("01", "02")
+        ]
+        matched, rejected = self.validator.validate_all_results(
+            releases,
+            wanted_series="Bone",
+            alternate_names=["Cartoon Books-Bone"],
+            wanted_issue=1,
+            wanted_issue_type=IssueType.VOLUME,
+            wanted_issue_title="Out From Boneville",
+            wanted_series_issue_count=count,
+        )
+        assert [r.release for r in matched] == releases[:1]
+        assert [r.release for r in rejected] == releases[1:]
+        assert "mismatch" in rejected[0].rejection_reason.lower()
+
     @pytest.mark.regression
     def test_wrong_issue_rejected(self) -> None:
         """Bug #1: Batman #5 search must NOT return Batman #50."""
@@ -32,6 +51,28 @@ class TestBugRegressions:
             wanted_year=2024,
         )
         assert len(validated) == 0
+
+    @pytest.mark.parametrize(
+        ("title", "series", "book_title", "count"),
+        [
+            ("Bone TPB Vol. 02 - Out From Boneville", "Bone", "Out From Boneville", 9),
+            ("Clean Room v03 - Exile (2016)", "Clean Room: Exile", "Volume 2", 1),
+            ("Clean Room v01 - Exile (2016)", "Clean Room: Exile", "Volume 2", 1),
+        ],
+    )
+    def test_named_volume_disagreement_blocks_otherwise_eligible_collection(
+        self, title, series, book_title, count
+    ):
+        matched, rejected = self.validator.validate_all_results(
+            [make_release(title)],
+            wanted_series=series,
+            wanted_issue=1,
+            wanted_issue_type=IssueType.VOLUME,
+            wanted_issue_title=book_title,
+            wanted_series_issue_count=count,
+        )
+        assert not matched
+        assert rejected[0].rejection_code == "issue_mismatch"
 
     @pytest.mark.regression
     def test_tpb_rejected_for_issue_search(self) -> None:
@@ -103,6 +144,31 @@ class TestBugRegressions:
         assert len(validated) == 1
         assert validated[0].parsed.series_name == "Sacrificers"
         assert validated[0].confidence == MatchConfidence.MEDIUM
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        ("volume_and_subtitle", "expected"),
+        [("06", True), ("05", False), ("06.Other.Stories", False)],
+    )
+    def test_scene_volume_ignores_release_tags_but_not_identity(
+        self, volume_and_subtitle: str, expected: bool
+    ) -> None:
+        release = make_release(
+            f"Image.Comics-Example.Series.Vol.{volume_and_subtitle}.2019.Retail.Comic.eBook-Group"
+        )
+        validated = self.validator.validate_results(
+            [release],
+            wanted_series="Example Series",
+            wanted_issue=6.0,
+            wanted_issue_type=IssueType.VOLUME,
+            wanted_issue_title="Volume 6: Nightfall",
+            wanted_year=2019,
+        )
+        assert bool(validated) is expected
+        if expected:
+            assert validated[0].parsed.series_name == "Example Series"
+            assert validated[0].parsed.year == 2019
+            assert validated[0].parsed.scan_group == "Group"
 
     @pytest.mark.regression
     def test_publisher_prefixed_volume_subtitle_release_is_accepted(self) -> None:

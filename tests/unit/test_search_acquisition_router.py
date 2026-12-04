@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from pullbox.core.exceptions import ProviderError
+from pullbox.models.blocklist import BlocklistEntry
 from pullbox.models.direct_acquisition import (
     DirectAcquisitionAttempt,
     DirectAcquisitionState,
@@ -35,6 +36,7 @@ from pullbox.services.direct_search_coordinator import (
     DirectSearchOutcome,
     DirectSearchProvider,
     DirectValidatedCandidate,
+    search_direct_issue_target,
 )
 from pullbox.services.release_validator import ReleaseValidator
 from pullbox.services.search_acquisition_router import route_search_acquisition
@@ -254,6 +256,50 @@ def _outcome_with_indexer_queue_fallback(target: IssueSearchTarget) -> IssueSear
         search_details={},
         elapsed_ms=1,
     )
+
+
+async def test_wrong_year_direct_issue_is_not_queued_grabbed_or_blocklisted(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    target, provider, log_id = await _seed(db_factory)
+    target = replace(target, release_year=2017)
+    outcome = _outcome(target, provider)
+    assert outcome.direct_outcome is not None
+    candidate = outcome.direct_outcome.matched[0].candidate
+    wrong_title = "Batman 001 (2026).cbz"
+    client = AsyncMock()
+    client.search.return_value = SimpleNamespace(
+        candidates=[
+            candidate.model_copy(
+                update={
+                    "raw_title": wrong_title,
+                    "display_title": wrong_title,
+                    "parsed": candidate.parsed.model_copy(update={"year": 2026}),
+                }
+            )
+        ]
+    )
+    direct = await search_direct_issue_target(target, [provider], client_factory=lambda **_: client)
+    intervention, planner = AsyncMock(), AsyncMock()
+    async with db_factory() as session:
+        result = await route_search_acquisition(
+            session,
+            outcome=replace(outcome, direct_outcome=direct),
+            search_log_id=log_id,
+            eval_kwargs={},
+            type_thresholds={"issue": "low"},
+            download_service=AsyncMock(),
+            intervention_service=intervention,
+            runner=None,
+            planner=planner,
+        )
+        await session.commit()
+        attempt = (await session.scalars(select(DirectAcquisitionAttempt))).one()
+        assert attempt.candidate_snapshot["semantic_decision"]["is_match"] is False
+        assert await session.scalar(select(BlocklistEntry.id)) is None
+    assert (result.action_status, result.grabbed, result.queued) == ("no_match", 0, 0)
+    intervention.create_direct_pending_match.assert_not_awaited()
+    planner.assert_not_awaited()
 
 
 async def test_direct_result_below_threshold_becomes_durable_intervention(

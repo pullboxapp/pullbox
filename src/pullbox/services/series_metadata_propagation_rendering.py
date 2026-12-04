@@ -133,6 +133,25 @@ def render_series_propagation(
     parent = mi.find("Series")
     if parent is None:
         parent = ET.SubElement(mi, "Series")
+    # Unlike an explicit editor clear, a gap in the series catalog is not an
+    # instruction to erase a value that either document already supplies.
+    embedded = {
+        "publisher": (ci.findtext("Publisher"), mi.findtext("Publisher/Name")),
+        "language": (ci.findtext("LanguageISO"), parent.get("lang")),
+        "year_start": (parent.findtext("StartYear"),),
+        "volume": (parent.findtext("Volume"),),
+    }
+    for field, values in embedded.items():
+        value = getattr(series.values, field)
+        if (
+            field in fields
+            and (value is None or (isinstance(value, str) and not value.strip()))
+            and any(values)
+            and not (
+                value is None and any(o.field == field and o.user_override for o in series.origins)
+            )
+        ):
+            raise ArchiveMetadataRenderError("propagation_value_unset", field)
     if "publication_titles" in fields:
         _publication_titles(parent, series)
     for field, ci_tag, mi_tag in (

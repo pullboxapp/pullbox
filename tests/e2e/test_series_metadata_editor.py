@@ -599,6 +599,30 @@ def test_editor_late_preview_cannot_approve_changed_inputs(authed_page, seeded_s
     expect(dialog.get_by_role("button", name="Update preview", exact=True)).to_be_enabled()
 
 
+def test_editor_reviews_volume_issue_count_before_apply(authed_page, seeded_server):
+    page = authed_page
+    dialog = _open(page, seeded_server)
+    dialog.get_by_label("Library only", exact=True).check()
+    dialog.get_by_role("button", name="All fields", exact=True).click()
+    _source(page, dialog, "Type", "Enter correction")
+    dialog.get_by_role("button", name="New Type", exact=True).click()
+    page.get_by_role("option", name="Volume", exact=True).click()
+    option = dialog.get_by_label("Apply Volume to eligible issues", exact=True)
+    expect(option).not_to_be_checked()
+    option.check()
+    with page.expect_response("**/metadata-editor/preview") as response:
+        dialog.get_by_role("button", name="Update preview").click()
+    data = response.value.json()
+    assert data["volume_issue_count"] > 0
+    expect(
+        dialog.get_by_text(f"Issues to change to Volume: {data['volume_issue_count']}.")
+    ).to_be_visible()
+    apply = dialog.get_by_role("button", name="Apply selected changes")
+    expect(apply).to_be_enabled()
+    option.uncheck()
+    expect(apply).to_be_disabled()
+
+
 def test_editor_real_api_previews_typed_library_only_corrections(authed_page, seeded_server):
     page = authed_page
     dialog = _open(page, seeded_server)

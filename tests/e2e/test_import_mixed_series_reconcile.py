@@ -137,10 +137,11 @@ def test_retry_failed_shows_the_mixed_file_for_a_decision_without_reloading(
     assert _run_async_blocking(saved()) == (ImportedFileStatus.SKIPPED, None, None)
 
 
-def test_follow_up_shows_the_linked_series_and_explains_a_foreign_embedded_title(
-    authed_page, seeded_server, browser_name
+@pytest.mark.parametrize("embedded", [True, False])
+def test_follow_up_shows_the_linked_series_and_explains_a_foreign_title(
+    authed_page, seeded_server, browser_name, embedded
 ):
-    base = 91500000 + (10000 if browser_name == "firefox" else 0)
+    base = 91500000 + 10 * int(embedded) + (10000 if browser_name == "firefox" else 0)
     job, group, file = _run_async_blocking(_seed(21, base))
 
     async def prepare():
@@ -152,7 +153,9 @@ def test_follow_up_shows_the_linked_series_and_explains_a_foreign_embedded_title
             item.raw_series_name, item.cv_title, item.files_no_match = "Mixed Shelf", None, 1
             source = await session.get(ImportedFile, file)
             source.status = ImportedFileStatus.NO_MATCH
-            source.diagnostics = {"source_metadata": {"comicinfo": {"series": "Thunderbolts"}}}
+            source.diagnostics = (
+                {"source_metadata": {"comicinfo": {"series": "Thunderbolts"}}} if embedded else {}
+            )
 
     _run_async_blocking(prepare())
     page = authed_page
@@ -162,11 +165,14 @@ def test_follow_up_shows_the_linked_series_and_explains_a_foreign_embedded_title
     dialog = page.get_by_role("dialog", name="Fritzi Ritz", exact=True)
     expect(dialog).to_be_visible()
     row = dialog.get_by_test_id(f"orphaned-recovery-file-{file}")
-    expect(
-        row.get_by_text("ComicInfo names Thunderbolts, not Fritzi Ritz.", exact=False)
-    ).to_be_visible()
     field = row.get_by_test_id(f"orphaned-recovery-issue-input-{file}")
     expect(field).to_have_value("")
+    reason = (
+        "ComicInfo names Thunderbolts, not Fritzi Ritz."
+        if embedded
+        else "This file points to a different series than Fritzi Ritz."
+    )
+    expect(row.get_by_text(reason, exact=False)).to_be_visible()
     row.get_by_test_id(f"orphaned-recovery-issue-trigger-{file}").click()
     page.get_by_role("option", name="#21", exact=True).click()
     expect(field).to_have_value(str(base + 1))

@@ -83,6 +83,7 @@ from pullbox.services.story_arc_placement_service import (
     StoryArcPlacementResult,
     StoryArcPlacementSafetyError,
     StoryArcPlacementTrash,
+    StoryArcRemovalPreflightError,
     execute_story_arc_placement,
     inspect_story_arc_placement,
     prepare_story_arc_placement,
@@ -2859,6 +2860,14 @@ async def _persist_removal_failure(
         await session.rollback()
         return
     previous = dict(placement.last_result or {})
+    # Fresh receipts use this attempt's token. A retry must keep the older receipt,
+    # even if its own preflight refused the target before touching the filesystem.
+    if (
+        isinstance(error, StoryArcRemovalPreflightError)
+        and previous.get("trash_receipt") == operation_token
+    ):
+        previous.pop("trash_receipt")
+        previous.pop("trash_root", None)
     failure = {
         **{key: previous[key] for key in ("trash_root", "trash_receipt") if key in previous},
         **(

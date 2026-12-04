@@ -30,6 +30,7 @@ from pullbox.services.story_arc_deletion import (
     review_arc_placement_paths,
 )
 from pullbox.services.story_arc_placement_integration import (
+    StoryArcPlacementIntegrationError,
     StoryArcPlacementPolicyInput,
     StoryArcPlacementSyncService,
 )
@@ -85,6 +86,8 @@ async def test_failed_removal_receipt_survives_even_an_earlier_delete_confirmati
         for action in ("cancel_queued", "cancel_after_file", "changed_target", "expanded_arc")
     ]
     + [
+        ("copy", True, "changed_target"),
+        ("copy", True, "changed_after_backup"),
         ("copy", False, "series_keep_both"),
         ("hardlink", False, "series_remove_copy"),
         ("copy", False, "series_both"),
@@ -177,6 +180,7 @@ async def test_removing_a_reviewed_arc_representation_preserves_canonical_entry(
         db.add(reference)
         db.add(actor)
         await db.commit()
+        actor_id = actor.id
         ids = [] if outcome == "series_keep_both" else [result.placement.id]
         series_scope = outcome.startswith("series_")
         remove_original = outcome in {
@@ -256,6 +260,16 @@ async def test_removing_a_reviewed_arc_representation_preserves_canonical_entry(
             await db.commit()
         elif outcome == "changed_target":
             path.write_bytes(b"different bytes, must keep")
+        elif outcome == "changed_after_backup":
+            from pullbox.services import story_arc_placement_service as filesystem
+
+            publish_copy = filesystem._publish_copy_at
+
+            def change_after_copy(*args, **kwargs):
+                publish_copy(*args, **kwargs)
+                path.write_bytes(b"different bytes, must keep")
+
+            monkeypatch.setattr(filesystem, "_publish_copy_at", change_after_copy)
         elif outcome == "series_failed_copy":
             path.write_bytes(b"changed copy")
         elif outcome == "series_peer":
@@ -320,8 +334,24 @@ async def test_removing_a_reviewed_arc_representation_preserves_canonical_entry(
             assert await db.get(StoryArc, arc_id)
             if outcome == "cancel_queued":
                 assert path.read_bytes() == canonical.read_bytes()
-            elif outcome == "changed_target":
+            elif outcome in {"changed_target", "changed_after_backup"}:
                 assert path.read_bytes() == b"different bytes, must keep"
+                if outcome == "changed_after_backup":
+                    (backup,) = list(trash.rglob(path.name))
+                    assert backup.read_bytes() == canonical.read_bytes()
+                    # A new early refusal must not discard the preceding attempt's receipt.
+                    with pytest.raises(StoryArcPlacementIntegrationError, match="changed"):
+                        await svc.remove_placement(
+                            db, arc_id, ids[0], confirm_managed_artifact_removal=True
+                        )
+                    assert (await preview_arc_deletion(db, arc_id, actor_id))["token"] is None
+                    assert backup.read_bytes() == canonical.read_bytes()
+                else:
+                    token = (await preview_arc_deletion(db, arc_id, actor_id))["token"]
+                    assert isinstance(token, str), "No removal began; allow record-only deletion"
+                    await delete_reviewed_arc(db, arc_id, actor_id, token)
+                    assert path.read_bytes() == b"different bytes, must keep"
+                    assert canonical.read_bytes() == b"only canonical comic"
             else:
                 assert not path.exists()
             return

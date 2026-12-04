@@ -187,10 +187,11 @@ def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
 
 
 @pytest.mark.parametrize(
-    "change", ["none", "critical", "fix", "extra", "missing", "version", "arch", "revision"]
+    "change",
+    ["none", "critical", "fix", "extra", "missing", "version", "arch", "revision", "ci_policy"],
 )
 def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change: str) -> None:
-    reviewed = ROOT / ".grype-ci.yaml"
+    reviewed = ROOT / "tests/fixtures/security/edge-197.grype.yaml"
     findings = [
         {
             "artifact": {
@@ -235,7 +236,8 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
         "ignoredMatches": findings,
     }
     (tmp_path / "report.json").write_text(json.dumps(report))
-    shutil.copyfile(reviewed, tmp_path / reviewed.name)
+    policy = ROOT / ".grype-ci.yaml" if change == "ci_policy" else reviewed
+    shutil.copyfile(policy, tmp_path / ".grype-ci.yaml")
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     (scripts / "check_ci_grype_review.sh").write_text("exit 0\n")
@@ -277,7 +279,7 @@ def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
         | {("CVE-2026-84243", "libc6", "2.41-12+deb13u5+dhi1")}
         | {
             (f"CVE-2026-{num}", "libexpat1", "2.9.0-1~deb13u1+dhi3")
-            for num in (113351, 115506, 117610, 118370, 137992)
+            for num in (113351, 115506, 117610, 118370, 137992, 141595, 141596)
         }
         | {
             (f"CVE-2026-{num}", "libsqlite3-0", "3.46.1-7+deb13u2+dhi4")
@@ -298,7 +300,7 @@ def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
         }
     )
     entries = config["ignore"]
-    assert len(entries) == len(expected) == 50
+    assert len(entries) == len(expected) == 52
     assert {
         (entry["vulnerability"], entry["package"]["name"], entry["package"]["version"])
         for entry in entries
@@ -309,6 +311,8 @@ def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
     for entry in entries:
         assert set(entry) == {"vulnerability", "package", "fix-state"}
         assert entry["fix-state"] in {"not-fixed", "wont-fix"}
+        if entry["vulnerability"] in {"CVE-2026-141595", "CVE-2026-141596"}:
+            assert entry["fix-state"] == "not-fixed"
         assert set(entry["package"]) == {"name", "version", "type"}
         assert entry["package"]["type"] == "deb"
         pattern = entry["package"]["name"]

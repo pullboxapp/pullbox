@@ -12,12 +12,15 @@ from typing import cast as type_cast
 from pydantic import TypeAdapter
 from sqlalchemy import JSON, Text, cast, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
-from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
+from pullbox.core.naming_type_detection import detect_issue_type_from_metadata_title
 from pullbox.core.series_sidecar import read_series_sidecar, render_series_sidecar
 from pullbox.core.source_sidecars import parse_source_sidecar
-from pullbox.models import Series
+from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueType
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import SeriesStatus, SeriesType
 from pullbox.schemas.metadata_snapshot import (
@@ -108,6 +111,7 @@ class PreparedSeriesEditor:
     targets: tuple[SidecarTarget, ...]
     preview: SeriesMetadataEditorPreview
     edited_fields: frozenset[str]
+    volume_issue_ids: tuple[int, ...]
 
 
 PLAN = TypeAdapter(SeriesEditorPlan)
@@ -301,6 +305,32 @@ def _render_targets(
     return tuple(result)
 
 
+async def _volume_candidates(
+    session: AsyncSession, series_id: int, *, lock: bool = False
+) -> list[Issue]:
+    # Catalog rows and legacy defaults may inherit the series type. Unknown or
+    # explicit import sources do not grant permission to change a classification.
+    catalog_sources = ("comicvine", "comicvine_partial", "pullbox_catalog", *MetadataSource)
+    query = (
+        select(Issue)
+        .where(
+            Issue.series_id == series_id,
+            Issue.issue_type == IssueType.ISSUE,
+            Issue.metadata_source.is_(None) | Issue.metadata_source.in_(catalog_sources),
+        )
+        .options(load_only(Issue.id, Issue.title, Issue.issue_type))
+        .order_by(Issue.id)
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        query = query.with_for_update()
+    return [
+        issue
+        for issue in await session.scalars(query)
+        if detect_issue_type_from_metadata_title(issue.title) in {IssueType.ISSUE, IssueType.VOLUME}
+    ]
+
+
 async def prepare_series_editor(
     session: AsyncSession, series_id: int, review: SeriesMetadataEditorReview
 ) -> PreparedSeriesEditor:
@@ -434,6 +464,16 @@ async def prepare_series_editor(
             )
         )
     proposed = MetadataValues.model_validate(values)
+    volume_issue_ids: tuple[int, ...] = ()
+    if review.apply_volume_to_issues:
+        type_edit = review.edits.get("series_type")
+        if (
+            type_edit is None
+            or type_edit.action == "reset"
+            or proposed.series_type != SeriesType.VOLUME
+        ):
+            raise ValueError("Select Volume as the series type before applying it to issues.")
+        volume_issue_ids = tuple(issue.id for issue in await _volume_candidates(session, series_id))
     if (
         proposed.year_start is not None
         and proposed.year_end is not None
@@ -473,6 +513,8 @@ async def prepare_series_editor(
     evidence = TypeAdapter(SeriesRefreshState).dump_json(state) + review.model_dump_json().encode()
     evidence += TypeAdapter(SidecarBinding | None).dump_json(binding)
     evidence += TypeAdapter(tuple[SidecarTarget, ...]).dump_json(original)
+    if review.apply_volume_to_issues:
+        evidence += TypeAdapter(tuple[int, ...]).dump_json(volume_issue_ids)
     if len(evidence) > _MAX_PLAN_BYTES:
         raise ValueError(
             "This sidecar review is too large. Use Library only or review fewer folders."
@@ -482,12 +524,15 @@ async def prepare_series_editor(
         mode=review.mode,
         editor_fields=fields,
         editor_changed=bool(edited_fields),
+        volume_issue_count=len(volume_issue_ids) if review.apply_volume_to_issues else None,
         targets=[target.read for target in targets],
         ready=bool(edited_fields),
         review_key=hashlib.sha256(evidence).hexdigest(),
         warnings=warnings,
     )
-    return PreparedSeriesEditor(state, snapshot, binding, targets, preview, edited_fields)
+    return PreparedSeriesEditor(
+        state, snapshot, binding, targets, preview, edited_fields, volume_issue_ids
+    )
 
 
 async def save_series_editor(
@@ -528,6 +573,12 @@ async def save_series_editor(
     async with metadata_write_scope(session):
         series = await session.get(Series, series_id)
         assert series is not None
+        if review.apply_volume_to_issues:
+            issues = await _volume_candidates(session, series_id, lock=True)
+            if tuple(issue.id for issue in issues) != prepared.volume_issue_ids:
+                raise ValueError("The eligible issues changed. Preview again.")
+            for issue in issues:
+                issue.issue_type = IssueType.VOLUME
         if {"status", "year_end"} & prepared.edited_fields:
             # The legacy pin owns both fields. Assembly retained the unselected pin as provenance.
             series.status_override = None

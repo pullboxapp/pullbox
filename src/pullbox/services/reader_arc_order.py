@@ -35,6 +35,11 @@ class ArcReaderOrder:
     next_available: ArcNeighbor | None
 
 
+async def reader_arc_exists(session: AsyncSession, arc_id: int) -> bool:
+    """An archived arc still has a reading order; a removed membership does not delete it."""
+    return await session.scalar(select(StoryArc.id).where(StoryArc.id == arc_id)) is not None
+
+
 async def list_reader_arcs(session: AsyncSession, issue_id: int) -> Sequence[tuple[int, int, str]]:
     """Return only confirmed memberships for this issue, including archived arcs."""
     result = await session.execute(
@@ -135,6 +140,14 @@ async def load_arc_reader_order(
                 if row.status == IssueStatus.OWNED and not row.has_file and row.registered_format:
                     fmt = row.registered_format.value.upper()
                     gap = f"{label} is in {fmt} format, which the reader does not support."
+            elif row.source_issue_number_text == "[nn]":
+                label = row.source_issue_title or row.source_series_name or "This entry"
+                reason = (
+                    "marked skipped in this story arc"
+                    if row.resolution_state == StoryArcResolutionState.SKIPPED
+                    else "with no confirmed issue match"
+                )
+                gap = f"{label} is an unnumbered chapter {reason}."
             else:
                 label = (
                     row.source_issue_title

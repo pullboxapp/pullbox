@@ -25,6 +25,7 @@ from pullbox.services.story_arc_catalog_types import (
     SourceArcCatalogEvidence,
     StoryArcCatalogError,
     StoryArcCatalogPreview,
+    UnnumberedGcdChapter,
     catalog_provider_id,
     snapshot_fingerprint,
 )
@@ -222,12 +223,22 @@ def project_source_arc_catalog(
         raise StoryArcCatalogError(
             "parent_metadata_missing", "Source evidence does not contain the exact parent set"
         )
-    issues = []
+    issues: list[IssueMetadata | UnnumberedGcdChapter] = []
     numbers: set[tuple[str, str]] = set()
     for issue in evidence.issues:
         source_record_identities(issue, MetadataEntityKind.ISSUE)
         if issue.source is not arc.source:
             raise StoryArcCatalogError("identity_conflict", "Arc members belong to another source")
+        if arc.source is MetadataSource.GCD_LOCAL and issue.issue_number_text == "[nn]":
+            issues.append(
+                UnnumberedGcdChapter(
+                    issue.external_id,
+                    issue.series_external_id,
+                    issue.title,
+                    issue.cover_date.isoformat() if issue.cover_date else None,
+                )
+            )
+            continue
         try:
             number, exact = parse_issue_number_text(issue.issue_number_text)
         except ValueError as exc:

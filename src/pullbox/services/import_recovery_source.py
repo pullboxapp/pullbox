@@ -39,7 +39,12 @@ if TYPE_CHECKING:
 
 
 async def refresh_recovery_source(
-    session: AsyncSession, job: ImportJob, item: ImportedSeries, file: ImportedFile
+    session: AsyncSession,
+    job: ImportJob,
+    item: ImportedSeries,
+    file: ImportedFile,
+    *,
+    resolved_issue_id: int | None = None,
 ) -> None:
     """Refresh a remounted source only after archive and exact issue checks pass."""
     manual = file.match_method == "orphan_recovery"
@@ -74,13 +79,24 @@ async def refresh_recovery_source(
     if not folder_conflict and not device_changed:
         return
 
+    # A per-file approval is not an issue match. Reprove an execution candidate
+    # from the archive itself before accepting even a device-only change.
+    use_candidate = (
+        device_changed
+        and approval is not None
+        and file.matched_issue_id is None
+        and file.matched_issue_cv_id is None
+        and resolved_issue_id is not None
+    )
+    target_id = resolved_issue_id if use_candidate else file.matched_issue_id
     target = await session.scalar(
         select(Issue)
         .join(Series, Series.id == Issue.series_id)
         .where(
-            Issue.id == file.matched_issue_id
-            if file.matched_issue_id
+            Issue.id == target_id
+            if target_id is not None
             else Issue.comicvine_id == file.matched_issue_cv_id,
+            Issue.comicvine_id.is_not(None),
             Series.id == item.series_id,
             Series.comicvine_id == item.cv_id,
         )
@@ -89,7 +105,9 @@ async def refresh_recovery_source(
         raise ReferencedFileValidationError(
             "source_identity_changed", "The recovery issue does not belong to the reviewed series."
         )
-    if file.matched_issue_cv_id not in (None, target.comicvine_id):
+    if file.matched_issue_cv_id not in (None, target.comicvine_id) or (
+        use_candidate and file.comicvine_issue_id not in (None, target.comicvine_id)
+    ):
         raise ReferencedFileValidationError(
             "source_identity_changed", "Recovery issue IDs disagree."
         )
@@ -125,7 +143,7 @@ async def refresh_recovery_source(
     if (
         "file_safety" not in content
         and (not isinstance(embedded, dict) or embedded.get("issue_id") != target.comicvine_id)
-        and not fresh_mixed_match
+        and (use_candidate or not fresh_mixed_match)
     ):
         raise ReferencedFileValidationError(
             "source_identity_changed",

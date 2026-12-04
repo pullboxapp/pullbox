@@ -440,6 +440,17 @@ class SemanticMatchEngine:
                     match_diagnostics={"type_mode": compatibility.mode},
                 )
 
+            if self._policy.name == "search" and wanted_issue_type == IssueType.VOLUME:
+                conflict = _check_numbered_book(
+                    metadata,
+                    wanted_series,
+                    wanted_issue,
+                    wanted_issue_title,
+                    wanted_series_issue_count,
+                )
+                if conflict is not None:
+                    return conflict
+
         year_evidence = match_release_year(
             metadata.year,
             wanted_year=wanted_year,
@@ -641,6 +652,43 @@ def _normalize_volume_number(volume: str) -> float | None:
     if match:
         return normalize_issue_number(match.group(1))
     return None
+
+
+def _check_numbered_book(
+    metadata: SourceMetadata,
+    wanted_series: str,
+    wanted_issue: float,
+    wanted_issue_title: str | None,
+    wanted_series_issue_count: int | None,
+) -> IssueMatchDecision | None:
+    if not metadata.volume or issue_type_family(metadata.issue_type) != TypeFamily.COLLECTION:
+        return None
+    number = _normalize_volume_number(metadata.volume)
+    if number is None:
+        return None
+    expected = wanted_issue
+    if wanted_issue == 1 and wanted_series_issue_count == 1:
+        # Some providers give a separately cataloged book (e.g. Exile, Volume 2)
+        # record number 1. Use its published ordinal or a corroborated series subtitle.
+        ordinal = normalize_issue_number(collection_title_number(wanted_issue_title))
+        if ordinal is not None:
+            expected = ordinal
+        elif _is_single_issue_subtitle_collection_target(
+            metadata=metadata,
+            wanted_series=wanted_series,
+            wanted_issue=wanted_issue,
+            wanted_series_issue_count=wanted_series_issue_count,
+        ):
+            return None
+    if issues_match(expected, number):
+        return None
+    return IssueMatchDecision(
+        is_match=False,
+        confidence=MatchConfidence.LOW,
+        match_method="issue_mismatch",
+        rejection_reason=f"Volume mismatch: got {format_issue_number(number)} "
+        f"wanted {format_issue_number(expected)}",
+    )
 
 
 def _validate_volume_subtitle_hint(

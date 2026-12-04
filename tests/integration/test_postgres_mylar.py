@@ -11,11 +11,17 @@ from tests.integration import test_mylar_first_series_followup as first_series
 from tests.integration import test_mylar_native_extras as extras
 from tests.integration import test_mylar_recorded_native_identity as recorded
 from tests.integration.test_database_migration_target import _migrate, disposable_server
+from tests.unit import test_import_followup_recovery as references
+from tests.unit import test_import_orphans as follow_up
 
 test_mixed_folder = (
     extras.test_unrecorded_native_mylar_file_imports_without_claiming_recorded_neighbors
 )
 test_conflict_followup = recorded.test_completed_mylar_conflict_links_only_current_verified_issue
+test_review_series_title = follow_up.test_follow_up_number_suggestion_respects_embedded_series
+test_reference_series_title = (
+    references.test_reference_followup_compares_source_with_selected_catalog_title
+)
 test_first_series = first_series.test_first_series_placement_conflict
 test_recheck_at_placement = recorded.test_recorded_mylar_rechecks_native_links_before_placement
 test_recorded_match = (

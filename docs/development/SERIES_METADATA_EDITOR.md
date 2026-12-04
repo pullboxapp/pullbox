@@ -13,6 +13,16 @@ an optional value, or remove a manual override. Preview before applying.
 They receive no new override. A provider can fill the gap later unless you
 explicitly choose **Clear value** to keep it empty.
 
+For a numbered book collection such as the nine-book Scholastic edition of
+*Bone*, choose **All fields > Update Type > Enter correction > Volume**. If
+the series already says Volume, choose **Keep library value** instead. Check
+**Apply Volume to eligible issues**, then **Update preview** to see how many
+issue records will change. Saving the series type without the checkbox does
+not reclassify issues. The correction affects library search targets, not the
+comic files. For releases named `Cartoon.Books-Bone`, add `Cartoon Books-Bone`
+under **Alternate Names** on the series page. Publisher alone is not used to
+guess a book's type.
+
 The default destination is **Library and eligible series.json files**. **Library only** is an
 explicit choice, including for reference-only libraries. Preview lists actual
 sidecar destinations and blocked locations. No remote provider is queried, and

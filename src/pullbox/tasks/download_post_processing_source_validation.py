@@ -98,6 +98,11 @@ async def resolve_and_validate_source(
                 "appeared during the retry window. This can mean an incomplete or "
                 "bad release, or delayed shared-storage visibility. Will also check "
                 "if the file already reached the destination."
+            )
+            if source_exists
+            else (
+                "Completed download path was not visible to Pullbox. Check the shared mount "
+                "and path mapping. Will also check the library destination."
             ),
         )
     elif source_probe.attempts > 1:

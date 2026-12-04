@@ -290,6 +290,8 @@ The picker labels its choices with the linked library series title (or selected
 catalog title for a new series), not the source group. If ComicInfo names a
 different series, the picker withholds a number-only suggestion and explains
 how to import the file from the correct issue. It does not assign a new owner.
+A recognizable foreign filename also withholds a number-only suggestion.
+Trailing issue notes do not override an otherwise exact title and designation.
 For unresolved files in an already registered Mylar group, a recorded issue ID
 absent from the linked catalog is not a number-only candidate. Follow-up can
 link to a currently verified Metron/GCD issue in that series without a ComicVine
@@ -386,6 +388,10 @@ check are required before refreshing the saved signature. The pre-inspection
 and post-inspection identities must agree, and normal registration revalidates
 the root and refreshed signature again. Existing approved size or single-page
 exceptions remain scoped to that file; dangerous archive checks still run.
+If an approved file has no saved issue target, the execution-time candidate
+is only a lookup hint. A device-only remount still requires the same source
+signature apart from the device and a fresh, exact embedded issue ID in the
+reviewed series before that file can be registered.
 Ordinary signature validation, source files, Mylar metadata, and already-owned
 library files are unchanged. These recovery rules apply to Mylar and folder
 imports, in both copy and keep-in-place modes.

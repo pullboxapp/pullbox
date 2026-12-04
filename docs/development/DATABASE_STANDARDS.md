@@ -857,6 +857,9 @@ Pullbox also includes sidecar recovery logic for stale or corrupt `-wal` and
 **Current repo nuances**
 
 - `busy_timeout=15000` is the runtime standard for normal app connections.
+- The Step 3 single-file safety Skip uses up to three 250 ms SQLite lock
+  waits with short backoff so the user can retry without leaving review.
+  Its checked-out connection restores its previous timeout before pool reuse.
 - Some focused maintenance or diagnostic paths may use a different timeout when
   the reason is local and explicit.
 

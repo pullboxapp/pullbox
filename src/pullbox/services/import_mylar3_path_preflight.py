@@ -18,6 +18,7 @@ from pullbox.core.filesystem_policy import (
     is_sensitive_path,
     resolve_preview_source,
 )
+from pullbox.core.mylar3_database import open_mylar_source
 from pullbox.core.mylar3_path_mapping import (
     has_conflicting_overlapping_mappings,
     normalize_mylar3_path_map,
@@ -306,11 +307,9 @@ class Mylar3PathPreflightAnalyzer:
 
     @staticmethod
     def _read_locations(database: Path) -> tuple[list[_Location], bool]:
-        uri = f"{database.resolve().as_uri()}?mode=ro"
         try:
-            connection = sqlite3.connect(uri, uri=True)
+            connection = open_mylar_source(database)
             try:
-                connection.execute("PRAGMA query_only = ON")
                 comics_columns = _sqlite_table_columns(connection, "comics")
                 if "ComicLocation" not in comics_columns:
                     raise sqlite3.DatabaseError("comics.ComicLocation is unavailable")

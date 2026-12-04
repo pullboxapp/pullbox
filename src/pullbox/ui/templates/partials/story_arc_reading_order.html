@@ -9,7 +9,13 @@
         <div data-testid="story-arc-reading-order-summary" class="series-domain-issues-summary">
           <span class="pill pill-neutral">{{ story_arc.membership_count }} total</span>
           <span class="pill pill-success">{{ story_arc.owned_count }} owned</span>
-          <span class="pill pill-info">Read {{ story_arc.read_count }}/{{ story_arc.readable_count }}</span>
+          {% if reader_enabled and story_arc.membership_count %}
+            <span class="pill pill-info">Read {{ story_arc.read_count }}/{{ story_arc.membership_count }}</span>
+            <span class="pill pill-neutral">{{ story_arc.readable_count - story_arc.read_count }} unread and available</span>
+            {% if story_arc.readable_count < story_arc.membership_count %}
+              <span class="pill pill-neutral">{{ story_arc.membership_count - story_arc.readable_count }} unavailable</span>
+            {% endif %}
+          {% endif %}
           <span id="story-arc-review-badge" class="pill {{ 'pill-warning' if story_arc.review_count else 'pill-success' }}">{{ story_arc.review_count }} review</span>
         </div>
       </div>
@@ -24,7 +30,7 @@
         <div class="series-domain-issues-progress-track">
           <div class="series-domain-issues-progress-fill" style="width: {{ story_arc.acquisition_pct }}%"></div>
         </div>
-        <span class="series-domain-issues-progress-label">{{ story_arc.acquisition_pct }}%</span>
+        <span class="series-domain-issues-progress-label">{{ story_arc.acquisition_pct }}% owned</span>
       </div>
     {% endif %}
 
@@ -84,7 +90,10 @@
                       class="series-domain-issue-title-link"
                     >{{ membership.series_name }} <span class="font-mono">#{{ membership.exact_issue_number }}</span></a>
                   {% else %}
-                    <span class="font-medium text-pb-text">{{ membership.series_name }} <span class="font-mono">#{{ membership.exact_issue_number }}</span></span>
+                    <span class="font-medium text-pb-text">{{ membership.series_name }}
+                      {% if membership.exact_issue_number == "[nn]" %}<span>Unnumbered chapter</span>
+                      {% else %}<span class="font-mono">#{{ membership.exact_issue_number }}</span>{% endif %}
+                    </span>
                   {% endif %}
                   <div class="mt-0.5 text-xs text-pb-text-sec">{{ membership.issue_title }}</div>
                   <div class="mt-1 text-xs text-pb-text-sec sm:hidden">

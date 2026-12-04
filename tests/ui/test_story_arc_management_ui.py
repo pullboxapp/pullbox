@@ -1033,6 +1033,7 @@ class TestStoryArcManagementUI:
         assert "Absolute Power" in response.text
         assert "House of Brainiac" not in response.text
         assert "Absolute Universe" not in response.text
+        assert "Read 0/1" in response.text
         assert re.search(r'data-testid="story-arc-review-count"[^>]*>1<', response.text)
         assert "1 result" in response.text
 
@@ -1061,7 +1062,7 @@ class TestStoryArcManagementUI:
         assert "Needs Review" in response.text
         assert re.search(r'data-testid="story-arc-owned-count"[^>]*>1/3<', response.text)
         assert 'data-testid="story-arc-list-reading"' in response.text
-        assert "Read 1/1" in response.text
+        assert "Read 1/3" in response.text
         assert re.search(r'data-testid="story-arc-acquisition"[^>]*>33%<', response.text)
         assert re.search(r'data-testid="story-arc-review-count"[^>]*>2<', response.text)
         assert "1 ambiguous" in response.text
@@ -1104,7 +1105,7 @@ class TestStoryArcManagementUI:
         assert 'data-testid="story-arc-grid-card"' in response.text
         assert f'src="/api/v1/story-arcs/{arc_id}/cover?v=' in response.text
         assert 'data-testid="story-arc-grid-reading"' in response.text
-        assert "Read 1/1" in response.text
+        assert "Read 1/3" in response.text
         assert 'data-testid="story-arc-grid-review"' in response.text
         assert "Search" in response.text
         assert "Open" in response.text
@@ -1164,7 +1165,10 @@ class TestStoryArcManagementUI:
         assert 'data-testid="story-arc-reading-order-summary"' in response.text
         assert "3 total" in response.text
         assert "1 owned" in response.text
-        assert "Read 1/1" in response.text
+        assert "Read 1/3" in response.text
+        assert "0 unread and available" in response.text
+        assert "2 unavailable" in response.text
+        assert "33% owned" in response.text
         assert "2 review" in response.text
         assert 'data-testid="story-arc-reading-order-progress"' in response.text
         assert 'data-testid="story-arc-reading-order-table"' in response.text

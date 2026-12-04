@@ -154,6 +154,13 @@ async def test_revision_is_checked_before_constructing_source_clients():
     assert not adapter.calls and adapter.closed == 0
 
 
+async def test_metron_unnumbered_member_does_not_use_the_gcd_local_exception():
+    adapter = CatalogAdapter(1)
+    adapter.members[0].issue_number_text = "[nn]"
+    with pytest.raises(StoryArcCatalogError, match="designation needs review"):
+        await fetch(adapter)
+
+
 async def test_timeout_and_cancellation_close_owned_clients():
     adapter = CatalogAdapter()
     adapter.wait = asyncio.Event()

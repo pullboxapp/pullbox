@@ -20,7 +20,8 @@ classifiers = [
     "Topic :: Multimedia :: Graphics",
 ]
 dependencies = [
-    "fastapi~=0.135",
+    "fastapi==0.165.1",
+    "opentelemetry-api==1.45.3",
     "uvicorn[standard]~=0.34",
     "sqlalchemy[asyncio]>=2.1.4,<2.2",  # Keep the qualified 2.1 typing/runtime contract.
     "alembic~=1.14",
@@ -83,7 +84,7 @@ e2e = [
     "pytest-playwright~=0.6",
 ]
 prod = [
-    "gunicorn>=25.3,<27.0",
+    "gunicorn>=25.3,<28.0",
 ]
 
 [tool.setuptools.dynamic]

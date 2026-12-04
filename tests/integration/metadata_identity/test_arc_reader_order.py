@@ -17,6 +17,57 @@ from pullbox.services.reader_arc_order import list_reader_arcs, load_arc_reader_
 from tests.fixtures.metadata_identity_persistence import IdentityProbeDatabase
 
 
+async def test_missing_and_skipped_unnumbered_chapters_remain_named_gaps(
+    identity_probe_db: IdentityProbeDatabase,
+) -> None:
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        series = Series(title="Countdown to Final Crisis", sort_title="countdown")
+        arc = StoryArc(name="Countdown")
+        session.add_all([series, arc])
+        await session.flush()
+        issue = Issue(series_id=series.id, issue_number=2, status=IssueStatus.OWNED)
+        session.add(issue)
+        await session.flush()
+        names = ["The Search for Ray Palmer", "Superman vs. Darkseid"]
+        for position, state, title in zip(
+            (77, 79),
+            (StoryArcResolutionState.MISSING, StoryArcResolutionState.SKIPPED),
+            names,
+            strict=True,
+        ):
+            session.add(
+                IssueStoryArc(
+                    story_arc_id=arc.id,
+                    sequence_number=position,
+                    source_ordinal=position,
+                    source_series_name=title,
+                    source_issue_number_text="[nn]",
+                    resolution_state=state,
+                )
+            )
+        current = IssueStoryArc(
+            story_arc_id=arc.id,
+            sequence_number=78,
+            source_ordinal=78,
+            issue_id=issue.id,
+            resolution_state=StoryArcResolutionState.RESOLVED,
+        )
+        session.add(current)
+        await session.flush()
+        order = await load_arc_reader_order(session, arc.id, issue.id, current.id)
+        assert order and (order.position, order.total) == (2, 3)
+        assert order.previous and order.previous.issue_id is None
+        assert order.previous.gap == (
+            "The Search for Ray Palmer is an unnumbered chapter with no confirmed issue match."
+        )
+        assert order.next and order.next.issue_id is None
+        assert order.next.gap == (
+            "Superman vs. Darkseid is an unnumbered chapter marked skipped in this story arc."
+        )
+        assert order.next_available is order.previous_available is None
+
+
 async def test_reader_keeps_gaps_and_revalidates_the_current_entry(
     identity_probe_db: IdentityProbeDatabase,
 ) -> None:

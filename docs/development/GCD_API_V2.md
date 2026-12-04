@@ -28,6 +28,10 @@ lab qualification recorded under Verification And Manual Test.
 - [x] **v2.0 Story Arc scope:** ship the explicit **Preview with GCD Local**
   fallback. A missing local dump offers setup, not an incomplete reading order.
   Searching the API does not switch the source or add an arc.
+  GCD Local's literal `[nn]` is a reading-order entry only: retain its
+  source ID, reviewed position and skip choice. Do not seed a series or
+  issue for it or auto-link it when a later snapshot supplies a number.
+  This exception does not relax issue-number validation for other providers.
 - [ ] **After the upstream member endpoint is deployed:** qualify native GCD API
   membership with both a small and a multi-page arc, including Add and refresh.
   This is not a v2.0 release blocker. An arc detail's `stories[].issue` references

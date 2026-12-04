@@ -15,6 +15,7 @@ from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcResolutionState
 from pullbox.models.user import User
 from pullbox.services.reader_arc_bookmarks import load_arc_read_action, save_arc_bookmark
+from pullbox.services.reader_arc_order import reader_arc_exists
 from tests.fixtures.metadata_identity_persistence import IdentityProbeDatabase
 
 
@@ -125,12 +126,14 @@ async def test_migrated_bookmarks_are_private_and_do_not_follow_replaced_entries
     async with factory.begin() as session:
         lost = await load_arc_read_action(session, user_id=u, arc_id=a)
         assert lost.resume and lost.issue_id is None and "unavailable" in lost.notice
+        assert await reader_arc_exists(session, a)
         assert (await load_arc_read_action(session, user_id=u, arc_id=b)).issue_id == i
     with pytest.raises(RuntimeError, match="private story arc bookmarks"):
         async with engine.begin() as conn:
             await conn.run_sync(_migrate, up=False)
     async with factory.begin() as session:
         await session.execute(delete(StoryArc).where(StoryArc.id == a))
+        assert not await reader_arc_exists(session, a)
         assert await session.scalar(select(func.count()).select_from(table)) == 1
         await session.execute(delete(User).where(User.id == u))
         assert await session.scalar(select(func.count()).select_from(table)) == 0

@@ -187,6 +187,23 @@ def file_metadata_error(exc: BaseException) -> str:
             "An issue-level manual correction protects a selected field. Review it in "
             "Edit metadata on the issue page; this file was left unchanged."
         )
+    if code in {"propagation_value_unset", "propagation_library_value_lost"}:
+        field = {
+            "year_start": "Start year",
+            "volume": "Volume",
+            "publisher": "Publisher",
+            "language": "Language",
+        }.get(getattr(exc, "field", ""), "the selected field")
+        reason = (
+            "The series no longer has its saved correction."
+            if code == "propagation_library_value_lost"
+            else "The comic has a value that is missing from the series."
+        )
+        return (
+            f"{reason} To keep the comic's value, leave this field unchecked. "
+            f"To change it, open Edit metadata on the series, set {field} or choose "
+            "Clear value, then preview again."
+        )
     if code == "propagation_volume_count_unset":
         return (
             "The comic has a total volume count but the library does not. Open Edit metadata "

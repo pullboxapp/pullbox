@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import xml.etree.ElementTree as ET
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +22,8 @@ from pullbox.core.library_comicinfo import (
 from pullbox.models.issue import Issue
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
+from pullbox.services import import_file_preparation
+from pullbox.utilities.comicinfo import merged_comicinfo_xml_from_existing
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,6 +36,48 @@ def test_format_comicinfo_issue_number_handles_empty_integer_and_fractional() ->
     assert format_comicinfo_issue_number(12.0) == "12"
     assert format_comicinfo_issue_number(12.25) == "12.25"
     assert format_comicinfo_issue_number(1_000_000.0) == "1000000"
+
+
+@pytest.mark.parametrize(
+    "builder",
+    [
+        library_comicinfo.build_comicinfo_payload_for_issue,
+        import_file_preparation.build_comicinfo_payload_for_issue,
+    ],
+)
+@pytest.mark.parametrize(
+    ("cv_id", "stored", "embedded", "expected"),
+    [
+        (123, None, None, "https://comicvine.gamespot.com/issue/4000-123/"),
+        (
+            123,
+            "https://comicvine.gamespot.com/custom/4000-123/",
+            None,
+            "https://comicvine.gamespot.com/custom/4000-123/",
+        ),
+        (123, None, "https://example.org/my-link", "https://example.org/my-link"),
+        (None, None, None, None),
+    ],
+)
+async def test_legacy_import_web_link_fallback(
+    db_session,
+    tmp_path,
+    builder,
+    cv_id,
+    stored,
+    embedded,
+    expected,
+):
+    series = Series(title="Example", sort_title="example")
+    issue = Issue(series=series, issue_number=1, comicvine_id=cv_id, comicvine_url=stored)
+    db_session.add(issue)
+    await db_session.flush()
+    payload = await builder(db_session, issue)
+    existing = f"<ComicInfo><Web>{embedded}</Web></ComicInfo>" if embedded else None
+    xml, _, _ = merged_comicinfo_xml_from_existing(
+        existing, payload, archive_path=tmp_path / "x.cbz"
+    )
+    assert ET.fromstring(xml).findtext("Web") == expected
 
 
 @pytest.mark.asyncio

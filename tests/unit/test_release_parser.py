@@ -101,6 +101,7 @@ class TestParseReleaseTitle:
         assert r is not None
         assert r.series_name == "Aquaman"
         assert r.issue_number == 19.0
+        assert r.year == 1965
 
     def test_two_digit_issue(self) -> None:
         r = parse_release_title("Flash 03 [2025] [Digital] [Zone-Empire]")
@@ -128,6 +129,68 @@ class TestParseReleaseTitle:
         assert r.issue_number == 7.0
 
     # ── Parenthesis Format (10% of real data) ──────────────────────
+
+    @pytest.mark.parametrize(
+        ("filename", "issue", "year", "volume_year", "scan_group"),
+        [
+            ("Monstress #062 (May 2026).cbz", "62", None, None, None),
+            ("Monstress #062 ( May 2026 ).cbz", "62", None, None, None),
+            ("Monstress #12.1 (NOVEMBER 2015).CBZ", "12.1", None, None, None),
+            (
+                "Monstress #007AU (Sept 2023) (Digital) (Zone-Empire).cbr",
+                "7AU",
+                None,
+                None,
+                "Zone-Empire",
+            ),
+            ("Monstress (2015) #062 (May 2026).cbz", "62", 2015, None, None),
+            ("Monstress v2015 #062 (May 2026).cbz", "62", None, 2015, None),
+        ],
+    )
+    def test_trailing_issue_month_year_is_not_part_of_series(
+        self,
+        filename: str,
+        issue: str,
+        year: int | None,
+        volume_year: int | None,
+        scan_group: str | None,
+    ) -> None:
+        r = parse_release_title(filename)
+        assert r is not None
+        assert r.series_name == "Monstress"
+        assert r.original_title == filename
+        assert r.issue_number_text == issue
+        assert r.year == year
+        assert r.volume_year == volume_year
+        assert r.scan_group == scan_group
+        assert r.issue_type == IssueType.ISSUE
+        assert not r.is_pack
+
+    @pytest.mark.parametrize(
+        ("title", "series", "pack_range"),
+        [
+            ("Monstress (May 2026) #062.cbz", "Monstress (May )", None),
+            ("Monstress #062 (In Memoriam).cbz", "Monstress (In Memoriam)", None),
+            ("Monstress #062 (Novel 2026).cbz", "Monstress (Novel )", None),
+            ("Monstress #062 (May 2100).cbz", "Monstress (May 2100)", None),
+            ("Monstress #062 (May 2026) (In Memoriam).cbz", "Monstress (May ) (In Memoriam)", None),
+            ("Monstress 062 (May 2026).cbz", "Monstress (May )", None),
+            ("Monstress #062 (May 2026)", "Monstress (May )", None),
+            ("Monstress #062 (May 2026).cbz [tracker]", "Monstress (May )", None),
+            ("Monstress #001-006 (May 2026).cbz", "Monstress -006 (May )", "1-6"),
+            ("Monstress 001-006 #062 (May 2026).cbz", "Monstress 001-006 (May )", "1-6"),
+            ("Monstress #001-#006 (May 2026).cbz", "Monstress -#006 (May )", None),
+            ("Monstress #001 #002 (May 2026).cbz", "Monstress #002 (May )", None),
+        ],
+    )
+    def test_issue_month_year_cleanup_keeps_other_shapes(
+        self, title: str, series: str, pack_range: str | None
+    ) -> None:
+        r = parse_release_title(title)
+        assert r is not None
+        assert r.series_name == series
+        assert r.is_pack == (pack_range is not None)
+        assert r.pack_range == pack_range
 
     @pytest.mark.parametrize(
         ("suffix", "fmt"), [(".cbz", "cbz"), (".CBT", "cbt"), (".cbt [group]", "cbt")]

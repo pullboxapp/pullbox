@@ -2,7 +2,7 @@
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from pullbox.schemas.series_publication_titles import (
     SeriesPublicationTitle,
@@ -49,6 +49,7 @@ class SeriesMetadataEditorReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: SeriesEditorMode = "library_and_sidecars"
+    apply_volume_to_issues: StrictBool = False
     edits: dict[EditableSeriesField, SeriesMetadataEdit] = Field(
         default_factory=dict, max_length=13
     )
@@ -98,6 +99,7 @@ class SeriesMetadataEditorPreview(BaseModel):
     mode: SeriesEditorMode
     editor_fields: list[SeriesMetadataEditorField]
     editor_changed: bool
+    volume_issue_count: int | None = None
     targets: list[SeriesSidecarTargetRead]
     ready: bool
     review_key: str

@@ -58,6 +58,7 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
     authed_page,
     seeded_server,
     tmp_path,
+    browse_fixture_directory,
     browser_name,
     namespace,
     kind,
@@ -151,10 +152,7 @@ def test_linked_issue_wrong_file_can_choose_a_correct_copy(
     )
     detail.get_by_test_id("issue-action-import").click()
     picker = detail.get_by_test_id("file-browser-modal")
-    for folder in correct.parent.resolve().parts[1:]:
-        picker.get_by_test_id("file-browser-directory-entry").get_by_text(
-            folder, exact=True
-        ).click()
+    browse_fixture_directory(picker, correct.parent)
     if refusal == "worker":
         wrong.write_bytes(original)
 

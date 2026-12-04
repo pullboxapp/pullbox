@@ -9,6 +9,8 @@ from typing import Protocol
 
 import structlog
 
+from pullbox.core.mylar3_database import open_mylar_source
+
 
 class DebugLogger(Protocol):
     """Small logging protocol used to preserve import-service log routing."""
@@ -26,7 +28,7 @@ def auto_detect_mylar3_path_map(
 ) -> dict[str, str] | None:
     """Auto-detect path mapping for Mylar3 by examining ComicLocation values."""
     try:
-        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+        with closing(open_mylar_source(db_path)) as conn:
             rows = conn.execute(
                 "SELECT ComicLocation FROM comics "
                 "WHERE ComicLocation IS NOT NULL AND ComicLocation != '' "

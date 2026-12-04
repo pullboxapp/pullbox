@@ -125,7 +125,21 @@
     </div>
 
     {# Directory listing #}
-    <div class="relative flex-1 overflow-y-auto min-h-[200px]" :aria-busy="fileBrowser.loading ? 'true' : 'false'">
+    <div x-show="!fileBrowser.error && fileBrowser.dirs.length + fileBrowser.files.length > fileBrowser.pageSize" x-cloak
+         class="flex flex-wrap items-center gap-2 px-4 py-2 border-b border-pb-border shrink-0">
+      <input type="search" aria-label="Filter this folder" placeholder="Filter this folder"
+             class="input-pb w-full min-w-0 sm:w-auto sm:flex-1" :value="fileBrowser.filter" :disabled="fileBrowser.loading"
+             @input="setFileBrowserPage(1, $event.target.value)">
+      <button type="button" class="btn-ghost btn-sm" aria-label="Previous page"
+              :disabled="fileBrowser.loading || fileBrowser.page === 1"
+              @click="setFileBrowserPage(fileBrowser.page - 1)">Previous</button>
+      <span class="text-xs text-pb-text-sec" aria-live="polite"
+            x-text="fileBrowser.page + ' / ' + fileBrowser.pageCount"></span>
+      <button type="button" class="btn-ghost btn-sm" aria-label="Next page"
+              :disabled="fileBrowser.loading || fileBrowser.page === fileBrowser.pageCount"
+              @click="setFileBrowserPage(fileBrowser.page + 1)">Next</button>
+    </div>
+    <div x-ref="fileBrowserListing" class="relative flex-1 overflow-y-auto min-h-[200px]" :aria-busy="fileBrowser.loading ? 'true' : 'false'">
       {# Loading overlay — keep the current listing visible underneath to avoid modal flash #}
       <div x-show="fileBrowser.loading"
            x-cloak
@@ -146,18 +160,18 @@
 
       {# Directory entries #}
       <div x-show="!fileBrowser.error">
-        <template x-if="fileBrowser.dirs.length === 0 && (!fileBrowser.files || fileBrowser.files.length === 0)">
+        <template x-if="fileBrowser.pageDirs.length === 0 && fileBrowser.pageFiles.length === 0">
           <div class="px-4 py-8 text-center">
             <svg class="w-8 h-8 text-pb-text-dim mx-auto mb-2" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round"
                     d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z"/>
             </svg>
-            <p class="text-xs text-pb-text-dim" x-text="fileBrowser.emptyMessage"></p>
+            <p class="text-xs text-pb-text-dim" x-text="fileBrowser.filter ? 'No matching entries.' : fileBrowser.emptyMessage"></p>
           </div>
         </template>
 
         <div class="divide-y divide-pb-border/40">
-          <template x-for="dir in fileBrowser.dirs" :key="dir.path">
+          <template x-for="dir in fileBrowser.pageDirs" :key="dir.path">
             <div>
               <template x-if="fileBrowser.selectionMode === 'directories'">
                 <div class="flex items-center gap-2 px-4 py-2 transition-colors"
@@ -215,14 +229,16 @@
           <div x-show="fileBrowser.multiSelect && ((fileBrowser.selectionMode === 'files' && (fileBrowser.files || []).length > 0) || (fileBrowser.selectionMode === 'directories' && (fileBrowser.dirs || []).length > 0))" x-cloak
                class="flex items-center gap-2 px-4 py-1.5 bg-pb-surface/40">
             <button type="button" @click="toggleSelectAllCurrentEntries(true)"
-                    class="text-[11px] text-pb-interactive hover:text-pb-interactive-hover transition-colors">Select all</button>
+                    class="text-[11px] text-pb-interactive hover:text-pb-interactive-hover transition-colors"
+                    x-text="fileBrowser.dirs.length + fileBrowser.files.length > fileBrowser.pageSize ? 'Select all in folder' : 'Select all'"></button>
             <span class="text-pb-border">|</span>
             <button type="button" @click="toggleSelectAllCurrentEntries(false)"
-                    class="text-[11px] text-pb-text-dim hover:text-pb-text-sec transition-colors">Deselect all</button>
+                    class="text-[11px] text-pb-text-dim hover:text-pb-text-sec transition-colors"
+                    x-text="fileBrowser.dirs.length + fileBrowser.files.length > fileBrowser.pageSize ? 'Deselect all in folder' : 'Deselect all'"></button>
           </div>
 
           {#- File entries (shown in file mode) -#}
-          <template x-for="file in (fileBrowser.files || [])" :key="file.path">
+          <template x-for="file in fileBrowser.pageFiles" :key="file.path">
             <button @click="fileBrowser.multiSelect ? toggleFileSelection(file.path) : selectFile(file)"
                     data-testid="file-browser-file-entry"
                     class="w-full flex items-center gap-2.5 px-4 py-2 text-left transition-colors group"

@@ -156,7 +156,9 @@ async def editor_write(
         plan = await save_series_editor(
             session,
             series_id,
-            SeriesMetadataEditorReview(mode=body.mode, edits=body.edits),
+            SeriesMetadataEditorReview(
+                mode=body.mode, edits=body.edits, apply_volume_to_issues=body.apply_volume_to_issues
+            ),
             body.review_key,
         )
         manager = _get_manager()

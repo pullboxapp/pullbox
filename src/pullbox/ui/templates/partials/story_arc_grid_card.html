@@ -27,7 +27,7 @@
       </div>
       <div class="series-wall-overlay-stats">
         <span class="series-wall-overlay-stat"><span class="series-wall-overlay-meta-label">Owned</span><span class="series-wall-overlay-meta-value"><strong>{{ item.owned_count }}</strong>/{{ item.membership_count }}</span></span>
-        {% if reader_enabled and item.readable_count > 0 %}<span data-testid="story-arc-grid-reading" class="series-wall-overlay-stat"><span class="series-wall-overlay-meta-label">Reading</span><span class="series-wall-overlay-meta-value">Read {{ item.read_count }}/{{ item.readable_count }}</span></span>{% endif %}
+        {% if reader_enabled and item.membership_count %}<span data-testid="story-arc-grid-reading" class="series-wall-overlay-stat"><span class="series-wall-overlay-meta-label">Reading</span><span class="series-wall-overlay-meta-value">Read {{ item.read_count }}/{{ item.membership_count }}</span></span>{% endif %}
       </div>
       <div class="series-wall-overlay-actions">
         {% if item.search_eligible_count > 0 and item.lifecycle == 'active' %}<form action="/story-arcs/{{ item.id }}/search" method="post" hx-post="/story-arcs/{{ item.id }}/search" hx-swap="none"><button type="submit" class="series-wall-overlay-btn">Search</button></form>{% endif %}
