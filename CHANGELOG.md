@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In import Step 3, **Skip** now retries a briefly busy SQLite library. If the
+  library is still busy, the file stays blocked and the page prompts you to
+  try again instead of showing a server error.
+
 - Numbered book series such as *Bone* can now use **Edit metadata** to preview
   and change eligible issue records to **Volume**, without rewriting comics.
   Searching for one book no longer accepts a differently numbered volume

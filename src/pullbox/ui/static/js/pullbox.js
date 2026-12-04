@@ -22319,14 +22319,14 @@ document.body.addEventListener("htmx:configRequest", function (e) {
   }
 });
 
-function databaseUnavailableMessage(xhr) {
-  if (!xhr || xhr.status !== 503) return "";
+function retryableDatabaseError(xhr) {
+  if (!xhr || xhr.status !== 503) return null;
   try {
     var error = JSON.parse(xhr.responseText).error;
-    return error && error.code === "DATABASE_UNAVAILABLE" && typeof error.message === "string"
-      ? error.message : "";
+    return error && (error.code === "DATABASE_UNAVAILABLE" || error.code === "IMPORT_REVIEW_SKIP_BUSY")
+      && typeof error.message === "string" ? error : null;
   } catch (_) {
-    return "";
+    return null;
   }
 }
 
@@ -22334,7 +22334,7 @@ function databaseUnavailableMessage(xhr) {
 // Redirect the swap to #content so the shell remains stable.
 // Also serves as safety fallback: if response lacks #content, do a full page load.
 document.body.addEventListener("htmx:beforeSwap", function (e) {
-  if (databaseUnavailableMessage(e.detail.xhr)) {
+  if (retryableDatabaseError(e.detail.xhr)) {
     e.detail.shouldSwap = false;
     return;
   }
@@ -23971,9 +23971,10 @@ document.addEventListener("htmx:responseError", function (e) {
     return;
   }
   var message = "Request failed";
-  var offline = databaseUnavailableMessage(detail.xhr);
-  if (offline) {
-    showToast({ id: "database-unavailable", message: offline, level: "error" });
+  var databaseError = retryableDatabaseError(detail.xhr);
+  if (databaseError) {
+    var id = databaseError.code === "DATABASE_UNAVAILABLE" ? "database-unavailable" : "import-skip-busy";
+    showToast({ id: id, message: databaseError.message, level: "error" });
     return;
   }
   if (detail.xhr && detail.xhr.status) {

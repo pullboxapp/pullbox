@@ -1207,18 +1207,22 @@ async def import_review_skip_safety_file(
     sort: str | None = Query(None),
 ) -> Response:
     """Skip one safety-blocked import file and refresh Step 3 review."""
-    from fastapi import HTTPException
-
+    from pullbox.api.deps import get_request_session_factory
     from pullbox.composition.services import build_import_control_service
-    from pullbox.core.exceptions import ValidationError
+    from pullbox.services.import_safety_skip import commit_review_file_skip
 
     service = build_import_control_service()
     try:
-        await service.skip_safety_blocked_file(session, job_id, file_id)
+        await commit_review_file_skip(
+            session,
+            get_request_session_factory(request),
+            service.skip_safety_blocked_file,
+            job_id,
+            file_id,
+        )
     except ValidationError as exc:
         raise HTTPException(status_code=409, detail=exc.message) from exc
 
-    await session.commit()
     return await import_review_partial(
         job_id,
         request,
