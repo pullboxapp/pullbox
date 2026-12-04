@@ -328,6 +328,16 @@ class TestFilterResultsByTitle:
 class TestFilterResultsByGroup:
     """Tests for filter_results() — release group filtering."""
 
+    async def test_scene_ebook_groups_use_the_existing_blocklist(
+        self, db_session: AsyncSession, svc: BlocklistService
+    ) -> None:
+        await _set_config(db_session, "blocklist.release_groups", "Group")
+        prefix = "Image.Comics-Example.Series.Vol.06.2019.Retail.Comic.eBook-"
+        allowed = _make_release(prefix + "AnotherTeam")
+        assert await svc.filter_results(db_session, [_make_release(prefix + "Group"), allowed]) == [
+            allowed
+        ]
+
     async def test_filters_blocked_group(
         self, db_session: AsyncSession, svc: BlocklistService
     ) -> None:

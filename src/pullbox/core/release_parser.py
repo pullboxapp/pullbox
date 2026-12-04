@@ -27,6 +27,11 @@ from pullbox.models.issue import IssueType
 # ---------------------------------------------------------------------------
 
 _COMIC_EXTENSIONS_RE = re.compile(r"\.(cbz|cbr|cb7|cbt|pdf|epub)$", re.IGNORECASE)
+_SCENE_EBOOK_SUFFIX_RE = re.compile(
+    r"(?<=\.(?:19|20)\d{2})\.(?:Retail|Hybrid|Digital)\.Comic\.eBook-"
+    r"(?P<group>[a-z0-9]+(?:-[a-z0-9]+)*)$",
+    re.IGNORECASE,
+)
 
 # Scan group heuristics — suffixes that identify scan/release groups
 _GROUP_SUFFIXES = re.compile(r"(?:-Empire|-DCP|-HD|Empire|DCP)\b", re.IGNORECASE)
@@ -388,7 +393,10 @@ def parse_release_title(
         return None
 
     # Step b: Extract scan group (BEFORE normalizing separators)
-    scan_group, working = _extract_scan_group(working)
+    scene_ebook_group, working = split_scene_ebook_suffix(working)
+    scan_group = scene_ebook_group
+    if not scan_group:
+        scan_group, working = _extract_scan_group(working)
 
     # Some metadata sources retain a short lowercase scene-group prefix in
     # otherwise explicit ``Series.No.7`` filenames. Keep the rule narrow so
@@ -404,7 +412,11 @@ def parse_release_title(
     working = _DOTTED_LOCAL_ISSUE_RE.sub(r" \g<issue> ", working)
 
     # Step c: Normalize separators (dots → spaces for dot-separated format)
-    is_dot_separated = _is_dot_format(working) or _is_minimal_separator_issue_format(working)
+    is_dot_separated = (
+        scene_ebook_group is not None
+        or _is_dot_format(working)
+        or _is_minimal_separator_issue_format(working)
+    )
     if is_dot_separated:
         # Strip publisher prefix first
         working = _PUBLISHER_PREFIX_RE.sub("", working).strip()
@@ -488,6 +500,12 @@ def _extract_extension(title: str) -> str | None:
     """Step a: Extract and return file extension, or None."""
     m = _COMIC_EXTENSIONS_RE.search(title)
     return m.group(1).lower() if m else None
+
+
+def split_scene_ebook_suffix(title: str) -> tuple[str | None, str]:
+    """Split a dated scene release's terminal format/group tags, retaining its year."""
+    match = _SCENE_EBOOK_SUFFIX_RE.search(title)
+    return (match["group"], title[: match.start()]) if match else (None, title)
 
 
 def _extract_scan_group(title: str) -> tuple[str | None, str]:

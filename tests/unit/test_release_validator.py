@@ -105,6 +105,31 @@ class TestBugRegressions:
         assert validated[0].confidence == MatchConfidence.MEDIUM
 
     @pytest.mark.regression
+    @pytest.mark.parametrize(
+        ("volume_and_subtitle", "expected"),
+        [("06", True), ("05", False), ("06.Other.Stories", False)],
+    )
+    def test_scene_volume_ignores_release_tags_but_not_identity(
+        self, volume_and_subtitle: str, expected: bool
+    ) -> None:
+        release = make_release(
+            f"Image.Comics-Example.Series.Vol.{volume_and_subtitle}.2019.Retail.Comic.eBook-Group"
+        )
+        validated = self.validator.validate_results(
+            [release],
+            wanted_series="Example Series",
+            wanted_issue=6.0,
+            wanted_issue_type=IssueType.VOLUME,
+            wanted_issue_title="Volume 6: Nightfall",
+            wanted_year=2019,
+        )
+        assert bool(validated) is expected
+        if expected:
+            assert validated[0].parsed.series_name == "Example Series"
+            assert validated[0].parsed.year == 2019
+            assert validated[0].parsed.scan_group == "Group"
+
+    @pytest.mark.regression
     def test_publisher_prefixed_volume_subtitle_release_is_accepted(self) -> None:
         """Publisher-prefixed NZBGeek volumes should not fail series matching."""
         results = [
