@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import xml.etree.ElementTree as ET
 import zipfile
 from typing import TYPE_CHECKING
+
+import pytest
 
 from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz, materialize_cbz_with_comicinfo
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def _write_cbz(path: Path, comicinfo_xml: str) -> None:
@@ -25,6 +27,67 @@ def _read_comicinfo(path: Path) -> dict[str, str]:
         xml_content = archive.read("ComicInfo.xml").decode("utf-8")
     root = ET.fromstring(xml_content)
     return {child.tag: child.text or "" for child in root}
+
+
+@pytest.mark.parametrize("operation", ["embed", "copy", "exclusive-copy", "move"])
+@pytest.mark.parametrize("mode", [0o640, 0o600, 0o2644])
+@pytest.mark.parametrize("named_stage", [False, True])
+def test_rewrite_keeps_ordinary_permissions(tmp_path, operation, mode, named_stage):
+    source = tmp_path / "issue.cbz"
+    _write_cbz(source, "<ComicInfo/>")
+    source.chmod(mode)
+    original = source.read_bytes()
+    stage = tmp_path / "working.cbz" if named_stage else None
+    if operation == "embed":
+        target = source
+        embed_comicinfo_in_cbz(source, {"Series": "New"}, temp_path=stage)
+    else:
+        target = tmp_path / "library" / "new.cbz"
+        materialize_cbz_with_comicinfo(
+            source,
+            target,
+            {"Series": "New"},
+            temp_path=stage,
+            transfer_method="move" if operation == "move" else "copy",
+            exclusive_copy=operation == "exclusive-copy",
+        )
+        if operation != "move":
+            assert source.read_bytes() == original
+            assert stat.S_IMODE(source.stat().st_mode) == mode
+    assert stat.S_IMODE(target.stat().st_mode) == mode & 0o777
+    assert _read_comicinfo(target)["Series"] == "New"
+
+
+def test_rewrite_on_mount_rejecting_chmod_publishes_without_widening_access(
+    tmp_path,
+    monkeypatch,
+):
+    source = tmp_path / "issue.cbz"
+    _write_cbz(source, "<ComicInfo/>")
+    source.chmod(0o640)
+
+    def deny(_fd, _mode):
+        raise PermissionError("chmod unsupported")
+
+    monkeypatch.setattr(os, "fchmod", deny)
+    assert embed_comicinfo_in_cbz(source, {"Series": "New"})
+    assert stat.S_IMODE(source.stat().st_mode) == 0o600
+
+
+def test_chmod_failure_keeps_original_if_replacement_would_grant_access(tmp_path, monkeypatch):
+    source = tmp_path / "read-only.cbz"
+    _write_cbz(source, "<ComicInfo/>")
+    original = source.read_bytes()
+    source.chmod(0o400)
+
+    def deny(_fd, _mode):
+        raise PermissionError("chmod unsupported")
+
+    monkeypatch.setattr(os, "fchmod", deny)
+    with pytest.raises(PermissionError):
+        embed_comicinfo_in_cbz(source, {"Series": "New"})
+    assert source.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [source]
 
 
 def test_embed_comicinfo_overwrites_expanded_authoritative_fields(

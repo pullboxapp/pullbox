@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from itertools import batched
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select
@@ -69,3 +71,24 @@ async def load_comicinfo_creator_fields(
     )
     creator_roles = [(name, role) for name, role in result.all()]
     return creator_roles_to_comicinfo_fields(creator_roles)
+
+
+async def load_batch_comicinfo_creator_fields(
+    session: AsyncSession,
+    issue_ids: Iterable[int],
+) -> dict[int, dict[str, str]]:
+    """Load credits for a conversion batch without a query per file."""
+    grouped: dict[int, list[tuple[str, str]]] = defaultdict(list)
+    for ids in batched(dict.fromkeys(issue_ids), 500):
+        rows = await session.execute(
+            select(IssueCreator.issue_id, Creator.name, IssueCreator.role)
+            .join(Creator, Creator.id == IssueCreator.creator_id)
+            .where(IssueCreator.issue_id.in_(ids))
+            .order_by(IssueCreator.issue_id, Creator.name, IssueCreator.role)
+        )
+        for issue_id, name, role in rows:
+            grouped[issue_id].append((name, role))
+    return {
+        issue_id: creator_roles_to_comicinfo_fields(credits)
+        for issue_id, credits in grouped.items()
+    }

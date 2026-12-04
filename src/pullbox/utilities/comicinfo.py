@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -100,6 +101,14 @@ _RETAILER_SCRUBBED_FIELDS = frozenset({"Web", "Notes"})
 
 class PreserveOriginalComicArchiveError(Exception):
     """A comparison declined a one-document write; place the original without repacking."""
+
+
+def issue_web_fields(comicvine_id: int | None, stored_url: str | None) -> dict[str, Any]:
+    """Fill a missing Web from the issue's own identity, not a series or other provider ID."""
+    url = (stored_url or "").strip()
+    if not url and comicvine_id is not None and comicvine_id > 0:
+        url = f"https://comicvine.gamespot.com/issue/4000-{comicvine_id}/"
+    return {"Web": url, "_keep_existing_web": True} if url else {"Web": None}
 
 
 def _archive_identity(stat: os.stat_result) -> tuple[int, ...]:
@@ -216,7 +225,9 @@ def _merge_comicinfo_data(
             existing_value = scrubbed_existing if isinstance(scrubbed_existing, str) else None
             incoming_value = scrubbed_incoming if isinstance(scrubbed_incoming, str) else None
 
-        if field in _PULLBOX_AUTHORITATIVE_FIELDS:
+        if field == "Web" and incoming_data.get("_keep_existing_web"):
+            final_value = existing_value or incoming_value
+        elif field in _PULLBOX_AUTHORITATIVE_FIELDS:
             final_value = incoming_value or existing_value
         else:
             final_value = existing_value or incoming_value
@@ -308,6 +319,29 @@ def _render_open_comicinfo(
     return merged_comicinfo_xml_from_existing(existing, data, archive_path=path)
 
 
+def _create_archive_stage(parent: Path, named: Path | None) -> tuple[int, str]:
+    if named is None:
+        return tempfile.mkstemp(suffix=".cbz", dir=parent)
+    named.parent.mkdir(parents=True, exist_ok=True)
+    named.unlink(missing_ok=True)
+    return os.open(named, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600), str(named)
+
+
+def preserve_archive_mode(fd: int, source_mode: int) -> None:
+    """Preserve ordinary access bits without copying special bits onto a new archive."""
+    wanted = source_mode & 0o777
+    current = stat.S_IMODE(os.fstat(fd).st_mode)
+    if current == wanted:
+        return
+    try:
+        os.fchmod(fd, wanted)
+    except OSError as exc:
+        # A share can reject chmod. Publish a more restrictive file, never a broader one.
+        if current & ~wanted:
+            raise
+        logger.warning("comicinfo_permissions_not_restored", errno=exc.errno)
+
+
 def embed_comicinfo_in_cbz(
     cbz_path: Path,
     data: dict[str, Any],
@@ -354,22 +388,17 @@ def embed_comicinfo_in_cbz(
         return False
 
     # Create a temp file alongside the original to avoid corruption
-    if temp_path is None:
-        tmp_fd, tmp_path_str = tempfile.mkstemp(suffix=".cbz", dir=str(cbz_path.parent))
-    else:
-        tmp_fd = -1
-        temp_path.parent.mkdir(parents=True, exist_ok=True)
-        if temp_path.exists():
-            temp_path.unlink()
-        tmp_path_str = str(temp_path)
+    tmp_fd, tmp_path_str = _create_archive_stage(cbz_path.parent, temp_path)
 
     try:
         tmp_path = Path(tmp_path_str)
 
         with (
-            zipfile.ZipFile(cbz_path, "r") as src,
+            cbz_path.open("rb") as original,
+            zipfile.ZipFile(original) as src,
             zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as dst,
         ):
+            source_mode = os.fstat(original.fileno()).st_mode
             if pair_renderer is not None:
                 xml_content, merge_mode, _ = _render_open_comicinfo(
                     src, data, cbz_path, pair_renderer
@@ -398,6 +427,7 @@ def embed_comicinfo_in_cbz(
             )
 
         # Atomic replace
+        preserve_archive_mode(tmp_fd, source_mode)
         shutil.move(str(tmp_path), str(cbz_path))
 
         logger.info(
@@ -415,13 +445,7 @@ def embed_comicinfo_in_cbz(
             tmp_path.unlink()
         raise
     finally:
-        import contextlib
-        import os
-
-        # Close the file descriptor if still open
-        if tmp_fd >= 0:
-            with contextlib.suppress(OSError):
-                os.close(tmp_fd)
+        os.close(tmp_fd)
 
 
 def _write_materialized_members(
@@ -472,19 +496,13 @@ def materialize_cbz_with_comicinfo(
         raise FileNotFoundError(f"CBZ source not found: {source_path}")
 
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    if temp_path is None:
-        tmp_fd, tmp_path_str = tempfile.mkstemp(suffix=".cbz", dir=str(target_path.parent))
-    else:
-        tmp_fd = -1
-        temp_path.parent.mkdir(parents=True, exist_ok=True)
-        if temp_path.exists():
-            temp_path.unlink()
-        tmp_path_str = str(temp_path)
+    tmp_fd, tmp_path_str = _create_archive_stage(target_path.parent, temp_path)
 
     try:
         temp_output_path = Path(tmp_path_str)
         with source_path.open("rb") as original, zipfile.ZipFile(original) as src:
-            identity = _archive_identity(os.fstat(original.fileno())) if exclusive_copy else None
+            source_stat = os.fstat(original.fileno())
+            identity = _archive_identity(source_stat) if exclusive_copy else None
             try:
                 xml_content, merge_mode, _ = _render_open_comicinfo(
                     src, data, source_path, pair_renderer
@@ -517,6 +535,7 @@ def materialize_cbz_with_comicinfo(
             else:
                 _write_materialized_members(src, temp_output_path, xml_content, progress_callback)
 
+        preserve_archive_mode(tmp_fd, source_stat.st_mode)
         if exclusive_copy:
             if _archive_identity(source_path.lstat()) != identity:
                 raise OSError("The archive changed during placement.")
@@ -557,11 +576,7 @@ def materialize_cbz_with_comicinfo(
             temp_output_path.unlink()
         raise
     finally:
-        import contextlib
-
-        if tmp_fd >= 0:
-            with contextlib.suppress(OSError):
-                os.close(tmp_fd)
+        os.close(tmp_fd)
 
 
 def _copy_zip_member_with_progress(

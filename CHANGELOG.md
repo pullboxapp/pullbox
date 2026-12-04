@@ -339,6 +339,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   language, series start year, or volume just because the series catalog is
   missing that value. Intentional clears still work on the files you select.
 
+- Standalone Convert keeps the issue linked to its converted file and restores
+  the link on rollback. ComicInfo rewrites preserve ordinary file permissions
+  where the filesystem supports them. Import and Mass Convert can fill a
+  missing ComicVine issue link, and Mass Convert includes stored creator
+  credits. Thanks to [bbutlerau](https://github.com/bbutlerau) for the reports
+  and proposed fixes in [#159](https://github.com/pullboxapp/pullbox/pull/159),
+  [#160](https://github.com/pullboxapp/pullbox/pull/160), and
+  [#161](https://github.com/pullboxapp/pullbox/pull/161).
+
 - When deleting a Story Arc, you can select both its automatically created copy
   and the library original once copying has finished. Leaving the copy unchecked
   still protects the original, as do active downloads and other arcs' copies.

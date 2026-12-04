@@ -16,7 +16,7 @@ from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
-from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz
+from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz, issue_web_fields
 from pullbox.utilities.comicinfo_creators import load_comicinfo_creator_fields
 from pullbox.utilities.executors.file_converter import convert_file
 
@@ -113,7 +113,7 @@ async def build_comicinfo_payload_for_issue(
         ),
         "Count": series.issue_count if series.issue_count and series.issue_count > 0 else None,
         "Volume": series.year_start,
-        "Web": issue.comicvine_url,
+        **issue_web_fields(issue.comicvine_id, issue.comicvine_url),
         "Notes": notes,
     }
     payload.update(await load_comicinfo_creator_fields(session, issue.id))

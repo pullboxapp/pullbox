@@ -11,13 +11,15 @@ Run:
 
 from __future__ import annotations
 
+import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from pullbox.utilities.base_executor import ItemResult
+from pullbox.utilities.base_executor import ItemResult, JobRunSummary, ProcessedItem
 from pullbox.utilities.executors.file_converter import (
     FileConverterExecutor,
     _convert_pdf_to_cbz,
@@ -57,6 +59,70 @@ def _create_test_cb7(path: Path, page_count: int = 3) -> Path:
 
 
 # ── Standalone convert_file() ──────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_standalone_conversion_and_rollback_follow_the_tracked_issue(db_session, tmp_path):
+    from tests.utilities.test_mass_convert_pipeline import _create_tracked_library_file
+
+    source = _create_test_cbz(tmp_path / "Issue 1.cbr")
+    original = source.read_bytes()
+    tracked = await _create_tracked_library_file(db_session, source, library_root_path=tmp_path)
+    issue_id = tracked.issue_id
+    tracked.file_hash = "old-hash"
+    executor = FileConverterExecutor()
+    config = {"target_format": "cbz", "trash_folder": str(tmp_path / ".trash")}
+    item = {"file_path": str(source)}
+    converted = executor.process_item(item, config)
+    assert converted.result == ItemResult.COMPLETED, converted.error_message
+    queue_row = SimpleNamespace(after_state=json.dumps(converted.after_state))
+    await executor.apply_item_result(
+        db_session, queue_row, item, converted, config, {}, JobRunSummary()
+    )
+    await db_session.flush()
+    await db_session.refresh(tracked)
+    target = source.with_suffix(".cbz")
+    assert (tracked.file_path, tracked.file_name, tracked.file_format.value) == (
+        str(target),
+        target.name,
+        "cbz",
+    )
+    assert tracked.issue_id == issue_id and tracked.file_hash is None
+    assert tracked.file_size == target.stat().st_size and not source.exists()
+    with zipfile.ZipFile(tracked.file_path) as archive:
+        assert archive.read("page_000.jpg") == b"FAKE_JPEG_DATA_0"
+
+    rollback = {"before_state": converted.before_state, "after_state": queue_row.after_state}
+    restored = executor.rollback_item(rollback, config)
+    assert restored.result == ItemResult.COMPLETED, restored.error_message
+    await executor.apply_rollback_result(db_session, rollback, restored)
+    await db_session.flush()
+    await db_session.refresh(tracked)
+    assert (tracked.file_path, tracked.file_name, tracked.file_format.value) == (
+        str(source),
+        source.name,
+        "cbr",
+    )
+    assert tracked.issue_id == issue_id and Path(tracked.file_path).read_bytes() == original
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("recorded_id", [None, -1])
+async def test_conversion_rollback_never_rebinds_another_registration(
+    db_session, tmp_path, recorded_id
+):
+    from tests.utilities.test_mass_convert_pipeline import _create_tracked_library_file
+
+    path = _create_test_cbz(tmp_path / "reused.cbz")
+    other = await _create_tracked_library_file(db_session, path, library_root_path=tmp_path)
+    restored = ProcessedItem(
+        item_id="restored",
+        result=ItemResult.COMPLETED,
+        before_state={"path": str(path), "library_file_id": recorded_id},
+        after_state={"path": str(tmp_path / "older.cbr")},
+    )
+    await FileConverterExecutor().apply_rollback_result(db_session, {}, restored)
+    assert other.file_path == str(path)
 
 
 class TestConvertFileStandalone:

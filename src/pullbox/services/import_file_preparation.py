@@ -23,7 +23,7 @@ from pullbox.core.nested_comics import DEFAULT_LIMIT
 from pullbox.models.import_job import ImportFileHandlingMode
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
-from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz
+from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz, issue_web_fields
 from pullbox.utilities.comicinfo_creators import load_comicinfo_creator_fields
 from pullbox.utilities.executors.archive_subprocess import (
     ControlCheck,
@@ -237,7 +237,7 @@ async def build_comicinfo_payload_for_issue(
         else None,
         "Count": series.issue_count if series.issue_count and series.issue_count > 0 else None,
         "Volume": series.year_start,
-        "Web": issue.comicvine_url,
+        **issue_web_fields(issue.comicvine_id, issue.comicvine_url),
         "Notes": notes,
     }
     payload.update(await load_comicinfo_creator_fields(session, issue.id))

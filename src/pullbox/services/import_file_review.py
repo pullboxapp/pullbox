@@ -241,7 +241,9 @@ async def repair_file_metadata(
     if issue is None:
         raise NotFoundError("Issue", target_issue_id)
 
-    comicinfo_payload = await build_comicinfo_payload_for_issue(session, issue)
+    comicinfo_payload = dict(await build_comicinfo_payload_for_issue(session, issue))
+    # Explicit repair uses the chosen issue's link, unlike a fill-only import.
+    comicinfo_payload.pop("_keep_existing_web", None)
     (
         repaired_path,
         repair_mode,

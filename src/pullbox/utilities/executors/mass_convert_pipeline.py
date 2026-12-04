@@ -44,6 +44,8 @@ from pullbox.utilities.base_executor import (
     RuntimeLogEntry,
 )
 from pullbox.utilities.cancellation import check_cancelled
+from pullbox.utilities.comicinfo import issue_web_fields, preserve_archive_mode
+from pullbox.utilities.comicinfo_creators import load_batch_comicinfo_creator_fields
 from pullbox.utilities.executors.mass_paired_conversion import (
     guard_paired_rollback,
     paired_mass_enabled,
@@ -96,7 +98,10 @@ def _is_relative_to(path: Path, other: Path) -> bool:
         return False
 
 
-def _build_comicinfo_metadata(library_file: LibraryFile) -> dict[str, Any]:
+def _build_comicinfo_metadata(
+    library_file: LibraryFile,
+    credits: dict[int, dict[str, str]],
+) -> dict[str, Any]:
     metadata: dict[str, Any] = {}
     issue = library_file.issue
     series = issue.series if issue is not None else None
@@ -107,6 +112,8 @@ def _build_comicinfo_metadata(library_file: LibraryFile) -> dict[str, Any]:
         if series.year_start is not None:
             metadata["Year"] = series.year_start
     if issue is not None:
+        metadata.update(issue_web_fields(issue.comicvine_id, issue.comicvine_url))
+        metadata.update(credits.get(issue.id, {}))
         number = issue.effective_issue_number_text
         if number:
             metadata["Number"] = number
@@ -233,6 +240,8 @@ class MassConvertPipelineExecutor(JobExecutor):
     async def _enrich_paths_with_library_data(
         session: Any,
         candidate_paths: list[Path],
+        *,
+        include_credits: bool,
     ) -> list[dict[str, Any]]:
         if not candidate_paths:
             return []
@@ -247,6 +256,14 @@ class MassConvertPipelineExecutor(JobExecutor):
             .where(LibraryFile.file_path.in_(normalized_paths))
         )
         tracked_files = {row.file_path: row for row in result.scalars().all()}
+        credits = (
+            await load_batch_comicinfo_creator_fields(
+                session,
+                (f.issue_id for f in tracked_files.values() if f.issue_id is not None),
+            )
+            if include_credits
+            else {}
+        )
 
         items: list[dict[str, Any]] = []
         for path in candidate_paths:
@@ -259,7 +276,7 @@ class MassConvertPipelineExecutor(JobExecutor):
                 item["library_file_id"] = tracked.id
                 item["storage_mode"] = tracked.storage_mode.value
                 item["has_comicinfo"] = tracked.has_comicinfo
-                metadata = _build_comicinfo_metadata(tracked)
+                metadata = _build_comicinfo_metadata(tracked, credits)
                 if metadata:
                     item["metadata"] = metadata
                     item["metadata_source"] = "library"
@@ -277,6 +294,7 @@ class MassConvertPipelineExecutor(JobExecutor):
             if paired_mass_enabled(job_config)
             else {}
         )
+        include_credits = not runtime_context and 2 in job_config.get("steps", [1])
         referenced_paths = list(
             (
                 await session.execute(
@@ -334,7 +352,15 @@ class MassConvertPipelineExecutor(JobExecutor):
                 .order_by(LibraryFile.file_path)
             )
             items: list[dict[str, Any]] = []
-            for library_file in result.scalars().all():
+            library_files = result.scalars().all()
+            credits = (
+                await load_batch_comicinfo_creator_fields(
+                    session, (f.issue_id for f in library_files if f.issue_id is not None)
+                )
+                if include_credits
+                else {}
+            )
+            for library_file in library_files:
                 path = Path(library_file.file_path)
                 if not path.exists() or not path.is_file():
                     continue
@@ -353,7 +379,7 @@ class MassConvertPipelineExecutor(JobExecutor):
                         else None,
                     ),
                 }
-                metadata = _build_comicinfo_metadata(library_file)
+                metadata = _build_comicinfo_metadata(library_file, credits)
                 if metadata:
                     item["metadata"] = metadata
                     item["metadata_source"] = "library"
@@ -362,7 +388,9 @@ class MassConvertPipelineExecutor(JobExecutor):
 
         deduped_paths = list(dict.fromkeys(candidate_paths))
         try:
-            items = await self._enrich_paths_with_library_data(session, deduped_paths)
+            items = await self._enrich_paths_with_library_data(
+                session, deduped_paths, include_credits=include_credits
+            )
         except Exception:
             # Fallback: return basic items without library enrichment
             items = [{"file_path": str(path), "operation": "pipeline"} for path in deduped_paths]
@@ -457,6 +485,7 @@ class MassConvertPipelineExecutor(JobExecutor):
 
             current_path = source
             target_path = source.with_suffix(".cbz")
+            embed_metadata = 2 in steps and bool(item_data.get("metadata"))
 
             # ── Step 1: Convert to CBZ ─────────────────────────
             if 1 in steps:
@@ -478,6 +507,8 @@ class MassConvertPipelineExecutor(JobExecutor):
                     temp_target = source.with_name(f"{source.stem}._mass_convert_.cbz")
                     if temp_target.exists():
                         raise FileExistsError(f"Temporary target already exists: {temp_target}")
+                    if embed_metadata:
+                        temp_target.touch(mode=0o600, exist_ok=False)
                     created_paths.append(temp_target)
                     convert_utility_file(source, "cbz", temp_target)
                     current_path = temp_target
@@ -493,6 +524,8 @@ class MassConvertPipelineExecutor(JobExecutor):
                         )
                     )
                 else:
+                    if embed_metadata:
+                        target_path.touch(mode=0o600, exist_ok=False)
                     created_paths.append(target_path)
                     convert_utility_file(source, "cbz", target_path)
                     current_path = target_path
@@ -603,6 +636,9 @@ class MassConvertPipelineExecutor(JobExecutor):
             # ── Move original to trash ─────────────────────────
             # Once source replacement starts, finish and return its rollback journal.
             check_cancelled()
+            if embed_metadata:
+                with current_path.open("rb") as output:
+                    preserve_archive_mode(output.fileno(), source.stat().st_mode)
             original_trash_path: str | None = None
             trash_dir = _resolve_effective_trash_directory(job_config.get("trash_folder"))
             trash_dest = move_file_to_utility_trash(

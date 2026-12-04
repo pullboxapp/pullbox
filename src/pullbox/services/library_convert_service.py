@@ -18,7 +18,7 @@ from pullbox.core.file_safety import (
     get_archive_size_limit_bytes,
     is_dangerous_file_blocking_enabled,
 )
-from pullbox.models.library import FileFormat, LibraryFile
+from pullbox.models.library import FileFormat, LibraryFile, LibraryFileStorageMode
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
     read_archive_metadata_binding,
@@ -65,11 +65,18 @@ async def _sync_converted_file_record(
     after_path: str,
     metadata_embedded: bool = False,
     restore_has_comicinfo: bool | None = None,
-) -> None:
-    result = await session.execute(select(LibraryFile).where(LibraryFile.file_path == before_path))
+    expected_file_id: int | None = None,
+) -> int | None:
+    query = select(LibraryFile).where(
+        LibraryFile.file_path == before_path,
+        LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
+    )
+    if expected_file_id is not None:
+        query = query.where(LibraryFile.id == expected_file_id)
+    result = await session.execute(query)
     library_file = result.scalar_one_or_none()
     if library_file is None:
-        return
+        return None
 
     updated_path = Path(after_path)
     updated_format = FileFormat(updated_path.suffix.lstrip(".").casefold())
@@ -85,6 +92,7 @@ async def _sync_converted_file_record(
         stat = updated_path.stat()
         library_file.file_size = stat.st_size
         library_file.file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
+    return library_file.id
 
 
 def _conversion_error_message(exc: Exception) -> str:

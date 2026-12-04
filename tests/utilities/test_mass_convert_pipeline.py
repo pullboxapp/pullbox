@@ -9,6 +9,7 @@ Run:
 
 from __future__ import annotations
 
+import stat
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import UTC, date, datetime
@@ -102,6 +103,49 @@ async def _create_tracked_library_file(
 
 
 # ── Config Validation ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize("source_mode", [0o640, 0o600])
+def test_mass_embed_keeps_original_permissions(tmp_path, source_mode):
+    source = _create_test_cbz(tmp_path / "issue.cbz")
+    source.chmod(source_mode)
+    processed = MassConvertPipelineExecutor().process_item(
+        {"file_path": str(source), "metadata": {"Series": "Updated"}},
+        {"steps": [1, 2], "trash_folder": str(tmp_path / ".trash")},
+    )
+    assert processed.result == ItemResult.COMPLETED, processed.error_message
+    assert stat.S_IMODE(source.stat().st_mode) == source_mode
+
+
+@pytest.mark.parametrize("scope", ["manual", "library", "folder"])
+async def test_legacy_mass_embed_fills_missing_issue_web_and_credits(db_session, tmp_path, scope):
+    from pullbox.models.creator import Creator, IssueCreator
+
+    source = _create_test_cbr_as_zip(tmp_path / "issue.cbr")
+    tracked = await _create_tracked_library_file(db_session, source, library_root_path=tmp_path)
+    tracked.issue.comicvine_id = 234
+    creator = Creator(name="Example Writer")
+    db_session.add(creator)
+    await db_session.flush()
+    db_session.add(IssueCreator(issue_id=tracked.issue_id, creator_id=creator.id, role="writer"))
+    await db_session.flush()
+    config = {
+        "steps": [1, 2],
+        "scope": scope,
+        "file_paths": [str(source)],
+        "scan_folder": str(tmp_path),
+        "trash_folder": str(tmp_path / ".trash"),
+    }
+    executor = MassConvertPipelineExecutor()
+    context = await executor.build_job_context(db_session, config)
+    (item,) = await executor.generate_items(config, context)
+    result = executor.process_item(item, config, context)
+    assert result.result == ItemResult.COMPLETED, result.error_message
+    with zipfile.ZipFile(source.with_suffix(".cbz")) as archive:
+        assert "MetronInfo.xml" not in archive.namelist()
+        xml = ET.fromstring(archive.read("ComicInfo.xml"))
+    assert xml.findtext("Web") == "https://comicvine.gamespot.com/issue/4000-234/"
+    assert xml.findtext("Writer") == "Example Writer"
 
 
 class TestValidateConfig:
