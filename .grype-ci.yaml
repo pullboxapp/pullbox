@@ -1,11 +1,11 @@
 # Docker Hardened Images Python 3.14 on Debian 13.
 # Approved by Adam Hernandez on 2026-12-01 for shared CI only.
+# On 2026-12-03 Adam approved two additional not-fixed libexpat1 matches for shared CI only.
 # Re-review by 2026-12-08 or the next base-image refresh, whichever comes first.
 # Accepted risk, NOT fixes or false-positive claims. No deployment or release is authorized.
 # All other High/Critical findings and changed package versions remain blocking.
 # Debian trixie listed each advisory as open. Native dependency reachability remains unproven.
-# The reviewed arm64 image had 50 distinct High matches and zero Critical.
-# The December 1 raw scan matched all 50 prior package, version and fix-state entries.
+# The December 3 arm64 scan confirmed all 50 existing matches plus the two below; zero Critical.
 # The application rejects internal DTDs on legacy Expat inputs; this does not patch Expat.
 # Explicit fix-state means a newly available package fix cannot match these rules.
 
@@ -47,6 +47,18 @@ ignore:
       version: 2.9.0-1~deb13u1+dhi3
       type: deb
   - vulnerability: CVE-2026-118370
+    fix-state: not-fixed
+    package:
+      name: '^libexpat1$'
+      version: 2.9.0-1~deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-141595
+    fix-state: not-fixed
+    package:
+      name: '^libexpat1$'
+      version: 2.9.0-1~deb13u1+dhi3
+      type: deb
+  - vulnerability: CVE-2026-141596
     fix-state: not-fixed
     package:
       name: '^libexpat1$'
