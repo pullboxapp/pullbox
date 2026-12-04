@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator
     from typing import Any
 
-    from playwright.sync_api import Browser, Page
+    from playwright.sync_api import Browser, Locator, Page
 
 
 _TRACE_ENABLED = os.environ.get("PULLBOX_E2E_TRACE", "").strip().lower() in {
@@ -104,6 +104,28 @@ def capture_playwright_artifacts(
 
 
 # ── Helpers ────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def browse_fixture_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Locator, Path], None]:
+    """Expose this test's real directory as a mount shortcut, not a mock listing."""
+    from pullbox.api.v1 import filesystem
+
+    root = tmp_path.resolve()
+    link = filesystem.QuickLink(label="Test import folder", path=str(root), icon="folder")
+    monkeypatch.setattr(filesystem, "_discover_quick_links", lambda: [link])
+
+    def browse(picker: Locator, directory: Path) -> None:
+        parts = directory.resolve().relative_to(root).parts
+        picker.get_by_role("button", name=link.label, exact=True).click()
+        for part in parts:
+            picker.get_by_test_id("file-browser-directory-entry").get_by_text(
+                part, exact=True
+            ).click()
+
+    return browse
 
 
 def _find_free_port() -> int:

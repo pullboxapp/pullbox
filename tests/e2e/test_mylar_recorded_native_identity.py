@@ -22,7 +22,13 @@ pytestmark = pytest.mark.e2e
 @pytest.mark.parametrize("namespace", ["metron", "gcd"])
 @pytest.mark.parametrize("verified_link", [True, False])
 def test_missing_mylar_id_imports_from_the_verified_library_issue(
-    authed_page, seeded_server, tmp_path, browser_name, namespace, verified_link
+    authed_page,
+    seeded_server,
+    tmp_path,
+    browser_name,
+    namespace,
+    verified_link,
+    browse_fixture_directory,
 ):
     from zipfile import ZipFile
 
@@ -74,10 +80,7 @@ def test_missing_mylar_id_imports_from_the_verified_library_issue(
     expect(issue_page).to_have_url(f"{seeded_server}/issues/{native}?import_source=copy")
     issue_page.get_by_test_id("issue-action-import").click()
     picker = issue_page.get_by_test_id("file-browser-modal")
-    for folder in source.parent.resolve().parts[1:]:
-        picker.get_by_test_id("file-browser-directory-entry").get_by_text(
-            folder, exact=True
-        ).click()
+    browse_fixture_directory(picker, source.parent)
     with issue_page.expect_response(f"**/issues/{native}/import-file/start") as started:
         picker.get_by_test_id("file-browser-file-entry").get_by_text(
             source.name, exact=True

@@ -20,7 +20,7 @@ pytestmark = pytest.mark.e2e
 
 
 def test_issue_picker_preserves_both_documents_until_review(
-    authed_page, seeded_server, tmp_path, monkeypatch
+    authed_page, seeded_server, tmp_path, monkeypatch, browse_fixture_directory
 ):
     monkeypatch.setenv("PULLBOX_METADATA_PAIRED_IMPORT_WRITER_ENABLED", "false")
     get_settings.cache_clear()
@@ -33,8 +33,7 @@ def test_issue_picker_preserves_both_documents_until_review(
     page.goto(f"{seeded_server}/issues/{issue}")
     page.get_by_test_id("issue-action-import").click()
     picker = page.get_by_test_id("file-browser-modal")
-    for part in source.parent.resolve().parts[1:]:
-        picker.get_by_test_id("file-browser-directory-entry").get_by_text(part, exact=True).click()
+    browse_fixture_directory(picker, source.parent)
     with page.expect_response(f"**/issues/{issue}/import-file/start") as started:
         picker.get_by_test_id("file-browser-file-entry").get_by_text(
             source.name, exact=True

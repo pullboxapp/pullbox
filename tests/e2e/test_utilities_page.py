@@ -2474,6 +2474,66 @@ class TestUtilitiesPage:
         assert abs(metrics["width"] - metrics["viewportWidth"]) <= 1
         assert abs(metrics["height"] - metrics["viewportHeight"]) <= 1
 
+    def test_large_file_picker_bounds_rows_without_hiding_late_entries(
+        self, authed_page, seeded_server, tmp_path, browse_fixture_directory
+    ):
+        for index in range(201):
+            (tmp_path / f"Folder-{index:03}").mkdir()
+        (tmp_path / "late.cbr").touch()
+        (tmp_path / "Folder-200" / "inside.cbr").touch()
+        UtilitiesConverterPage(authed_page, seeded_server).goto()
+        authed_page.get_by_test_id("utilities-converter-browse-files").click()
+        picker = authed_page.get_by_test_id("file-browser-modal")
+        browse_fixture_directory(picker, tmp_path)
+        dirs = picker.get_by_test_id("file-browser-directory-entry")
+        expect(dirs.first).to_have_text("Folder-000")
+        expect(dirs).to_have_count(100)
+        next_page = picker.get_by_role("button", name="Next page", exact=True)
+        next_page.click()
+        expect(dirs.first).to_have_text("Folder-100")
+        next_page.click()
+        expect(dirs).to_have_count(1)
+        expect(next_page).to_be_disabled()
+        picker.get_by_test_id("file-browser-file-entry").get_by_text("late.cbr").click()
+        picker.get_by_role("button", name="Previous page", exact=True).click()
+        expect(dirs.first).to_have_text("Folder-100")
+        search = picker.get_by_role("searchbox", name="Filter this folder")
+        search.fill("NO-MATCH")
+        expect(picker.get_by_text("No matching entries.", exact=True)).to_be_visible()
+        search.fill("FOLDER-200")
+        dirs.get_by_text("Folder-200", exact=True).click()
+        file = picker.get_by_test_id("file-browser-file-entry").get_by_text("inside.cbr")
+        expect(file).to_be_visible()
+        expect(search).to_be_hidden()
+        file.click()
+        expect(picker.get_by_role("button", name="Add 2 Files", exact=True)).to_be_enabled()
+
+    def test_picker_filters_sixty_thousand_folders_on_mobile(self, authed_page, seeded_server):
+        # Exercise the real rendering cost without creating 60,000 directories on each runner.
+        listing = {
+            "path": "/many",
+            "parent": "/",
+            "quick_links": [],
+            "directories": [
+                {"name": f"Folder-{index:05}", "path": f"/many/Folder-{index:05}"}
+                for index in range(60_000)
+            ],
+            "files": [],
+        }
+        authed_page.route(
+            "**/api/v1/filesystem/browse?*", lambda route: route.fulfill(json=listing)
+        )
+        authed_page.set_viewport_size({"width": 390, "height": 844})
+        UtilitiesConverterPage(authed_page, seeded_server).goto()
+        authed_page.get_by_test_id("utilities-converter-browse-files").click()
+        picker = authed_page.get_by_test_id("file-browser-modal")
+        dirs = picker.get_by_test_id("file-browser-directory-entry")
+        expect(dirs).to_have_count(100)
+        picker.get_by_role("searchbox", name="Filter this folder").fill("59999")
+        expect(dirs).to_have_count(1)
+        expect(dirs).to_have_text("Folder-59999")
+        expect(dirs).to_be_in_viewport()
+
     def test_utilities_converter_file_browser_keeps_previous_directory_visible_while_loading(
         self,
         authed_page,

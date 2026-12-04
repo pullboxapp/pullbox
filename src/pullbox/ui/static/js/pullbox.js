@@ -1764,6 +1764,12 @@ function fileBrowserMixin(config) {
       parent: null,
       dirs: [],
       files: [],
+      pageDirs: [],
+      pageFiles: [],
+      pageSize: 100,
+      page: 1,
+      pageCount: 1,
+      filter: "",
       quickLinks: [],
       loading: false,
       error: "",
@@ -1813,7 +1819,9 @@ function fileBrowserMixin(config) {
       this.fileBrowser.multiSelect = selectionMode === "files" || selectionMode === "directories";
       this.fileBrowser._multiSelected = new Set();
       this.fileBrowser.allowedRoots = allowedRoots;
+      this.fileBrowser.dirs = [];
       this.fileBrowser.files = [];
+      this.setFileBrowserPage(1, "");
       this.fileBrowser.show = true;
       if (
         this.fileBrowser.fileMode &&
@@ -1859,8 +1867,10 @@ function fileBrowserMixin(config) {
         .then(function (data) {
           self.fileBrowser.path = data.path;
           self.fileBrowser.parent = data.parent;
-          self.fileBrowser.dirs = data.directories;
-          self.fileBrowser.files = data.files || [];
+          // The listing is a read-only snapshot. Only the visible page needs DOM rows.
+          self.fileBrowser.dirs = Object.freeze(data.directories);
+          self.fileBrowser.files = Object.freeze(data.files || []);
+          self.setFileBrowserPage(1, "");
           self.fileBrowser.quickLinks = data.quick_links || [];
         })
         .catch(function (err) {
@@ -1869,6 +1879,22 @@ function fileBrowserMixin(config) {
         .finally(function () {
           self.fileBrowser.loading = false;
         });
+    },
+
+    setFileBrowserPage: function (number, filter) {
+      var b = this.fileBrowser;
+      if (filter !== undefined) b.filter = filter;
+      var needle = b.filter.trim().toLowerCase();
+      var matches = function (entry) { return entry.name.toLowerCase().includes(needle); };
+      var dirs = needle ? b.dirs.filter(matches) : b.dirs;
+      var files = needle ? b.files.filter(matches) : b.files;
+      b.pageCount = Math.max(1, Math.ceil((dirs.length + files.length) / b.pageSize));
+      b.page = Math.min(Math.max(1, number), b.pageCount);
+      var start = (b.page - 1) * b.pageSize;
+      var end = start + b.pageSize;
+      b.pageDirs = dirs.slice(start, end);
+      b.pageFiles = files.slice(Math.max(0, start - dirs.length), Math.max(0, end - dirs.length));
+      if (this.$refs && this.$refs.fileBrowserListing) this.$refs.fileBrowserListing.scrollTop = 0;
     },
 
     applyFileBrowserSelection: function (selection) {
