@@ -986,3 +986,37 @@ jobs:
             echo "${TAGS}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  announce-edge:
+    name: Announce Published Edge
+    runs-on: [self-hosted, Linux, X64, ci]
+    needs: [build, push, sign]
+    if: github.repository == 'pullboxapp/pullbox' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
+    steps:
+      - name: Check out published edge source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.build-sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Post complete edge changelog to announcements
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_ANNOUNCEMENTS: ${{ secrets.DISCORD_WEBHOOK_ANNOUNCEMENTS }}
+          EDGE_VERSION: ${{ needs.build.outputs.image-version }}
+          EDGE_SHA: ${{ needs.build.outputs.build-sha }}
+          EDGE_TAG: ${{ needs.build.outputs.development-tag }}
+          EDGE_DIGEST: ${{ needs.push.outputs.image-digest }}
+        run: |
+          PYTHONPATH=src python3 -m pullbox.edge_discord_notifications \
+            --version "$EDGE_VERSION" \
+            --sha "$EDGE_SHA" \
+            --build-tag "$EDGE_TAG" \
+            --digest "$EDGE_DIGEST" \
+            --run-id "$GITHUB_RUN_ID"

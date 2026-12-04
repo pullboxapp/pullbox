@@ -138,6 +138,41 @@ workflow is green. Investigate and use **Re-run all jobs** or a new manual
 dispatch; do not bypass verification or manually point `edge` at an unsigned
 candidate.
 
+## Discord edge announcements
+
+After signing, verification, and promotion succeed in both registries, the
+Docker Release workflow posts to the existing announcements webhook. Configure
+`DISCORD_WEBHOOK_ANNOUNCEMENTS` in the app repository's Actions secrets. No
+additional webhook or support-bot configuration is required.
+
+Each publication is labeled **Edge / Preview** and identifies the application
+version, source commit, build tag, and image digest. Notes include complete new
+or edited entries from `CHANGELOG.md`'s Unreleased section since the previous
+successful edge publication. Wrapping-only changes do not repeat an entry.
+If no earlier edge publication exists, the latest stable ancestor tag supplies
+the baseline. A rebuild with no changed notes still announces its build identity
+and explains that no curated entries changed. Changelog and documentation links
+refer to the published commit rather than the moving `develop` branch.
+
+The first message contains an intentional `@here`, with everyone-mention parsing
+enabled for that fixed message text. User and role mentions remain disabled.
+Discord applies channel permissions and each member's notification settings;
+`@here` targets online members. Long notes continue in numbered messages without
+another mention or push notification. The formatter does not truncate entries.
+
+Each message has a separate delivery record in the `pullbox-discord-edge`
+GitHub Deployment environment. Confirmed messages are skipped on a notification
+retry. A reserved message without confirmed success blocks further delivery
+until a maintainer checks Discord and the workflow evidence, preventing an
+uncertain send from causing another ping. Notification failure does not undo
+the already published images. The notification job may be retried on its own;
+image-build, signing, and promotion retries still require **Re-run all jobs**.
+
+To inspect payloads without contacting Discord, use the notification module's
+`--dry-run` option and an explicit `--previous-sha`, together with the published
+`--version`, `--sha`, `--build-tag`, `--digest`, and `--run-id`. This preview reads
+both changelogs from Git and prints the payloads without reserving deliveries.
+
 ## Tester isolation and rollback
 
 Use a separate development container with separate host port, appdata/database,

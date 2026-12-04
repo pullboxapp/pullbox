@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Each successful edge image publication now posts its complete update to
+  Discord announcements, labeled Edge / Preview and linked to the published
+  source. The first message includes `@here`; long changelogs continue without
+  another ping, and confirmed messages are skipped when delivery is retried.
+
 - **Add Story Arc** can now preview and save GCD Local arcs such as *Countdown*
   that include unnumbered chapters (`[nn]`). Those entries keep their place in
   your reading order without creating library issues or starting downloads.
