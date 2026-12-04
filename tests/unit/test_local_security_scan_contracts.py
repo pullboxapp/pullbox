@@ -158,7 +158,7 @@ def test_local_and_remote_scanners_share_pins_and_blocking_policy() -> None:
                 assert guard < next(i for i, s in enumerate(steps) if s.get("with") is scan)
             else:
                 assert scan["config"] == (
-                    "${{ needs.build.outputs.edge-197 == 'true' "
+                    "${{ needs.build.outputs.edge-198 == 'true' "
                     "&& '.grype-ci.yaml' || '.grype.yaml' }}"
                 )
     makefile = (ROOT / "Makefile").read_text()
@@ -167,18 +167,26 @@ def test_local_and_remote_scanners_share_pins_and_blocking_policy() -> None:
 
 def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
-    grant = next((s for s in jobs["build"]["steps"] if s.get("id") == "edge-197"), None)
+    grant = next((s for s in jobs["build"]["steps"] if s.get("id") == "edge-198"), None)
     assert grant is not None, "the edge exception must be bound to the merged PR"
     assert "workflow_dispatch" in grant["if"] and "refs/heads/develop" in grant["if"]
-    assert "pullboxapp/pullbox" in grant["if"] and "/pulls/197" in grant["run"]
+    assert "pullboxapp/pullbox" in grant["if"] and "/pulls/200" in grant["run"]
     assert ".merge_commit_sha" in grant["run"] and '"$GITHUB_SHA"' in grant["run"]
-    assert jobs["build"]["outputs"]["edge-197"] == "${{ steps.edge-197.outputs.approved }}"
+    assert jobs["build"]["outputs"]["edge-198"] == "${{ steps.edge-198.outputs.approved }}"
+    app_sha = "bfe720976d50c0a9f26c848039cf0d8c9dd0676a"
+    assert f'bash scripts/check_edge_198_scope.sh {app_sha} "$GITHUB_SHA"' in grant["run"]
+    sign_steps = jobs["sign"]["steps"]
+    guard = next(s for s in sign_steps if s.get("run") == "bash scripts/check_ci_grype_review.sh")
+    assert guard["if"] == "needs.build.outputs.edge-198 == 'true'"
+    assert sign_steps.index(guard) < next(
+        i for i, s in enumerate(sign_steps) if s["name"] == "Promote verified development image"
+    )
     for arch in ("amd64", "arm64"):
         steps = jobs[f"build-{arch}"]["steps"]
-        check = next(s for s in steps if "check_edge_197_digest.sh" in s.get("run", ""))
-        assert check["if"] == "needs.build.outputs.edge-197 == 'true'"
+        check = next(s for s in steps if "check_edge_198_digest.sh" in s.get("run", ""))
+        assert check["if"] == "needs.build.outputs.edge-198 == 'true'"
         assert check["env"]["DIGEST"] == "${{ steps.build.outputs.digest }}"
-        assert check["run"] == f"bash scripts/check_edge_197_digest.sh {arch}"
+        assert check["run"] == f"bash scripts/check_edge_198_digest.sh {arch}"
         assert steps.index(check) < next(
             i
             for i, s in enumerate(steps)
@@ -191,7 +199,7 @@ def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
     ["none", "critical", "fix", "extra", "missing", "version", "arch", "revision", "ci_policy"],
 )
 def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change: str) -> None:
-    reviewed = ROOT / "tests/fixtures/security/edge-197.grype.yaml"
+    reviewed = ROOT / "tests/fixtures/security/edge-198.grype.yaml"
     findings = [
         {
             "artifact": {
@@ -236,8 +244,10 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
         "ignoredMatches": findings,
     }
     (tmp_path / "report.json").write_text(json.dumps(report))
-    policy = ROOT / ".grype-ci.yaml" if change == "ci_policy" else reviewed
-    shutil.copyfile(policy, tmp_path / ".grype-ci.yaml")
+    shutil.copyfile(reviewed, tmp_path / ".grype-ci.yaml")
+    if change == "ci_policy":
+        with (tmp_path / ".grype-ci.yaml").open("a") as stream:
+            stream.write("# unreviewed policy change\\n")
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     (scripts / "check_ci_grype_review.sh").write_text("exit 0\n")
@@ -246,7 +256,7 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
     scanner.write_text("#!/bin/sh\ncat report.json\n")
     scanner.chmod(0o755)
     result = subprocess.run(
-        ["bash", str(ROOT / "scripts/check_edge_197_digest.sh"), "amd64"],
+        ["bash", str(ROOT / "scripts/check_edge_198_digest.sh"), "amd64"],
         cwd=tmp_path,
         env={
             **os.environ,
@@ -265,6 +275,67 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
         assert result.returncode == 0, result.stderr
     else:
         assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "change", ["release_controls", "product", "dockerfile", "wrong_parent", "wrong_head"]
+)
+def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str) -> None:
+    # A real commit hook exports GIT_DIR/INDEX_FILE; never pass it to fixture Git.
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CEILING_DIRECTORIES": str(tmp_path.parent),
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgSign=false",
+                *args,
+            ],
+            cwd=tmp_path,
+            env=env,
+            text=True,
+            timeout=10,
+        ).strip()
+
+    git("init", "-q")
+    assert Path(git("rev-parse", "--show-toplevel")).resolve() == tmp_path.resolve()
+    git("commit", "--allow-empty", "-qm", "qualified application")
+    base = git("rev-parse", "HEAD")
+    path = tmp_path / {"product": "src/pullbox/app.py", "dockerfile": "docker/Dockerfile"}.get(
+        change, ".github/workflows/docker-release.yml"
+    )
+    path.parent.mkdir(parents=True)
+    path.write_text("changed\n")
+    git("add", ".")
+    git("commit", "-qm", "candidate")
+    head = git("rev-parse", "HEAD")
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/check_edge_198_scope.sh"),
+            head if change == "wrong_parent" else base,
+            base if change == "wrong_head" else head,
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) == (change == "release_controls"), result.stderr
 
 
 def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:

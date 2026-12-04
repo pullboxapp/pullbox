@@ -59,12 +59,15 @@ aggregates, preflight-only checks, release-sync shortcuts, skipped jobs, older
 successful runs superseded by failures, and another commit's checks do not
 qualify. Missing or malformed API evidence blocks publication.
 
-Only the edge built from PR #197's exact merge commit may use its reviewed
-inventory of 50 High findings, through 2026-12-08 UTC or the next base refresh,
-whichever comes first. Both final architecture digests must match that inventory
+The edge following PR #198 may use its reviewed inventory of 52 High findings
+only on the exact merge commit of the release-controls PR. Its first parent must
+be the merge of #198 (`bfe720976d50c0a9f26c848039cf0d8c9dd0676a`), with no
+application changes. The image identifies the controls merge as its revision.
+The approval ends after 2026-12-08 UTC or at the next base refresh, whichever
+comes first. Both final architecture digests must match the entire inventory,
 including package versions and fix states. A new Critical, an available fix,
-or a different inventory blocks promotion. Stable tags and other edge commits
-continue using the ordinary publication scan policy.
+or any inventory difference blocks promotion. This replaces the one-time #197
+grant; it does not change the policy for stable tags or other edge commits.
 
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful
