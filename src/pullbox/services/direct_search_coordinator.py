@@ -25,6 +25,7 @@ from pullbox.models.direct_acquisition import (
     DirectProviderConfig,
     DirectProviderState,
 )
+from pullbox.models.issue import IssueType
 from pullbox.providers.base import ReleaseResult
 from pullbox.providers.direct.client import DirectProviderClient, DirectProviderClientError
 from pullbox.providers.direct.contract import (
@@ -514,8 +515,10 @@ def _validate_direct_candidate(
         )
 
     accepted, declined = validate(release)
-    validation = accepted[0] if accepted else declined[0]
-    if validation.is_match or not _is_explicit_direct_pack_for_target(candidate, target):
+    if accepted:
+        return _check_single_issue_year(accepted[0], candidate, target, validator.year_tolerance)
+    validation = declined[0]
+    if not _is_explicit_direct_pack_for_target(candidate, target):
         return validation
     rejection_reason = validation.rejection_reason or ""
     if not (
@@ -534,6 +537,44 @@ def _validate_direct_candidate(
     if not accepted:
         return validation
     return replace(accepted[0], parsed=validation.parsed, release=release)
+
+
+def _check_single_issue_year(
+    validation: ValidationResult,
+    candidate: DirectCandidate,
+    target: IssueSearchTarget,
+    tolerance: int,
+) -> ValidationResult:
+    parsed = validation.parsed
+    if (
+        validation.year_match is not False
+        or target.issue_type is not IssueType.ISSUE
+        or parsed.issue_type is not IssueType.ISSUE
+        or parsed.issue_number is None
+        or parsed.is_pack
+        or len(candidate.parsed.issue_numbers) > 1
+        or parsed.year is None
+        or target.series_year is None
+        or parsed.volume_year == target.series_year
+    ):
+        return validation
+
+    # A single-issue filename may name the series start year OR the issue's store/cover year.
+    publication_years = target.year_context.publication_years
+    if not publication_years or any(
+        abs(parsed.year - year) <= tolerance for year in (*publication_years, target.series_year)
+    ):
+        return validation
+    return replace(
+        validation,
+        is_match=False,
+        rejection_code="direct_issue_year_mismatch",
+        rejection_reason=(
+            f"Release year {parsed.year} does not match the issue publication year "
+            f"({' or '.join(map(str, publication_years))}) or the series start year "
+            f"({target.series_year})."
+        ),
+    )
 
 
 def _is_explicit_direct_pack_for_target(

@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Direct downloads for a single issue no longer go to intervention when the
+  filename year conflicts with both the issue's known publication dates and
+  the series start year. The release remains available for the correct series.
+
 - In import Step 3, **Skip** now retries a briefly busy SQLite library. If the
   library is still busy, the file stays blocked and the page prompts you to
   try again instead of showing a server error.

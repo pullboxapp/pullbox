@@ -71,6 +71,87 @@ def _large_issue_target() -> IssueSearchTarget:
     return replace(_target(), issue_number=1_000_000.0)
 
 
+def _sonic_target() -> IssueSearchTarget:
+    return replace(
+        _target(),
+        series_title="Sonic the Hedgehog",
+        alternate_names=None,
+        series_year=1993,
+        release_year=1996,
+        issue_number=36,
+    )
+
+
+def _serve_sonic(provider: DirectSearchProvider, title: str, *numbers: str) -> None:
+    candidate = _candidate(provider, title).model_copy(
+        update={
+            "parsed": DirectParsedCandidate(
+                series_title="Sonic the Hedgehog", issue_numbers=list(numbers)
+            )
+        }
+    )
+    _Client.responses = {provider.provider_identity: [candidate]}
+
+
+@pytest.mark.parametrize("title", ["Sonic.The.Hedgehog.036.2021", "Sonic the Hedgehog #36 (2021)"])
+async def test_direct_year_conflict_rejects_only_the_wrong_sonic_run(title: str) -> None:
+    _reset()
+    provider = _provider("pullbox.getcomics", 10)
+    _serve_sonic(provider, title, "36")
+    original = _sonic_target()
+    old = await search_direct_issue_target(original, [provider], client_factory=_factory)
+    assert not old.matched
+    (wrong,) = old.rejected
+    assert wrong.validation.rejection_code == "direct_issue_year_mismatch"
+    assert all(str(y) in (wrong.validation.rejection_reason or "") for y in (2021, 1996, 1993))
+
+    reboot = replace(original, issue_id=18, series_id=8, series_year=2018, release_year=2021)
+    new = await search_direct_issue_target(reboot, [provider], client_factory=_factory)
+    assert not new.rejected
+    (right,) = new.matched
+    assert right.candidate.provider_candidate_id == wrong.candidate.provider_candidate_id
+    assert right.validation.confidence is MatchConfidence.HIGH
+
+
+@pytest.mark.parametrize(
+    ("title", "series_year", "release_year", "store_year", "years", "numbers"),
+    [
+        ("Sonic the Hedgehog #36 (1993)", 1993, 1996, None, 1, ["36"]),
+        ("Sonic the Hedgehog #36 (1992)", 1993, 1996, None, 1, ["36"]),
+        ("Sonic the Hedgehog #36 (1998)", 1993, 1996, None, 2, ["36"]),
+        ("Sonic the Hedgehog #36 (1996)", 1993, 1997, 1996, 0, ["36"]),
+        ("Sonic the Hedgehog #36", 1993, 1996, None, 1, ["36"]),
+        ("Sonic the Hedgehog #36 (2021)", 1993, None, None, 1, ["36"]),
+        ("Sonic the Hedgehog #36 (2021)", None, 1996, None, 1, ["36"]),
+        ("Sonic the Hedgehog v1993 #36 (2021)", 1993, 1996, None, 1, ["36"]),
+        ("Sonic the Hedgehog #35-37 (2021)", 1993, 1996, None, 1, ["35", "36", "37"]),
+        ("Sonic the Hedgehog #36 (2021)", 1993, 1996, None, 1, ["35", "36", "37"]),
+    ],
+)
+async def test_direct_year_gate_preserves_other_possible_matches(
+    title: str,
+    series_year: int | None,
+    release_year: int | None,
+    store_year: int | None,
+    years: int,
+    numbers: list[str],
+) -> None:
+    _reset()
+    provider = _provider("pullbox.getcomics", 10)
+    _serve_sonic(provider, title, *numbers)
+    target = replace(
+        _sonic_target(), series_year=series_year, release_year=release_year, store_year=store_year
+    )
+    outcome = await search_direct_issue_target(
+        target,
+        [provider],
+        client_factory=_factory,
+        validator_kwargs={"year_tolerance": years},
+    )
+    assert not outcome.rejected
+    assert len(outcome.matched) == 1
+
+
 @pytest.mark.parametrize("release_year", [2026, None])
 async def test_direct_results_use_publication_evidence_or_bounded_series_window(
     release_year: int | None,

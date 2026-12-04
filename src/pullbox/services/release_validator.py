@@ -224,12 +224,16 @@ class ReleaseValidator:
                 ignore_words=words,
                 fuzzy_high_threshold=fuzzy_high_threshold,
                 fuzzy_low_threshold=fuzzy_low_threshold,
-                year_tolerance=year_tolerance,
+                year_tolerance=self._year_tolerance,
                 warn_issue_mb=warn_issue_mb,
                 warn_collection_mb=warn_collection_mb,
             ),
             policy=SearchPolicy(),
         )
+
+    @property
+    def year_tolerance(self) -> int:
+        return self._year_tolerance
 
     def validate_results(
         self,
