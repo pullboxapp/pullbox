@@ -44,7 +44,13 @@ def content_hash(db):
 
 
 def build_snapshot(
-    path, version="20260913T050000Z", name="Batman", *, extra_issue=False, legacy_series=False
+    path,
+    version="20260913T050000Z",
+    name="Batman",
+    *,
+    extra_issue=False,
+    legacy_series=False,
+    numbered_series=(),
 ):
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(SCHEMA)
@@ -68,6 +74,16 @@ def build_snapshot(
                 "VALUES (2727,2727,'Legacy Series','')"
             )
             db.execute("INSERT INTO issues VALUES (272701,2727,'1','1','1','First',NULL,NULL,NULL)")
+        for series_id, title, year, first_issue_id in numbered_series:
+            db.execute("INSERT INTO series VALUES (?,?,?,1,1,NULL)", (series_id, title, year))
+            db.execute(
+                "INSERT INTO series_fts(rowid,series_id,name,aliases) VALUES (?,?,?,'')",
+                (series_id, series_id, title),
+            )
+            db.execute(
+                "INSERT INTO issues VALUES (?,?,'1','1','1','First',NULL,NULL,NULL)",
+                (first_issue_id, series_id),
+            )
         manifest = {
             "application_id": 0x50424332,
             "format_id": "pullbox-catalog-v2",
