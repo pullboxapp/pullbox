@@ -94,6 +94,16 @@
                             <input class="input-pb w-full" :id="'series-editor-value-' + field.key" :type="field.input_type === 'number' ? 'number' : 'text'" :step="field.input_type === 'number' ? '1' : null" x-model="drafts[field.key].value" @input="invalidate()" :disabled="busy">
                           </template>
                         </div>
+                        <template x-if="field.key === 'series.series_type' && volumeSelected()">
+                          <div class="space-y-1">
+                            <label class="flex items-center gap-2 text-sm text-pb-text">
+                              <input type="checkbox" class="checkbox-pb" x-model="applyVolume" @change="invalidate()" :disabled="busy">
+                              Apply Volume to eligible issues
+                            </label>
+                            <p class="text-xs text-pb-text-sec">Changes library records used for search. Annuals, specials, other explicit types, and comic files stay unchanged.</p>
+                            <p class="text-sm text-pb-text" role="status" x-show="applyVolume && reviewedInputs && preview.volume_issue_count != null" x-text="'Issues to change to Volume: ' + preview.volume_issue_count + '.'"></p>
+                          </div>
+                        </template>
                       </div>
                     </div>
                   </template>

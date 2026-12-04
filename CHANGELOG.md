@@ -311,6 +311,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Numbered book series such as *Bone* can now use **Edit metadata** to preview
+  and change eligible issue records to **Volume**, without rewriting comics.
+  Searching for one book no longer accepts a differently numbered volume
+  just because its subtitle matches.
+
 - Volume searches now recognize dated scene release tags such as
   `2019.Retail.Comic.eBook-Group` without mistaking them for a subtitle.
   Other volume numbers and conflicting subtitles still do not match, and

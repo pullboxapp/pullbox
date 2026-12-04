@@ -142,6 +142,114 @@ async def test_library_only_never_inspects_invalid_sidecars(
     assert path.read_bytes() == b"not json, deliberately unreadable"
 
 
+@pytest.mark.parametrize("already_volume", [False, True])
+async def test_preview_apply_volume_types_preserves_exceptions_and_files(
+    authenticated_client, sidecar_target, sec_db, metadata_queue, already_volume
+):
+    from pullbox.models.issue import IssueType
+    from pullbox.models.series import SeriesType
+    from pullbox.services.search_targets import load_issue_search_target
+
+    sid, folder, _ = sidecar_target
+    original = folder / "Bone 01.cbz"
+    original.write_bytes(b"original comic bytes")
+    async with sec_db.begin() as session:
+        series = await session.get(Series, sid)
+        series.series_type = SeriesType.STANDARD
+        rows = [
+            Issue(series_id=sid, issue_number=i, title=title, issue_type=kind, metadata_source=src)
+            for i, (title, kind, src) in enumerate(
+                [
+                    ("Out From Boneville", IssueType.ISSUE, "pullbox_catalog"),
+                    ("The Great Cow Race", IssueType.ISSUE, None),
+                    ("Annual", IssueType.ANNUAL, None),
+                    ("Special", IssueType.ISSUE, "comicvine"),
+                    ("Explicit import", IssueType.ISSUE, "provisional_import"),
+                    ("Hardcover", IssueType.HC, None),
+                ],
+                start=1,
+            )
+        ]
+        session.add_all(rows)
+        await session.flush()
+        iid = rows[0].id
+        session.add(
+            LibraryFile(
+                issue_id=iid,
+                library_root_id=series.library_root_id,
+                file_path=str(original),
+                file_name=original.name,
+                file_size=original.stat().st_size,
+                file_format=FileFormat.CBZ,
+                file_modified_at=datetime.now(UTC),
+            )
+        )
+    body = {"mode": "library_only", "edits": {"series_type": {"action": "set", "value": "volume"}}}
+    if already_volume:
+        await approve(authenticated_client, sid, body)
+        body["edits"]["series_type"] = {"action": "library"}
+    body["apply_volume_to_issues"] = True
+    path = endpoint(sid)
+    preview = await authenticated_client.post(
+        path + "/preview", json=body, headers=csrf(authenticated_client)
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["volume_issue_count"] == 2
+    async with sec_db() as session:
+        assert (await load_issue_search_target(session, iid)).issue_type == IssueType.ISSUE
+    async with sec_db.begin() as session:
+        # The count stays at two, but one of the approved targets changes.
+        (await session.get(Issue, iid)).issue_type = IssueType.ANNUAL
+        session.add(Issue(series_id=sid, issue_number=7, title="Ghost Circles"))
+    stale = await authenticated_client.post(
+        path + "/write",
+        json={**body, "review_key": preview.json()["review_key"]},
+        headers=csrf(authenticated_client),
+    )
+    assert stale.status_code == 409
+    async with sec_db.begin() as session:
+        assert (await session.get(Series, sid)).series_type == (
+            SeriesType.VOLUME if already_volume else SeriesType.STANDARD
+        )
+        (await session.get(Issue, iid)).issue_type = IssueType.ISSUE
+    await approve(authenticated_client, sid, body)
+    async with sec_db() as session:
+        assert (await session.get(Series, sid)).series_type == SeriesType.VOLUME
+        assert await session.scalar(
+            select(LibraryFile.file_path).where(LibraryFile.issue_id == iid)
+        ) == str(original)
+        assert (await load_issue_search_target(session, iid)).issue_type == IssueType.VOLUME
+        assert list(
+            await session.scalars(
+                select(Issue.issue_type).where(Issue.series_id == sid).order_by(Issue.issue_number)
+            )
+        ) == [
+            IssueType.VOLUME,
+            IssueType.VOLUME,
+            IssueType.ANNUAL,
+            IssueType.ISSUE,
+            IssueType.ISSUE,
+            IssueType.HC,
+            IssueType.VOLUME,
+        ]
+    assert original.read_bytes() == b"original comic bytes"
+    assert not (folder / "series.json").exists()
+
+
+@pytest.mark.parametrize("edits", [{}, {"series_type": {"action": "set", "value": "annual"}}])
+async def test_issue_volume_correction_requires_explicit_series_volume(
+    authenticated_client, sidecar_target, edits
+):
+    sid, _, _ = sidecar_target
+    response = await authenticated_client.post(
+        endpoint(sid) + "/preview",
+        headers=csrf(authenticated_client),
+        json={"mode": "library_only", "edits": edits, "apply_volume_to_issues": True},
+    )
+    assert response.status_code == 409
+    assert "Select Volume" in response.text
+
+
 async def test_editor_stale_approval_and_csrf_fail_without_saving(
     authenticated_client, sidecar_target, sec_db, metadata_queue
 ):
