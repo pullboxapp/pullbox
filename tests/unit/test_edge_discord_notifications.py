@@ -126,6 +126,12 @@ def test_same_source_rebuild_still_gets_an_honest_announcement() -> None:
     assert "No curated changelog" in payloads[0]["embeds"][0]["description"]
 
 
+def test_empty_full_changelog_does_not_claim_to_be_an_incremental_update() -> None:
+    payloads = edge.edge_payloads(BUILD, "", PREVIOUS_SHA, full_changelog=True)
+    assert "No curated entries in the current Unreleased section." in json.dumps(payloads)
+    assert "since the previous edge publish" not in json.dumps(payloads)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [("version", "2.0.0"), ("sha", "develop"), ("digest", "edge"), ("tag", "edge")],
@@ -355,6 +361,60 @@ def test_main_dry_run_uses_published_shas_and_makes_no_delivery_calls(monkeypatc
         == 0
     )
     assert "A new feature" in json.dumps(json.loads(capsys.readouterr().out))
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_full_changelog_is_opt_in_and_does_not_include_stable_history(
+    monkeypatch, capsys, full: bool
+) -> None:
+    def git(*arguments):
+        if arguments == ("merge-base", "--is-ancestor", PREVIOUS_SHA, SHA):
+            return ""
+        return {
+            ("show", f"{SHA}:CHANGELOG.md"): AFTER,
+            ("show", f"{PREVIOUS_SHA}:CHANGELOG.md"): BEFORE,
+        }[arguments]
+
+    monkeypatch.setattr(edge, "_git", git)
+    monkeypatch.setattr(edge, "deliver", lambda *_args: pytest.fail("Preview must not send"))
+    monkeypatch.setattr(edge, "github_request", lambda *_args: pytest.fail("Offline preview"))
+    arguments = [
+        "--version",
+        BUILD.version,
+        "--sha",
+        SHA,
+        "--build-tag",
+        BUILD.tag,
+        "--digest",
+        BUILD.digest,
+        "--run-id",
+        str(BUILD.run_id),
+        "--previous-sha",
+        PREVIOUS_SHA,
+        "--dry-run",
+    ]
+    if full:
+        arguments.append("--full-changelog")
+    assert edge.main(arguments) == 0
+    payloads = json.loads(capsys.readouterr().out)
+    descriptions = "\n".join(payload["embeds"][0]["description"] for payload in payloads)
+    assert ("Existing feature" in descriptions) is full
+    assert "A new feature" in descriptions
+    assert "Previously released feature" not in descriptions
+    assert ("Full current Unreleased changelog" in descriptions) is full
+    assert ("**Changes since:**" in descriptions) is not full
+    assert sum(payload.get("content", "").count("@here") for payload in payloads) == 1
+
+
+def test_workflow_full_changelog_is_an_explicit_dispatch_option() -> None:
+    workflow = yaml.safe_load(Path(".github/workflows/docker-release.yml").read_text())
+    option = workflow[True]["workflow_dispatch"]["inputs"]["full_edge_changelog"]
+    assert option["type"] == "boolean"
+    assert option["default"] is False
+    step = workflow["jobs"]["announce-edge"]["steps"][-1]
+    assert step["env"]["FULL_EDGE_CHANGELOG"] == "${{ inputs.full_edge_changelog }}"
+    assert "--full-changelog" in step["run"]
+    assert '"$FULL_EDGE_CHANGELOG" = "true"' in step["run"]
 
 
 def test_workflow_announces_only_after_verified_edge_promotion() -> None:

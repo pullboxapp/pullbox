@@ -15,6 +15,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      full_edge_changelog:
+        description: Include the full current Unreleased changelog in the edge announcement
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -104,7 +109,7 @@ jobs:
             echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Select the single approved edge inventory
+      - name: Select the approved single-build edge inventory
         id: edge-198
         if: github.repository == 'pullboxapp/pullbox' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
         env:
@@ -114,6 +119,12 @@ jobs:
           if [[ "$merged" == "$GITHUB_SHA" ]]; then
             bash scripts/check_edge_198_scope.sh bfe720976d50c0a9f26c848039cf0d8c9dd0676a "$GITHUB_SHA"
             echo "approved=true" >> "$GITHUB_OUTPUT"
+          else
+            followup="$(gh api 'repos/pullboxapp/pullbox/pulls?state=closed&head=pullboxapp:feature/edge-first-full-announcement' --jq '.[] | select(.merged_at != null and .base.ref == "develop" and .head.repo.full_name == "pullboxapp/pullbox") | .merge_commit_sha')"
+            if [[ "$followup" == "$GITHUB_SHA" ]]; then
+              bash scripts/check_edge_discord_scope.sh 9f2409e33795543fa48689e65fef487cc3e58bb7 "$GITHUB_SHA"
+              echo "approved=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - name: Extract version
@@ -1013,10 +1024,15 @@ jobs:
           EDGE_SHA: ${{ needs.build.outputs.build-sha }}
           EDGE_TAG: ${{ needs.build.outputs.development-tag }}
           EDGE_DIGEST: ${{ needs.push.outputs.image-digest }}
+          FULL_EDGE_CHANGELOG: ${{ inputs.full_edge_changelog }}
         run: |
+          args=()
+          if [ "$FULL_EDGE_CHANGELOG" = "true" ]; then
+            args+=(--full-changelog)
+          fi
           PYTHONPATH=src python3 -m pullbox.edge_discord_notifications \
             --version "$EDGE_VERSION" \
             --sha "$EDGE_SHA" \
             --build-tag "$EDGE_TAG" \
             --digest "$EDGE_DIGEST" \
-            --run-id "$GITHUB_RUN_ID"
+            --run-id "$GITHUB_RUN_ID" "${args[@]}"

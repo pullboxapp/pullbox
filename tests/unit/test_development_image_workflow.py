@@ -234,7 +234,10 @@ def test_dispatch_ref_guard_runs_before_checkout(
 
 def test_dev_metadata_is_fixed_and_distinct_per_build_attempt() -> None:
     workflow = _workflow()
-    assert workflow.get("on", workflow.get(True))["workflow_dispatch"] in ({}, None)
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"full_edge_changelog"}
+    assert inputs["full_edge_changelog"]["type"] == "boolean"
+    assert inputs["full_edge_changelog"]["default"] is False
     tags = _step("build", "Docker metadata")["with"]["tags"]
     assert "tag_override" not in tags
     assert "type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}" in tags
