@@ -180,6 +180,162 @@ def test_latest_failed_run_is_not_replaced_with_older_success(validator: Any) ->
         )
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "old-failure",
+        "old-step",
+        "old-sha",
+        "old-run",
+        "old-attempt",
+        "old-time",
+        "old-missing",
+        "old-duplicate",
+        "new-failure",
+        "new-skip",
+        "new-missing",
+        "stale-summary",
+        "missing-time",
+    ],
+)
+def test_selective_retry_requires_final_jobs_and_matching_retained_execution(
+    validator: Any, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    workflow = "workflow-hygiene.yml"
+    previous = _jobs(workflow, validator)
+    for job in previous:
+        job.update(started_at="2026-12-04T10:00:00Z", completed_at="2026-12-04T10:01:00Z")
+    current = copy.deepcopy(previous)
+    for job in current:
+        job["run_attempt"] = 2
+    retained, summary = current
+    previous[1]["conclusion"] = "failure"
+    summary.update(started_at="2026-12-04T11:01:00Z", completed_at="2026-12-04T11:02:00Z")
+    old = previous[0]
+    if change == "old-failure":
+        old["conclusion"] = "failure"
+    elif change == "old-step":
+        old["steps"][0]["conclusion"] = "skipped"
+    elif change == "old-sha":
+        old["head_sha"] = "b" * 40
+    elif change == "old-run":
+        old["run_id"] = 101
+    elif change == "old-attempt":
+        old["run_attempt"] = 2
+    elif change == "old-time":
+        old["started_at"] = "2026-12-04T10:00:01Z"
+    elif change == "old-missing":
+        previous.remove(old)
+    elif change == "old-duplicate":
+        previous.append(copy.deepcopy(old))
+    elif change == "new-failure":
+        retained["conclusion"] = "failure"
+    elif change == "new-skip":
+        retained["steps"][0]["conclusion"] = "skipped"
+    elif change == "new-missing":
+        current.remove(retained)
+    elif change == "stale-summary":
+        summary.update(started_at=old["started_at"], completed_at=old["completed_at"])
+        previous[1]["conclusion"] = "success"
+        retained.update(started_at="2026-12-04T11:00:01Z", completed_at="2026-12-04T11:00:05Z")
+    elif change == "missing-time":
+        del retained["started_at"]
+
+    def get_json(endpoint: str) -> dict[str, Any]:
+        assert (
+            endpoint == f"repos/{REPOSITORY}/actions/runs/100/attempts/1/jobs?per_page=100&page=1"
+        )
+        return {"total_count": len(previous), "jobs": previous}
+
+    monkeypatch.setattr(validator, "get_json", get_json)
+    run = _run(workflow, run_attempt=2, run_started_at="2026-12-04T11:00:00Z")
+    if change == "none":
+        assert validator.validate_evidence(workflow, run, _suite(), current, REPOSITORY, SHA) == [
+            "actionlint"
+        ]
+    else:
+        with pytest.raises(validator.ValidationError):
+            validator.validate_evidence(workflow, run, _suite(), current, REPOSITORY, SHA)
+
+
+@pytest.mark.parametrize("invalid", [None, "original_failure", "other_attempt_metadata"])
+def test_twice_retained_pass_traces_back_to_its_original_execution(
+    validator: Any, monkeypatch: pytest.MonkeyPatch, invalid: str | None
+) -> None:
+    workflow = "workflow-hygiene.yml"
+    current = _jobs(workflow, validator)
+    for i, job in enumerate(current):
+        hour = "10" if i == 0 else "13"
+        job.update(
+            run_attempt=3,
+            started_at=f"2026-12-04T{hour}:01:00Z",
+            completed_at=f"2026-12-04T{hour}:01:20Z",
+        )
+
+    def get_json(endpoint: str) -> dict[str, Any]:
+        base = f"repos/{REPOSITORY}/actions/runs/100/attempts/"
+        if endpoint == base + "2":
+            return _run(
+                workflow,
+                run_attempt=2,
+                run_started_at="2026-12-04T12:00:00Z",
+                head_sha="b" * 40 if invalid == "other_attempt_metadata" else SHA,
+            )
+        attempt = 2 if endpoint == base + "2/jobs?per_page=100&page=1" else 1
+        assert endpoint == base + f"{attempt}/jobs?per_page=100&page=1"
+        job = {**current[0], "run_attempt": attempt}
+        if attempt == 1 and invalid == "original_failure":
+            job["conclusion"] = "failure"
+        return {"total_count": 1, "jobs": [job]}
+
+    monkeypatch.setattr(validator, "get_json", get_json)
+    run = _run(workflow, run_attempt=3, run_started_at="2026-12-04T13:00:00Z")
+    if invalid:
+        with pytest.raises(validator.ValidationError):
+            validator.validate_evidence(workflow, run, _suite(), current, REPOSITORY, SHA)
+    else:
+        assert validator.validate_evidence(workflow, run, _suite(), current, REPOSITORY, SHA) == [
+            "actionlint"
+        ]
+
+
+@pytest.mark.parametrize("change", [{"id": 101}, {"run_attempt": 3}, {"conclusion": "failure"}])
+def test_retry_superseded_during_evidence_read_is_not_accepted(
+    validator: Any, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    for key, value in {
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "GITHUB_SHA": SHA,
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/develop",
+    }.items():
+        monkeypatch.setenv(key, value)
+    run = _run(run_attempt=2, run_started_at="2026-12-04T13:00:00Z")
+    reads = 0
+
+    def get_json(endpoint: str) -> dict[str, Any]:
+        nonlocal reads
+        if "/workflows/ci.yml/runs?" in endpoint:
+            reads += 1
+            return {"total_count": 1, "workflow_runs": [run if reads == 1 else {**run, **change}]}
+        if endpoint.endswith("/check-suites/200"):
+            return _suite()
+        assert "/actions/runs/100/attempts/2/jobs?" in endpoint
+        jobs = _jobs("ci.yml", validator)
+        for job in jobs:
+            job.update(
+                run_attempt=2,
+                started_at="2026-12-04T13:01:00Z",
+                completed_at="2026-12-04T13:02:00Z",
+            )
+        return {"total_count": len(jobs), "jobs": jobs}
+
+    monkeypatch.setattr(validator, "get_json", get_json)
+    assert validator.main() == 1
+    assert reads == 2
+
+
 def test_required_job_and_step_names_exist_in_actual_workflows(validator: Any) -> None:
     """Keep the gate tied to real matrix names and meaningful work, not synthetic fixtures."""
     for workflow, requirements in validator.REQUIRED_JOBS.items():

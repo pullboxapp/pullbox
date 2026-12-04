@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -86,7 +87,7 @@ def validate_evidence(
     jobs: list[dict[str, Any]],
     repository: str,
     sha: str,
-) -> None:
+) -> list[str]:
     expected = {
         "path": f".github/workflows/{workflow}",
         "event": "workflow_dispatch",
@@ -111,13 +112,22 @@ def validate_evidence(
     ):
         raise ValidationError(f"{workflow}: missing trusted GitHub Actions check provenance.")
 
+    return validate_jobs(workflow, run, jobs, repository, sha)
+
+
+def validate_jobs(
+    workflow: str, run: dict[str, Any], jobs: list[dict[str, Any]], repository: str, sha: str
+) -> list[str]:
+    """Check the final attempt first; earlier records never replace a missing or failed check."""
     run_id = _positive_id(run.get("id"))
     attempt = _positive_id(run.get("run_attempt"))
+    selected_jobs = {}
     for name, required_steps in REQUIRED_JOBS[workflow].items():
         matches = [job for job in jobs if job.get("name") == name]
         if len(matches) != 1:
             raise ValidationError(f"{workflow}: required job {name!r} is missing or duplicated.")
         job = matches[0]
+        selected_jobs[name] = job
         if any(
             job.get(key) != value
             for key, value in {
@@ -149,6 +159,71 @@ def validate_evidence(
                 raise ValidationError(
                     f"{workflow}: required step {step_name!r} did not run successfully."
                 )
+    return verify_retained_jobs(run, selected_jobs, repository) if attempt > 1 else []
+
+
+def _utc_time(value: Any) -> datetime:
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValidationError("Missing UTC execution timestamp on retry evidence.")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValidationError("Invalid retry execution timestamp.") from exc
+
+
+def verify_retained_jobs(
+    run: dict[str, Any], jobs: dict[str, dict[str, Any]], repository: str
+) -> list[str]:
+    """GitHub reissues job IDs on retry but retains the original execution times and steps."""
+    attempt = _positive_id(run["run_attempt"])
+    if attempt > 51:
+        raise ValidationError("Too many attempts to verify retry history.")
+    endpoint = f"repos/{repository}/actions/runs/{run['id']}/attempts"
+    cutoff = _utc_time(run.get("run_started_at"))
+    retained: list[str] = []
+    for number in range(attempt, 1, -1):
+        carried = {}
+        for name, job in jobs.items():
+            start, end = _utc_time(job.get("started_at")), _utc_time(job.get("completed_at"))
+            if end < start or start < cutoff < end:
+                raise ValidationError(f"{name}: inconsistent retry execution timestamps.")
+            if start < cutoff:
+                carried[name] = job
+        if not carried:
+            break
+        if number == attempt:
+            retained = sorted(carried)
+            if any(name.endswith(" Required") for name in carried):
+                raise ValidationError("The required aggregate did not run on this retry.")
+        prior = list_all(f"{endpoint}/{number - 1}/jobs", "jobs")
+        for name, job in carried.items():
+            matches = [record for record in prior if record.get("name") == name]
+            if len(matches) != 1 or matches[0].get("run_attempt") != number - 1:
+                raise ValidationError(f"{name}: missing or ambiguous prior attempt evidence.")
+            fields = (
+                "run_id",
+                "head_sha",
+                "started_at",
+                "completed_at",
+                "status",
+                "conclusion",
+                "steps",
+            )
+            if any(matches[0].get(key) != job[key] for key in fields):
+                raise ValidationError(f"{name}: prior execution does not match the retained pass.")
+        if number > 2:
+            metadata = get_json(f"{endpoint}/{number - 1}")
+            if metadata.get("run_attempt") != number - 1 or any(
+                metadata.get(key) != run[key]
+                for key in ("id", "head_sha", "path", "event", "head_branch")
+            ):
+                raise ValidationError("Prior attempt metadata belongs to a different validation.")
+            earlier = _utc_time(metadata.get("run_started_at"))
+            if earlier > cutoff:
+                raise ValidationError("Invalid attempt chronology.")
+            cutoff = earlier
+        jobs = carried
+    return retained
 
 
 def get_json(endpoint: str) -> dict[str, Any]:
@@ -199,16 +274,33 @@ def main() -> int:
         query = urlencode({"head_sha": sha, "event": "workflow_dispatch", "branch": "develop"})
         for workflow in REQUIRED_JOBS:
             base = f"repos/{repository}"
-            run = latest_run(
-                list_all(f"{base}/actions/workflows/{workflow}/runs?{query}", "workflow_runs")
-            )
+            runs_endpoint = f"{base}/actions/workflows/{workflow}/runs?{query}"
+            run = latest_run(list_all(runs_endpoint, "workflow_runs"))
             run_id = _positive_id(run.get("id"))
             attempt = _positive_id(run.get("run_attempt"))
             suite_id = _positive_id(run.get("check_suite_id"))
             suite = get_json(f"{base}/check-suites/{suite_id}")
             jobs = list_all(f"{base}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
-            validate_evidence(workflow, run, suite, jobs, repository, sha)
+            retained = validate_evidence(workflow, run, suite, jobs, repository, sha)
+            if attempt > 1:
+                latest = latest_run(list_all(runs_endpoint, "workflow_runs"))
+                if any(
+                    latest.get(key) != run[key]
+                    for key in (
+                        "id",
+                        "run_attempt",
+                        "head_sha",
+                        "check_suite_id",
+                        "status",
+                        "conclusion",
+                    )
+                ):
+                    raise ValidationError(
+                        f"{workflow}: validation changed while reading retry evidence."
+                    )
             print(f"Validated {workflow}: run {run_id}, attempt {attempt}, commit {sha}")
+            if retained:
+                print("Verified retained jobs: " + ", ".join(retained))
     except (
         ValidationError,
         KeyError,

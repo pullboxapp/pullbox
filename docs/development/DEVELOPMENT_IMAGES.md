@@ -75,7 +75,31 @@ If `develop` advances between validation and dispatch, validate the newly
 selected commit before retrying. The exact-SHA gate is also checked again before
 promoting `edge`, so a new failed or unfinished validation run blocks promotion.
 
-For a failed development image run, use **Re-run all jobs** or start a new manual
+**Retrying validation:** Let the original workflow finish. If a runner problem
+or a transient failure is understood and the commit has not changed, use
+**Re-run failed jobs** on that run (`gh run rerun <run-id> --failed`). GitHub
+reruns the failed jobs and their dependents. A source or workflow fix is a new
+commit and needs new validation. Investigate repeated failures rather than
+retrying until green.
+
+The publisher still requires the latest manual run on the exact `develop`
+commit and a complete, green final attempt. GitHub includes retained successful
+jobs in that attempt with their original execution times and steps. The gate
+corroborates those records against the preceding attempts of the same run and
+lists the retained jobs in its log. It never fills in a missing job, borrows
+steps from another execution, or substitutes an older pass for a newer failure.
+The required aggregate must run fresh. If GitHub cannot supply that evidence,
+use a full validation rerun. PR checks do not replace post-merge checks.
+
+The [non-publishing retry rehearsal](https://github.com/pullboxapp/pullbox/actions/runs/47421514532)
+shows this on a feature branch: the probe and summary reran, but `actionlint`
+kept its original execution across attempts. That branch cannot authorize an
+edge. In a [manual develop CI retry](https://github.com/pullboxapp/pullbox/actions/runs/35418284305),
+only Firefox and the required summary ran again; eight other required jobs
+retained their passing evidence.
+
+**Retrying publication is different.** For a failed development image run, use
+**Re-run all jobs** or start a new manual
 dispatch after resolving the failure. Do not selectively rerun a platform build,
 failed jobs, or the signing/promotion job: GitHub retains earlier preparation
 outputs during partial reruns, which could otherwise reuse an old build tag for
