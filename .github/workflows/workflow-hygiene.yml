@@ -84,7 +84,7 @@ jobs:
     name: actionlint
     needs: [release_sync_check, full_ci_check]
     if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
-    runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","checks"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -105,6 +105,15 @@ jobs:
             "$ACTIONLINT_IMAGE" \
             -shellcheck= -pyflakes=
 
+  retry-probe:
+    name: Rehearsal retry probe
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/rehearsal-validation-retries-dec04'
+    permissions: {}
+    steps:
+      - name: Fail only the first rehearsal attempt
+        run: test "$GITHUB_RUN_ATTEMPT" -gt 1
+
   # Stable aggregate required check for branch rulesets.
   workflow-hygiene-required:
     name: Workflow Hygiene Required
@@ -113,6 +122,7 @@ jobs:
       - release_sync_check
       - full_ci_check
       - actionlint
+      - retry-probe
     if: always()
     timeout-minutes: 5
     permissions:
