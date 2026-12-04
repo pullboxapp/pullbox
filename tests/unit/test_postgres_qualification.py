@@ -27,6 +27,9 @@ def test_gate_requires_mixed_folder_rollback_and_stale_conflict_recovery_on_both
     nodes = set(required_nodes())
     module = "tests/integration/test_postgres_mylar.py::"
     for major in (16, 18):
+        for flag in (True, False):
+            assert f"{module}test_review_series_title[{major}-{flag}]" in nodes
+            assert f"{module}test_reference_series_title[{major}-{flag}]" in nodes
         for provider in ("metron", "gcd"):
             assert f"{module}test_conflict_followup[{major}-{provider}]" in nodes
             for in_place in (False, True):

@@ -34,7 +34,10 @@ from pullbox.services.import_mylar_native_identity import (
     recorded_native_refs,
 )
 from pullbox.services.import_orphans import is_active_orphan_row, requires_orphan_issue_decision
-from pullbox.services.import_recovery_identity import conflicting_comicinfo_series
+from pullbox.services.import_recovery_identity import (
+    conflicting_comicinfo_series,
+    conflicts_with_review_series,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -291,15 +294,19 @@ def _build_recovery_file_rows(
             and has_recorded_mylar_issue(imp_file)
         )
         conflicting_title = None
+        review_series_disagrees = False
         if (
             suggested_issue_cv_id is None
             and not recorded_issue_unavailable
             and file_number is not None
             and len(issue_number_to_cv_ids.get(file_number, [])) == 1
         ):
-            if selected_title:
+            if selected_title and conflicts_with_review_series(
+                imp_file, selected_title, allow_trailing_issue_note=True
+            ):
+                review_series_disagrees = True
                 conflicting_title = conflicting_comicinfo_series(imp_file, selected_title)
-            if conflicting_title is None:
+            else:
                 suggested_issue_cv_id = issue_number_to_cv_ids[file_number][0]
 
         # A terminal retry has already checked these IDs and numbers together.
@@ -333,6 +340,7 @@ def _build_recovery_file_rows(
                 "matched_issue_cv_id": current_issue_cv_id,
                 "suggested_issue_cv_id": suggested_issue_cv_id,
                 "conflicting_comicinfo_series": conflicting_title,
+                "review_series_disagrees": review_series_disagrees,
                 "recorded_issue_unavailable": recorded_issue_unavailable,
                 "suggested_issue_label": (
                     issue_label_by_cv_id.get(suggested_issue_cv_id)

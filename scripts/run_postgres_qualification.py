@@ -54,6 +54,9 @@ def required_nodes() -> list[str]:
                 nodes.append(f"tests/integration/{module}.py::{test}[{major}-large-browser]")
     module = "tests/integration/test_postgres_mylar.py::"
     for major in (16, 18):
+        for flag in (True, False):
+            nodes.append(f"{module}test_review_series_title[{major}-{flag}]")
+            nodes.append(f"{module}test_reference_series_title[{major}-{flag}]")
         for interruption in ("outage", "cancel"):
             nodes.append(
                 "tests/integration/test_postgres_transfer_interruption.py::"

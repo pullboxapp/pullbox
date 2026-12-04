@@ -198,6 +198,8 @@
                         {% endif %}
                         {% if file.conflicting_comicinfo_series and not file.decision_locked %}
                           <p class="mt-2 text-xs text-pb-text-dim">ComicInfo names {{ file.conflicting_comicinfo_series }}, not {{ display_title }}. The issue number alone is not a match. If this file belongs to the other series, open the correct issue and use Import File.</p>
+                        {% elif file.review_series_disagrees and not file.decision_locked %}
+                          <p class="mt-2 text-xs text-pb-text-dim">This file points to a different series than {{ display_title }}. Check its contents before choosing an issue, or open the correct issue and use Import File.</p>
                         {% endif %}
                         {% if file.recorded_issue_unavailable %}
                           <p class="mt-2 text-xs text-pb-text-dim">The issue ID recorded by Mylar is not in this series catalog. Open the issue and check your copy. If it is missing, use Import File to copy the file without moving the original. Once you have the correct copy, skip this reference.</p>

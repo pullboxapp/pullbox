@@ -96,7 +96,7 @@ async def test_in_place_workers_serialize_retry_and_preserve_decisions(
     progress = []
     register = _mock_register_library_file()
 
-    async def refresh(session, _job, _item, file):
+    async def refresh(session, _job, _item, file, *, resolved_issue_id):
         nonlocal inspections
         inspections += 1
         # Revalidation refreshes metadata before progress, just like a remount.
