@@ -444,6 +444,7 @@ class TestTestConnection:
 
         assert result.healthy is True
         assert "21.1" in result.message
+        mock_call.assert_awaited_once_with("version")
         assert result.response_time_ms >= 0
 
     async def test_connection_refused(self) -> None:

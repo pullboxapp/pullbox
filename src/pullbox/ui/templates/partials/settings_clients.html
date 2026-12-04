@@ -762,7 +762,13 @@
                 <input type="text" x-model="form.remote_path" placeholder="/data/downloads"
                        autocomplete="off"
                        class="input-pb font-mono">
-                <p class="text-[11px] text-pb-text-dim mt-1">Path reported by the client; only set this when it differs from Pullbox.</p>
+                <p x-show="form.client_type !== 'nzbget'" class="text-[11px] text-pb-text-dim mt-1">Path reported by the client; only set this when it differs from Pullbox.</p>
+                <p x-show="form.client_type === 'nzbget'" class="text-[11px] text-pb-text-dim mt-1">
+                  If NZBGet and Pullbox use different paths for the same folder, enter the completed-download root from NZBGet here.
+                  For example, if NZBGet uses <code class="text-pb-text-sec">/rpool/media/comics_download</code>
+                  and Pullbox mounts it at <code class="text-pb-text-sec">/downloads</code>, use the first as Remote Path and the second as Download Directory.
+                  Leave Remote Path empty if both use the same path.
+                </p>
               </div>
 
               <div>
@@ -1481,6 +1487,9 @@ function clientsSettings() {
             : data.healthy
             ? `Connected successfully${ms}.`
             : (data.message || 'Connection failed.');
+          if (data.healthy && this.form.client_type === 'nzbget') {
+            this.testMessage += ' Download paths were not checked. If the containers use different paths, configure them in Advanced Settings.';
+          }
           if (this.editingId) this.setClientResult(this.editingId, { healthy: data.healthy, message: data.message || '' });
         })
         .catch(error => {

@@ -702,6 +702,34 @@ class TestSettingsPage:
         assert backdrop_box["y"] <= 1
         assert backdrop_box["height"] >= 1098
 
+    def test_nzbget_settings_explain_which_download_paths_are_checked(
+        self,
+        authed_page: Page,
+        seeded_server: str,
+    ) -> None:
+        SettingsPage(authed_page, seeded_server).goto("clients")
+        authed_page.get_by_test_id("settings-clients-add-client").first.click()
+        modal = authed_page.get_by_test_id("settings-clients-modal").first
+        modal.get_by_role("button").filter(has_text="NZBGet").click()
+        modal.locator('input[x-model="form.url"]').fill("http://nzbget:6789")
+        authed_page.route(
+            "**/api/v1/clients/test",
+            lambda route: route.fulfill(
+                json={
+                    "healthy": True,
+                    "message": "NZBGet v21.1",
+                    "response_time_ms": 5,
+                }
+            ),
+        )
+        modal.get_by_role("button", name="Test", exact=True).click()
+        expect(modal.locator('[x-ref="testResultBanner"]')).to_contain_text(
+            "Download paths were not checked"
+        )
+        modal.get_by_role("button", name="Advanced Settings", exact=True).click()
+        expect(modal.get_by_text("/rpool/media/comics_download", exact=True)).to_be_visible()
+        expect(modal.locator('input[x-model="form.remote_path"]:visible')).to_have_value("")
+
     def test_settings_indexers_add_modal_backdrop_covers_full_viewport(
         self,
         authed_page,

@@ -660,6 +660,26 @@ async def _run_post_processing(
 
         # If source is gone and destination doesn't exist either, we can't proceed.
         if comic_file is None:
+            if download.download_client is DownloadClientType.NZBGET:
+                message = (
+                    f"NZBGet reported: {download.downloaded_path}. "
+                    f"The completed download did not become visible to Pullbox "
+                    f"after {source_validation.attempts} checks. "
+                )
+                if str(probe_root) != download.downloaded_path:
+                    message += f"Pullbox checked: {probe_root}. "
+                message += (
+                    "In Settings > Download Clients, edit NZBGet and open Advanced Settings. "
+                    "If the containers use different paths, set Remote Path to NZBGet's "
+                    "completed-download root and Download Directory to the same folder as mounted "
+                    "in Pullbox. Check the download is still there, then retry post-processing."
+                )
+            else:
+                message = (
+                    f"Post-processing source did not become visible after "
+                    f"{source_validation.attempts} probe(s) and no file exists at "
+                    f"the destination: {probe_root}"
+                )
             log.error(
                 "post_processing_path_not_found",
                 source=str(probe_root),
@@ -667,10 +687,7 @@ async def _run_post_processing(
                 hint="Source path did not become visible and file is not already at the "
                 "destination. Check path mapping and shared-storage visibility.",
             )
-            raise FileNotFoundError(
-                f"Post-processing source did not become visible after {source_validation.attempts} "
-                f"probe(s) and no file exists at the destination: {probe_root}"
-            )
+            raise FileNotFoundError(message)
 
         # 5. Transfer the file using the shared ingest engine
         method = ingest_policy.post_processing_method
