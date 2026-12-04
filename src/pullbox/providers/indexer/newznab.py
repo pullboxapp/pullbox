@@ -13,6 +13,7 @@ import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -79,6 +80,11 @@ class NewznabIndexer:
     ) -> None:
         self._name = name
         self._base_url = url.rstrip("/")
+        endpoint = urlsplit(url)
+        path = endpoint.path.rstrip("/")
+        self._api_url = endpoint._replace(
+            path=path if path.endswith("/api") else f"{path}/api"
+        ).geturl()
         self._api_key = api_key
         self._client = httpx.AsyncClient(timeout=request_timeout)
         self._min_interval = 60.0 / rate_limit_per_minute
@@ -141,13 +147,11 @@ class NewznabIndexer:
         request_params: dict[str, Any] = (
             {"apikey": self._api_key, **params} if self._api_key else dict(params)
         )
-        url = f"{self._base_url}/api"
-
         log = logger.bind(indexer=self._name, function=params.get("t"))
         log.debug("newznab_request")
 
         try:
-            response = await self._client.get(url, params=request_params)
+            response = await self._client.get(self._api_url, params=request_params)
             response.raise_for_status()
         except httpx.TimeoutException:
             cooldown.defer(60)

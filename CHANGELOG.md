@@ -311,6 +311,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Newznab indexer tests and searches now accept either the base URL or the
+  full `/api` endpoint without appending `/api` twice.
+
 - Direct downloads for a single issue no longer go to intervention when the
   filename year conflicts with both the issue's known publication dates and
   the series start year. The release remains available for the correct series.
