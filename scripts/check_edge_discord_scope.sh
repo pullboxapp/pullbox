@@ -4,11 +4,15 @@
 set -euo pipefail
 base="${1:?missing approved application baseline}"
 head="${2:?missing controls merge}"
+parent="${3:-$base}"
 if [[ ! "$base" =~ ^[0-9a-f]{40}$ || ! "$head" =~ ^[0-9a-f]{40}$ ||
-      "$(git rev-parse HEAD)" != "$head" || "$(git rev-parse HEAD^1)" != "$base" ]]; then
-    echo "The selected release does not directly follow the approved application baseline." >&2
+      ! "$parent" =~ ^[0-9a-f]{40}$ ||
+      "$(git rev-parse HEAD)" != "$head" || "$(git rev-parse HEAD^1)" != "$parent" ]]; then
+    echo "The selected release does not directly follow the expected approved parent." >&2
     exit 1
 fi
+# Always compare the whole change against the original application baseline,
+# including when a narrow repair follows the already-approved controls merge.
 git diff --quiet --no-ext-diff --no-renames "$base" "$head" -- . \
     ':(exclude).grype-ci.yaml' \
     ':(exclude).grype.yaml' \

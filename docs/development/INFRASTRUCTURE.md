@@ -27,9 +27,10 @@ requirements.
 - CI runs the complete test suite and uploads coverage for Python 3.12, 3.13,
   and 3.14. The blocking 90% coverage gate applies to the production/default
   Python 3.14 runtime and local full CI.
-- Self-hosted Python matrix jobs use six pytest workers per Python version;
-  GitHub-hosted jobs retain five. Manual dispatch can explicitly select five
-  or six workers instead of the runner-specific default.
+- The unsplit Python 3.12 and 3.14 jobs use six pytest workers on self-hosted
+  runners and five on GitHub-hosted runners. Manual dispatch can select five
+  or six workers for those jobs. Python 3.13 uses three workers per named
+  group, with at most two groups running at once.
 - Python 3.12/3.13 CI jobs default to coverage.py's `sysmon` engine on both
   hosted and self-hosted runners. Manual dispatch can select `auto` (coverage.py's
   default), `ctrace` (the previous compatibility engine), or `sysmon` with
@@ -37,7 +38,7 @@ requirements.
   Python 3.14 always keeps `auto`. Every Python job uploads collector evidence
   for the controller and each worker; explicit engines, including the normal
   compatibility default, fail if coverage is missing or the engine falls back.
-  Test selection, worker counts, and coverage gates do not change.
+  Changing the engine does not alter test selection, worker counts, or gates.
 - This `sysmon` configuration measures statement coverage, without coverage
   plugins, dynamic contexts, or concurrency overrides. Python 3.12/3.13 do not
   support branch coverage with `sysmon`; revisit the engine choice before

@@ -20,6 +20,26 @@ on:
         description: Include the full current Unreleased changelog in the edge announcement
         type: boolean
         default: false
+      edge_review_inventory:
+        description: SHA-256 of the reviewed complete High inventory for both platforms (opt in)
+        type: string
+        default: ""
+      edge_review_sha:
+        description: Exact qualified develop SHA for this reviewed edge build
+        type: string
+        default: ""
+      edge_review_runtime_base:
+        description: Reviewed DHI runtime index digest (sha256:...)
+        type: string
+        default: ""
+      edge_review_builder_base:
+        description: Reviewed DHI builder index digest (sha256:...)
+        type: string
+        default: ""
+      edge_review_expires:
+        description: Review expiration in UTC (YYYY-MM-DDTHH:MM:SSZ), at most 48 hours ahead
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -28,6 +48,11 @@ env:
   GHCR_IMAGE: ghcr.io/${{ github.repository }}
   DOCKERHUB_IMAGE: docker.io/pullbox/pullbox
   PYTHON_DEFAULT: "3.14"
+  REVIEWED_EDGE_INVENTORY: ${{ inputs.edge_review_inventory }}
+  REVIEWED_EDGE_SHA: ${{ inputs.edge_review_sha }}
+  REVIEWED_EDGE_RUNTIME_BASE: ${{ inputs.edge_review_runtime_base }}
+  REVIEWED_EDGE_BUILDER_BASE: ${{ inputs.edge_review_builder_base }}
+  REVIEWED_EDGE_EXPIRES: ${{ inputs.edge_review_expires }}
 
 concurrency:
   group: docker-release-${{ github.ref || github.run_id }}
@@ -46,6 +71,7 @@ jobs:
       pull-requests: read
     outputs:
       edge-198: ${{ steps.edge-198.outputs.approved }}
+      reviewed-edge: ${{ steps.reviewed-edge.outputs.enabled }}
       image-tags: ${{ steps.meta.outputs.tags }}
       candidate-tags: ${{ steps.release-metadata.outputs.candidate_tags }}
       development-tag: ${{ steps.release-metadata.outputs.development_tag }}
@@ -93,6 +119,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/validate-development-image.py
 
+      - name: Resolve edge review request
+        id: reviewed-edge
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [[ -z "$REVIEWED_EDGE_INVENTORY$REVIEWED_EDGE_SHA$REVIEWED_EDGE_RUNTIME_BASE$REVIEWED_EDGE_BUILDER_BASE$REVIEWED_EDGE_EXPIRES" ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -m scripts.edge_review_authorization scope
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Requested edge review"
+            echo ""
+            printf -- '- Source: `%s`\n' "$REVIEWED_EDGE_SHA"
+            printf -- '- Reviewed inventory: `%s`\n' "$REVIEWED_EDGE_INVENTORY"
+            printf -- '- Runtime base: `%s`\n' "$REVIEWED_EDGE_RUNTIME_BASE"
+            printf -- '- Builder base: `%s`\n' "$REVIEWED_EDGE_BUILDER_BASE"
+            printf -- '- Expires: %s\n' "$REVIEWED_EDGE_EXPIRES"
+            echo ""
+            echo "Staging writes candidate digests to both public registries but does not move edge."
+            echo "Approve staging only after reviewing both complete preflight scans."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Resolve tag from trigger
         id: resolve-tag
         run: |
@@ -112,7 +161,7 @@ jobs:
 
       - name: Select the approved single-build edge inventory
         id: edge-198
-        if: github.repository == 'pullboxapp/pullbox' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+        if: github.repository == 'pullboxapp/pullbox' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && steps.reviewed-edge.outputs.enabled != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -181,13 +230,37 @@ jobs:
           annotations: |
             org.opencontainers.image.description=Modern comic book management and acquisition platform for self-hosted environments
 
+  review-edge-staging:
+    name: Approve reviewed edge staging
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: needs.build.outputs.reviewed-edge == 'true'
+    environment: edge-release-staging
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.build-sha }}
+
+      - name: Require recorded approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/require_edge_review.sh edge-release-staging
+
   # Build each platform on a separate Docker runner. Digests are pushed without
   # runnable tags so failed validation cannot publish a release.
   build-amd64:
     name: Build AMD64
     runs-on: [self-hosted, Linux, X64, docker]
-    needs: [build]
-    if: needs.build.outputs.is-release == 'true' || github.event_name == 'workflow_dispatch'
+    needs: [build, review-edge-staging]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.build.outputs.is-release == 'true' || github.event_name == 'workflow_dispatch') &&
+      ((github.event_name != 'workflow_dispatch' || inputs.edge_review_inventory == '') ||
+      (needs.build.outputs.reviewed-edge == 'true' && needs.review-edge-staging.result == 'success'))
     timeout-minutes: 45
     permissions:
       contents: read
@@ -236,6 +309,10 @@ jobs:
           username: ${{ secrets.DHI_USERNAME }}
           password: ${{ secrets.DHI_TOKEN }}
 
+      - name: Pin reviewed staging bases
+        if: needs.build.outputs.reviewed-edge == 'true'
+        run: bash scripts/require_reviewed_edge_bases.sh --dockerfile > "${RUNNER_TEMP}/reviewed-edge.Dockerfile"
+
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -264,7 +341,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: docker/Dockerfile
+          file: ${{ needs.build.outputs.reviewed-edge == 'true' && format('{0}/reviewed-edge.Dockerfile', runner.temp) || 'docker/Dockerfile' }}
           platforms: linux/amd64
           outputs: >-
             type=image,"name=${{ env.GHCR_IMAGE }},${{ env.DOCKERHUB_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
@@ -311,8 +388,12 @@ jobs:
   build-arm64:
     name: Build ARM64
     runs-on: [self-hosted, Linux, X64, docker]
-    needs: [build]
-    if: needs.build.outputs.is-release == 'true' || github.event_name == 'workflow_dispatch'
+    needs: [build, review-edge-staging]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.build.outputs.is-release == 'true' || github.event_name == 'workflow_dispatch') &&
+      ((github.event_name != 'workflow_dispatch' || inputs.edge_review_inventory == '') ||
+      (needs.build.outputs.reviewed-edge == 'true' && needs.review-edge-staging.result == 'success'))
     timeout-minutes: 60
     permissions:
       contents: read
@@ -366,6 +447,10 @@ jobs:
           username: ${{ secrets.DHI_USERNAME }}
           password: ${{ secrets.DHI_TOKEN }}
 
+      - name: Pin reviewed staging bases
+        if: needs.build.outputs.reviewed-edge == 'true'
+        run: bash scripts/require_reviewed_edge_bases.sh --dockerfile > "${RUNNER_TEMP}/reviewed-edge.Dockerfile"
+
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -394,7 +479,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: docker/Dockerfile
+          file: ${{ needs.build.outputs.reviewed-edge == 'true' && format('{0}/reviewed-edge.Dockerfile', runner.temp) || 'docker/Dockerfile' }}
           platforms: linux/arm64
           outputs: >-
             type=image,"name=${{ env.GHCR_IMAGE }},${{ env.DOCKERHUB_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
@@ -493,6 +578,7 @@ jobs:
             < scripts/verify_container_security_runtime.py
 
       - name: Run Grype scan
+        if: needs.build.outputs.reviewed-edge != 'true'
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         id: scan
         with:
@@ -504,7 +590,7 @@ jobs:
           config: ${{ needs.build.outputs.edge-198 == 'true' && '.grype-ci.yaml' || '.grype.yaml' }}
 
       - name: Upload SARIF to GitHub Security
-        if: always()
+        if: always() && needs.build.outputs.reviewed-edge != 'true'
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -604,15 +690,17 @@ jobs:
       packages: write
     outputs:
       image-digest: ${{ steps.inspect.outputs.digest }}
-      candidate-tags: ${{ steps.release-generation.outputs.candidate_tags }}
       generation-attempt: ${{ steps.release-generation.outputs.attempt }}
       development-tag: ${{ steps.release-generation.outputs.development_tag }}
-      image-tags: ${{ steps.release-generation.outputs.image_tags }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build.outputs.build-sha }}
+
+      - name: Check reviewed staging scope
+        if: needs.build.outputs.reviewed-edge == 'true'
+        run: python3 -m scripts.edge_review_authorization scope
 
       - name: Capture publication generation
         id: release-generation
@@ -836,11 +924,80 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  scan-reviewed-edge:
+    name: Scan staged edge for review
+    runs-on: ubuntu-latest
+    needs: [build, push]
+    if: needs.build.outputs.reviewed-edge == 'true'
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.build-sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to DHI
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DHI_USERNAME }}
+          password: ${{ secrets.DHI_TOKEN }}
+
+      - name: Scan both candidate architectures
+        env:
+          DIGEST: ${{ needs.push.outputs.image-digest }}
+        run: bash scripts/scan_reviewed_edge.sh "$DIGEST" "${RUNNER_TEMP}/reviewed-edge-staged"
+
+      - name: Upload complete staged edge scans
+        if: always() && github.run_attempt == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: reviewed-edge-staged-scans
+          path: ${{ runner.temp }}/reviewed-edge-staged/*.json
+          if-no-files-found: error
+          retention-days: 30
+
+  review-edge-promotion:
+    name: Approve public edge ${{ needs.push.outputs.image-digest }}
+    runs-on: ubuntu-latest
+    needs: [build, push, scan-reviewed-edge]
+    if: needs.build.outputs.reviewed-edge == 'true'
+    environment: edge-release-promotion
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      digest: ${{ steps.approval.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.build-sha }}
+
+      - name: Require recorded approval
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.push.outputs.image-digest }}
+        run: |
+          bash scripts/require_edge_review.sh edge-release-promotion
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
   sign:
     name: Sign Published Images
     runs-on: ubuntu-latest
-    needs: [build, push]
-    if: needs.build.outputs.is-release == 'true' || github.event_name == 'workflow_dispatch'
+    needs: [build, push, review-edge-promotion]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.push.result == 'success' &&
+      (needs.build.outputs.is-release == 'true' || github.event_name == 'workflow_dispatch') &&
+      ((github.event_name != 'workflow_dispatch' || inputs.edge_review_inventory == '') ||
+      (needs.build.outputs.reviewed-edge == 'true' && needs.review-edge-promotion.result == 'success'))
     timeout-minutes: 20
     permissions:
       contents: read
@@ -854,6 +1011,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build.outputs.build-sha }}
+
+      - name: Check reviewed signing scope
+        if: needs.build.outputs.reviewed-edge == 'true'
+        run: python3 -m scripts.edge_review_authorization scope
 
       - name: Set up Docker Buildx
         if: github.event_name == 'workflow_dispatch'
@@ -934,7 +1095,7 @@ jobs:
         run: python3 .github/scripts/validate-development-image.py
 
       - name: Authenticate to verify the reviewed DHI bases before promotion
-        if: needs.build.outputs.edge-198 == 'true'
+        if: needs.build.outputs.edge-198 == 'true' || needs.build.outputs.reviewed-edge == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: dhi.io
@@ -954,11 +1115,34 @@ jobs:
           bash scripts/check_edge_198_digest.sh amd64
           bash scripts/check_edge_198_digest.sh arm64
 
+      - name: Recheck reviewed edge candidate
+        if: needs.build.outputs.reviewed-edge == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.push.outputs.image-digest }}
+          REVIEWED_DIGEST: ${{ needs.review-edge-promotion.outputs.digest }}
+        run: |
+          if [[ "$DIGEST" != "$REVIEWED_DIGEST" ]]; then
+            echo "::error::Candidate digest does not match the recorded edge promotion approval."
+            exit 1
+          fi
+          bash scripts/scan_reviewed_edge.sh "$DIGEST" "${RUNNER_TEMP}/reviewed-edge-final"
+          bash scripts/require_edge_review.sh edge-release-promotion
+
+      - name: Upload complete pre-promotion edge scans
+        if: always() && needs.build.outputs.reviewed-edge == 'true' && github.run_attempt == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: reviewed-edge-final-scans
+          path: ${{ runner.temp }}/reviewed-edge-final/*.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Promote verified development image
         if: github.event_name == 'workflow_dispatch'
         env:
           DIGEST: ${{ needs.push.outputs.image-digest }}
-          TAGS: ${{ needs.push.outputs.image-tags }}
           BUILD_TAG: ${{ needs.push.outputs.development-tag }}
           GENERATION_ATTEMPT: ${{ needs.push.outputs.generation-attempt }}
         run: |
@@ -973,21 +1157,10 @@ jobs:
             exit 1
           fi
           for registry in "${GHCR_IMAGE}" "${DOCKERHUB_IMAGE}"; do
-            tag_args=()
-            while IFS= read -r tag; do
-              if [[ "${tag}" == "${registry}:"* ]]; then
-                suffix=${tag#${registry}:}
-                if [ "${suffix}" != "edge" ] && [ "${suffix}" != "${BUILD_TAG}" ]; then
-                  echo "::error::Unexpected development image tag."
-                  exit 1
-                fi
-                tag_args+=(--tag "${tag}")
-              fi
-            done <<< "${TAGS}"
-            if [ "${#tag_args[@]}" -ne 4 ]; then
-              echo "::error::Expected edge and a run-specific SHA tag for each registry."
-              exit 1
-            fi
+            # GitHub can suppress registry-reference job outputs when their public
+            # username is also a secret. Derive only the two permitted targets
+            # locally from the already-validated manifest generation instead.
+            tag_args=(--tag "${registry}:edge" --tag "${registry}:${BUILD_TAG}")
             # A single index source with no annotations is a carbon copy: its
             # digest, SBOM/provenance, and the verified signature remain intact.
             docker buildx imagetools create "${tag_args[@]}" "${registry}@${DIGEST}"
@@ -1028,7 +1201,8 @@ jobs:
 
       - name: Summary
         env:
-          TAGS: ${{ needs.push.outputs.image-tags }}
+          RELEASE_TAGS: ${{ needs.build.outputs.image-tags }}
+          BUILD_TAG: ${{ needs.push.outputs.development-tag }}
           BUILD_SHA: ${{ needs.build.outputs.build-sha }}
         run: |
           {
@@ -1041,7 +1215,14 @@ jobs:
             echo ""
             echo "**Published tags:**"
             echo '```'
-            echo "${TAGS}"
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              for registry in "$GHCR_IMAGE" "$DOCKERHUB_IMAGE"; do
+                echo "${registry}:edge"
+                echo "${registry}:${BUILD_TAG}"
+              done
+            else
+              echo "$RELEASE_TAGS"
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

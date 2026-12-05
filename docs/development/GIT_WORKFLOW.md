@@ -351,6 +351,44 @@ plugin keeps the normal full local suite. Rebalance `.github/e2e-groups.json`
 using recorded JUnit module durations when the slowest group grows; do not
 exclude tests to meet the time limit.
 
+#### CI reuse shadow measurement
+
+Each Python version still runs its full suite. Python 3.12 and 3.14 run
+unsplit. Python 3.13 runs four named jobs: release contracts, database
+lifecycle, metadata identity integration, and remaining Python. At most two
+groups run at once with three workers per group; the dispatch worker setting
+still applies to the unsplit lanes. The existing `Test (Python 3.13)` check
+compares every group's worker inventories with a separate full collection,
+then merges coverage and JUnit reports. All four jobs and the aggregate must
+pass. A same-run retry can rerun a failed group and its dependent checks
+without rerunning successful siblings. No evidence is borrowed from another
+workflow run or commit.
+
+After a successful execution, the
+test-results artifact includes `ci-reuse-shadow.json`, and the job summary shows
+the whole Python lane alongside the named release-contract and remaining-Python
+groups. The release-contract group includes the development-image, local
+scan, workflow-security, container-readiness and edge-notification test
+modules. Keep whole modules together, including checks that enumerate
+workflow files. This measurement does not move or omit tests.
+
+The report compares tracked inputs to the checked-out commit's first parent
+(the base for a PR merge checkout). A source match is only a candidate: there
+is no verified prior execution or full environment match. The model projects
+only the five named modules, Docker Release workflow and edge source-scope
+helper out of the remaining suite's inputs. All other tracked inputs, including
+application code, shared fixtures, runner setup, readiness code and scanner
+policies, remain dependencies of both groups. Re-audit direct readers before
+changing the projection. The group definition changed in schema 2, so do not
+compare its fingerprints directly to schema 1. Aggregate test duration sums
+parallel test work; it is not expected wall-clock savings. Unsplit reports
+record actual pytest elapsed time and the observed environment. Grouped
+reports label summed group elapsed time separately; use Actions job
+timestamps for wall-clock comparisons.
+
+Nothing reads or restores a cached test result. Production coverage, required
+checks, release qualification, and security verification are unchanged.
+
 ## 7. Pull Requests
 
 ### 7.1 Current Pullbox implementation

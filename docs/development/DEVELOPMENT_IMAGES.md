@@ -102,6 +102,57 @@ the signed immutable index. Signing-only retries retain the image generation,
 not an older vulnerability assessment. A newly available fix or finding blocks
 promotion without forcing an unrelated platform rebuild.
 
+### Reviewed public edge
+
+This path is opt-in and does not add ignores to either scan policy. Before
+merging or staging a reviewed release, build a private OCI candidate and
+review the complete AMD64 and ARM64 Grype JSON, including ignored matches.
+Record the reviewed DHI runtime and builder digests. The two architecture
+inventories must match the same reviewed fingerprint. The fingerprint is
+SHA-256 of the sorted, deduplicated array of all High or Critical
+`[id, package type, package name, package version, severity, fix state,
+sorted fixed versions]` rows, as compact JSON followed by a newline. An OCI
+preflight from an unmerged commit is evidence of the source and dependencies
+tested, not authorization to promote an image built from the eventual merge.
+
+Configure two GitHub environments, `edge-release-staging` and
+`edge-release-promotion`, restricted to the `develop` branch with a named
+required reviewer. The workflow checks the actual required-reviewer rule
+and recorded approval; an absent or unprotected environment cannot
+authorize an image. No registry secrets belong in these environments.
+
+After the preflight review and separate approval to merge, qualify the exact
+merge SHA with the four manual development validation workflows above.
+To request one reviewed build, fill in all five `edge_review_*` inputs on
+Docker Release: the exact qualified SHA, the reviewed inventory fingerprint,
+the runtime and builder index digests, and a UTC expiration within 48 hours.
+An omitted review request retains the default release path. For a public
+recap, also select `full_edge_changelog`.
+
+1. In the workflow, review the source, fingerprint, base digests and
+   expiration. **Staging approval permits public writes**: the existing
+   native builders upload content by digest, then assemble a staging tag
+   in both public registries. It does not move `edge`. Reject staging if
+   public candidate artifacts have not been authorized.
+2. After both staged scans succeed, inspect the
+   `reviewed-edge-staged-scans` artifact. Approve
+   `edge-release-promotion` only for the displayed index digest and
+   accepted findings. The review covers only this run, not another
+   dispatch or rebuild.
+3. The workflow signs and verifies that exact digest in both registries.
+   It rechecks current `develop`, approval, expiration, base digests,
+   and the fresh complete inventories immediately before promotion.
+   Critical, known-exploited or fixable High findings, an inventory change,
+   or incomplete evidence block promotion. The final raw reports are in
+   `reviewed-edge-final-scans`. Only a successful promotion triggers Discord.
+
+A reviewed Docker Release must complete on its first attempt, so rerunning
+jobs cannot inherit an approval after rebuilding a candidate. A failed
+reviewed run needs a fresh dispatch and reviews. This does not change
+ordinary exact-commit CI retries, the default edge path, or stable release
+checks. Expiration blocks reuse of an approval; it does not retract an
+already published image.
+
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful
 whole workflow runs: an informational CodeQL job failure may therefore prevent
