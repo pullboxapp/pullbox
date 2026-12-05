@@ -69,6 +69,14 @@ including package versions and fix states. A new Critical, an available fix,
 or any inventory difference blocks promotion. This replaces the one-time #197
 grant; it does not change the policy for stable tags or other edge commits.
 
+On December 4, the same exact inventory was also approved for one notification
+follow-up edge: only the merge of `feature/edge-first-full-announcement`, directly
+after `9f2409e33795543fa48689e65fef487cc3e58bb7`. Its allowlisted diff is limited
+to notification code, release controls, tests, changelog, and this runbook.
+The existing deadline, exact base digests, both-platform inventory checks, and
+rejection of new findings or newly available fixes are unchanged. No subsequent
+edge commit or stable release inherits this approval.
+
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful
 whole workflow runs: an informational CodeQL job failure may therefore prevent
@@ -154,11 +162,23 @@ the baseline. A rebuild with no changed notes still announces its build identity
 and explains that no curated entries changed. Changelog and documentation links
 refer to the published commit rather than the moving `develop` branch.
 
+For a first announcement or an intentional recap, explicitly select
+`full_edge_changelog=true` when dispatching Docker Release. It posts the entire
+current Unreleased section, labeled as a full changelog, without stable release
+history. This option defaults to false, so later publications stay incremental:
+
+```bash
+gh workflow run docker-release.yml --ref develop -f full_edge_changelog=true
+```
+
 The first message contains an intentional `@here`, with everyone-mention parsing
 enabled for that fixed message text. User and role mentions remain disabled.
 Discord applies channel permissions and each member's notification settings;
 `@here` targets online members. Long notes continue in numbered messages without
 another mention or push notification. The formatter does not truncate entries.
+The first delivery is confirmed only if Discord returns the expected message
+content and `mention_everyone=true`; otherwise it stops for review without
+retrying the ping. Its delivery record explicitly records `@here confirmed`.
 
 Each message has a separate delivery record in the `pullbox-discord-edge`
 GitHub Deployment environment. Confirmed messages are skipped on a notification
@@ -172,6 +192,7 @@ To inspect payloads without contacting Discord, use the notification module's
 `--dry-run` option and an explicit `--previous-sha`, together with the published
 `--version`, `--sha`, `--build-tag`, `--digest`, and `--run-id`. This preview reads
 both changelogs from Git and prints the payloads without reserving deliveries.
+Add `--full-changelog` to preview the full-note option offline.
 
 ## Tester isolation and rollback
 

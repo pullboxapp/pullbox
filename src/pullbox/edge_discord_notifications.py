@@ -81,7 +81,9 @@ def _entries(markdown: str) -> Iterator[tuple[str, str]]:
         yield category, text
 
 
-def edge_payloads(build: EdgeBuild, notes: str, previous_sha: str) -> list[dict[str, Any]]:
+def edge_payloads(
+    build: EdgeBuild, notes: str, previous_sha: str, *, full_changelog: bool = False
+) -> list[dict[str, Any]]:
     """Format all notes into bounded embeds, allowing one deliberate @here mention."""
     if not _SHA.fullmatch(previous_sha):
         raise ValueError("The edge changelog baseline must be an exact commit.")
@@ -98,16 +100,25 @@ def edge_payloads(build: EdgeBuild, notes: str, previous_sha: str) -> list[dict[
         notes,
     )
     if not notes.strip():
-        notes = "No curated changelog entries changed since the previous edge publish."
+        notes = (
+            "No curated entries in the current Unreleased section."
+            if full_changelog
+            else "No curated changelog entries changed since the previous edge publish."
+        )
     changelog_url = f"{_REPO_URL}/blob/{build.sha}/CHANGELOG.md#unreleased"
+    scope = (
+        "**Changelog:** Full current Unreleased changelog"
+        if full_changelog
+        else f"**Changes since:** [{previous_sha[:7]}]"
+        f"({_REPO_URL}/compare/{previous_sha}...{build.sha})"
+    )
     description = (
         "Development preview for testing.\n\n"
         f"**Build:** [{build.tag}]({_REPO_URL}/actions/runs/{build.run_id})\n"
         f"**Source:** [{build.sha[:7]}]({_REPO_URL}/commit/{build.sha})\n"
         f"**Image:** `ghcr.io/{_REPOSITORY}:edge`\n"
         f"**Digest:** `{build.digest}`\n"
-        f"**Changes since:** [{previous_sha[:7]}]"
-        f"({_REPO_URL}/compare/{previous_sha}...{build.sha})\n\n{notes}"
+        f"{scope}\n\n{notes}"
     )
     chunks = _split_description(description)
     payloads: list[dict[str, Any]] = []
@@ -254,6 +265,12 @@ def post_webhook(webhook_url: str, payload: dict[str, Any]) -> str:
     message_id = message.get("id") if isinstance(message, dict) else None
     if not isinstance(message_id, str) or not message_id.isdecimal():
         raise RuntimeError("Discord returned no message ID; review delivery before retrying.")
+    if payload.get("content", "").startswith("@here ") and (
+        message.get("content") != payload["content"] or message.get("mention_everyone") is not True
+    ):
+        raise RuntimeError(
+            "Discord did not confirm the @here mention; review delivery before retrying."
+        )
     return message_id
 
 
@@ -307,7 +324,8 @@ def deliver(build: EdgeBuild, payloads: list[dict[str, Any]], webhook_url: str) 
                 "state": "success",
                 "environment": _DELIVERY_ENVIRONMENT,
                 "log_url": f"{_REPO_URL}/actions/runs/{build.run_id}",
-                "description": f"Posted Discord message {message_id}",
+                "description": f"Posted Discord message {message_id}"
+                + ("; @here confirmed" if index == 1 else ""),
                 "auto_inactive": False,
             },
         )
@@ -337,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("version", "sha", "build-tag", "digest", "run-id"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--full-changelog", action="store_true")
     parser.add_argument("--previous-sha", help="Use an explicit baseline for an offline preview.")
     args = parser.parse_args(argv)
     try:
@@ -353,9 +372,11 @@ def main(argv: list[str] | None = None) -> int:
         _git("merge-base", "--is-ancestor", previous, build.sha)
         notes = unreleased_changes(
             _git("show", f"{build.sha}:CHANGELOG.md"),
-            _git("show", f"{previous}:CHANGELOG.md"),
+            "## [Unreleased]\n"
+            if args.full_changelog
+            else _git("show", f"{previous}:CHANGELOG.md"),
         )
-        payloads = edge_payloads(build, notes, previous)
+        payloads = edge_payloads(build, notes, previous, full_changelog=args.full_changelog)
         if args.dry_run:
             print(json.dumps(payloads, indent=2))
             return 0

@@ -194,6 +194,20 @@ def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
         )
 
 
+def test_next_edge_grant_is_bound_to_the_approved_notification_followup() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
+    grant = next(s for s in jobs["build"]["steps"] if s.get("id") == "edge-198")
+    assert "feature/edge-first-full-announcement" in grant["run"]
+    assert "state=closed" in grant["run"]
+    assert '.base.ref == "develop"' in grant["run"]
+    assert '.head.repo.full_name == "pullboxapp/pullbox"' in grant["run"]
+    assert ".merged_at != null" in grant["run"]
+    assert (
+        "bash scripts/check_edge_discord_scope.sh "
+        '9f2409e33795543fa48689e65fef487cc3e58bb7 "$GITHUB_SHA"'
+    ) in grant["run"]
+
+
 @pytest.mark.parametrize(
     "change",
     ["none", "critical", "fix", "extra", "missing", "version", "arch", "revision", "ci_policy"],
@@ -278,9 +292,19 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
 
 
 @pytest.mark.parametrize(
-    "change", ["release_controls", "product", "dockerfile", "wrong_parent", "wrong_head"]
+    "change",
+    [
+        "release_controls",
+        "announcement",
+        "product",
+        "dockerfile",
+        "policy",
+        "wrong_parent",
+        "wrong_head",
+    ],
 )
-def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str) -> None:
+@pytest.mark.parametrize("guard", ["check_edge_198_scope.sh", "check_edge_discord_scope.sh"])
+def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str, guard: str) -> None:
     # A real commit hook exports GIT_DIR/INDEX_FILE; never pass it to fixture Git.
     env = {
         "PATH": os.environ["PATH"],
@@ -313,10 +337,13 @@ def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str) 
     assert Path(git("rev-parse", "--show-toplevel")).resolve() == tmp_path.resolve()
     git("commit", "--allow-empty", "-qm", "qualified application")
     base = git("rev-parse", "HEAD")
-    path = tmp_path / {"product": "src/pullbox/app.py", "dockerfile": "docker/Dockerfile"}.get(
-        change, ".github/workflows/docker-release.yml"
-    )
-    path.parent.mkdir(parents=True)
+    path = tmp_path / {
+        "product": "src/pullbox/app.py",
+        "dockerfile": "docker/Dockerfile",
+        "announcement": "src/pullbox/edge_discord_notifications.py",
+        "policy": ".grype-ci.yaml",
+    }.get(change, ".github/workflows/docker-release.yml")
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("changed\n")
     git("add", ".")
     git("commit", "-qm", "candidate")
@@ -324,7 +351,7 @@ def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str) 
     result = subprocess.run(
         [
             "bash",
-            str(ROOT / "scripts/check_edge_198_scope.sh"),
+            str(ROOT / "scripts" / guard),
             head if change == "wrong_parent" else base,
             base if change == "wrong_head" else head,
         ],
@@ -335,7 +362,10 @@ def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str) 
         timeout=10,
         check=False,
     )
-    assert (result.returncode == 0) == (change == "release_controls"), result.stderr
+    allowed = change == "release_controls" or (
+        change == "announcement" and guard == "check_edge_discord_scope.sh"
+    )
+    assert (result.returncode == 0) == allowed, result.stderr
 
 
 def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:

@@ -126,6 +126,12 @@ def test_same_source_rebuild_still_gets_an_honest_announcement() -> None:
     assert "No curated changelog" in payloads[0]["embeds"][0]["description"]
 
 
+def test_empty_full_changelog_does_not_claim_to_be_an_incremental_update() -> None:
+    payloads = edge.edge_payloads(BUILD, "", PREVIOUS_SHA, full_changelog=True)
+    assert "No curated entries in the current Unreleased section." in json.dumps(payloads)
+    assert "since the previous edge publish" not in json.dumps(payloads)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [("version", "2.0.0"), ("sha", "develop"), ("digest", "edge"), ("tag", "edge")],
@@ -202,6 +208,12 @@ def test_successful_parts_are_not_resent_or_repinged_on_retry(monkeypatch) -> No
         for method, endpoint, payload in calls
         if method == "POST" and endpoint.endswith("/deployments")
     ]
+    confirmed = [
+        payload
+        for method, endpoint, payload in calls
+        if method == "POST" and endpoint.endswith("/statuses")
+    ]
+    assert "@here confirmed" in confirmed[0]["description"]
     _fake_deliveries(monkeypatch, stored)
     assert edge.deliver(BUILD, payloads, "https://discord.com/api/webhooks/123/token") == 0
     assert len(posted) == 1
@@ -263,7 +275,15 @@ def test_webhook_waits_for_confirmation_and_uses_explicit_mentions(monkeypatch) 
 
     def urlopen(request, *, timeout):
         captured.update(url=request.full_url, timeout=timeout, payload=json.loads(request.data))
-        return BytesIO(b'{"id": "123"}')
+        return BytesIO(
+            json.dumps(
+                {
+                    "id": "123",
+                    "content": captured["payload"]["content"],
+                    "mention_everyone": True,
+                }
+            ).encode()
+        )
 
     monkeypatch.setattr(edge, "urlopen", urlopen)
     payload = edge.edge_payloads(BUILD, "- Notes mention @everyone and <@123>.", PREVIOUS_SHA)[0]
@@ -274,6 +294,31 @@ def test_webhook_waits_for_confirmation_and_uses_explicit_mentions(monkeypatch) 
     assert captured["timeout"] == 30
     assert captured["payload"]["content"] == "@here A new Pullbox edge build is available."
     assert captured["payload"]["allowed_mentions"] == {"parse": ["everyone"]}
+
+
+@pytest.mark.parametrize("echo,mentioned", [(True, False), (True, None), (False, True)])
+def test_discord_must_confirm_the_here_mention_without_retrying(
+    monkeypatch, echo, mentioned
+) -> None:
+    attempts = []
+    payload = edge.edge_payloads(BUILD, "- Full notes.", PREVIOUS_SHA)[0]
+
+    def urlopen(request, *, timeout):
+        attempts.append(request)
+        return BytesIO(
+            json.dumps(
+                {
+                    "id": "123",
+                    "content": payload["content"] if echo else "",
+                    "mention_everyone": mentioned,
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(edge, "urlopen", urlopen)
+    with pytest.raises(RuntimeError, match=r"@here.*review"):
+        edge.post_webhook("https://discord.com/api/webhooks/123/token", payload)
+    assert len(attempts) == 1
 
 
 def test_unconfirmed_webhook_never_exposes_the_webhook_secret(monkeypatch) -> None:
@@ -355,6 +400,60 @@ def test_main_dry_run_uses_published_shas_and_makes_no_delivery_calls(monkeypatc
         == 0
     )
     assert "A new feature" in json.dumps(json.loads(capsys.readouterr().out))
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_full_changelog_is_opt_in_and_does_not_include_stable_history(
+    monkeypatch, capsys, full: bool
+) -> None:
+    def git(*arguments):
+        if arguments == ("merge-base", "--is-ancestor", PREVIOUS_SHA, SHA):
+            return ""
+        return {
+            ("show", f"{SHA}:CHANGELOG.md"): AFTER,
+            ("show", f"{PREVIOUS_SHA}:CHANGELOG.md"): BEFORE,
+        }[arguments]
+
+    monkeypatch.setattr(edge, "_git", git)
+    monkeypatch.setattr(edge, "deliver", lambda *_args: pytest.fail("Preview must not send"))
+    monkeypatch.setattr(edge, "github_request", lambda *_args: pytest.fail("Offline preview"))
+    arguments = [
+        "--version",
+        BUILD.version,
+        "--sha",
+        SHA,
+        "--build-tag",
+        BUILD.tag,
+        "--digest",
+        BUILD.digest,
+        "--run-id",
+        str(BUILD.run_id),
+        "--previous-sha",
+        PREVIOUS_SHA,
+        "--dry-run",
+    ]
+    if full:
+        arguments.append("--full-changelog")
+    assert edge.main(arguments) == 0
+    payloads = json.loads(capsys.readouterr().out)
+    descriptions = "\n".join(payload["embeds"][0]["description"] for payload in payloads)
+    assert ("Existing feature" in descriptions) is full
+    assert "A new feature" in descriptions
+    assert "Previously released feature" not in descriptions
+    assert ("Full current Unreleased changelog" in descriptions) is full
+    assert ("**Changes since:**" in descriptions) is not full
+    assert sum(payload.get("content", "").count("@here") for payload in payloads) == 1
+
+
+def test_workflow_full_changelog_is_an_explicit_dispatch_option() -> None:
+    workflow = yaml.safe_load(Path(".github/workflows/docker-release.yml").read_text())
+    option = workflow[True]["workflow_dispatch"]["inputs"]["full_edge_changelog"]
+    assert option["type"] == "boolean"
+    assert option["default"] is False
+    step = workflow["jobs"]["announce-edge"]["steps"][-1]
+    assert step["env"]["FULL_EDGE_CHANGELOG"] == "${{ inputs.full_edge_changelog }}"
+    assert "--full-changelog" in step["run"]
+    assert '"$FULL_EDGE_CHANGELOG" = "true"' in step["run"]
 
 
 def test_workflow_announces_only_after_verified_edge_promotion() -> None:
