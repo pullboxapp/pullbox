@@ -460,8 +460,13 @@ def test_main_rejects_feature_dispatch_before_fetching_evidence(
 
 @pytest.mark.parametrize("signature_failure", ["", "ghcr", "dockerhub"])
 @pytest.mark.parametrize("generation_attempt,signing_attempt", [(1, 1), (1, 2), (2, 2), (2, 3)])
+@pytest.mark.parametrize("tag_output", ["available", "suppressed", "unexpected"])
 def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
-    signature_failure: str, generation_attempt: int, signing_attempt: int, tmp_path: Path
+    signature_failure: str,
+    generation_attempt: int,
+    signing_attempt: int,
+    tag_output: str,
+    tmp_path: Path,
 ) -> None:
     """Execute the actual shell steps with fake commands; never contact Docker or a registry."""
     digest = "sha256:" + "b" * 64
@@ -508,7 +513,15 @@ def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
             "DOCKERHUB_IMAGE": dockerhub,
             "DIGEST": digest,
             "BUILD_TAG": tag,
-            "TAGS": f"{ghcr}:edge\n{ghcr}:{tag}\n{dockerhub}:edge\n{dockerhub}:{tag}",
+            # GitHub omits a job output when a public registry username is also
+            # configured as a secret. Signing and promotion must not depend on it.
+            "TAGS": (
+                f"{ghcr}:edge\n{ghcr}:{tag}\n{dockerhub}:edge\n{dockerhub}:{tag}"
+                if tag_output == "available"
+                else "untrusted.example/other:latest"
+                if tag_output == "unexpected"
+                else ""
+            ),
             "SIGNATURE_FAILURE": signature_failure,
             "CERTIFICATE_IDENTITY": "https://github.com/pullboxapp/pullbox/.github/workflows/docker-release.yml@refs/heads/develop",
             "CERTIFICATE_OIDC_ISSUER": "https://token.actions.githubusercontent.com",
@@ -528,6 +541,23 @@ def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
             f"--tag {registry}:{tag} {registry}@{digest}"
             for registry in (ghcr, dockerhub)
         ]
+
+
+def test_promotion_does_not_transfer_registry_references_as_job_outputs() -> None:
+    jobs = _workflow()["jobs"]
+    assert set(jobs["push"]["outputs"]) == {
+        "image-digest",
+        "generation-attempt",
+        "development-tag",
+    }
+    promote = _step("sign", "Promote verified development image")
+    assert "TAGS" not in promote["env"]
+    assert "needs.push.outputs.image-tags" not in str(jobs["sign"])
+    assert "needs.push.outputs.candidate-tags" not in str(jobs["sign"])
+    summary = _step("sign", "Summary")
+    assert summary["env"]["BUILD_TAG"] == "${{ needs.push.outputs.development-tag }}"
+    assert "${registry}:edge" in summary["run"]
+    assert "${registry}:${BUILD_TAG}" in summary["run"]
 
 
 def test_selective_rerun_cannot_promote_rebuilt_digest_under_prior_attempt_tag(
