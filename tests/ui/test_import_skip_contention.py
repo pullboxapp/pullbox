@@ -64,10 +64,24 @@ async def test_skip_contended_file(authenticated_client, sec_db, tmp_path, conte
     url = f"/import/{job}/files/{target_id}/safety/skip?status=fix_source"
     headers = {**csrf(authenticated_client), "HX-Request": "true"}
     saw_busy = asyncio.Event()
+    busy_count = 0
+    scope_reads = 0
+    engine = sec_db.kw["bind"].sync_engine
 
-    @event.listens_for(sec_db.kw["bind"].sync_engine, "handle_error")
+    @event.listens_for(engine, "before_cursor_execute")
+    def count_scope_reads(conn, cursor, statement, parameters, context, executemany):
+        nonlocal scope_reads
+        if statement.startswith("SELECT ") and any(
+            f"\nFROM {table} " in statement
+            for table in ("import_jobs", "import_files", "import_series")
+        ):
+            scope_reads += 1
+
+    @event.listens_for(engine, "handle_error")
     def record_contention(context):
+        nonlocal busy_count
         if getattr(context.original_exception, "sqlite_errorcode", 0) == sqlite3.SQLITE_BUSY:
+            busy_count += 1
             saw_busy.set()
 
     async def assert_state(expected):
@@ -103,6 +117,10 @@ async def test_skip_contended_file(authenticated_client, sec_db, tmp_path, conte
             assert response.headers["Retry-After"] == "1"
             assert response.json()["error"]["code"] == "IMPORT_REVIEW_SKIP_BUSY"
             assert elapsed < 4
+            assert busy_count == 3
+            if contention == "sustained-writer":
+                # Validate job, file and parent scope in one read on each real retry.
+                assert scope_reads == busy_count
             await assert_state(ImportedFileStatus.SAFETY_BLOCKED)
             writer.rollback()
             response = await authenticated_client.post(url, headers=headers)

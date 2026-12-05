@@ -17,6 +17,16 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT = ROOT / ".github" / "scripts" / "validate-development-image.py"
 REPOSITORY = "pullboxapp/pullbox"
 SHA = "a" * 40
+PYTHON_313_REQUIRED_EVIDENCE = {
+    "Test (Python 3.13, release-contracts)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13, database-lifecycle)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13, metadata-identity-integration)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13, remaining-python)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13)": (
+        "Verify Python 3.13 group coverage",
+        "Combine Python 3.13 coverage",
+    ),
+}
 
 
 def _workflow(name: str = "docker-release.yml") -> dict[str, Any]:
@@ -105,6 +115,55 @@ def test_each_browser_has_four_required_e2e_groups_and_coverage_audit(validator:
         for group in range(1, 5):
             assert f"E2E Tests ({browser}, group {group}/4)" in requirements
     assert requirements["E2E Coverage"] == ("Verify complete E2E coverage",)
+
+
+def test_python_313_requires_all_four_shards_and_combined_coverage(validator: Any) -> None:
+    requirements = validator.REQUIRED_JOBS["ci.yml"]
+    assert {name: steps for name, steps in requirements.items() if "Python 3.13" in name} == (
+        PYTHON_313_REQUIRED_EVIDENCE
+    )
+    assert requirements["Test (Python 3.12)"] == ("Run tests with coverage",)
+    assert requirements["Test (Python 3.14)"] == ("Run tests with coverage",)
+
+
+def test_python_313_shard_retry_retains_other_successful_shards(validator: Any) -> None:
+    jobs = _jobs("ci.yml", validator)
+    rerun = {"Test (Python 3.13, release-contracts)", "Test (Python 3.13)", "CI Required"}
+    for job in jobs:
+        if job["name"] in rerun:
+            job["run_attempt"] = 2
+    validator.validate_evidence("ci.yml", _run(run_attempt=2), _suite(), jobs, REPOSITORY, SHA)
+
+
+@pytest.mark.parametrize(
+    ("name", "step_name"),
+    [(name, step) for name, steps in PYTHON_313_REQUIRED_EVIDENCE.items() for step in steps],
+)
+@pytest.mark.parametrize(
+    "damage",
+    ["missing-job", "failed-job", "wrong-commit", "wrong-run", "missing-step", "skipped-step"],
+)
+def test_python_313_aggregate_cannot_mask_missing_or_failed_evidence(
+    validator: Any, name: str, step_name: str, damage: str
+) -> None:
+    jobs = _jobs("ci.yml", validator)
+    job = next(job for job in jobs if job["name"] == name)
+    step = next(step for step in job["steps"] if step["name"] == step_name)
+    if damage == "missing-job":
+        jobs.remove(job)
+    elif damage == "failed-job":
+        job["conclusion"] = "failure"
+    elif damage == "wrong-commit":
+        job["head_sha"] = "b" * 40
+    elif damage == "wrong-run":
+        job["run_id"] = 99
+    elif damage == "missing-step":
+        job["steps"].remove(step)
+    else:
+        step["conclusion"] = "skipped"
+
+    with pytest.raises(validator.ValidationError, match=r"Python 3\.13"):
+        validator.validate_evidence("ci.yml", _run(), _suite(), jobs, REPOSITORY, SHA)
 
 
 @pytest.mark.parametrize("browser", ["chromium", "firefox"])
@@ -236,6 +295,9 @@ def test_required_job_and_step_names_exist_in_actual_workflows(validator: Any) -
                             "${{ matrix.group }}", str(entry.get("group", ""))
                         )
                     ] = steps
+            elif "matrix.group" in name:
+                for entry in job["strategy"]["matrix"]["include"]:
+                    actual[name.replace("${{ matrix.group }}", entry["group"])] = steps
             else:
                 actual[name] = steps
         for job_name, required_steps in requirements.items():
@@ -460,8 +522,13 @@ def test_main_rejects_feature_dispatch_before_fetching_evidence(
 
 @pytest.mark.parametrize("signature_failure", ["", "ghcr", "dockerhub"])
 @pytest.mark.parametrize("generation_attempt,signing_attempt", [(1, 1), (1, 2), (2, 2), (2, 3)])
+@pytest.mark.parametrize("tag_output", ["available", "suppressed", "unexpected"])
 def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
-    signature_failure: str, generation_attempt: int, signing_attempt: int, tmp_path: Path
+    signature_failure: str,
+    generation_attempt: int,
+    signing_attempt: int,
+    tag_output: str,
+    tmp_path: Path,
 ) -> None:
     """Execute the actual shell steps with fake commands; never contact Docker or a registry."""
     digest = "sha256:" + "b" * 64
@@ -508,7 +575,15 @@ def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
             "DOCKERHUB_IMAGE": dockerhub,
             "DIGEST": digest,
             "BUILD_TAG": tag,
-            "TAGS": f"{ghcr}:edge\n{ghcr}:{tag}\n{dockerhub}:edge\n{dockerhub}:{tag}",
+            # GitHub omits a job output when a public registry username is also
+            # configured as a secret. Signing and promotion must not depend on it.
+            "TAGS": (
+                f"{ghcr}:edge\n{ghcr}:{tag}\n{dockerhub}:edge\n{dockerhub}:{tag}"
+                if tag_output == "available"
+                else "untrusted.example/other:latest"
+                if tag_output == "unexpected"
+                else ""
+            ),
             "SIGNATURE_FAILURE": signature_failure,
             "CERTIFICATE_IDENTITY": "https://github.com/pullboxapp/pullbox/.github/workflows/docker-release.yml@refs/heads/develop",
             "CERTIFICATE_OIDC_ISSUER": "https://token.actions.githubusercontent.com",
@@ -528,6 +603,23 @@ def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
             f"--tag {registry}:{tag} {registry}@{digest}"
             for registry in (ghcr, dockerhub)
         ]
+
+
+def test_promotion_does_not_transfer_registry_references_as_job_outputs() -> None:
+    jobs = _workflow()["jobs"]
+    assert set(jobs["push"]["outputs"]) == {
+        "image-digest",
+        "generation-attempt",
+        "development-tag",
+    }
+    promote = _step("sign", "Promote verified development image")
+    assert "TAGS" not in promote["env"]
+    assert "needs.push.outputs.image-tags" not in str(jobs["sign"])
+    assert "needs.push.outputs.candidate-tags" not in str(jobs["sign"])
+    summary = _step("sign", "Summary")
+    assert summary["env"]["BUILD_TAG"] == "${{ needs.push.outputs.development-tag }}"
+    assert "${registry}:edge" in summary["run"]
+    assert "${registry}:${BUILD_TAG}" in summary["run"]
 
 
 def test_selective_rerun_cannot_promote_rebuilt_digest_under_prior_attempt_tag(

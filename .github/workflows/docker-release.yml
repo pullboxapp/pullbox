@@ -604,10 +604,8 @@ jobs:
       packages: write
     outputs:
       image-digest: ${{ steps.inspect.outputs.digest }}
-      candidate-tags: ${{ steps.release-generation.outputs.candidate_tags }}
       generation-attempt: ${{ steps.release-generation.outputs.attempt }}
       development-tag: ${{ steps.release-generation.outputs.development_tag }}
-      image-tags: ${{ steps.release-generation.outputs.image_tags }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -958,7 +956,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           DIGEST: ${{ needs.push.outputs.image-digest }}
-          TAGS: ${{ needs.push.outputs.image-tags }}
           BUILD_TAG: ${{ needs.push.outputs.development-tag }}
           GENERATION_ATTEMPT: ${{ needs.push.outputs.generation-attempt }}
         run: |
@@ -973,21 +970,10 @@ jobs:
             exit 1
           fi
           for registry in "${GHCR_IMAGE}" "${DOCKERHUB_IMAGE}"; do
-            tag_args=()
-            while IFS= read -r tag; do
-              if [[ "${tag}" == "${registry}:"* ]]; then
-                suffix=${tag#${registry}:}
-                if [ "${suffix}" != "edge" ] && [ "${suffix}" != "${BUILD_TAG}" ]; then
-                  echo "::error::Unexpected development image tag."
-                  exit 1
-                fi
-                tag_args+=(--tag "${tag}")
-              fi
-            done <<< "${TAGS}"
-            if [ "${#tag_args[@]}" -ne 4 ]; then
-              echo "::error::Expected edge and a run-specific SHA tag for each registry."
-              exit 1
-            fi
+            # GitHub can suppress registry-reference job outputs when their public
+            # username is also a secret. Derive only the two permitted targets
+            # locally from the already-validated manifest generation instead.
+            tag_args=(--tag "${registry}:edge" --tag "${registry}:${BUILD_TAG}")
             # A single index source with no annotations is a carbon copy: its
             # digest, SBOM/provenance, and the verified signature remain intact.
             docker buildx imagetools create "${tag_args[@]}" "${registry}@${DIGEST}"
@@ -1028,7 +1014,8 @@ jobs:
 
       - name: Summary
         env:
-          TAGS: ${{ needs.push.outputs.image-tags }}
+          RELEASE_TAGS: ${{ needs.build.outputs.image-tags }}
+          BUILD_TAG: ${{ needs.push.outputs.development-tag }}
           BUILD_SHA: ${{ needs.build.outputs.build-sha }}
         run: |
           {
@@ -1041,7 +1028,14 @@ jobs:
             echo ""
             echo "**Published tags:**"
             echo '```'
-            echo "${TAGS}"
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              for registry in "$GHCR_IMAGE" "$DOCKERHUB_IMAGE"; do
+                echo "${registry}:edge"
+                echo "${registry}:${BUILD_TAG}"
+              done
+            else
+              echo "$RELEASE_TAGS"
+            fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -443,6 +443,77 @@ def test_edge_grant_requires_approved_source_scope(tmp_path: Path, change: str, 
     assert (result.returncode == 0) == allowed, result.stderr
 
 
+@pytest.mark.parametrize(
+    "damage", ["none", "product_in_parent", "product_in_head", "wrong_parent", "wrong_head"]
+)
+def test_edge_tag_repair_preserves_application_baseline_and_pins_parent(
+    tmp_path: Path, damage: str
+) -> None:
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CEILING_DIRECTORIES": str(tmp_path.parent),
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgSign=false",
+                *args,
+            ],
+            cwd=tmp_path,
+            env=env,
+            text=True,
+            timeout=10,
+        ).strip()
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "approved application")
+    base = git("rev-parse", "HEAD")
+    workflow = tmp_path / ".github/workflows/docker-release.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("approved controls\n")
+    product = tmp_path / "src/pullbox/app.py"
+    if damage == "product_in_parent":
+        product.parent.mkdir(parents=True)
+        product.write_text("unapproved product change\n")
+    git("add", ".")
+    git("commit", "-qm", "approved controls parent")
+    parent = git("rev-parse", "HEAD")
+    workflow.write_text("tag output repair\n")
+    if damage == "product_in_head":
+        product.parent.mkdir(parents=True)
+        product.write_text("unapproved product change\n")
+    git("add", ".")
+    git("commit", "-qm", "candidate repair")
+    head = git("rev-parse", "HEAD")
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/check_edge_discord_scope.sh"),
+            base,
+            parent if damage == "wrong_head" else head,
+            base if damage == "wrong_parent" else parent,
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) == (damage == "none"), result.stderr
+
+
 def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
     config_text = (ROOT / ".grype-ci.yaml").read_text()
     config = yaml.safe_load(config_text)

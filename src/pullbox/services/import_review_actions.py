@@ -328,22 +328,37 @@ async def _load_safety_blocked_file(
     allow_terminal_job: bool = False,
 ) -> tuple[ImportJob, ImportedSeries, ImportedFile]:
     """Load a safety-blocked review file and its parent row."""
-    job = await session.get(ImportJob, job_id)
-    if job is None:
+    # Busy SQLite retries revalidate scope. Load it in one round trip without
+    # collapsing the distinct job, file and series errors.
+    statement = (
+        sa_select(ImportJob, ImportedFile, ImportedSeries)
+        .select_from(ImportJob)
+        .outerjoin(
+            ImportedFile,
+            (ImportedFile.id == file_id) & (ImportedFile.import_job_id == ImportJob.id),
+        )
+        .outerjoin(
+            ImportedSeries,
+            (ImportedSeries.id == ImportedFile.import_series_id)
+            & (ImportedSeries.import_job_id == ImportJob.id),
+        )
+        .where(ImportJob.id == job_id)
+    )
+    scope = (await session.execute(statement)).tuples().one_or_none()
+    if scope is None:
         raise NotFoundError("ImportJob", job_id)
+    job, imp_file, imported_series = scope
     if job.status != ImportJobStatus.REVIEW and not (
         allow_terminal_job and job.status in {ImportJobStatus.COMPLETED, ImportJobStatus.FAILED}
     ):
         raise ValidationError("Job must be in REVIEW state to update safety review files")
 
-    imp_file = await session.get(ImportedFile, file_id)
-    if imp_file is None or imp_file.import_job_id != job_id:
+    if imp_file is None:
         raise NotFoundError("ImportedFile", file_id)
     if imp_file.status != ImportedFileStatus.SAFETY_BLOCKED:
         raise ValidationError("Only safety-blocked files can be updated from safety review")
 
-    imported_series = await session.get(ImportedSeries, imp_file.import_series_id)
-    if imported_series is None or imported_series.import_job_id != job_id:
+    if imported_series is None:
         raise NotFoundError("ImportedSeries", imp_file.import_series_id)
     return job, imported_series, imp_file
 

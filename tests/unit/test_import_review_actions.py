@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from pullbox.core.exceptions import ValidationError
+from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.import_job import (
     ImportedFile,
     ImportedFileStatus,
@@ -1020,6 +1020,41 @@ async def test_skip_safety_blocked_file_marks_file_skipped_and_unselects_series(
     assert updated_file.include_in_import is False
     assert imported.selected_for_import is False
     assert updated_file.diagnostics["resolution"] == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("cross_job", "missing_resource"), [("file", "ImportedFile"), ("series", "ImportedSeries")]
+)
+async def test_skip_safety_blocked_file_requires_consistent_job_ownership(
+    db_session: AsyncSession, cross_job: str, missing_resource: str
+) -> None:
+    job = await _create_job_row(db_session)
+    other = await _create_job_row(db_session)
+    other_series = await _create_imported_series(db_session, other, selected_for_import=True)
+    file = _make_file(
+        other if cross_job == "file" else job,
+        other_series,
+        name="blocked.cbz",
+        status=ImportedFileStatus.SAFETY_BLOCKED,
+    )
+    db_session.add(file)
+    await db_session.flush()
+    recompute_files = AsyncMock()
+    recompute_series = AsyncMock()
+
+    with pytest.raises(NotFoundError, match=missing_resource):
+        await skip_safety_blocked_file(
+            db_session,
+            job.id,
+            file.id,
+            recompute_file_counters=recompute_files,
+            recompute_series_counters=recompute_series,
+        )
+
+    assert file.status is ImportedFileStatus.SAFETY_BLOCKED
+    assert other_series.selected_for_import is True
+    recompute_files.assert_not_awaited()
+    recompute_series.assert_not_awaited()
 
 
 async def test_acknowledging_only_dangerous_files_closes_the_empty_series(

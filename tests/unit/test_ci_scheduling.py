@@ -10,6 +10,13 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 TEST_JOBS = ("test", "test-production", "e2e", "e2e-firefox")
+PY313_JOBS = ("test-python313-groups", "test-python313-required")
+PY313_GROUPS = (
+    "release-contracts",
+    "database-lifecycle",
+    "metadata-identity-integration",
+    "remaining-python",
+)
 
 
 def _jobs() -> dict:
@@ -93,6 +100,7 @@ def _run_gate(results: dict[str, str], *, sync: bool = False, full: bool = True)
         "accessibility",
         "e2e-coverage",
         *TEST_JOBS,
+        *PY313_JOBS,
     }
     step = next(step for step in gate["steps"] if step.get("name") == "Verify required CI jobs")
     assert step["env"]["NEEDS_CONTEXT"] == "${{ toJson(needs) }}"
@@ -116,7 +124,7 @@ def _success_results() -> dict[str, str]:
     return {name: "success" for name in _jobs() if name != "ci-required"}
 
 
-@pytest.mark.parametrize("job_name", (*TEST_JOBS, "e2e-coverage"))
+@pytest.mark.parametrize("job_name", (*TEST_JOBS, *PY313_JOBS, "e2e-coverage"))
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
 def test_required_gate_rejects_every_unsuccessful_test_lane(job_name: str, result: str) -> None:
     results = _success_results()
@@ -137,3 +145,58 @@ def test_validated_release_sync_still_allows_intentional_skips() -> None:
     results = dict.fromkeys(_success_results(), "skipped")
     results.update(release_sync_check="success", full_ci_check="success")
     assert _run_gate(results, sync=True, full=False) == 0
+
+
+def test_only_python313_is_split_and_preserves_required_aggregate() -> None:
+    jobs = _jobs()
+    groups, aggregate = (jobs[job] for job in PY313_JOBS)
+    assert jobs["test"]["strategy"]["matrix"]["include"] == [
+        {"python-version": "3.12", "coverage_fail_under": 0}
+    ]
+    assert jobs["test-production"]["strategy"]["matrix"]["include"] == [
+        {"python-version": "3.14", "coverage_fail_under": 90}
+    ]
+    assert jobs["test"]["steps"] == jobs["test-production"]["steps"]
+    assert groups["name"] == "Test (Python 3.13, ${{ matrix.group }})"
+    assert groups["strategy"] == {
+        "fail-fast": False,
+        "max-parallel": 2,
+        "matrix": {"include": [{"group": group} for group in PY313_GROUPS]},
+    }
+    assert groups["needs"] == jobs["test"]["needs"]
+    assert groups["runs-on"] == jobs["test"]["runs-on"]
+    assert aggregate["name"] == "Test (Python 3.13)"
+    assert aggregate["needs"] == [*groups["needs"], PY313_JOBS[0]]
+    for job in (groups, aggregate):
+        assert job["if"] == jobs["test"]["if"]
+        assert job["permissions"] == {"contents": "read"}
+        assert not job.get("continue-on-error", False)
+        assert all(not step.get("continue-on-error", False) for step in job["steps"])
+
+
+def test_python313_checks_fresh_test_and_coverage_evidence() -> None:
+    jobs = _jobs()
+    groups, aggregate = (jobs[job] for job in PY313_JOBS)
+    group_steps = {step.get("name"): step for step in groups["steps"]}
+    run = group_steps["Run Python 3.13 group with coverage"]
+    assert run["env"]["PYTEST_WORKERS"] == "3"
+    assert '--python-test-group "$PYTHON_TEST_GROUP"' in run["run"]
+    assert "--cov=pullbox" in run["run"]
+    assert "--ignore=tests/e2e" in run["run"]
+    assert group_steps["Upload Python 3.13 group evidence"]["with"] == {
+        "overwrite": True,
+        "name": "py313-group-${{ matrix.group }}",
+        "path": "test-results/py313-group",
+        "if-no-files-found": "error",
+        "retention-days": 30,
+    }
+    steps = {step.get("name"): step for step in aggregate["steps"]}
+    audit = steps["Verify Python 3.13 group coverage"]["run"]
+    assert "--collect-only" in audit and "--ignore=tests/e2e" in audit
+    assert '"$GITHUB_SHA" --workers 3' in audit
+    assert "python -m scripts.python_test_groups" in audit
+    combine = steps["Combine Python 3.13 coverage"]["run"]
+    assert "python -m scripts.combine_python_group_coverage" in combine
+    assert "python -m scripts.merge_python_group_junit" in combine
+    for job in (groups, aggregate):
+        assert not any("actions/cache" in step.get("uses", "") for step in job["steps"])
