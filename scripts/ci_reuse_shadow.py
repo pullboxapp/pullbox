@@ -14,11 +14,20 @@ from typing import TypedDict
 from defusedxml.ElementTree import parse
 
 RELEASE_MODULES = (
+    "tests/unit/test_container_readiness.py",
     "tests/unit/test_development_image_workflow.py",
+    "tests/unit/test_edge_discord_notifications.py",
+    "tests/unit/test_github_actions_security_contracts.py",
     "tests/unit/test_local_security_scan_contracts.py",
+)
+RELEASE_INPUTS = (
+    ".github/workflows/docker-release.yml",
+    "scripts/check_edge_discord_scope.sh",
+    *RELEASE_MODULES,
 )
 GROUPS = ("whole-job", "release-contracts", "remaining-python")
 RELEASE_CLASSES = tuple(path.removesuffix(".py").replace("/", ".") for path in RELEASE_MODULES)
+SCHEMA = 2
 
 
 class Timing(TypedDict):
@@ -28,11 +37,11 @@ class Timing(TypedDict):
 
 
 def _inputs(tree: dict[str, bytes], group: str) -> dict[str, bytes]:
-    # The first projection only models changing the named contract modules.
-    # Other tests still read release workflows, and fixtures can affect both
-    # groups. Keep every other path in both models until proven independent.
+    # All known direct workflow readers belong to the release group, including
+    # the module that globs workflow files. Mixed modules stay whole. Keep
+    # shared code, fixtures, policies and other workflow files in both keys.
     if group == "remaining-python":
-        return {path: entry for path, entry in tree.items() if path not in RELEASE_MODULES}
+        return {path: entry for path, entry in tree.items() if path not in RELEASE_INPUTS}
     return tree
 
 
@@ -113,7 +122,7 @@ def _tree(rev: str) -> dict[str, bytes]:
 
 
 def _fingerprint(tree: dict[str, bytes], group: str) -> str:
-    digest = hashlib.sha256(f"ci-reuse-shadow-v1:{group}\0".encode())
+    digest = hashlib.sha256(f"ci-reuse-shadow-v{SCHEMA}:{group}\0".encode())
     for _, entry in sorted(_inputs(tree, group).items()):
         digest.update(entry + b"\0")
     return digest.hexdigest()
@@ -138,7 +147,7 @@ def main() -> None:
     comparison = compare_trees(previous, current)
     python = platform.python_version()
     report = {
-        "schema": 1,
+        "schema": SCHEMA,
         "mode": "shadow-only",
         "reuse_enabled": False,
         "commit": commit,
@@ -147,6 +156,7 @@ def main() -> None:
         "source_comparison_commit": base,
         "prior_execution_verified": False,
         "release_contract_modules": RELEASE_MODULES,
+        "release_only_tracked_inputs": RELEASE_INPUTS,
         "python": python,
         "runtime_snapshot": {
             "implementation": platform.python_implementation(),

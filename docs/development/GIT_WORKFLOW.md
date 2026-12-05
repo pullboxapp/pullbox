@@ -356,17 +356,22 @@ exclude tests to meet the time limit.
 Each Python lane still runs its full suite. After a successful execution, the
 test-results artifact includes `ci-reuse-shadow.json`, and the job summary shows
 the whole Python lane alongside the named release-contract and remaining-Python
-groups. The first release-contract group consists of the development-image
-workflow and local scan contract test modules; it does not move or omit tests.
+groups. The release-contract group includes the development-image, local
+scan, workflow-security, container-readiness and edge-notification test
+modules. Keep whole modules together, including checks that enumerate
+workflow files. This measurement does not move or omit tests.
 
 The report compares tracked inputs to the checked-out commit's first parent
 (the base for a PR merge checkout). A source match is only a candidate: there
-is no verified prior execution or full environment match. The initial model
-keeps shared inputs, including release workflow files read by other tests, in
-both groups. It only models removing the named release-contract modules from
-the remaining suite's inputs. Aggregate test duration sums test work across
-parallel workers; it is not expected wall-clock savings. The report separately
-records actual pytest elapsed time and the observed Python environment.
+is no verified prior execution or full environment match. The model projects
+only the five named modules, Docker Release workflow and edge source-scope
+helper out of the remaining suite's inputs. All other tracked inputs, including
+application code, shared fixtures, runner setup, readiness code and scanner
+policies, remain dependencies of both groups. Re-audit direct readers before
+changing the projection. The group definition changed in schema 2, so do not
+compare its fingerprints directly to schema 1. Aggregate test duration sums
+parallel test work; it is not expected wall-clock savings. The report
+separately records actual pytest elapsed time and the observed environment.
 
 Nothing reads or restores a cached test result. Production coverage, required
 checks, release qualification, and security verification are unchanged.
