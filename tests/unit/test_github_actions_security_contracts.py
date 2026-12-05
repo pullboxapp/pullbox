@@ -865,7 +865,7 @@ def test_docker_release_distributes_platform_builds_before_manifest_publish() ->
         (arm64, "linux/arm64", "pullbox-release-arm64-v1"),
     ]:
         assert platform_job.get("runs-on") == expected_runner
-        assert platform_job.get("needs") == ["build"]
+        assert platform_job.get("needs") == ["build", "review-edge-staging"]
         assert platform_job.get("permissions", {}).get("packages") == "write"
         build_step = next(
             step
@@ -874,6 +874,7 @@ def test_docker_release_distributes_platform_builds_before_manifest_publish() ->
         )
         build_with = build_step.get("with")
         assert isinstance(build_with, dict)
+        assert "|| 'docker/Dockerfile'" in build_with["file"]
         assert build_with.get("platforms") == platform
         assert "push-by-digest=true" in build_with.get("outputs", "")
         assert "${{ env.GHCR_IMAGE }},${{ env.DOCKERHUB_IMAGE }}" in build_with.get("outputs", "")
@@ -1111,7 +1112,7 @@ def test_docker_workflow_signs_and_verifies_published_images() -> None:
     assert "self-hosted environments" in docker_workflow
 
     assert sign_job.get("runs-on") == "ubuntu-latest"
-    assert sign_job.get("needs") == ["build", "push"]
+    assert sign_job.get("needs") == ["build", "push", "review-edge-promotion"]
     sign_permissions = sign_job.get("permissions")
     assert isinstance(sign_permissions, dict)
     assert sign_permissions.get("packages") == "write"
