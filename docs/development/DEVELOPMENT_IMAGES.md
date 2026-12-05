@@ -97,6 +97,11 @@ unchanged DHI base manifests and the original December 8 deadline. New findings,
 available fixes, a changed inventory, another source commit, stable tags or
 future edge builds are not authorized by this grant.
 
+Immediately before edge promotion, both architectures are scanned again from
+the signed immutable index. Signing-only retries retain the image generation,
+not an older vulnerability assessment. A newly available fix or finding blocks
+promotion without forcing an unrelated platform rebuild.
+
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful
 whole workflow runs: an informational CodeQL job failure may therefore prevent

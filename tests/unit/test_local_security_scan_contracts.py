@@ -194,6 +194,36 @@ def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
         )
 
 
+def test_edge_promotion_refreshes_both_native_scans_even_on_signing_only_retry() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
+    steps = jobs["sign"]["steps"]
+    fresh = next(
+        (
+            step
+            for step in steps
+            if step.get("name") == "Refresh both edge inventories before promotion"
+        ),
+        None,
+    )
+    assert fresh is not None, "Retained build scans must not hide new CVEs or available fixes"
+    assert fresh["if"] == "needs.build.outputs.edge-198 == 'true'"
+    assert fresh["env"]["DIGEST"] == "${{ needs.push.outputs.image-digest }}"
+    assert "bash scripts/check_edge_198_digest.sh amd64" in fresh["run"]
+    assert "bash scripts/check_edge_198_digest.sh arm64" in fresh["run"]
+    assert not fresh.get("continue-on-error", False)
+    assert steps.index(fresh) > next(
+        i
+        for i, step in enumerate(steps)
+        if step["name"] == "Authenticate to verify the reviewed DHI bases before promotion"
+    )
+    assert steps.index(fresh) > next(
+        i for i, step in enumerate(steps) if step["name"] == "Verify published image signatures"
+    )
+    assert steps.index(fresh) < next(
+        i for i, step in enumerate(steps) if step["name"] == "Promote verified development image"
+    )
+
+
 def test_next_edge_grant_is_bound_to_controls_with_unchanged_application() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
     grant = next(s for s in jobs["build"]["steps"] if s.get("id") == "edge-198")

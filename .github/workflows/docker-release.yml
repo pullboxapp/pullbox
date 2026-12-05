@@ -945,6 +945,15 @@ jobs:
         if: needs.build.outputs.edge-198 == 'true'
         run: bash scripts/check_ci_grype_review.sh
 
+      - name: Refresh both edge inventories before promotion
+        if: needs.build.outputs.edge-198 == 'true'
+        env:
+          DIGEST: ${{ needs.push.outputs.image-digest }}
+        run: |
+          # A signing-only retry keeps the image, not an older vulnerability database.
+          bash scripts/check_edge_198_digest.sh amd64
+          bash scripts/check_edge_198_digest.sh arm64
+
       - name: Promote verified development image
         if: github.event_name == 'workflow_dispatch'
         env:
