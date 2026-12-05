@@ -208,6 +208,12 @@ def test_successful_parts_are_not_resent_or_repinged_on_retry(monkeypatch) -> No
         for method, endpoint, payload in calls
         if method == "POST" and endpoint.endswith("/deployments")
     ]
+    confirmed = [
+        payload
+        for method, endpoint, payload in calls
+        if method == "POST" and endpoint.endswith("/statuses")
+    ]
+    assert "@here confirmed" in confirmed[0]["description"]
     _fake_deliveries(monkeypatch, stored)
     assert edge.deliver(BUILD, payloads, "https://discord.com/api/webhooks/123/token") == 0
     assert len(posted) == 1
@@ -269,7 +275,15 @@ def test_webhook_waits_for_confirmation_and_uses_explicit_mentions(monkeypatch) 
 
     def urlopen(request, *, timeout):
         captured.update(url=request.full_url, timeout=timeout, payload=json.loads(request.data))
-        return BytesIO(b'{"id": "123"}')
+        return BytesIO(
+            json.dumps(
+                {
+                    "id": "123",
+                    "content": captured["payload"]["content"],
+                    "mention_everyone": True,
+                }
+            ).encode()
+        )
 
     monkeypatch.setattr(edge, "urlopen", urlopen)
     payload = edge.edge_payloads(BUILD, "- Notes mention @everyone and <@123>.", PREVIOUS_SHA)[0]
@@ -280,6 +294,31 @@ def test_webhook_waits_for_confirmation_and_uses_explicit_mentions(monkeypatch) 
     assert captured["timeout"] == 30
     assert captured["payload"]["content"] == "@here A new Pullbox edge build is available."
     assert captured["payload"]["allowed_mentions"] == {"parse": ["everyone"]}
+
+
+@pytest.mark.parametrize("echo,mentioned", [(True, False), (True, None), (False, True)])
+def test_discord_must_confirm_the_here_mention_without_retrying(
+    monkeypatch, echo, mentioned
+) -> None:
+    attempts = []
+    payload = edge.edge_payloads(BUILD, "- Full notes.", PREVIOUS_SHA)[0]
+
+    def urlopen(request, *, timeout):
+        attempts.append(request)
+        return BytesIO(
+            json.dumps(
+                {
+                    "id": "123",
+                    "content": payload["content"] if echo else "",
+                    "mention_everyone": mentioned,
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(edge, "urlopen", urlopen)
+    with pytest.raises(RuntimeError, match=r"@here.*review"):
+        edge.post_webhook("https://discord.com/api/webhooks/123/token", payload)
+    assert len(attempts) == 1
 
 
 def test_unconfirmed_webhook_never_exposes_the_webhook_secret(monkeypatch) -> None:

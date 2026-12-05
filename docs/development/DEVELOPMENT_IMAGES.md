@@ -176,6 +176,9 @@ enabled for that fixed message text. User and role mentions remain disabled.
 Discord applies channel permissions and each member's notification settings;
 `@here` targets online members. Long notes continue in numbered messages without
 another mention or push notification. The formatter does not truncate entries.
+The first delivery is confirmed only if Discord returns the expected message
+content and `mention_everyone=true`; otherwise it stops for review without
+retrying the ping. Its delivery record explicitly records `@here confirmed`.
 
 Each message has a separate delivery record in the `pullbox-discord-edge`
 GitHub Deployment environment. Confirmed messages are skipped on a notification

@@ -265,6 +265,12 @@ def post_webhook(webhook_url: str, payload: dict[str, Any]) -> str:
     message_id = message.get("id") if isinstance(message, dict) else None
     if not isinstance(message_id, str) or not message_id.isdecimal():
         raise RuntimeError("Discord returned no message ID; review delivery before retrying.")
+    if payload.get("content", "").startswith("@here ") and (
+        message.get("content") != payload["content"] or message.get("mention_everyone") is not True
+    ):
+        raise RuntimeError(
+            "Discord did not confirm the @here mention; review delivery before retrying."
+        )
     return message_id
 
 
@@ -318,7 +324,8 @@ def deliver(build: EdgeBuild, payloads: list[dict[str, Any]], webhook_url: str) 
                 "state": "success",
                 "environment": _DELIVERY_ENVIRONMENT,
                 "log_url": f"{_REPO_URL}/actions/runs/{build.run_id}",
-                "description": f"Posted Discord message {message_id}",
+                "description": f"Posted Discord message {message_id}"
+                + ("; @here confirmed" if index == 1 else ""),
                 "auto_inactive": False,
             },
         )
