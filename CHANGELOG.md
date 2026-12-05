@@ -318,6 +318,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A small import rollback that finishes before the progress page loads now
+  stays in rollback mode, including after a refresh, so **View import history**
+  remains available instead of showing scan controls.
+
 - Collection Import keeps files such as `Monstress #062 (May 2026).cbz` with
   their series instead of treating the issue's publication month as part of
   the series title.

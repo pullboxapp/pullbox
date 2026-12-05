@@ -20,6 +20,7 @@ from pullbox.services.import_workflow_state import (
     emit_progress,
     inventory_progress_hint,
     raise_if_job_cancelled,
+    snapshot_mode_for_job,
     sync_paused_job_state,
 )
 
@@ -41,6 +42,14 @@ def _job(
     if import_started:
         job.import_started_at = datetime.now(UTC) - timedelta(minutes=5)
     return job
+
+
+@pytest.mark.parametrize("snapshot_mode", [None, "scan", "import", "rollback"])
+def test_completed_rollback_keeps_rollback_mode(snapshot_mode: str | None) -> None:
+    job = _job(ImportJobStatus.ROLLED_BACK, import_started=True)
+    job.progress_snapshot = {"mode": snapshot_mode} if snapshot_mode else {}
+
+    assert snapshot_mode_for_job(job) == "rollback"
 
 
 def test_import_control_state_allows_active_scan_controls() -> None:

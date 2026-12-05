@@ -1183,9 +1183,6 @@ def _running_live_server(
     *, before_migration: Callable[[Path, Path], None] | None = None
 ) -> Generator[_LiveServerURL, None, None]:
     """Start an isolated live server, optionally upgrading an existing test library."""
-    port = _find_free_port()
-    base_url = _LiveServerURL(f"http://127.0.0.1:{port}")
-
     # Create a temp directory for the test database
     # The app-owned catalog rejects symlink ancestors, including macOS's /var alias.
     tmp_dir = Path(tempfile.mkdtemp(prefix="pullbox-e2e-")).resolve(strict=True)
@@ -1264,22 +1261,27 @@ def _running_live_server(
         "pullbox.app:create_app",
         factory=True,
         host="127.0.0.1",
-        port=port,
+        port=0,
         log_level="warning",
         loop="asyncio",  # Force stdlib loop — uvloop leaks into other threads
     )
     server = uvicorn.Server(config)
-
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
+    # Keep the selected port bound until Uvicorn takes ownership. Closing a
+    # free-port probe lets another worker claim it during application startup.
+    server_socket = config.bind_socket()
+    base_url = _LiveServerURL(f"http://127.0.0.1:{server_socket.getsockname()[1]}")
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [server_socket]}, daemon=True)
 
     try:
+        thread.start()
         _wait_for_server(base_url, timeout=20.0)
         base_url.loop = server.servers[0].get_loop()
         yield base_url
     finally:
         server.should_exit = True
-        thread.join(timeout=5.0)
+        if thread.ident is not None:
+            thread.join(timeout=5.0)
+        server_socket.close()
 
         # Dispose the async engine so no connections leak into later tests
         with contextlib.suppress(Exception):

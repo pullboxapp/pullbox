@@ -194,17 +194,17 @@ def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
         )
 
 
-def test_next_edge_grant_is_bound_to_the_approved_notification_followup() -> None:
+def test_next_edge_grant_is_bound_to_the_approved_firefox_followup() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
     grant = next(s for s in jobs["build"]["steps"] if s.get("id") == "edge-198")
-    assert "feature/edge-first-full-announcement" in grant["run"]
+    assert "feature/edge-firefox-release-fixes" in grant["run"]
     assert "state=closed" in grant["run"]
     assert '.base.ref == "develop"' in grant["run"]
     assert '.head.repo.full_name == "pullboxapp/pullbox"' in grant["run"]
     assert ".merged_at != null" in grant["run"]
     assert (
         "bash scripts/check_edge_discord_scope.sh "
-        '9f2409e33795543fa48689e65fef487cc3e58bb7 "$GITHUB_SHA"'
+        '8dcfd354449dbc5a510e359529265a638225d0fc "$GITHUB_SHA"'
     ) in grant["run"]
 
 
@@ -296,6 +296,10 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
     [
         "release_controls",
         "announcement",
+        "rollback_mode",
+        "rollback_route",
+        "server_fixture",
+        "unrelated_fixture",
         "product",
         "dockerfile",
         "policy",
@@ -304,7 +308,7 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
     ],
 )
 @pytest.mark.parametrize("guard", ["check_edge_198_scope.sh", "check_edge_discord_scope.sh"])
-def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str, guard: str) -> None:
+def test_edge_grant_requires_approved_source_scope(tmp_path: Path, change: str, guard: str) -> None:
     # A real commit hook exports GIT_DIR/INDEX_FILE; never pass it to fixture Git.
     env = {
         "PATH": os.environ["PATH"],
@@ -341,6 +345,10 @@ def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str, 
         "product": "src/pullbox/app.py",
         "dockerfile": "docker/Dockerfile",
         "announcement": "src/pullbox/edge_discord_notifications.py",
+        "rollback_mode": "src/pullbox/services/import_workflow_state.py",
+        "rollback_route": "src/pullbox/ui/import_routes.py",
+        "server_fixture": "tests/e2e/conftest.py",
+        "unrelated_fixture": "tests/e2e/test_series_detail.py",
         "policy": ".grype-ci.yaml",
     }.get(change, ".github/workflows/docker-release.yml")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -363,7 +371,8 @@ def test_edge_grant_requires_unchanged_application(tmp_path: Path, change: str, 
         check=False,
     )
     allowed = change == "release_controls" or (
-        change == "announcement" and guard == "check_edge_discord_scope.sh"
+        change in {"rollback_mode", "rollback_route", "server_fixture"}
+        and guard == "check_edge_discord_scope.sh"
     )
     assert (result.returncode == 0) == allowed, result.stderr
 

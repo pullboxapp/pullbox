@@ -120,9 +120,9 @@ jobs:
             bash scripts/check_edge_198_scope.sh bfe720976d50c0a9f26c848039cf0d8c9dd0676a "$GITHUB_SHA"
             echo "approved=true" >> "$GITHUB_OUTPUT"
           else
-            followup="$(gh api 'repos/pullboxapp/pullbox/pulls?state=closed&head=pullboxapp:feature/edge-first-full-announcement' --jq '.[] | select(.merged_at != null and .base.ref == "develop" and .head.repo.full_name == "pullboxapp/pullbox") | .merge_commit_sha')"
+            followup="$(gh api 'repos/pullboxapp/pullbox/pulls?state=closed&head=pullboxapp:feature/edge-firefox-release-fixes' --jq '.[] | select(.merged_at != null and .base.ref == "develop" and .head.repo.full_name == "pullboxapp/pullbox") | .merge_commit_sha')"
             if [[ "$followup" == "$GITHUB_SHA" ]]; then
-              bash scripts/check_edge_discord_scope.sh 9f2409e33795543fa48689e65fef487cc3e58bb7 "$GITHUB_SHA"
+              bash scripts/check_edge_discord_scope.sh 8dcfd354449dbc5a510e359529265a638225d0fc "$GITHUB_SHA"
               echo "approved=true" >> "$GITHUB_OUTPUT"
             fi
           fi
