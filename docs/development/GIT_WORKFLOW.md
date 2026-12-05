@@ -324,6 +324,33 @@ Main local validation commands:
 - [ ] Security, workflow, Docker, or release changes use the broader gates.
 - [ ] Generated CSS is current when UI styles change.
 
+### 6.5 Recovering a failed job
+
+Use **Re-run failed jobs**, or rerun a selected job, rather than restarting the
+whole workflow. This applies to PRs, manual validation, and edge/stable releases.
+Independent validations are peers: retrying one Python version does not rerun
+passing browser groups. The final required aggregate still requires every check.
+GitHub reruns actual dependents where outputs must be regenerated or reverified.
+
+Passing evidence belongs to the same source commit and trusted workflow run.
+Pushing a new commit needs fresh validation. A newer failure must never be
+hidden by selecting an older successful result. Required checks, coverage,
+security thresholds, and artifact verification remain mandatory on retries.
+
+E2E runs use four duration-balanced groups per browser, each with three workers
+by default. `scripts/e2e_groups.py` assigns every collected module to one group;
+new modules receive a deterministic fallback assignment. An independent full
+collection checks the union of all four groups for both browsers. Missing,
+overlapping, stale, or inconsistent selection evidence keeps CI red. The
+separate accessibility suite remains required. Retry artifact names include
+browser/group identity and replace only that same artifact within the run.
+
+For local group runs, use `python -m pytest tests/e2e/ -p scripts.e2e_groups
+--e2e-group 1 --browser firefox -m 'not accessibility'`. Omitting the grouping
+plugin keeps the normal full local suite. Rebalance `.github/e2e-groups.json`
+using recorded JUnit module durations when the slowest group grows; do not
+exclude tests to meet the time limit.
+
 ## 7. Pull Requests
 
 ### 7.1 Current Pullbox implementation

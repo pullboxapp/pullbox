@@ -53,6 +53,7 @@ jobs:
       image-annotations: ${{ steps.meta.outputs.annotations }}
       image-version: ${{ steps.version.outputs.version }}
       build-date: ${{ steps.release-metadata.outputs.build_date }}
+      preparation-attempt: ${{ steps.release-metadata.outputs.attempt }}
       build-sha: ${{ steps.resolve-sha.outputs.sha }}
       release-tag: ${{ steps.resolve-tag.outputs.tag }}
       is-release: ${{ steps.resolve-tag.outputs.is_release }}
@@ -120,9 +121,9 @@ jobs:
             bash scripts/check_edge_198_scope.sh bfe720976d50c0a9f26c848039cf0d8c9dd0676a "$GITHUB_SHA"
             echo "approved=true" >> "$GITHUB_OUTPUT"
           else
-            followup="$(gh api 'repos/pullboxapp/pullbox/pulls?state=closed&head=pullboxapp:feature/edge-firefox-release-fixes' --jq '.[] | select(.merged_at != null and .base.ref == "develop" and .head.repo.full_name == "pullboxapp/pullbox") | .merge_commit_sha')"
+            followup="$(gh api 'repos/pullboxapp/pullbox/pulls?state=closed&head=pullboxapp:feature/ci-partial-reruns' --jq '.[] | select(.merged_at != null and .base.ref == "develop" and .head.repo.full_name == "pullboxapp/pullbox") | .merge_commit_sha')"
             if [[ "$followup" == "$GITHUB_SHA" ]]; then
-              bash scripts/check_edge_discord_scope.sh 8dcfd354449dbc5a510e359529265a638225d0fc "$GITHUB_SHA"
+              bash scripts/check_edge_discord_scope.sh a02f1f8e982f006b6691c82f4452b3f8546fb3a2 "$GITHUB_SHA"
               echo "approved=true" >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -145,6 +146,7 @@ jobs:
         id: release-metadata
         run: |
           echo "build_date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+          echo "attempt=${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
           echo "development_tag=sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
           {
             echo "candidate_tags<<EOF"
@@ -197,9 +199,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           BUILD_TAG: ${{ needs.build.outputs.development-tag }}
+          GENERATION_ATTEMPT: ${{ needs.build.outputs.preparation-attempt }}
         run: |
-          if [ "${BUILD_TAG}" != "sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ]; then
-            echo "::error::Development reruns require Re-run all jobs so preparation uses this build attempt."
+          if ! [[ "${GENERATION_ATTEMPT}" =~ ^[1-9][0-9]{0,2}$ ]] ||
+             (( GENERATION_ATTEMPT > GITHUB_RUN_ATTEMPT )) ||
+             [ "${BUILD_TAG}" != "sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GENERATION_ATTEMPT}" ]; then
+            echo "::error::Image generation does not belong to this commit and workflow run."
             exit 1
           fi
 
@@ -297,10 +302,11 @@ jobs:
       - name: Upload AMD64 digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: release-digest-amd64
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
 
   build-arm64:
     name: Build ARM64
@@ -318,9 +324,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           BUILD_TAG: ${{ needs.build.outputs.development-tag }}
+          GENERATION_ATTEMPT: ${{ needs.build.outputs.preparation-attempt }}
         run: |
-          if [ "${BUILD_TAG}" != "sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ]; then
-            echo "::error::Development reruns require Re-run all jobs so preparation uses this build attempt."
+          if ! [[ "${GENERATION_ATTEMPT}" =~ ^[1-9][0-9]{0,2}$ ]] ||
+             (( GENERATION_ATTEMPT > GITHUB_RUN_ATTEMPT )) ||
+             [ "${BUILD_TAG}" != "sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GENERATION_ATTEMPT}" ]; then
+            echo "::error::Image generation does not belong to this commit and workflow run."
             exit 1
           fi
 
@@ -436,10 +445,11 @@ jobs:
       - name: Upload ARM64 digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: release-digest-arm64
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
 
   # Scan and smoke-test the AMD64 digest as soon as it is available. This runs
   # concurrently with the longer QEMU-backed ARM64 build.
@@ -571,6 +581,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: smoke-test-traces
           path: test-results/smoke/
           if-no-files-found: ignore
@@ -598,11 +609,39 @@ jobs:
       packages: write
     outputs:
       image-digest: ${{ steps.inspect.outputs.digest }}
+      candidate-tags: ${{ steps.release-generation.outputs.candidate_tags }}
+      generation-attempt: ${{ steps.release-generation.outputs.attempt }}
+      development-tag: ${{ steps.release-generation.outputs.development_tag }}
+      image-tags: ${{ steps.release-generation.outputs.image_tags }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build.outputs.build-sha }}
+
+      - name: Capture publication generation
+        id: release-generation
+        env:
+          PREPARED_TAGS: ${{ needs.build.outputs.image-tags }}
+        run: |
+          echo "attempt=${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          {
+            echo "image_tags<<EOF"
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              for registry in "$GHCR_IMAGE" "$DOCKERHUB_IMAGE"; do
+                echo "${registry}:edge"
+                echo "${registry}:sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              done
+            else
+              echo "$PREPARED_TAGS"
+            fi
+            echo "EOF"
+            echo "development_tag=sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "candidate_tags<<EOF"
+            echo "${GHCR_IMAGE}:candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "${DOCKERHUB_IMAGE}:candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Download platform digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -644,7 +683,7 @@ jobs:
 
       - name: Publish GHCR multi-platform manifest
         env:
-          TAGS: ${{ github.event_name == 'workflow_dispatch' && needs.build.outputs.candidate-tags || needs.build.outputs.image-tags }}
+          TAGS: ${{ github.event_name == 'workflow_dispatch' && steps.release-generation.outputs.candidate_tags || steps.release-generation.outputs.image_tags }}
         working-directory: ${{ runner.temp }}/digests
         run: |
           sources=()
@@ -674,7 +713,7 @@ jobs:
 
       - name: Publish Docker Hub multi-platform manifest
         env:
-          TAGS: ${{ github.event_name == 'workflow_dispatch' && needs.build.outputs.candidate-tags || needs.build.outputs.image-tags }}
+          TAGS: ${{ github.event_name == 'workflow_dispatch' && steps.release-generation.outputs.candidate_tags || steps.release-generation.outputs.image_tags }}
         working-directory: ${{ runner.temp }}/digests
         run: |
           sources=()
@@ -701,7 +740,7 @@ jobs:
       - name: Validate pushed image metadata
         id: inspect
         env:
-          TAGS: ${{ github.event_name == 'workflow_dispatch' && needs.build.outputs.candidate-tags || needs.build.outputs.image-tags }}
+          TAGS: ${{ github.event_name == 'workflow_dispatch' && steps.release-generation.outputs.candidate_tags || steps.release-generation.outputs.image_tags }}
         run: |
           GHCR_TAG=$(printf '%s\n' "${TAGS}" | awk -v prefix="${GHCR_IMAGE}:" 'index($0, prefix) == 1 { print; exit }')
           if [ -z "${GHCR_TAG}" ]; then
@@ -789,7 +828,7 @@ jobs:
 
       - name: Summary
         env:
-          TAGS: ${{ github.event_name == 'workflow_dispatch' && needs.build.outputs.candidate-tags || needs.build.outputs.image-tags }}
+          TAGS: ${{ github.event_name == 'workflow_dispatch' && steps.release-generation.outputs.candidate_tags || steps.release-generation.outputs.image_tags }}
         run: |
           {
             echo "## Docker Images Published"
@@ -915,15 +954,18 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           DIGEST: ${{ needs.push.outputs.image-digest }}
-          TAGS: ${{ needs.build.outputs.image-tags }}
-          BUILD_TAG: ${{ needs.build.outputs.development-tag }}
+          TAGS: ${{ needs.push.outputs.image-tags }}
+          BUILD_TAG: ${{ needs.push.outputs.development-tag }}
+          GENERATION_ATTEMPT: ${{ needs.push.outputs.generation-attempt }}
         run: |
           if ! [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::Cannot promote an invalid image digest."
             exit 1
           fi
-          if [ "${BUILD_TAG}" != "sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" ]; then
-            echo "::error::Development reruns require Re-run all jobs; retained preparation outputs cannot be promoted."
+          if ! [[ "${GENERATION_ATTEMPT}" =~ ^[1-9][0-9]{0,2}$ ]] ||
+             (( GENERATION_ATTEMPT > GITHUB_RUN_ATTEMPT )) ||
+             [ "${BUILD_TAG}" != "sha-${GITHUB_SHA}-run-${GITHUB_RUN_ID}-${GENERATION_ATTEMPT}" ]; then
+            echo "::error::Image generation does not belong to this commit and workflow run."
             exit 1
           fi
           for registry in "${GHCR_IMAGE}" "${DOCKERHUB_IMAGE}"; do
@@ -975,13 +1017,14 @@ jobs:
       - name: Upload release image digest artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: release-image-digest
           path: ${{ runner.temp }}/release-image-digest/
           retention-days: 30
 
       - name: Summary
         env:
-          TAGS: ${{ needs.build.outputs.image-tags }}
+          TAGS: ${{ needs.push.outputs.image-tags }}
           BUILD_SHA: ${{ needs.build.outputs.build-sha }}
         run: |
           {
@@ -1022,7 +1065,7 @@ jobs:
           DISCORD_WEBHOOK_ANNOUNCEMENTS: ${{ secrets.DISCORD_WEBHOOK_ANNOUNCEMENTS }}
           EDGE_VERSION: ${{ needs.build.outputs.image-version }}
           EDGE_SHA: ${{ needs.build.outputs.build-sha }}
-          EDGE_TAG: ${{ needs.build.outputs.development-tag }}
+          EDGE_TAG: ${{ needs.push.outputs.development-tag }}
           EDGE_DIGEST: ${{ needs.push.outputs.image-digest }}
           FULL_EDGE_CHANGELOG: ${{ inputs.full_edge_changelog }}
         run: |

@@ -27,8 +27,12 @@ REQUIRED_JOBS: dict[str, dict[str, tuple[str, ...]]] = {
         "Test (Python 3.13)": ("Run tests with coverage",),
         "Test (Python 3.14)": ("Run tests with coverage",),
         "Accessibility Checks": ("Run contrast audit", "Run accessibility browser tests"),
-        "E2E Tests (chromium)": ("Run E2E tests",),
-        "E2E Tests (firefox)": ("Run E2E tests",),
+        **{
+            f"E2E Tests ({browser}, group {group}/4)": ("Run E2E tests",)
+            for browser in ("chromium", "firefox")
+            for group in range(1, 5)
+        },
+        "E2E Coverage": ("Verify complete E2E coverage",),
         "CI Required": (),
     },
     "security.yml": {
@@ -122,15 +126,16 @@ def validate_evidence(
             job.get(key) != value
             for key, value in {
                 "run_id": run_id,
-                "run_attempt": attempt,
                 "head_sha": sha,
                 "status": "completed",
                 "conclusion": "success",
             }.items()
         ):
             raise ValidationError(
-                f"{workflow}: required job {name!r} did not succeed in this attempt."
+                f"{workflow}: required job {name!r} has no valid successful result."
             )
+        if not 1 <= _positive_id(job.get("run_attempt")) <= attempt:
+            raise ValidationError(f"{workflow}: job {name!r} has an invalid execution attempt.")
         steps = job.get("steps")
         if not isinstance(steps, list):
             raise ValidationError(f"{workflow}: job {name!r} has no step evidence.")
@@ -206,7 +211,9 @@ def main() -> int:
             attempt = _positive_id(run.get("run_attempt"))
             suite_id = _positive_id(run.get("check_suite_id"))
             suite = get_json(f"{base}/check-suites/{suite_id}")
-            jobs = list_all(f"{base}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+            # GitHub's effective job graph retains untouched successes on a
+            # partial retry. Do not mix arbitrary historical green results.
+            jobs = list_all(f"{base}/actions/runs/{run_id}/jobs?filter=latest", "jobs")
             validate_evidence(workflow, run, suite, jobs, repository, sha)
             print(f"Validated {workflow}: run {run_id}, attempt {attempt}, commit {sha}")
     except (

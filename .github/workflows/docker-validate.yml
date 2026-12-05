@@ -272,6 +272,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: docker-validate-failure-artifacts
           path: test-results/docker-validate/
           if-no-files-found: ignore

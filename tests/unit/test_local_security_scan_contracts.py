@@ -194,17 +194,17 @@ def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
         )
 
 
-def test_next_edge_grant_is_bound_to_the_approved_firefox_followup() -> None:
+def test_next_edge_grant_is_bound_to_controls_with_unchanged_application() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
     grant = next(s for s in jobs["build"]["steps"] if s.get("id") == "edge-198")
-    assert "feature/edge-firefox-release-fixes" in grant["run"]
+    assert "feature/ci-partial-reruns" in grant["run"]
     assert "state=closed" in grant["run"]
     assert '.base.ref == "develop"' in grant["run"]
     assert '.head.repo.full_name == "pullboxapp/pullbox"' in grant["run"]
     assert ".merged_at != null" in grant["run"]
     assert (
         "bash scripts/check_edge_discord_scope.sh "
-        '8dcfd354449dbc5a510e359529265a638225d0fc "$GITHUB_SHA"'
+        'a02f1f8e982f006b6691c82f4452b3f8546fb3a2 "$GITHUB_SHA"'
     ) in grant["run"]
 
 
@@ -299,6 +299,8 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
         "rollback_mode",
         "rollback_route",
         "server_fixture",
+        "ci_workflow",
+        "changelog",
         "unrelated_fixture",
         "product",
         "dockerfile",
@@ -348,6 +350,8 @@ def test_edge_grant_requires_approved_source_scope(tmp_path: Path, change: str, 
         "rollback_mode": "src/pullbox/services/import_workflow_state.py",
         "rollback_route": "src/pullbox/ui/import_routes.py",
         "server_fixture": "tests/e2e/conftest.py",
+        "ci_workflow": ".github/workflows/ci.yml",
+        "changelog": "CHANGELOG.md",
         "unrelated_fixture": "tests/e2e/test_series_detail.py",
         "policy": ".grype-ci.yaml",
     }.get(change, ".github/workflows/docker-release.yml")
@@ -371,8 +375,7 @@ def test_edge_grant_requires_approved_source_scope(tmp_path: Path, change: str, 
         check=False,
     )
     allowed = change == "release_controls" or (
-        change in {"rollback_mode", "rollback_route", "server_fixture"}
-        and guard == "check_edge_discord_scope.sh"
+        change == "ci_workflow" and guard == "check_edge_discord_scope.sh"
     )
     assert (result.returncode == 0) == allowed, result.stderr
 
