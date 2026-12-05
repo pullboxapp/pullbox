@@ -1561,6 +1561,23 @@ class TestImportShellRouteContracts:
         assert 'data-testid="import-progress-continue-results"' in response.text
         assert "Continue to results" in response.text
 
+    async def test_collection_restores_rollback_that_finished_before_navigation(
+        self,
+        authenticated_client,
+        sec_db,
+    ) -> None:  # type: ignore[no-untyped-def]
+        job_id = await _seed_import_execute_job(sec_db, status="rolled_back")
+
+        response = await authenticated_client.get(
+            f"/import?tab=collection&resume_job_id={job_id}&resume_step=4"
+        )
+
+        assert response.status_code == 200
+        assert "resumeStep: 4" in response.text
+        assert f"resumeJobId: {job_id}" in response.text
+        assert "resumeJobStatus: &#34;rolled_back&#34;" in response.text
+        assert "&#34;mode&#34;: &#34;rollback&#34;" in response.text
+
     async def test_rollback_progress_holds_on_completion(
         self,
         authenticated_client,

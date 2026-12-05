@@ -122,7 +122,7 @@ _PROTECTED_RUNTIME_STATUSES = frozenset(
 
 def snapshot_mode_for_job(job: ImportJob, *, default: str = "scan") -> str:
     """Return the durable workflow mode for the current job state."""
-    if job.status == ImportJobStatus.ROLLING_BACK:
+    if job.status in {ImportJobStatus.ROLLING_BACK, ImportJobStatus.ROLLED_BACK}:
         return "rollback"
     if (
         job.status

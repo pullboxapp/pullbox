@@ -70,9 +70,13 @@ or any inventory difference blocks promotion. This replaces the one-time #197
 grant; it does not change the policy for stable tags or other edge commits.
 
 On December 4, the same exact inventory was also approved for one notification
-follow-up edge: only the merge of `feature/edge-first-full-announcement`, directly
-after `9f2409e33795543fa48689e65fef487cc3e58bb7`. Its allowlisted diff is limited
-to notification code, release controls, tests, changelog, and this runbook.
+follow-up edge. Before publication, its validation exposed a test-server port
+race and a fast-rollback hydration bug. The approval was extended to their
+narrow fixes for the same single publication: only the merge of
+`feature/edge-firefox-release-fixes`, directly after
+`8dcfd354449dbc5a510e359529265a638225d0fc`. Its allowlisted diff is limited to
+the rollback mode and resume route, their regression tests, the live-server
+fixture and regression test, release controls, changelog, and this runbook.
 The existing deadline, exact base digests, both-platform inventory checks, and
 rejection of new findings or newly available fixes are unchanged. No subsequent
 edge commit or stable release inherits this approval.

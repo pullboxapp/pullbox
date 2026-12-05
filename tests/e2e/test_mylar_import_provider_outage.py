@@ -1,6 +1,7 @@
 """Register and roll back Mylar's recorded issue without writing the user's files."""
 
 import sqlite3
+import time
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -121,7 +122,30 @@ def test_mylar_recorded_issue_stays_in_place_during_outage_and_rollback(
             ).fetchall() == [(str(comic),)]
     finally:
         history.close()
-    rollback_import(page, job_id, keep_in_place=True)
+    rollback_url = f"**/api/v1/import/{job_id}/rollback"
+
+    def resume_after_rollback_finishes(route):
+        # Reproduce a small rollback finishing before its response reaches the UI.
+        response = route.fetch()
+        assert response.ok, response.text()
+        deadline = time.monotonic() + 10
+        with closing(sqlite3.connect(read_only, uri=True)) as db:
+            while time.monotonic() < deadline:
+                if db.execute(
+                    "SELECT status FROM import_jobs WHERE id=?", (job_id,)
+                ).fetchone() == ("ROLLED_BACK",):
+                    route.fulfill(response=response)
+                    return
+                time.sleep(0.01)
+        raise AssertionError("Rollback did not finish before the resume navigation")
+
+    page.route(rollback_url, resume_after_rollback_finishes)
+    try:
+        rollback_import(page, job_id, keep_in_place=True)
+    finally:
+        page.unroute(rollback_url, resume_after_rollback_finishes)
+    page.goto(f"{url}/import?tab=collection&resume_job_id={job_id}&resume_step=4")
+    expect(page.get_by_role("button", name="View import history", exact=True)).to_be_visible()
     with closing(sqlite3.connect(read_only, uri=True)) as db:
         assert db.execute("SELECT status FROM issues WHERE id=?", (target,)).fetchone() == (
             previous,

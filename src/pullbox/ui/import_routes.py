@@ -262,6 +262,7 @@ def _can_resume_collection_job(job: ImportJob, requested_step: int | None) -> bo
             ImportJobStatus.STALLED,
             ImportJobStatus.CANCELLING,
             ImportJobStatus.ROLLING_BACK,
+            ImportJobStatus.ROLLED_BACK,
             ImportJobStatus.COMPLETED,
             ImportJobStatus.FAILED,
         } and (
