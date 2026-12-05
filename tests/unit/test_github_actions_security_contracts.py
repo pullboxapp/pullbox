@@ -251,9 +251,17 @@ def test_ci_and_local_full_ci_enforce_v1_coverage_gate() -> None:
     ]
     assert matrix_rows == [
         {"python-version": "3.12", "coverage_fail_under": 0},
-        {"python-version": "3.13", "coverage_fail_under": 0},
         {"python-version": "3.14", "coverage_fail_under": 90},
     ]
+    grouped_test = ci_config["jobs"]["test-python313-groups"]
+    group_step = next(
+        step
+        for step in grouped_test["steps"]
+        if step.get("name") == "Run Python 3.13 group with coverage"
+    )
+    assert "--cov=pullbox" in group_step["run"]
+    assert not group_step.get("continue-on-error", False)
+    assert "test-python313-required" in ci_config["jobs"]["ci-required"]["needs"]
     assert '--cov-fail-under="${COVERAGE_FAIL_UNDER}"' in ci_workflow
     assert "--cov-fail-under=60" not in ci_workflow
     assert ci_local_match is not None
@@ -281,6 +289,14 @@ def test_ci_uploads_coverage_for_each_python_matrix_version() -> None:
     upload_with = upload_step.get("with")
     assert isinstance(upload_with, dict)
     assert upload_with.get("name") == "coverage-report-py${{ matrix.python-version }}"
+    grouped_upload = next(
+        step
+        for step in jobs["test-python313-required"]["steps"]
+        if step.get("name") == "Upload coverage report"
+    )
+    assert grouped_upload["with"]["name"] == "coverage-report-py3.13"
+    assert grouped_upload["with"]["path"] == "coverage.xml"
+    assert grouped_upload["with"]["if-no-files-found"] == "error"
 
 
 def test_required_gate_workflows_are_pr_triggered_and_label_gated() -> None:

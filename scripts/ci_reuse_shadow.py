@@ -10,8 +10,12 @@ import subprocess
 from importlib.metadata import distributions
 from pathlib import Path
 from typing import TypedDict
+from xml.etree.ElementTree import Element
 
 from defusedxml.ElementTree import parse
+
+from scripts.merge_python_group_junit import DURATION_SEMANTICS
+from scripts.merge_python_group_junit import GROUPS as EXECUTION_GROUPS
 
 RELEASE_MODULES = (
     "tests/unit/test_container_readiness.py",
@@ -65,8 +69,30 @@ def _seconds(value: str) -> float:
     return seconds
 
 
-def read_timings(path: Path) -> tuple[float, dict[str, Timing]]:
-    """Partition actual test cases without selecting or deselecting any tests."""
+def _group_elapsed(suite: Element, elapsed: float) -> dict[str, float] | None:
+    properties = suite.findall("properties/property")
+    semantics = [p.get("value") for p in properties if p.get("name") == "duration_semantics"]
+    suffix = ".pytest_elapsed_seconds"
+    times: dict[str, float] = {}
+    for prop in properties:
+        name = prop.get("name", "")
+        if not name.startswith("group.") or not name.endswith(suffix):
+            continue
+        group = name.removeprefix("group.").removesuffix(suffix)
+        if group in times:
+            raise ValueError(f"Duplicate group duration in JUnit: {group}")
+        times[group] = _seconds(prop.get("value", ""))
+    if not semantics and not times:
+        return None
+    if semantics != [DURATION_SEMANTICS] or set(times) != set(EXECUTION_GROUPS):
+        raise ValueError("Expected labeled duration evidence for every Python execution group")
+    # The aggregate pytest-compatible field is rounded to three decimal places.
+    if not math.isclose(math.fsum(times.values()), elapsed, rel_tol=0, abs_tol=0.000501):
+        raise ValueError("JUnit group durations disagree with the aggregate duration")
+    return {group: times[group] for group in EXECUTION_GROUPS}
+
+
+def _read_timings(path: Path) -> tuple[float, dict[str, Timing], dict[str, float] | None]:
     root = parse(path).getroot()
     suites = [] if root is None else root.findall("testsuite")
     if len(suites) != 1:
@@ -109,7 +135,14 @@ def read_timings(path: Path) -> tuple[float, dict[str, Timing]]:
         raise ValueError("JUnit skip count disagrees with observed cases")
     for timing in groups.values():
         timing["test_seconds"] = round(timing["test_seconds"], 3)
-    return _seconds(suite.attrib["time"]), groups
+    elapsed = _seconds(suite.attrib["time"])
+    return elapsed, groups, _group_elapsed(suite, elapsed)
+
+
+def read_timings(path: Path) -> tuple[float | None, dict[str, Timing]]:
+    """Return actual elapsed time when available and partition observed cases."""
+    elapsed, groups, group_seconds = _read_timings(path)
+    return elapsed if group_seconds is None else None, groups
 
 
 def _git(*args: str) -> bytes:
@@ -128,6 +161,22 @@ def _fingerprint(tree: dict[str, bytes], group: str) -> str:
     return digest.hexdigest()
 
 
+def _runtime_snapshot() -> dict[str, object]:
+    return {
+        "implementation": platform.python_implementation(),
+        "system": platform.system(),
+        "architecture": platform.machine(),
+        "kernel": platform.release(),
+        "workers": int(os.environ["PYTEST_WORKERS"]),
+        "coverage_core_requested": os.environ["PULLBOX_CI_COVERAGE_EXPECTED_CORE"],
+        "packages": sorted(
+            (name.lower(), distribution.version)
+            for distribution in distributions()
+            if (name := distribution.metadata.get("Name"))
+        ),
+    }
+
+
 def main() -> None:
     """Emit diagnostic JSON and a human-readable workflow summary."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -143,10 +192,11 @@ def main() -> None:
     except subprocess.CalledProcessError:
         base, previous = None, None
     current = _tree(commit)
-    elapsed, groups = read_timings(args.junit)
+    elapsed, groups, group_seconds = _read_timings(args.junit)
     comparison = compare_trees(previous, current)
-    python = platform.python_version()
-    report = {
+    # The grouped report is prepared on a separate runner, not the test runners.
+    python = platform.python_version() if group_seconds is None else "3.13"
+    report: dict[str, object] = {
         "schema": SCHEMA,
         "mode": "shadow-only",
         "reuse_enabled": False,
@@ -158,20 +208,8 @@ def main() -> None:
         "release_contract_modules": RELEASE_MODULES,
         "release_only_tracked_inputs": RELEASE_INPUTS,
         "python": python,
-        "runtime_snapshot": {
-            "implementation": platform.python_implementation(),
-            "system": platform.system(),
-            "architecture": platform.machine(),
-            "kernel": platform.release(),
-            "workers": int(os.environ["PYTEST_WORKERS"]),
-            "coverage_core_requested": os.environ["PULLBOX_CI_COVERAGE_EXPECTED_CORE"],
-            "packages": sorted(
-                (name.lower(), distribution.version)
-                for distribution in distributions()
-                if (name := distribution.metadata.get("Name"))
-            ),
-        },
-        "pytest_elapsed_seconds": elapsed,
+        "runtime_snapshot": _runtime_snapshot() if group_seconds is None else None,
+        "pytest_elapsed_seconds": elapsed if group_seconds is None else None,
         "groups": {
             name: {
                 **groups[name],
@@ -181,11 +219,22 @@ def main() -> None:
             for name in GROUPS
         },
     }
+    duration_summary = f"Full pytest suite elapsed: {elapsed:.2f}s. "
+    if group_seconds is not None:
+        report.update(
+            duration_semantics=DURATION_SEMANTICS,
+            group_elapsed_seconds_sum=elapsed,
+            group_pytest_elapsed_seconds=group_seconds,
+        )
+        duration_summary = (
+            f"Sum of group pytest elapsed times: {elapsed:.2f}s (not wall-clock). "
+            "Use Actions job timestamps for wall-clock comparisons. "
+        )
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
         output.write(
             f"### CI reuse shadow: Python {python}\n\n"
-            f"Full pytest suite elapsed: {elapsed:.2f}s. "
+            f"{duration_summary}"
             "No prior pass was reused.\n\n"
             "| Scope | Cases | Skipped | Aggregate test seconds | Source comparison |\n"
             "| --- | ---: | ---: | ---: | --- |\n"
@@ -196,6 +245,12 @@ def main() -> None:
                 f"| {name} | {timing['cases']} | {timing['skipped']} | "
                 f"{timing['test_seconds']:.2f} | {comparison[name]} |\n"
             )
+        if group_seconds is not None:
+            output.write(
+                "\n| Python 3.13 execution group | Pytest elapsed seconds |\n| --- | ---: |\n"
+            )
+            for name, seconds in group_seconds.items():
+                output.write(f"| {name} | {seconds:.2f} |\n")
         output.write(
             "\nTest seconds sum parallel test durations; they are not wall-clock savings. "
             "A source match is not a verified pass; the comparison has no prior execution "

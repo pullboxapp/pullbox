@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       pytest_workers:
-        description: Workers per Python job (auto uses six self-hosted, five hosted)
+        description: Workers per unsplit Python job (auto uses six self-hosted, five hosted)
         required: false
         type: choice
         default: "auto"
@@ -223,8 +223,6 @@ jobs:
         include:
           - python-version: "3.12"
             coverage_fail_under: 0
-          - python-version: "3.13"
-            coverage_fail_under: 0
     steps: &python-test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -342,6 +340,182 @@ jobs:
           - python-version: "3.14"
             coverage_fail_under: 90
     steps: *python-test-steps
+
+  # Execute every Python 3.13 test once in a stable group. Cap each group at
+  # three workers and run at most two groups at a time.
+  test-python313-groups:
+    name: Test (Python 3.13, ${{ matrix.group }})
+    runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
+    needs: [release_sync_check, full_ci_check]
+    if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - group: release-contracts
+          - group: database-lifecycle
+          - group: metadata-identity-integration
+          - group: remaining-python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Setup runner-local venv
+        run: .github/scripts/setup-runner-venv.sh "dev"
+
+      - name: Runner preflight
+        run: .github/scripts/preflight-runner.sh python
+
+      - name: Run Python 3.13 group with coverage
+        env:
+          PYTHON_TEST_GROUP: ${{ matrix.group }}
+          PYTEST_WORKERS: "3"
+          PULLBOX_SECRET_KEY: test-ci-key
+          COVERAGE_FILE: test-results/py313-group/coverage-data
+          PULLBOX_CI_COVERAGE_REPORT_DIR: test-results/py313-group/coverage-core
+          PULLBOX_CI_COVERAGE_EXPECTED_CORE: ${{ github.event_name == 'workflow_dispatch' && inputs.compatibility_coverage_core || 'sysmon' }}
+        run: |
+          case "$PULLBOX_CI_COVERAGE_EXPECTED_CORE" in
+            auto) unset COVERAGE_CORE ;;
+            ctrace|sysmon) export COVERAGE_CORE="$PULLBOX_CI_COVERAGE_EXPECTED_CORE" ;;
+            *) echo "Unsupported coverage engine" >&2; exit 2 ;;
+          esac
+          mkdir -p test-results/py313-group
+          # Do not let an earlier run's output on a persistent runner count.
+          test ! -e "$COVERAGE_FILE"
+          if command -v vmstat >/dev/null 2>&1; then
+            vmstat -w -t 5 > test-results/py313-group/runner-resources.log &
+            RESOURCE_MONITOR_PID=$!
+            trap 'kill "$RESOURCE_MONITOR_PID" 2>/dev/null || true' EXIT
+          fi
+          python -m pytest tests/ \
+            --ignore=tests/e2e \
+            -p tests.ci_coverage_core -p scripts.python_test_groups \
+            --python-test-group "$PYTHON_TEST_GROUP" \
+            --python-selection-dir test-results/py313-group/selection \
+            -n "${PYTEST_WORKERS}" --dist=worksteal \
+            --cov=pullbox --cov-config=.github/python313-coveragerc --cov-report= \
+            --junitxml=test-results/py313-group/test-results.xml \
+            --durations=25 --durations-min=1.0 \
+            -o faulthandler_timeout=180 -q
+
+      - name: Upload Python 3.13 group evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: py313-group-${{ matrix.group }}
+          path: test-results/py313-group
+          if-no-files-found: error
+          retention-days: 30
+
+  # Preserve the existing visible check but require fresh, complete evidence
+  # from the current workflow run, including jobs that passed an earlier attempt.
+  test-python313-required:
+    name: Test (Python 3.13)
+    runs-on: ubuntu-latest
+    needs: [release_sync_check, full_ci_check, test-python313-groups]
+    if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Setup runner-local venv
+        run: .github/scripts/setup-runner-venv.sh "dev"
+
+      - name: Download Python 3.13 group evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: py313-group-*
+          path: test-results/py313
+
+      - name: Verify Python 3.13 group coverage
+        env:
+          PULLBOX_SECRET_KEY: test-ci-key
+        run: |
+          shopt -s nullglob
+          archives=(test-results/py313/py313-group-*)
+          if (( ${#archives[@]} != 4 )); then
+            echo "Expected exactly four Python 3.13 group artifacts" >&2
+            exit 1
+          fi
+          mkdir -p test-results/py313-selection
+          for group in release-contracts database-lifecycle metadata-identity-integration remaining-python; do
+            mv "test-results/py313/py313-group-$group" "test-results/py313/$group"
+            cp -R "test-results/py313/$group/selection" "test-results/py313-selection/$group"
+          done
+          if ! python -m pytest tests/ --ignore=tests/e2e --collect-only -q \
+            -p scripts.python_test_groups --python-selection-dir test-results/py313-selection/baseline \
+            > test-results/py313-collection.txt; then
+            tail -n 80 test-results/py313-collection.txt
+            exit 1
+          fi
+          python -m scripts.python_test_groups --reports test-results/py313-selection \
+            --sha "$GITHUB_SHA" --workers 3
+
+      - name: Combine Python 3.13 coverage
+        run: |
+          python -m scripts.combine_python_group_coverage --reports test-results/py313
+          python -m scripts.merge_python_group_junit --reports test-results/py313 --output test-results.xml
+
+      - name: Measure CI reuse candidates
+        run: |
+          if ! python -m scripts.ci_reuse_shadow test-results.xml; then
+            echo "::warning::CI reuse shadow report unavailable; all required tests still ran."
+          fi
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: coverage-report-py3.13
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload test results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: test-results-py3.13
+          path: |
+            test-results.xml
+            ci-reuse-shadow.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload coverage core evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: coverage-core-py3.13
+          path: test-results/py313/*/coverage-core/*.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload runner resource samples
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: runner-resources-py3.13
+          path: test-results/py313/*/runner-resources.log
+          if-no-files-found: warn
+          retention-days: 7
 
   # ──────────────────────────────────────────────
   # Job 4: Alembic Migration Sanity Check
@@ -664,6 +838,8 @@ jobs:
       - alembic-check
       - test
       - test-production
+      - test-python313-groups
+      - test-python313-required
       - accessibility
       - e2e
       - e2e-firefox

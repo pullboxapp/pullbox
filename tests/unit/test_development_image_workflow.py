@@ -17,6 +17,16 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT = ROOT / ".github" / "scripts" / "validate-development-image.py"
 REPOSITORY = "pullboxapp/pullbox"
 SHA = "a" * 40
+PYTHON_313_REQUIRED_EVIDENCE = {
+    "Test (Python 3.13, release-contracts)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13, database-lifecycle)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13, metadata-identity-integration)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13, remaining-python)": ("Run Python 3.13 group with coverage",),
+    "Test (Python 3.13)": (
+        "Verify Python 3.13 group coverage",
+        "Combine Python 3.13 coverage",
+    ),
+}
 
 
 def _workflow(name: str = "docker-release.yml") -> dict[str, Any]:
@@ -105,6 +115,55 @@ def test_each_browser_has_four_required_e2e_groups_and_coverage_audit(validator:
         for group in range(1, 5):
             assert f"E2E Tests ({browser}, group {group}/4)" in requirements
     assert requirements["E2E Coverage"] == ("Verify complete E2E coverage",)
+
+
+def test_python_313_requires_all_four_shards_and_combined_coverage(validator: Any) -> None:
+    requirements = validator.REQUIRED_JOBS["ci.yml"]
+    assert {name: steps for name, steps in requirements.items() if "Python 3.13" in name} == (
+        PYTHON_313_REQUIRED_EVIDENCE
+    )
+    assert requirements["Test (Python 3.12)"] == ("Run tests with coverage",)
+    assert requirements["Test (Python 3.14)"] == ("Run tests with coverage",)
+
+
+def test_python_313_shard_retry_retains_other_successful_shards(validator: Any) -> None:
+    jobs = _jobs("ci.yml", validator)
+    rerun = {"Test (Python 3.13, release-contracts)", "Test (Python 3.13)", "CI Required"}
+    for job in jobs:
+        if job["name"] in rerun:
+            job["run_attempt"] = 2
+    validator.validate_evidence("ci.yml", _run(run_attempt=2), _suite(), jobs, REPOSITORY, SHA)
+
+
+@pytest.mark.parametrize(
+    ("name", "step_name"),
+    [(name, step) for name, steps in PYTHON_313_REQUIRED_EVIDENCE.items() for step in steps],
+)
+@pytest.mark.parametrize(
+    "damage",
+    ["missing-job", "failed-job", "wrong-commit", "wrong-run", "missing-step", "skipped-step"],
+)
+def test_python_313_aggregate_cannot_mask_missing_or_failed_evidence(
+    validator: Any, name: str, step_name: str, damage: str
+) -> None:
+    jobs = _jobs("ci.yml", validator)
+    job = next(job for job in jobs if job["name"] == name)
+    step = next(step for step in job["steps"] if step["name"] == step_name)
+    if damage == "missing-job":
+        jobs.remove(job)
+    elif damage == "failed-job":
+        job["conclusion"] = "failure"
+    elif damage == "wrong-commit":
+        job["head_sha"] = "b" * 40
+    elif damage == "wrong-run":
+        job["run_id"] = 99
+    elif damage == "missing-step":
+        job["steps"].remove(step)
+    else:
+        step["conclusion"] = "skipped"
+
+    with pytest.raises(validator.ValidationError, match=r"Python 3\.13"):
+        validator.validate_evidence("ci.yml", _run(), _suite(), jobs, REPOSITORY, SHA)
 
 
 @pytest.mark.parametrize("browser", ["chromium", "firefox"])
@@ -236,6 +295,9 @@ def test_required_job_and_step_names_exist_in_actual_workflows(validator: Any) -
                             "${{ matrix.group }}", str(entry.get("group", ""))
                         )
                     ] = steps
+            elif "matrix.group" in name:
+                for entry in job["strategy"]["matrix"]["include"]:
+                    actual[name.replace("${{ matrix.group }}", entry["group"])] = steps
             else:
                 actual[name] = steps
         for job_name, required_steps in requirements.items():

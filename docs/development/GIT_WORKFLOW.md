@@ -353,7 +353,18 @@ exclude tests to meet the time limit.
 
 #### CI reuse shadow measurement
 
-Each Python lane still runs its full suite. After a successful execution, the
+Each Python version still runs its full suite. Python 3.12 and 3.14 run
+unsplit. Python 3.13 runs four named jobs: release contracts, database
+lifecycle, metadata identity integration, and remaining Python. At most two
+groups run at once with three workers per group; the dispatch worker setting
+still applies to the unsplit lanes. The existing `Test (Python 3.13)` check
+compares every group's worker inventories with a separate full collection,
+then merges coverage and JUnit reports. All four jobs and the aggregate must
+pass. A same-run retry can rerun a failed group and its dependent checks
+without rerunning successful siblings. No evidence is borrowed from another
+workflow run or commit.
+
+After a successful execution, the
 test-results artifact includes `ci-reuse-shadow.json`, and the job summary shows
 the whole Python lane alongside the named release-contract and remaining-Python
 groups. The release-contract group includes the development-image, local
@@ -370,8 +381,10 @@ application code, shared fixtures, runner setup, readiness code and scanner
 policies, remain dependencies of both groups. Re-audit direct readers before
 changing the projection. The group definition changed in schema 2, so do not
 compare its fingerprints directly to schema 1. Aggregate test duration sums
-parallel test work; it is not expected wall-clock savings. The report
-separately records actual pytest elapsed time and the observed environment.
+parallel test work; it is not expected wall-clock savings. Unsplit reports
+record actual pytest elapsed time and the observed environment. Grouped
+reports label summed group elapsed time separately; use Actions job
+timestamps for wall-clock comparisons.
 
 Nothing reads or restores a cached test result. Production coverage, required
 checks, release qualification, and security verification are unchanged.

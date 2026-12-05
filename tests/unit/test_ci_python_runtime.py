@@ -35,8 +35,14 @@ def test_worker_benchmark_keeps_the_full_matrix_and_release_coverage_gate():
     assert "test-production" in jobs, "Production Python must complete independently"
     assert jobs["test"]["strategy"]["matrix"]["include"] == [
         {"python-version": "3.12", "coverage_fail_under": 0},
-        {"python-version": "3.13", "coverage_fail_under": 0},
     ]
+    for name in ("test-python313-groups", "test-python313-required"):
+        setup = next(
+            step
+            for step in jobs[name]["steps"]
+            if step.get("uses", "").startswith("actions/setup-python@")
+        )
+        assert setup["with"]["python-version"] == "3.13"
     assert jobs["test-production"]["strategy"]["matrix"]["include"] == [
         {"python-version": "3.14", "coverage_fail_under": 90},
     ]

@@ -1,11 +1,15 @@
 """The reuse pilot reports possibilities without authorizing a test skip."""
 
+import json
+import sys
 from pathlib import Path
+from xml.etree.ElementTree import ElementTree
 
 import pytest
 import yaml
 
 from scripts import ci_reuse_shadow as shadow
+from scripts import merge_python_group_junit as merger
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TEST = "tests/unit/test_development_image_workflow.py"
@@ -84,7 +88,9 @@ def test_no_baseline_cannot_show_a_match() -> None:
     assert set(shadow.compare_trees(None, {APP_TEST: b"new"}).values()) == {"baseline-unavailable"}
 
 
-def test_junit_reports_worker_time_and_wall_time_without_claiming_savings(tmp_path: Path) -> None:
+def test_junit_reports_worker_time_and_wall_time_without_claiming_savings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     report = tmp_path / "test-results.xml"
     cases = "".join(
         f'<testcase classname="{_classname(path)}" name="test_contract[a]" time="3.0"/>'
@@ -104,10 +110,111 @@ def test_junit_reports_worker_time_and_wall_time_without_claiming_savings(tmp_pa
         "release-contracts": {"cases": 5, "skipped": 0, "test_seconds": 15.0},
         "remaining-python": {"cases": 1, "skipped": 1, "test_seconds": 1.0},
     }
+    output, summary = _shadow_cli(tmp_path, report, monkeypatch)
+    monkeypatch.setenv("PYTEST_WORKERS", "6")
+    monkeypatch.setenv("PULLBOX_CI_COVERAGE_EXPECTED_CORE", "sysmon")
+    shadow.main()
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["pytest_elapsed_seconds"] == 5.0
+    assert payload["runtime_snapshot"]["workers"] == 6
+    assert payload["runtime_snapshot"]["coverage_core_requested"] == "sysmon"
+    assert "group_elapsed_seconds_sum" not in payload
+    assert "group_pytest_elapsed_seconds" not in payload
+    assert "Full pytest suite elapsed: 5.00s" in summary.read_text(encoding="utf-8")
 
 
 def _classname(path: str) -> str:
     return path.removesuffix(".py").replace("/", ".")
+
+
+def _shadow_cli(tmp_path: Path, report: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    output, summary = tmp_path / "shadow.json", tmp_path / "summary.md"
+    commit = "e" * 40
+    monkeypatch.setenv("GITHUB_SHA", commit)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(shadow, "_git", lambda *_: commit.encode())
+    monkeypatch.setattr(shadow, "_tree", lambda _: {APP_TEST: b"tracked"})
+    monkeypatch.setattr(sys, "argv", ["shadow", str(report), "--output", str(output)])
+    return output, summary
+
+
+@pytest.fixture
+def grouped_report(tmp_path: Path) -> Path:
+    for idx, group in enumerate(merger.GROUPS, start=1):
+        names = (
+            [_classname(path) for path in RELEASE_DEPENDENT_MODULES]
+            if group == "release-contracts"
+            else [f"tests.test_{group}"]
+        )
+        cases = "".join(
+            f'<testcase classname="{name}" name="test_case" time="1.5"/>' for name in names
+        )
+        directory = tmp_path / group
+        directory.mkdir()
+        (directory / "test-results.xml").write_text(
+            '<testsuites><testsuite failures="0" errors="0" skipped="0" '
+            f'tests="{len(names)}" time="{idx}.125">{cases}</testsuite></testsuites>',
+            encoding="utf-8",
+        )
+    report = tmp_path / "combined.xml"
+    ElementTree(merger.merge_reports(tmp_path)).write(report, encoding="utf-8")
+    return report
+
+
+@pytest.mark.parametrize("aggregate_environment", [True, False])
+def test_grouped_cli_labels_sum_and_omits_aggregate_runner_evidence(
+    grouped_report: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    aggregate_environment: bool,
+) -> None:
+    output, summary = _shadow_cli(tmp_path, grouped_report, monkeypatch)
+    if aggregate_environment:
+        monkeypatch.setenv("PYTEST_WORKERS", "7")
+        monkeypatch.setenv("PULLBOX_CI_COVERAGE_EXPECTED_CORE", "ctrace")
+    else:
+        monkeypatch.delenv("PYTEST_WORKERS", raising=False)
+        monkeypatch.delenv("PULLBOX_CI_COVERAGE_EXPECTED_CORE", raising=False)
+    shadow.main()
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["pytest_elapsed_seconds"] is None
+    assert report["runtime_snapshot"] is None
+    assert report["python"] == "3.13"
+    assert report["duration_semantics"] == merger.DURATION_SEMANTICS
+    assert report["group_elapsed_seconds_sum"] == 10.5
+    assert report["group_pytest_elapsed_seconds"] == {
+        "release-contracts": 1.125,
+        "database-lifecycle": 2.125,
+        "metadata-identity-integration": 3.125,
+        "remaining-python": 4.125,
+    }
+    assert report["schema"] == 2 and not report["reuse_enabled"]
+    assert set(report["groups"]) == set(shadow.GROUPS)
+    assert report["groups"]["whole-job"]["cases"] == 8
+    summary_text = summary.read_text(encoding="utf-8")
+    assert "Sum of group pytest elapsed times: 10.50s" in summary_text
+    assert "not wall-clock" in summary_text
+    assert "Full pytest suite elapsed" not in summary_text
+    assert shadow.read_timings(grouped_report)[0] is None
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [
+        ("duration_semantics", "unrecognized_semantics"),
+        ("group.remaining-python.pytest_elapsed_seconds", "unknown_elapsed_seconds"),
+        ('time="10.500"', 'time="12.500"'),
+    ],
+)
+def test_disagreed_group_timing_cannot_be_reported_as_elapsed(
+    grouped_report: Path, field: str, replacement: str
+) -> None:
+    grouped_report.write_text(
+        grouped_report.read_text(encoding="utf-8").replace(field, replacement),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duration"):
+        shadow.read_timings(grouped_report)
 
 
 @pytest.mark.parametrize(

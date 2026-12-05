@@ -24,7 +24,19 @@ REQUIRED_JOBS: dict[str, dict[str, tuple[str, ...]]] = {
             "Verify app boots after migration",
         ),
         "Test (Python 3.12)": ("Run tests with coverage",),
-        "Test (Python 3.13)": ("Run tests with coverage",),
+        **{
+            f"Test (Python 3.13, {group})": ("Run Python 3.13 group with coverage",)
+            for group in (
+                "release-contracts",
+                "database-lifecycle",
+                "metadata-identity-integration",
+                "remaining-python",
+            )
+        },
+        "Test (Python 3.13)": (
+            "Verify Python 3.13 group coverage",
+            "Combine Python 3.13 coverage",
+        ),
         "Test (Python 3.14)": ("Run tests with coverage",),
         "Accessibility Checks": ("Run contrast audit", "Run accessibility browser tests"),
         **{
