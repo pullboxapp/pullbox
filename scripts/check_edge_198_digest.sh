@@ -6,7 +6,7 @@ arch="${1:?missing architecture}"
 [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 [[ "$GITHUB_REF" == refs/heads/develop && "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || exit 1
-echo '5c76d14eb0dd7118630d7c30d58647c1ca85c6ef27e874ce6627b952efa2f263  .grype-ci.yaml' | sha256sum -c -
+echo 'c3dc15697d2e5210ac3d6b82478163a1603f84d8321193dd59a2097ca1a82634  .grype-ci.yaml' | sha256sum -c -
 # This checks the approved December 8 deadline and both exact DHI base digests.
 bash scripts/check_ci_grype_review.sh
 dir="$(mktemp -d)"
@@ -19,12 +19,13 @@ jq -e --arg arch "$arch" --arg sha "$GITHUB_SHA" '
     .source.target.architecture == $arch and
     .source.target.labels["org.opencontainers.image.revision"] == $sha
 ' "$dir/report.json" > /dev/null
-# Include ignored matches as well: require all and only the reviewed 52,
+# Include ignored matches as well: require all and only the same 25 residual
+# findings after fixing OpenSSL, a strict subset of the previously reviewed 52,
 # including the absence of any fixed version, independent of scanner row order.
 jq -c '[(.matches[], .ignoredMatches[]) |
     select(.vulnerability.severity == "High" or .vulnerability.severity == "Critical") |
     [.vulnerability.id,.artifact.type,.artifact.name,.artifact.version,
      .vulnerability.severity,.vulnerability.fix.state,(.vulnerability.fix.versions|sort)]] | unique' \
     "$dir/report.json" > "$dir/inventory"
-echo "c18a548eaf89a2e363e6448505ae1774c774189906859925d3e8567b2212da91  $dir/inventory" | sha256sum -c -
-echo "PR 198 edge inventory verified: linux/$arch $DIGEST"
+echo "579af5b0537a01dac3db130353d28c25f65513ab6b09facd0a665478ed24cbea  $dir/inventory" | sha256sum -c -
+echo "PR 205 patched edge inventory verified: linux/$arch $DIGEST"

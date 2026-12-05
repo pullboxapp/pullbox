@@ -397,16 +397,11 @@ jobs:
 
       - name: Wait for healthy
         run: |
-          for i in $(seq 1 30); do
-            if curl -sf "${PULLBOX_SMOKE_URL}/ping" > /dev/null 2>&1; then
-              echo "Container healthy after ${i}s"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "::error::Container failed to become healthy"
-          docker logs "${SMOKE_CONTAINER}"
-          exit 1
+          python3 scripts/wait_container_ready.py \
+            --container "${SMOKE_CONTAINER}" --url "${PULLBOX_SMOKE_URL}" --timeout 120 || {
+              docker logs "${SMOKE_CONTAINER}"
+              exit 1
+            }
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

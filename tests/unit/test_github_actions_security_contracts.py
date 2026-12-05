@@ -765,7 +765,11 @@ def test_docker_smoke_workflows_use_ephemeral_host_ports() -> None:
         assert "-p 127.0.0.1::8585" in workflow_text
         assert f"docker port {container} 8585/tcp" in workflow_text
         assert f"{url_env}=http://127.0.0.1:" in workflow_text
-        assert f"${{{url_env}}}/ping" in workflow_text
+        assert f'--url "${{{url_env}}}" --timeout 120' in workflow_text
+        assert (
+            'origin.rstrip("/") + "/ping"'
+            in (REPO_ROOT / "scripts/wait_container_ready.py").read_text()
+        )
 
 
 def test_docker_smoke_workflows_use_valid_application_secrets() -> None:

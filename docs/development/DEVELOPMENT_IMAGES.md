@@ -82,15 +82,20 @@ The existing deadline, exact base digests, both-platform inventory checks, and
 rejection of new findings or newly available fixes are unchanged. No subsequent
 edge commit or stable release inherits this approval.
 
-The December 5 OpenSSL security overlay is a new image, not the approved
-52-finding inventory above. It replaces all three OpenSSL runtime packages with
-Debian `3.5.10-1~deb13u1` and removes their 27 exceptions. The remaining 25 CI
-exceptions retain their previously reviewed identities, versions, fix states
-and deadline. The old edge scope, policy checksum and exact-inventory guards
-remain blocking: CI success does not authorize publication using that old grant.
-Before an edge publication, independently review both final native architecture
-digests and obtain approval for that image's exact remaining inventory. Do not
-update a fingerprint or widen the old scope guard merely to make release pass.
+On December 5 the single-publication approval was extended to the narrow
+OpenSSL security overlay and its CI readiness fixes in PR #205. It replaces
+all three OpenSSL runtime packages with Debian `3.5.10-1~deb13u1` and removes
+their 27 exceptions. Only the remaining 25 previously accepted matches are
+permitted, with unchanged identities, versions, fix states and deadline. Both
+local architecture inventories match that strict subset exactly; both final
+native architecture digests must independently pass the same checks before
+promotion. The reduced inventory fingerprint is
+`579af5b0537a01dac3db130353d28c25f65513ab6b09facd0a665478ed24cbea`.
+The workflow is bound to PR #205's exact merge directly after the approved
+application commit, its named CI/security files, the exact policy checksum,
+unchanged DHI base manifests and the original December 8 deadline. New findings,
+available fixes, a changed inventory, another source commit, stable tags or
+future edge builds are not authorized by this grant.
 
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful

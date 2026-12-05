@@ -1,5 +1,6 @@
 """Follow-up's native issue picker keeps choices local until recovery is confirmed."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -19,12 +20,13 @@ from tests.integration.test_native_orphan_recovery import _follow_up
 pytestmark = pytest.mark.e2e
 
 
-async def _seed(root, namespace, theme, browser_name):
+async def _seed(root, namespace, theme, browser_name, settle_delay):
     from pullbox.database import get_session_factory
 
     async with get_session_factory()() as session:
         base = (
             72000000
+            + (100000000 if settle_delay == 1000 else 0)
             + ["chromium", "firefox", "webkit"].index(browser_name) * 100000
             + ["light", "dark", "tron"].index(theme) * 10000
             + ["metron", "gcd"].index(namespace) * 1000
@@ -66,11 +68,12 @@ async def _assert_saved(file_id, issue_id, comic, original, imported=False):
 
 @pytest.mark.parametrize("namespace", ["metron", "gcd"])
 @pytest.mark.parametrize("theme", ["light", "dark", "tron"])
+@pytest.mark.parametrize("settle_delay", [20, 1000])
 def test_native_manual_follow_up_choices(
-    authed_page, seeded_server, tmp_path, monkeypatch, namespace, theme, browser_name
+    authed_page, seeded_server, tmp_path, monkeypatch, namespace, theme, browser_name, settle_delay
 ):
     service, job_id, parent_id, file_id, issue_id, comic, original = _run_async_blocking(
-        _seed(tmp_path, namespace, theme, browser_name)
+        _seed(tmp_path, namespace, theme, browser_name, settle_delay)
     )
 
     async def build_service(session):
@@ -82,6 +85,7 @@ def test_native_manual_follow_up_choices(
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(f"{seeded_server}/import?tab=follow-up&job_id={job_id}")
+    page.evaluate("delay => { htmx.config.defaultSettleDelay = delay; }", settle_delay)
     page.get_by_test_id(f"import-orphaned-recover-{parent_id}").click()
     modal = page.get_by_test_id("import-orphaned-recovery-modal")
     expect(modal).to_be_visible()
@@ -97,11 +101,15 @@ def test_native_manual_follow_up_choices(
     choices = modal.get_by_test_id("import-review-issue-choices")
     expect(choices).to_be_visible()
     expect(choices.get_by_test_id("import-review-use-issue")).to_have_count(25)
+    # Swapped rows become visible before HTMX binds their pagination controls.
+    expect(choices).not_to_have_class(re.compile(r"\bhtmx-(?:added|settling)\b"))
     expect(modal.get_by_test_id("orphaned-recovery-save")).to_be_in_viewport(ratio=1)
     choices.get_by_role("button", name="Next", exact=True).click()
     expect(choices.get_by_test_id("import-review-use-issue")).to_have_count(5)
+    expect(choices).not_to_have_class(re.compile(r"\bhtmx-(?:added|settling)\b"))
     choices.get_by_role("button", name="Previous", exact=True).click()
     expect(choices.get_by_test_id("import-review-use-issue")).to_have_count(25)
+    expect(choices).not_to_have_class(re.compile(r"\bhtmx-(?:added|settling)\b"))
     modal.get_by_test_id(f"orphaned-recovery-issue-trigger-{file_id}").click()
     expect(choices).not_to_be_visible()
     modal.get_by_test_id(f"orphaned-recovery-issue-trigger-{file_id}").click()

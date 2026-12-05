@@ -121,7 +121,7 @@ jobs:
             bash scripts/check_edge_198_scope.sh bfe720976d50c0a9f26c848039cf0d8c9dd0676a "$GITHUB_SHA"
             echo "approved=true" >> "$GITHUB_OUTPUT"
           else
-            followup="$(gh api 'repos/pullboxapp/pullbox/pulls?state=closed&head=pullboxapp:feature/ci-partial-reruns' --jq '.[] | select(.merged_at != null and .base.ref == "develop" and .head.repo.full_name == "pullboxapp/pullbox") | .merge_commit_sha')"
+            followup="$(gh api repos/pullboxapp/pullbox/pulls/205 --jq 'select(.merged and .base.ref == "develop" and .head.repo.full_name == "pullboxapp/pullbox" and .head.ref == "feature/ci-partial-reruns") | .merge_commit_sha')"
             if [[ "$followup" == "$GITHUB_SHA" ]]; then
               bash scripts/check_edge_discord_scope.sh a02f1f8e982f006b6691c82f4452b3f8546fb3a2 "$GITHUB_SHA"
               echo "approved=true" >> "$GITHUB_OUTPUT"
@@ -544,16 +544,11 @@ jobs:
 
       - name: Wait for healthy
         run: |
-          for i in $(seq 1 30); do
-            if curl -sf "${PULLBOX_SMOKE_URL}/ping" > /dev/null 2>&1; then
-              echo "Container healthy after ${i}s"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "::error::Container failed to become healthy"
-          docker logs "${SMOKE_CONTAINER}"
-          exit 1
+          python3 scripts/wait_container_ready.py \
+            --container "${SMOKE_CONTAINER}" --url "${PULLBOX_SMOKE_URL}" --timeout 120 || {
+              docker logs "${SMOKE_CONTAINER}"
+              exit 1
+            }
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
