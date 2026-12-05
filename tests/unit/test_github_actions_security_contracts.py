@@ -1027,7 +1027,8 @@ def test_grype_config_tracks_current_dhi_runtime() -> None:
         "All other High/Critical findings and changed package versions remain blocking"
         in config_text
     )
-    assert len(config["ignore"]) == 49
+    assert len(config["ignore"]) == 22
+    assert all("ssl" not in entry["package"]["name"] for entry in config["ignore"])
     assert all(entry["package"]["type"] == "deb" for entry in config["ignore"])
 
 

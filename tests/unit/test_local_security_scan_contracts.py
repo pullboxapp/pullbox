@@ -412,8 +412,14 @@ def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
             for name in ("libncursesw6", "libtinfo6", "ncurses-base", "ncurses-bin")
         }
     )
+    # Fixed OpenSSL packages must not retain even dormant exceptions.
+    expected = {
+        row
+        for row in expected
+        if row[1] not in {"libssl3t64", "openssl", "openssl-provider-legacy"}
+    }
     entries = config["ignore"]
-    assert len(entries) == len(expected) == 52
+    assert len(entries) == len(expected) == 25
     assert {
         (entry["vulnerability"], entry["package"]["name"], entry["package"]["version"])
         for entry in entries

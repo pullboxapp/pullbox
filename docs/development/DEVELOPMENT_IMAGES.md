@@ -82,6 +82,16 @@ The existing deadline, exact base digests, both-platform inventory checks, and
 rejection of new findings or newly available fixes are unchanged. No subsequent
 edge commit or stable release inherits this approval.
 
+The December 5 OpenSSL security overlay is a new image, not the approved
+52-finding inventory above. It replaces all three OpenSSL runtime packages with
+Debian `3.5.10-1~deb13u1` and removes their 27 exceptions. The remaining 25 CI
+exceptions retain their previously reviewed identities, versions, fix states
+and deadline. The old edge scope, policy checksum and exact-inventory guards
+remain blocking: CI success does not authorize publication using that old grant.
+Before an edge publication, independently review both final native architecture
+digests and obtain approval for that image's exact remaining inventory. Do not
+update a fingerprint or widen the old scope guard merely to make release pass.
+
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful
 whole workflow runs: an informational CodeQL job failure may therefore prevent
