@@ -50,7 +50,7 @@ on:
         description: Chromium workers for manual comparison
         required: false
         type: choice
-        default: "4"
+        default: "3"
         options:
           - "3"
           - "4"
@@ -58,7 +58,7 @@ on:
         description: Firefox workers for manual comparison
         required: false
         type: choice
-        default: "5"
+        default: "3"
         options:
           - "3"
           - "4"
@@ -212,7 +212,7 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    needs: [release_sync_check, full_ci_check, quality-gate, typecheck, alembic-check]
+    needs: [release_sync_check, full_ci_check]
     if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
     timeout-minutes: 30
     permissions:
@@ -277,6 +277,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: coverage-core-py${{ matrix.python-version }}
           path: ${{ runner.temp }}/coverage-core-${{ github.run_id }}-${{ github.run_attempt }}-py${{ matrix.python-version }}
           if-no-files-found: error
@@ -286,6 +287,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: coverage-report-py${{ matrix.python-version }}
           path: coverage.xml
           if-no-files-found: error
@@ -295,6 +297,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: test-results-py${{ matrix.python-version }}
           path: test-results.xml
           retention-days: 30
@@ -303,6 +306,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: runner-resources-py${{ matrix.python-version }}
           path: runner-resources.log
           if-no-files-found: warn
@@ -313,7 +317,7 @@ jobs:
   test-production:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    needs: [release_sync_check, full_ci_check, quality-gate, typecheck, alembic-check]
+    needs: [release_sync_check, full_ci_check]
     if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
     timeout-minutes: 30
     permissions:
@@ -379,7 +383,7 @@ jobs:
   accessibility:
     name: Accessibility Checks
     runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","checks"]') }}
-    needs: [release_sync_check, full_ci_check, quality-gate, typecheck, alembic-check]
+    needs: [release_sync_check, full_ci_check]
     if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
     timeout-minutes: 30
     permissions:
@@ -416,7 +420,7 @@ jobs:
       - name: Run accessibility browser tests
         run: |
           mkdir -p test-results/accessibility test-results/e2e
-          pytest tests/e2e/ \
+          python -m pytest tests/e2e/ \
             -v \
             -m accessibility \
             --browser chromium \
@@ -430,6 +434,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: accessibility-results
           path: test-results/accessibility-junit.xml
           retention-days: 14
@@ -438,6 +443,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: accessibility-artifacts
           path: test-results/
           if-no-files-found: ignore
@@ -458,9 +464,9 @@ jobs:
   # Job 6: Chromium after all Python jobs; Firefox after production Python.
   # ──────────────────────────────────────────────
   e2e:
-    name: E2E Tests (${{ matrix.browser }})
+    name: E2E Tests (${{ matrix.browser }}, group ${{ matrix.group }}/4)
     runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    needs: [release_sync_check, full_ci_check, test, test-production]
+    needs: [release_sync_check, full_ci_check]
     if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
     timeout-minutes: 30
     permissions:
@@ -470,11 +476,21 @@ jobs:
       matrix:
         include:
           - browser: chromium
+            group: 1
+            pytest_extra_args: ""
+          - browser: chromium
+            group: 2
+            pytest_extra_args: ""
+          - browser: chromium
+            group: 3
+            pytest_extra_args: ""
+          - browser: chromium
+            group: 4
             pytest_extra_args: ""
     env: &e2e-env
       PULLBOX_SECRET_KEY: test-ci-key
       PULLBOX_RATE_LIMIT_ENABLED: "false"
-      PULLBOX_DB_URL: "sqlite+aiosqlite:///test_e2e_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.browser }}.db"
+      PULLBOX_DB_URL: "sqlite+aiosqlite:///test_e2e_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.browser }}_${{ matrix.group }}.db"
     steps: &e2e-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -502,13 +518,14 @@ jobs:
         env:
           E2E_WORKERS: >-
             ${{ github.event_name == 'workflow_dispatch' &&
-            ((matrix.browser == 'chromium' && inputs.chromium_workers == '3' && '3') ||
-            (matrix.browser == 'firefox' && inputs.firefox_workers == '3' && '3') ||
-            (matrix.browser == 'firefox' && inputs.firefox_workers == '4' && '4')) ||
-            (matrix.browser == 'firefox' && '5' || '4') }}
+            ((matrix.browser == 'chromium' && inputs.chromium_workers) ||
+            (matrix.browser == 'firefox' && inputs.firefox_workers)) || '3' }}
         run: |
           mkdir -p test-results/e2e test-results/playwright
-          pytest tests/e2e/ \
+          python -m pytest tests/e2e/ \
+            -p scripts.e2e_groups \
+            --e2e-group ${{ matrix.group }} \
+            --e2e-selection-dir=test-results/e2e-selection \
             -v \
             -m "not accessibility" \
             -n "${E2E_WORKERS}" \
@@ -521,11 +538,22 @@ jobs:
             --output=test-results/e2e \
             --junitxml=test-results/e2e-junit.xml
 
+      - name: Upload E2E selection evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: e2e-selection-${{ matrix.browser }}-${{ matrix.group }}
+          path: test-results/e2e-selection/
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload E2E JUnit results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-results-${{ matrix.browser }}
+          overwrite: true
+          name: e2e-results-${{ matrix.browser }}-${{ matrix.group }}
           path: test-results/e2e-junit.xml
           retention-days: 14
 
@@ -533,7 +561,8 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-artifacts-${{ matrix.browser }}
+          overwrite: true
+          name: playwright-artifacts-${{ matrix.browser }}-${{ matrix.group }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 14
@@ -549,9 +578,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   e2e-firefox:
-    name: E2E Tests (${{ matrix.browser }})
+    name: E2E Tests (${{ matrix.browser }}, group ${{ matrix.group }}/4)
     runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    needs: [release_sync_check, full_ci_check, test-production]
+    needs: [release_sync_check, full_ci_check]
     if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
     timeout-minutes: 30
     permissions:
@@ -561,9 +590,54 @@ jobs:
       matrix:
         include:
           - browser: firefox
+            group: 1
+            pytest_extra_args: "--durations=25 --durations-min=1.0"
+          - browser: firefox
+            group: 2
+            pytest_extra_args: "--durations=25 --durations-min=1.0"
+          - browser: firefox
+            group: 3
+            pytest_extra_args: "--durations=25 --durations-min=1.0"
+          - browser: firefox
+            group: 4
             pytest_extra_args: "--durations=25 --durations-min=1.0"
     env: *e2e-env
     steps: *e2e-steps
+
+  e2e-coverage:
+    name: E2E Coverage
+    runs-on: ubuntu-latest
+    needs: [release_sync_check, full_ci_check, e2e, e2e-firefox]
+    if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      PULLBOX_SECRET_KEY: test-ci-key
+      PULLBOX_RATE_LIMIT_ENABLED: "false"
+      PULLBOX_DB_URL: "sqlite+aiosqlite:///test_e2e_audit_${{ github.run_id }}_${{ github.run_attempt }}.db"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_DEFAULT }}
+      - name: Setup runner-local venv
+        run: .github/scripts/setup-runner-venv.sh "dev,e2e"
+      - name: Download selection evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: e2e-selection-*
+          path: test-results/e2e-selection
+          merge-multiple: true
+      - name: Verify complete E2E coverage
+        run: |
+          for browser in chromium firefox; do
+            python -m pytest tests/e2e/ -p scripts.e2e_groups --collect-only -q \
+              -m "not accessibility" --browser "$browser" \
+              --e2e-selection-dir=test-results/e2e-selection \
+              > "test-results/collection-${browser}.txt"
+          done
+          python -m scripts.e2e_groups --reports test-results/e2e-selection --sha "$GITHUB_SHA"
 
   # Stable aggregate required check for branch rulesets.
   ci-required:
@@ -580,6 +654,7 @@ jobs:
       - accessibility
       - e2e
       - e2e-firefox
+      - e2e-coverage
     if: always()
     timeout-minutes: 5
     permissions:

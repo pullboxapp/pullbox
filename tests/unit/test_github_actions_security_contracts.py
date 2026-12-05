@@ -547,6 +547,31 @@ def test_ci_python_matrix_uses_five_parallel_workers() -> None:
     assert "--dist=worksteal" in test_step.get("run", "")
 
 
+def test_validation_jobs_are_peers_and_all_e2e_groups_are_required() -> None:
+    jobs = _load_yaml(WORKFLOW_DIR / "ci.yml")["jobs"]
+    for name in ("test", "test-production", "accessibility", "e2e", "e2e-firefox"):
+        assert jobs[name]["needs"] == ["release_sync_check", "full_ci_check"]
+    for name in ("e2e", "e2e-firefox"):
+        entries = jobs[name]["strategy"]["matrix"]["include"]
+        assert [entry["group"] for entry in entries] == [1, 2, 3, 4]
+        assert "group ${{ matrix.group }}/4" in jobs[name]["name"]
+    assert "e2e-coverage" in jobs["ci-required"]["needs"]
+    assert set(jobs["e2e-coverage"]["needs"]) == {
+        "release_sync_check",
+        "full_ci_check",
+        "e2e",
+        "e2e-firefox",
+    }
+
+
+def test_rerunnable_artifact_uploads_replace_only_the_same_named_artifact() -> None:
+    for path in _workflow_files():
+        for job in _load_yaml(path).get("jobs", {}).values():
+            for step in job.get("steps", []):
+                if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                    assert step["with"].get("overwrite") is True, (path.name, step.get("name"))
+
+
 def test_e2e_matrix_shards_each_browser_across_three_workers() -> None:
     workflow = _load_yaml(WORKFLOW_DIR / "ci.yml")
     env = workflow.get("env")
@@ -740,7 +765,11 @@ def test_docker_smoke_workflows_use_ephemeral_host_ports() -> None:
         assert "-p 127.0.0.1::8585" in workflow_text
         assert f"docker port {container} 8585/tcp" in workflow_text
         assert f"{url_env}=http://127.0.0.1:" in workflow_text
-        assert f"${{{url_env}}}/ping" in workflow_text
+        assert f'--url "${{{url_env}}}" --timeout 120' in workflow_text
+        assert (
+            'origin.rstrip("/") + "/ping"'
+            in (REPO_ROOT / "scripts/wait_container_ready.py").read_text()
+        )
 
 
 def test_docker_smoke_workflows_use_valid_application_secrets() -> None:
@@ -1002,7 +1031,8 @@ def test_grype_config_tracks_current_dhi_runtime() -> None:
         "All other High/Critical findings and changed package versions remain blocking"
         in config_text
     )
-    assert len(config["ignore"]) == 49
+    assert len(config["ignore"]) == 22
+    assert all("ssl" not in entry["package"]["name"] for entry in config["ignore"])
     assert all(entry["package"]["type"] == "deb" for entry in config["ignore"])
 
 

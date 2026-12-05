@@ -72,14 +72,35 @@ grant; it does not change the policy for stable tags or other edge commits.
 On December 4, the same exact inventory was also approved for one notification
 follow-up edge. Before publication, its validation exposed a test-server port
 race and a fast-rollback hydration bug. The approval was extended to their
-narrow fixes for the same single publication: only the merge of
-`feature/edge-firefox-release-fixes`, directly after
-`8dcfd354449dbc5a510e359529265a638225d0fc`. Its allowlisted diff is limited to
-the rollback mode and resume route, their regression tests, the live-server
-fixture and regression test, release controls, changelog, and this runbook.
+narrow fixes for the same single publication. The approved application is now
+`a02f1f8e982f006b6691c82f4452b3f8546fb3a2`. Only the direct follow-up merge of
+`feature/ci-partial-reruns` may use this approval. Its allowlisted diff contains
+CI/release controls, E2E grouping tools and evidence, their regression tests,
+and development runbooks. Application code, the changelog, dependencies, image
+definitions, and vulnerability policies cannot change.
 The existing deadline, exact base digests, both-platform inventory checks, and
 rejection of new findings or newly available fixes are unchanged. No subsequent
 edge commit or stable release inherits this approval.
+
+On December 5 the single-publication approval was extended to the narrow
+OpenSSL security overlay and its CI readiness fixes in PR #205. It replaces
+all three OpenSSL runtime packages with Debian `3.5.10-1~deb13u1` and removes
+their 27 exceptions. Only the remaining 25 previously accepted matches are
+permitted, with unchanged identities, versions, fix states and deadline. Both
+local architecture inventories match that strict subset exactly; both final
+native architecture digests must independently pass the same checks before
+promotion. The reduced inventory fingerprint is
+`579af5b0537a01dac3db130353d28c25f65513ab6b09facd0a665478ed24cbea`.
+The workflow is bound to PR #205's exact merge directly after the approved
+application commit, its named CI/security files, the exact policy checksum,
+unchanged DHI base manifests and the original December 8 deadline. New findings,
+available fixes, a changed inventory, another source commit, stable tags or
+future edge builds are not authorized by this grant.
+
+Immediately before edge promotion, both architectures are scanned again from
+the signed immutable index. Signing-only retries retain the image generation,
+not an older vulnerability assessment. A newly available fix or finding blocks
+promotion without forcing an unrelated platform rebuild.
 
 The existing advisory Bandit findings policy remains advisory, but Bandit must
 actually run and upload its report. The development channel requires successful
@@ -90,13 +111,23 @@ If `develop` advances between validation and dispatch, validate the newly
 selected commit before retrying. The exact-SHA gate is also checked again before
 promoting `edge`, so a new failed or unfinished validation run blocks promotion.
 
-For a failed development image run, use **Re-run all jobs** or start a new manual
-dispatch after resolving the failure. Do not selectively rerun a platform build,
-failed jobs, or the signing/promotion job: GitHub retains earlier preparation
-outputs during partial reruns, which could otherwise reuse an old build tag for
-a newly rebuilt digest. The platform jobs and final promotion reject any
-preparation tag that does not match the current run attempt. A full rerun creates
-fresh preparation metadata and a distinct build-attempt tag.
+For any workflow type, use **Re-run failed jobs** or select one failed job.
+Successful independent jobs remain valid on the same commit and workflow run;
+GitHub reruns the selected job and its real dependents. A newer failed result
+cannot be replaced with an older green one, and a new commit needs fresh checks.
+
+The development gate reads GitHub's effective latest job graph, including
+carried-forward successes. It still checks every required job and meaningful
+step, exact source, canonical repository, and trusted workflow provenance.
+No skipped group, incomplete report, or missing artifact can authorize release.
+
+Preparation outputs identify their own generation. Native builds may reuse that
+preparation on a later attempt. Each manifest publication creates a new
+run/attempt-specific candidate and build tag from its actual platform digests.
+Signing and promotion retries retain that manifest generation and digest instead
+of inventing a new build identity. Rebuilding a platform reruns its dependent
+validation, manifest, signing and publication jobs; the other architecture need
+not be rebuilt. Retry uploads replace only their same-named artifact in that run.
 
 ## Tags, digests, and signatures
 
@@ -110,7 +141,7 @@ Development publication uses three kinds of reference:
 | Reference | Purpose |
 | --- | --- |
 | `edge` | Rolling opt-in channel, updated only after both registry signatures verify. |
-| `sha-<full-commit-sha>-run-<run-id>-<build-attempt>` | Unique build reference; a new build or attempt gets a new tag instead of replacing a plain SHA alias. |
+| `sha-<full-commit-sha>-run-<run-id>-<manifest-attempt>` | Unique publication generation; signing retries retain it, while a rebuilt manifest receives a new tag. |
 | `@sha256:<digest>` | Definitive immutable artifact identity; preferred for reproducible tester reports. |
 
 The builders first publish untagged platform digests. After Grype, smoke, and
@@ -146,9 +177,10 @@ Promotion is not a cross-registry transaction. If the second registry update
 fails, one registry's `edge` may advance while the other remains on the previous
 snapshot; the workflow fails and both candidate signatures have already been
 verified. Do not advertise the build as successfully published until the entire
-workflow is green. Investigate and use **Re-run all jobs** or a new manual
-dispatch; do not bypass verification or manually point `edge` at an unsigned
-candidate.
+workflow is green. Investigate and retry signing/promotion for the same verified
+candidate digest; do not bypass verification or manually point `edge` at an
+unsigned candidate. Changed source or artifact inputs require regenerating and
+revalidating the affected dependency chain.
 
 ## Discord edge announcements
 
@@ -190,7 +222,7 @@ retry. A reserved message without confirmed success blocks further delivery
 until a maintainer checks Discord and the workflow evidence, preventing an
 uncertain send from causing another ping. Notification failure does not undo
 the already published images. The notification job may be retried on its own;
-image-build, signing, and promotion retries still require **Re-run all jobs**.
+signing-only retries retain the publication identity and confirmed deliveries.
 
 To inspect payloads without contacting Discord, use the notification module's
 `--dry-run` option and an explicit `--previous-sha`, together with the published

@@ -194,26 +194,67 @@ def test_single_edge_grant_requires_both_immutable_digest_scans() -> None:
         )
 
 
-def test_next_edge_grant_is_bound_to_the_approved_firefox_followup() -> None:
+def test_edge_promotion_refreshes_both_native_scans_even_on_signing_only_retry() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
+    steps = jobs["sign"]["steps"]
+    fresh = next(
+        (
+            step
+            for step in steps
+            if step.get("name") == "Refresh both edge inventories before promotion"
+        ),
+        None,
+    )
+    assert fresh is not None, "Retained build scans must not hide new CVEs or available fixes"
+    assert fresh["if"] == "needs.build.outputs.edge-198 == 'true'"
+    assert fresh["env"]["DIGEST"] == "${{ needs.push.outputs.image-digest }}"
+    assert "bash scripts/check_edge_198_digest.sh amd64" in fresh["run"]
+    assert "bash scripts/check_edge_198_digest.sh arm64" in fresh["run"]
+    assert not fresh.get("continue-on-error", False)
+    assert steps.index(fresh) > next(
+        i
+        for i, step in enumerate(steps)
+        if step["name"] == "Authenticate to verify the reviewed DHI bases before promotion"
+    )
+    assert steps.index(fresh) > next(
+        i for i, step in enumerate(steps) if step["name"] == "Verify published image signatures"
+    )
+    assert steps.index(fresh) < next(
+        i for i, step in enumerate(steps) if step["name"] == "Promote verified development image"
+    )
+
+
+def test_next_edge_grant_is_bound_to_controls_with_unchanged_application() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/docker-release.yml").read_text())["jobs"]
     grant = next(s for s in jobs["build"]["steps"] if s.get("id") == "edge-198")
-    assert "feature/edge-firefox-release-fixes" in grant["run"]
-    assert "state=closed" in grant["run"]
+    assert "feature/ci-partial-reruns" in grant["run"]
+    assert "/pulls/205" in grant["run"]
     assert '.base.ref == "develop"' in grant["run"]
     assert '.head.repo.full_name == "pullboxapp/pullbox"' in grant["run"]
-    assert ".merged_at != null" in grant["run"]
+    assert ".merged" in grant["run"]
     assert (
         "bash scripts/check_edge_discord_scope.sh "
-        '8dcfd354449dbc5a510e359529265a638225d0fc "$GITHUB_SHA"'
+        'a02f1f8e982f006b6691c82f4452b3f8546fb3a2 "$GITHUB_SHA"'
     ) in grant["run"]
 
 
 @pytest.mark.parametrize(
     "change",
-    ["none", "critical", "fix", "extra", "missing", "version", "arch", "revision", "ci_policy"],
+    [
+        "none",
+        "critical",
+        "fix",
+        "extra",
+        "missing",
+        "version",
+        "arch",
+        "revision",
+        "ci_policy",
+        "openssl_regression",
+    ],
 )
 def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change: str) -> None:
-    reviewed = ROOT / "tests/fixtures/security/edge-198.grype.yaml"
+    reviewed = ROOT / "tests/fixtures/security/edge-205.grype.yaml"
     findings = [
         {
             "artifact": {
@@ -241,6 +282,21 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
         )
     elif change == "version":
         findings[0]["artifact"]["version"] += "-other"
+    elif change == "openssl_regression":
+        findings.append(
+            {
+                "artifact": {
+                    "type": "deb",
+                    "name": "libssl3t64",
+                    "version": "3.5.9-1~deb13u1+dhi2",
+                },
+                "vulnerability": {
+                    "id": "CVE-2026-107493",
+                    "severity": "High",
+                    "fix": {"state": "fixed", "versions": ["3.5.10-1~deb13u1"]},
+                },
+            }
+        )
     report = {
         "descriptor": {"db": {"status": {"valid": True}}},
         "source": {
@@ -299,6 +355,11 @@ def test_edge_digest_rejects_any_inventory_or_image_drift(tmp_path: Path, change
         "rollback_mode",
         "rollback_route",
         "server_fixture",
+        "ci_workflow",
+        "readiness",
+        "picker",
+        "security_stage",
+        "changelog",
         "unrelated_fixture",
         "product",
         "dockerfile",
@@ -348,6 +409,11 @@ def test_edge_grant_requires_approved_source_scope(tmp_path: Path, change: str, 
         "rollback_mode": "src/pullbox/services/import_workflow_state.py",
         "rollback_route": "src/pullbox/ui/import_routes.py",
         "server_fixture": "tests/e2e/conftest.py",
+        "ci_workflow": ".github/workflows/ci.yml",
+        "readiness": "scripts/wait_container_ready.py",
+        "picker": "tests/e2e/test_native_orphan_recovery.py",
+        "security_stage": "scripts/stage_runtime_openssl.py",
+        "changelog": "CHANGELOG.md",
         "unrelated_fixture": "tests/e2e/test_series_detail.py",
         "policy": ".grype-ci.yaml",
     }.get(change, ".github/workflows/docker-release.yml")
@@ -371,7 +437,7 @@ def test_edge_grant_requires_approved_source_scope(tmp_path: Path, change: str, 
         check=False,
     )
     allowed = change == "release_controls" or (
-        change in {"rollback_mode", "rollback_route", "server_fixture"}
+        change in {"ci_workflow", "dockerfile", "policy", "readiness", "picker", "security_stage"}
         and guard == "check_edge_discord_scope.sh"
     )
     assert (result.returncode == 0) == allowed, result.stderr
@@ -409,8 +475,17 @@ def test_grype_exceptions_match_the_reviewed_ci_inventory() -> None:
             for name in ("libncursesw6", "libtinfo6", "ncurses-base", "ncurses-bin")
         }
     )
+    # Fixed OpenSSL packages must not retain even dormant exceptions.
+    expected = {
+        row
+        for row in expected
+        if row[1] not in {"libssl3t64", "openssl", "openssl-provider-legacy"}
+    }
     entries = config["ignore"]
-    assert len(entries) == len(expected) == 52
+    assert (ROOT / "tests/fixtures/security/edge-205.grype.yaml").read_bytes() == (
+        ROOT / ".grype-ci.yaml"
+    ).read_bytes()
+    assert len(entries) == len(expected) == 25
     assert {
         (entry["vulnerability"], entry["package"]["name"], entry["package"]["version"])
         for entry in entries

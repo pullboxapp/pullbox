@@ -260,6 +260,11 @@ tracked in the active CI/CD path.
   the released version to the next patch `-dev` version.
 - Docker validation is a PR/manual GitHub Actions workflow. It never logs in to
   publish registries and never pushes images.
+- Image validation, release and benchmark workflows share a 120-second
+  monotonic startup deadline for cold fresh-install migrations. Docker
+  inspection and each loopback health request have bounded timeouts. An exited
+  container, a non-200 or invalid `/ping` response, or a missed deadline fails
+  the gate; this does not change Grype, runtime, database or browser requirements.
 - Docker release benchmarking is manual-only. It builds AMD64 and ARM64 by
   digest on separate `docker` runners, validates the AMD64 image while ARM64
   continues, creates a temporary multi-platform manifest in an isolated GHCR

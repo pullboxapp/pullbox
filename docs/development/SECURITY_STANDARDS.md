@@ -753,9 +753,18 @@ default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; 
   is accepted without retrieving the external document. The bounded paired
   metadata editor continues to reject all doctypes.
 - Local and hosted validation use `.grype-ci.yaml` with exact package versions
-  and fix states. Its temporary review expires after November 30, 2026 UTC, or
+  and fix states. Its temporary review expires after December 8, 2026 UTC, or
   if a reviewed base manifest changes. Publication still uses `.grype.yaml`:
   a CI exception is not authorization to deploy or publish an image.
+- The temporary OpenSSL overlay installs Debian's authenticated
+  `3.5.10-1~deb13u1` packages in an isolated DHI developer stage. Only the three
+  runtime packages, their original installed metadata and a file-hash manifest
+  enter the final image, after both helper-library closures. The main dpkg
+  status, DHI split status records and both metadata spellings must agree.
+  Runtime validation checks the actual loaded OpenSSL version, mapped library
+  paths, payload/inventory hashes, non-root identity and absence of builder tools.
+  All 27 obsolete OpenSSL exceptions are removed; no other exception or expiry
+  is broadened. Remove the overlay only after a DHI refresh passes these gates.
 - Local `make ci-full` scans both current files and the PR commit range with
   Gitleaks, then runs the container runtime and blocking Grype checks before
   Docker smoke tests. Grype is version-pinned in both local installation and

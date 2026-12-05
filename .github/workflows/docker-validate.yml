@@ -216,16 +216,11 @@ jobs:
 
       - name: Wait for healthy
         run: |
-          for i in $(seq 1 30); do
-            if curl -sf "${PULLBOX_VALIDATE_URL}/ping" > /dev/null 2>&1; then
-              echo "Container healthy after ${i}s"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Container failed to become healthy"
-          docker logs pullbox-validate
-          exit 1
+          python3 scripts/wait_container_ready.py \
+            --container pullbox-validate --url "${PULLBOX_VALIDATE_URL}" --timeout 120 || {
+              docker logs pullbox-validate
+              exit 1
+            }
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -272,6 +267,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          overwrite: true
           name: docker-validate-failure-artifacts
           path: test-results/docker-validate/
           if-no-files-found: ignore

@@ -89,6 +89,41 @@ def test_accepts_complete_exact_commit_manual_validation(validator: Any, workflo
 
 
 @pytest.mark.parametrize(
+    "workflow", ["ci.yml", "security.yml", "workflow-hygiene.yml", "docker-validate.yml"]
+)
+def test_partial_retry_retains_successful_same_run_jobs(validator: Any, workflow: str) -> None:
+    jobs = _jobs(workflow, validator)
+    jobs[-1]["run_attempt"] = 2
+    validator.validate_evidence(
+        workflow, _run(workflow, run_attempt=2), _suite(), jobs, REPOSITORY, SHA
+    )
+
+
+def test_each_browser_has_four_required_e2e_groups_and_coverage_audit(validator: Any) -> None:
+    requirements = validator.REQUIRED_JOBS["ci.yml"]
+    for browser in ("chromium", "firefox"):
+        for group in range(1, 5):
+            assert f"E2E Tests ({browser}, group {group}/4)" in requirements
+    assert requirements["E2E Coverage"] == ("Verify complete E2E coverage",)
+
+
+@pytest.mark.parametrize("browser", ["chromium", "firefox"])
+@pytest.mark.parametrize("group", [1, 2, 3, 4])
+@pytest.mark.parametrize("damage", ["missing", "failed"])
+def test_no_e2e_group_can_be_omitted_or_failed(
+    validator: Any, browser: str, group: int, damage: str
+) -> None:
+    jobs = _jobs("ci.yml", validator)
+    target = next(j for j in jobs if j["name"] == f"E2E Tests ({browser}, group {group}/4)")
+    if damage == "missing":
+        jobs.remove(target)
+    else:
+        target["conclusion"] = "failure"
+    with pytest.raises(validator.ValidationError):
+        validator.validate_evidence("ci.yml", _run(), _suite(), jobs, REPOSITORY, SHA)
+
+
+@pytest.mark.parametrize(
     "overrides",
     [
         {"head_sha": "b" * 40},
@@ -196,7 +231,11 @@ def test_required_job_and_step_names_exist_in_actual_workflows(validator: Any) -
                     actual[name.replace("${{ matrix.python-version }}", version)] = steps
             elif "matrix.browser" in name:
                 for entry in job["strategy"]["matrix"]["include"]:
-                    actual[name.replace("${{ matrix.browser }}", entry["browser"])] = steps
+                    actual[
+                        name.replace("${{ matrix.browser }}", entry["browser"]).replace(
+                            "${{ matrix.group }}", str(entry.get("group", ""))
+                        )
+                    ] = steps
             else:
                 actual[name] = steps
         for job_name, required_steps in requirements.items():
@@ -244,6 +283,46 @@ def test_dev_metadata_is_fixed_and_distinct_per_build_attempt() -> None:
     assert "sha-${{ github.sha }}-run-${{ github.run_id }}-${{ github.run_attempt }}" in tags
 
 
+@pytest.mark.parametrize("event", ["workflow_dispatch", "push"])
+def test_manifest_generation_owns_retry_tags_and_retains_release_tags(
+    event: str, tmp_path: Path
+) -> None:
+    output = tmp_path / "outputs"
+    step = _step("push", "Capture publication generation")
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step["run"]],
+        env={
+            **os.environ,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_SHA": SHA,
+            "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "2",
+            "GITHUB_OUTPUT": str(output),
+            "GHCR_IMAGE": "ghcr.io/pullboxapp/pullbox",
+            "DOCKERHUB_IMAGE": "docker.io/pullbox/pullbox",
+            "PREPARED_TAGS": "ghcr.io/pullboxapp/pullbox:1.3.0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    text = output.read_text()
+    assert "attempt=2" in text
+    assert f"development_tag=sha-{SHA}-run-123-2" in text
+    assert "candidate-123-2" in text
+    if event == "push":
+        assert "image_tags<<EOF\nghcr.io/pullboxapp/pullbox:1.3.0\nEOF" in text
+    else:
+        assert "image_tags<<EOF\nghcr.io/pullboxapp/pullbox:edge\n" in text
+        assert f"docker.io/pullbox/pullbox:sha-{SHA}-run-123-2" in text
+    promote = _step("sign", "Promote verified development image")
+    assert promote["env"]["GENERATION_ATTEMPT"] == "${{ needs.push.outputs.generation-attempt }}"
+    assert promote["env"]["BUILD_TAG"] == "${{ needs.push.outputs.development-tag }}"
+    announce = _step("announce-edge", "Post complete edge changelog to announcements")
+    assert announce["env"]["EDGE_TAG"] == "${{ needs.push.outputs.development-tag }}"
+
+
 def test_dev_tags_are_only_promoted_after_both_signatures_verify() -> None:
     workflow = _workflow()
     jobs = workflow["jobs"]
@@ -258,7 +337,7 @@ def test_dev_tags_are_only_promoted_after_both_signatures_verify() -> None:
         "Validate pushed image metadata",
     ):
         tags = _step("push", name)["env"]["TAGS"]
-        assert "needs.build.outputs.candidate-tags" in tags
+        assert "steps.release-generation.outputs.candidate_tags" in tags
         assert "github.event_name == 'workflow_dispatch'" in tags
     steps = jobs["sign"]["steps"]
     verify = _step("sign", "Verify published image signatures")
@@ -324,7 +403,7 @@ def test_advisory_bandit_findings_are_allowed_but_skipping_is_not(validator: Any
         )
 
 
-def test_main_reads_only_exact_commit_runs_suites_and_attempt_jobs(
+def test_main_reads_exact_commit_runs_and_effective_job_results(
     validator: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for key, value in {
@@ -349,7 +428,7 @@ def test_main_reads_only_exact_commit_runs_suites_and_attempt_jobs(
                 }
             if f"/check-suites/{200 + index}" in endpoint:
                 return {**_suite(), "id": 200 + index}
-            if f"/runs/{100 + index}/attempts/1/jobs?" in endpoint:
+            if f"/runs/{100 + index}/jobs?filter=latest&" in endpoint:
                 jobs = _jobs(workflow, validator)
                 for job in jobs:
                     job["run_id"] = 100 + index
@@ -380,14 +459,15 @@ def test_main_rejects_feature_dispatch_before_fetching_evidence(
 
 
 @pytest.mark.parametrize("signature_failure", ["", "ghcr", "dockerhub"])
+@pytest.mark.parametrize("generation_attempt,signing_attempt", [(1, 1), (1, 2), (2, 2), (2, 3)])
 def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
-    signature_failure: str, tmp_path: Path
+    signature_failure: str, generation_attempt: int, signing_attempt: int, tmp_path: Path
 ) -> None:
     """Execute the actual shell steps with fake commands; never contact Docker or a registry."""
     digest = "sha256:" + "b" * 64
     ghcr = "ghcr.io/pullboxapp/pullbox"
     dockerhub = "docker.io/pullbox/pullbox"
-    tag = f"sha-{SHA}-run-123-1"
+    tag = f"sha-{SHA}-run-123-{generation_attempt}"
     fake_commands = r"""
     cosign() {
       if [ "$1" = "verify" ]; then
@@ -422,7 +502,8 @@ def test_shell_publication_promotes_only_verified_digest_without_rebuilding(
             **os.environ,
             "GITHUB_SHA": SHA,
             "GITHUB_RUN_ID": "123",
-            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_RUN_ATTEMPT": str(signing_attempt),
+            "GENERATION_ATTEMPT": str(generation_attempt),
             "GHCR_IMAGE": ghcr,
             "DOCKERHUB_IMAGE": dockerhub,
             "DIGEST": digest,
@@ -481,6 +562,7 @@ def test_selective_rerun_cannot_promote_rebuilt_digest_under_prior_attempt_tag(
             "GITHUB_SHA": SHA,
             "GITHUB_RUN_ID": "123",
             "GITHUB_RUN_ATTEMPT": "2",
+            "GENERATION_ATTEMPT": "2",
             "BUILD_TAG": previous_build_tag,
             "DIGEST": rebuilt_digest,
             "GHCR_IMAGE": ghcr,
@@ -495,12 +577,14 @@ def test_selective_rerun_cannot_promote_rebuilt_digest_under_prior_attempt_tag(
         text=True,
         check=False,
     )
-    assert result.returncode != 0, "Selective rerun must require fresh preparation."
+    assert result.returncode != 0, "A rebuilt manifest cannot reuse a prior generation's tag."
     assert "CREATE" not in result.stderr
 
 
 @pytest.mark.parametrize("job", ["build-amd64", "build-arm64"])
-@pytest.mark.parametrize("prepared_attempt,allowed", [("1", False), ("2", True)])
+@pytest.mark.parametrize(
+    "prepared_attempt,allowed", [("1", True), ("2", True), ("3", False), ("0", False)]
+)
 def test_selective_rerun_guard_precedes_platform_checkout(
     job: str, prepared_attempt: str, allowed: bool, tmp_path: Path
 ) -> None:
@@ -515,6 +599,7 @@ def test_selective_rerun_guard_precedes_platform_checkout(
             "GITHUB_SHA": SHA,
             "GITHUB_RUN_ID": "123",
             "GITHUB_RUN_ATTEMPT": "2",
+            "GENERATION_ATTEMPT": prepared_attempt,
             "BUILD_TAG": f"sha-{SHA}-run-123-{prepared_attempt}",
         },
         cwd=tmp_path,

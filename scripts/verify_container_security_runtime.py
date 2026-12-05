@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
+import json
+import os
 import pyexpat
+import re
+import shutil
+import ssl
 import tempfile
 import zipfile
 from importlib.util import find_spec
@@ -16,6 +22,75 @@ from PIL import Image
 from pullbox.core.xml_security import parse_untrusted_xml
 
 MINIMUM_EXPAT_VERSION = (2, 8, 1)
+MINIMUM_OPENSSL_VERSION = (3, 5, 10)
+
+
+def verify_runtime_hardening() -> None:
+    """The security overlay must not turn the minimal runtime into a dev image."""
+    if (os.geteuid(), os.getegid()) != (65532, 65532):
+        raise SystemExit("Container must run as UID/GID 65532:65532")
+    for tool in ("sh", "bash", "apt", "apt-get", "dpkg", "curl", "gcc", "g++"):
+        if shutil.which(tool) is not None:
+            raise SystemExit(f"Builder tool must not ship in the runtime: {tool}")
+
+
+def verify_openssl_version(version: str) -> None:
+    """Check the loaded library, not only a package version in the inventory."""
+    # OPENSSL_VERSION_INFO retains the historical fix/patch tuple layout;
+    # OpenSSL 3.5.10 reports (3, 5, 0, 10, 0), not (3, 5, 10, ...).
+    match = re.match(r"^OpenSSL (\d+)\.(\d+)\.(\d+)(?:\s|$)", version)
+    if match is None or tuple(int(part) for part in match.groups()) < MINIMUM_OPENSSL_VERSION:
+        raise SystemExit(f"OpenSSL 3.5.10 or newer is required; found {version}")
+
+
+def verify_openssl_files(root: Path = Path("/")) -> set[str]:
+    """Require the installed payload and inventory to match the staged patch."""
+    manifest = json.loads((root / "usr/share/pullbox/runtime-openssl.json").read_text())
+    if manifest["version"] != "3.5.10-1~deb13u1" or set(manifest["packages"]) != {
+        "libssl3t64",
+        "openssl",
+        "openssl-provider-legacy",
+    }:
+        raise SystemExit("Unexpected OpenSSL security overlay")
+    if manifest["architecture"] not in {"amd64", "arm64"}:
+        raise SystemExit("Unexpected OpenSSL overlay architecture")
+    triplet = "aarch64-linux-gnu" if manifest["architecture"] == "arm64" else "x86_64-linux-gnu"
+    required = {
+        "/usr/bin/openssl",
+        f"/usr/lib/{triplet}/libssl.so.3",
+        f"/usr/lib/{triplet}/libcrypto.so.3",
+        f"/usr/lib/{triplet}/ossl-modules/legacy.so",
+        "/var/lib/dpkg/status",
+        "/var/lib/dpkg/status.d/libssl3t64",
+        "/var/lib/dpkg/status.d/openssl",
+        "/var/lib/dpkg/status.d/openssl-provider-legacy",
+    }
+    if not required <= manifest["files"].keys():
+        raise SystemExit("Incomplete OpenSSL payload or package inventory")
+    for path, expected in manifest["files"].items():
+        file = root / path.lstrip("/")
+        if file.is_symlink() or hashlib.sha256(file.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"OpenSSL payload or inventory changed: {path}")
+    for path, target in manifest["links"].items():
+        file = root / path.lstrip("/")
+        if not file.is_symlink() or str(file.readlink()) != target:
+            raise SystemExit(f"OpenSSL package link changed: {path}")
+    return set(manifest["files"])
+
+
+def verify_openssl_runtime() -> None:
+    verify_openssl_version(ssl.OPENSSL_VERSION)
+    files = verify_openssl_files()
+    loaded = {
+        line.split()[-1]
+        for line in Path("/proc/self/maps").read_text().splitlines()
+        if "/libssl.so.3" in line or "/libcrypto.so.3" in line
+    }
+    if len(loaded) != 2 or not loaded <= files:
+        raise SystemExit("Python loaded an unreviewed copy of OpenSSL")
+    print(
+        f"Container OpenSSL payload, inventory and loaded libraries verified: {ssl.OPENSSL_VERSION}"
+    )
 
 
 def verify_expat_version(version: tuple[int, int, int]) -> None:
@@ -98,6 +173,7 @@ def verify_paired_pdf_boundary() -> None:
                     with Image.open(io.BytesIO(archive.read(name))) as page:
                         assert page.size == (200, 250)
                         pixel = page.getpixel((100, 100))
+                        assert isinstance(pixel, tuple)
                         assert pixel[channel] > 200 and pixel[1] < 20
         assert source.read_bytes() == original
         assert list(directory.iterdir()) == [source]
@@ -111,9 +187,11 @@ def main() -> None:
     for package in ("safety", "nltk"):
         if find_spec(package) is not None:
             raise SystemExit(f"Development-only package {package} must not ship in production")
+    verify_runtime_hardening()
     print("Container excludes development-only Safety/NLTK dependencies")
     verify_expat_version(pyexpat.version_info)
     print(f"Container Expat runtime verified: {pyexpat.EXPAT_VERSION}")
+    verify_openssl_runtime()
     verify_utf16_xml_boundary()
     print("Container malformed UTF-16 XML guard verified")
     verify_paired_pdf_boundary()
