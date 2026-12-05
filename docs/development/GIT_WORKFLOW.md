@@ -351,6 +351,26 @@ plugin keeps the normal full local suite. Rebalance `.github/e2e-groups.json`
 using recorded JUnit module durations when the slowest group grows; do not
 exclude tests to meet the time limit.
 
+#### CI reuse shadow measurement
+
+Each Python lane still runs its full suite. After a successful execution, the
+test-results artifact includes `ci-reuse-shadow.json`, and the job summary shows
+the whole Python lane alongside the named release-contract and remaining-Python
+groups. The first release-contract group consists of the development-image
+workflow and local scan contract test modules; it does not move or omit tests.
+
+The report compares tracked inputs to the checked-out commit's first parent
+(the base for a PR merge checkout). A source match is only a candidate: there
+is no verified prior execution or full environment match. The initial model
+keeps shared inputs, including release workflow files read by other tests, in
+both groups. It only models removing the named release-contract modules from
+the remaining suite's inputs. Aggregate test duration sums test work across
+parallel workers; it is not expected wall-clock savings. The report separately
+records actual pytest elapsed time and the observed Python environment.
+
+Nothing reads or restores a cached test result. Production coverage, required
+checks, release qualification, and security verification are unchanged.
+
 ## 7. Pull Requests
 
 ### 7.1 Current Pullbox implementation
