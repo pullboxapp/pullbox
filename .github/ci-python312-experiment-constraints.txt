@@ -1,0 +1,6 @@
+# Match versions from the warm self-hosted baseline (Actions run 47606445326).
+# Only applied to Python 3.12 on manual dispatch of the comparison branch.
+pyppmd==1.3.1
+SQLAlchemy==2.1.9
+virtualenv==21.15.14
+zstandard==0.25.0

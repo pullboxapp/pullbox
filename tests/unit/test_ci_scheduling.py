@@ -75,7 +75,8 @@ def test_split_jobs_keep_gates_routing_and_fail_closed_dependencies(job_name: st
         "needs.release_sync_check.outputs.is_sync != 'true' "
         "&& needs.full_ci_check.outputs.run_full == 'true'"
     )
-    assert job["runs-on"] == jobs["test"]["runs-on"]
+    if job_name != "test":
+        assert job["runs-on"] == jobs["test-production"]["runs-on"]
     assert job["permissions"] == {"contents": "read"}
     assert job["timeout-minutes"] == 30
     assert job["strategy"]["fail-fast"] is False
@@ -85,6 +86,40 @@ def test_split_jobs_keep_gates_routing_and_fail_closed_dependencies(job_name: st
         "Test (Python ${{ matrix.python-version }})"
         if job_name.startswith("test")
         else "E2E Tests (${{ matrix.browser }}, group ${{ matrix.group }}/4)"
+    )
+
+
+def test_python312_runner_comparison_is_limited_to_the_experiment() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["python312_experiment_runner"] == {
+        "description": "Python 3.12 runner for the non-publishing comparison branch",
+        "required": False,
+        "type": "choice",
+        "default": "self-hosted",
+        "options": ["self-hosted", "hosted"],
+    }
+    scope = (
+        "github.event_name == 'workflow_dispatch' && "
+        "github.ref == 'refs/heads/feature/ci-python312-hosted-comparison'"
+    )
+    jobs = workflow["jobs"]
+    probe = f"({scope} && inputs.python312_experiment_runner == 'hosted') || "
+    default_route = jobs["test-production"]["runs-on"]
+    assert jobs["test"]["runs-on"] == default_route.replace("fromJSON((", f"fromJSON(({probe}", 1)
+
+    steps = jobs["test"]["steps"]
+    assert steps == jobs["test-production"]["steps"]
+    python_setup = next(
+        step for step in steps if str(step.get("uses", "")).startswith("actions/setup-python@")
+    )
+    venv_setup = next(step for step in steps if step.get("name") == "Setup runner-local venv")
+    python312_scope = f"matrix.python-version == '3.12' && {scope}"
+    assert python_setup["with"]["python-version"] == (
+        "${{ " + python312_scope + " && '3.12.13' || matrix.python-version }}"
+    )
+    assert venv_setup["env"]["PIP_CONSTRAINT"] == (
+        "${{ " + python312_scope + " && '.github/ci-python312-experiment-constraints.txt' || '' }}"
     )
 
 
@@ -164,7 +199,7 @@ def test_only_python313_is_split_and_preserves_required_aggregate() -> None:
         "matrix": {"include": [{"group": group} for group in PY313_GROUPS]},
     }
     assert groups["needs"] == jobs["test"]["needs"]
-    assert groups["runs-on"] == jobs["test"]["runs-on"]
+    assert groups["runs-on"] == jobs["test-production"]["runs-on"]
     assert aggregate["name"] == "Test (Python 3.13)"
     assert aggregate["needs"] == [*groups["needs"], PY313_JOBS[0]]
     for job in (groups, aggregate):

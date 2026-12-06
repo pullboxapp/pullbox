@@ -23,6 +23,14 @@ on:
       - unlabeled
   workflow_dispatch:
     inputs:
+      python312_experiment_runner:
+        description: Python 3.12 runner for the non-publishing comparison branch
+        required: false
+        type: choice
+        default: self-hosted
+        options:
+          - self-hosted
+          - hosted
       pytest_workers:
         description: Workers per unsplit Python job (auto uses six self-hosted, five hosted)
         required: false
@@ -211,7 +219,7 @@ jobs:
   # ──────────────────────────────────────────────
   test:
     name: Test (Python ${{ matrix.python-version }})
-    runs-on: ${{ fromJSON(((github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
+    runs-on: ${{ fromJSON(((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/ci-python312-hosted-comparison' && inputs.python312_experiment_runner == 'hosted') || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')) || vars.PULLBOX_CHECKS_RUNNER == 'github-hosted') && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
     needs: [release_sync_check, full_ci_check]
     if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
     timeout-minutes: 30
@@ -230,10 +238,12 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: ${{ matrix.python-version == '3.12' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/ci-python312-hosted-comparison' && '3.12.13' || matrix.python-version }}
 
       - name: Setup runner-local venv
         run: .github/scripts/setup-runner-venv.sh "dev"
+        env:
+          PIP_CONSTRAINT: ${{ matrix.python-version == '3.12' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/ci-python312-hosted-comparison' && '.github/ci-python312-experiment-constraints.txt' || '' }}
 
       - name: Runner preflight
         run: .github/scripts/preflight-runner.sh python
