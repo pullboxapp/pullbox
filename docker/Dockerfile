@@ -150,6 +150,27 @@ RUN set -eu; \
     cp -a /usr/share/zoneinfo /runtime-root/usr/share/; \
     if [ -d /usr/share/poppler ]; then cp -a /usr/share/poppler /runtime-root/usr/share/; fi
 
+FROM dhi.io/python:3.14-debian13 AS runtime-base
+
+FROM dhi.io/python:3.14-debian13-dev AS runtime-security
+
+ARG OPENSSL_DEBIAN_VERSION="3.5.10-1~deb13u1"
+
+# Apply Debian's authenticated security packages while DHI's runtime refresh is pending.
+# The final image receives package payloads and inventory, never the dev toolchain.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        "libssl3t64=${OPENSSL_DEBIAN_VERSION}" \
+        "openssl=${OPENSSL_DEBIAN_VERSION}" \
+        "openssl-provider-legacy=${OPENSSL_DEBIAN_VERSION}" \
+        "libssl-dev=${OPENSSL_DEBIAN_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=runtime-base /var/lib/dpkg/status /base-dpkg/status
+COPY --from=runtime-base /var/lib/dpkg/info/ /base-dpkg/info/
+COPY scripts/stage_runtime_openssl.py /tmp/stage_runtime_openssl.py
+RUN python /tmp/stage_runtime_openssl.py --base-status /base-dpkg/status --output /openssl-runtime
+
 FROM dhi.io/python:3.14-debian13 AS runtime
 
 ENV VIRTUAL_ENV=/opt/venv \
@@ -163,6 +184,7 @@ WORKDIR /app
 
 COPY --from=builder /runtime-root/ /
 COPY --from=mega-builder /mega-runtime/ /
+COPY --from=runtime-security /openssl-runtime/ /
 COPY --from=builder --chown=65532:65532 /runtime-dirs/data /data
 COPY --from=builder --chown=65532:65532 /runtime-dirs/comics /comics
 COPY --from=builder --chown=65532:65532 /runtime-dirs/downloads /downloads

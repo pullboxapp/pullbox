@@ -416,6 +416,24 @@ def test_browser_png_is_verified_and_returned_unchanged(tmp_path: Path) -> None:
     assert page.data == payload
 
 
+def test_integer_tiff_stored_as_png_preserves_16_bit_grayscale(tmp_path: Path) -> None:
+    image_bytes = io.BytesIO()
+    with Image.new("I", (3, 1)) as image:
+        for x, value in enumerate((-10, 1024, 70_000)):
+            image.putpixel((x, 0), value)
+        image.save(image_bytes, format="TIFF")
+    source = tmp_path / "integer.cbz"
+    _write_cbz(source, {"001.png": image_bytes.getvalue()})
+
+    page = open_page_source(source, declared_format=FileFormat.CBZ).read_page(0)
+
+    assert page.media_type == "image/png"
+    with Image.open(io.BytesIO(page.data)) as rendered:
+        assert rendered.format == "PNG"
+        assert rendered.size == (3, 1)
+        assert [rendered.getpixel((x, 0)) for x in range(3)] == [0, 1024, 65535]
+
+
 def test_large_page_is_downsampled_to_the_browser_memory_budget(tmp_path: Path) -> None:
     image_bytes = io.BytesIO()
     with Image.new("RGB", (400, 800), color="purple") as image:
