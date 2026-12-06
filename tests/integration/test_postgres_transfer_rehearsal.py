@@ -10,21 +10,22 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
-def backup(tmp_path):
+def backup(tmp_path, migrated_head_template):
     db = tmp_path / "source.db"
-    subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "alembic/alembic.ini", "upgrade", "head"],
-        cwd=ROOT,
-        env={**os.environ, "PULLBOX_DB_URL": f"sqlite+aiosqlite:///{db}"},
-        capture_output=True,
-        check=True,
-    )
+    # No config filename: the embedded Alembic run must not reset pytest logging.
+    config = Config()
+    config.set_main_option("script_location", str(ROOT / "alembic"))
+    migrated_head_template.copy_to(db, config)
     with closing(sqlite3.connect(db)) as conn, conn:
+        # The CLI-built source was a standalone rollback-journal database.
+        assert conn.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executemany(
             "INSERT INTO series(id,title,sort_title,status,issue_count,monitored) "
@@ -76,6 +77,17 @@ def backup(tmp_path):
             ],
         )
     return db
+
+
+def test_backup_fixture_is_a_standalone_database_at_head(backup):
+    config = Config(str(ROOT / "alembic" / "alembic.ini"))
+    head = ScriptDirectory.from_config(config).get_current_head()
+    with closing(sqlite3.connect(f"{backup.as_uri()}?mode=ro", uri=True)) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [(head,)]
+        assert conn.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("SELECT count(*) FROM import_files").fetchone() == (140,)
+    assert not list(backup.parent.glob(backup.name + "-*"))
 
 
 def run(db, major):
