@@ -47,11 +47,20 @@ def test_delivery_task_rejects_unknown_channels() -> None:
         delivery_task("support")
 
 
-def test_release_workflow_only_posts_after_a_successful_reservation() -> None:
+def test_stable_handoff_replaces_direct_delivery_after_publishing() -> None:
     workflow = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
 
-    assert "steps.reserve-changelog.outcome == 'success'" in workflow
-    assert "steps.reserve-announcement.outcome == 'success'" in workflow
+    assert "handoff-stable-notifications:" in workflow
+    assert "needs: create-release" in workflow
+    assert "needs.create-release.outputs.prerelease == 'false'" in workflow
+    assert "steps.github-release.outputs.id" in workflow
+    assert "scripts/submit_stable_release_handoff.py" in workflow
+    assert "vars.STABLE_RELEASE_CUTOVER_AT" in workflow
+    assert "secrets.STABLE_RELEASE_HANDOFF_SECRET" in workflow
+    assert "DISCORD_WEBHOOK_CHANGELOG" not in workflow
+    assert "DISCORD_WEBHOOK_ANNOUNCEMENTS" not in workflow
+    assert "release_discord_delivery" not in workflow
+    assert "deployments: write" not in workflow
     assert "--retry-all-errors" not in workflow
     assert "PULLBOX_RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}" in workflow
 
