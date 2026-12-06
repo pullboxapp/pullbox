@@ -275,8 +275,11 @@ jobs:
     needs: create-release
     if: >-
       github.repository == 'pullboxapp/pullbox' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/docker-release.yml' &&
       needs.create-release.outputs.prerelease == 'false' &&
-      needs.create-release.outputs.tag != ''
+      needs.create-release.outputs.tag != '' &&
+      github.event.workflow_run.head_branch == needs.create-release.outputs.tag
     runs-on: [self-hosted, Linux, X64, ci]
     timeout-minutes: 5
     permissions:
