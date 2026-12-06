@@ -35,7 +35,12 @@ jobs:
     permissions:
       actions: read
       contents: write
-      deployments: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      release-id: ${{ steps.github-release.outputs.id }}
+      image-digest: ${{ steps.image-digest.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,6 +260,7 @@ jobs:
           } > release_notes.md
 
       - name: Create GitHub Release
+        id: github-release
         if: steps.release.outputs.skip != 'true'
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
@@ -264,86 +270,59 @@ jobs:
           draft: false
           prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
 
-      - name: Reserve changelog Discord delivery
-        if: steps.release.outputs.skip != 'true' && steps.version.outputs.prerelease != 'true'
-        id: reserve-changelog
+  handoff-stable-notifications:
+    name: Hand Off Published Stable Notifications
+    needs: create-release
+    if: >-
+      github.repository == 'pullboxapp/pullbox' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/docker-release.yml' &&
+      needs.create-release.outputs.prerelease == 'false' &&
+      needs.create-release.outputs.tag != '' &&
+      github.event.workflow_run.head_branch == needs.create-release.outputs.tag
+    runs-on: [self-hosted, Linux, X64, ci]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out trusted handoff code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: handoff-code
+          persist-credentials: false
+
+      - name: Check out published changelog source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          path: release-source
+          persist-credentials: false
+
+      - name: Extract the published curated changelog
+        env:
+          PULLBOX_VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 handoff-code/scripts/extract_changelog_section.py \
+            --version "$PULLBOX_VERSION" \
+            --changelog release-source/CHANGELOG.md \
+            --output curated_changelog.md
+
+      - name: Submit signed stable release handoff
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PULLBOX_RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          PYTHONPATH=src python3 -m pullbox.release_discord_delivery reserve \
-            --channel changelog \
-            --version "${{ steps.release.outputs.version }}" >> "$GITHUB_OUTPUT"
-
-      - name: Post changelog to Discord
-        if: steps.reserve-changelog.outcome == 'success' && steps.reserve-changelog.outputs.skip != 'true'
-        env:
-          DISCORD_WEBHOOK_CHANGELOG: ${{ secrets.DISCORD_WEBHOOK_CHANGELOG }}
+          PULLBOX_RELEASE_TAG: ${{ needs.create-release.outputs.tag }}
+          PULLBOX_RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+          PULLBOX_IMAGE_DIGEST: ${{ needs.create-release.outputs.image-digest }}
+          STABLE_RELEASE_CUTOVER_AT: ${{ vars.STABLE_RELEASE_CUTOVER_AT }}
+          STABLE_RELEASE_HANDOFF_SECRET: ${{ secrets.STABLE_RELEASE_HANDOFF_SECRET }}
         run: |
           set -euo pipefail
-          if [ -z "${DISCORD_WEBHOOK_CHANGELOG}" ]; then
-            echo "::error::DISCORD_WEBHOOK_CHANGELOG is required for final releases."
-            exit 1
-          fi
-          release_url="https://github.com/${{ github.repository }}/releases/tag/${{ steps.release.outputs.tag }}"
-          PYTHONPATH=src python3 -m pullbox.release_discord_notifications \
-            --kind changelog \
-            --version "${{ steps.release.outputs.version }}" \
-            --changelog curated_changelog.md \
-            --release-url "${release_url}" > discord-changelog.json
-          curl --fail-with-body \
-            --header 'Content-Type: application/json' \
-            --data @discord-changelog.json \
-            "${DISCORD_WEBHOOK_CHANGELOG}?wait=true"
-
-      - name: Record changelog Discord delivery
-        if: success() && steps.reserve-changelog.outcome == 'success' && steps.reserve-changelog.outputs.skip != 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          PYTHONPATH=src python3 -m pullbox.release_discord_delivery success \
-            --channel changelog \
-            --version "${{ steps.release.outputs.version }}" \
-            --deployment-id "${{ steps.reserve-changelog.outputs.deployment_id }}"
-
-      - name: Reserve announcement Discord delivery
-        if: steps.release.outputs.skip != 'true' && steps.version.outputs.prerelease != 'true' && steps.release.outputs.announcement == 'true'
-        id: reserve-announcement
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PULLBOX_RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          PYTHONPATH=src python3 -m pullbox.release_discord_delivery reserve \
-            --channel announcements \
-            --version "${{ steps.release.outputs.version }}" >> "$GITHUB_OUTPUT"
-
-      - name: Post announcement to Discord
-        if: steps.reserve-announcement.outcome == 'success' && steps.reserve-announcement.outputs.skip != 'true'
-        env:
-          DISCORD_WEBHOOK_ANNOUNCEMENTS: ${{ secrets.DISCORD_WEBHOOK_ANNOUNCEMENTS }}
-        run: |
-          set -euo pipefail
-          if [ -z "${DISCORD_WEBHOOK_ANNOUNCEMENTS}" ]; then
-            echo "::error::DISCORD_WEBHOOK_ANNOUNCEMENTS is required for major and minor releases."
-            exit 1
-          fi
-          release_url="https://github.com/${{ github.repository }}/releases/tag/${{ steps.release.outputs.tag }}"
-          PYTHONPATH=src python3 -m pullbox.release_discord_notifications \
-            --kind announcement \
-            --version "${{ steps.release.outputs.version }}" \
-            --changelog curated_changelog.md \
-            --release-url "${release_url}" > discord-announcement.json
-          curl --fail-with-body \
-            --header 'Content-Type: application/json' \
-            --data @discord-announcement.json \
-            "${DISCORD_WEBHOOK_ANNOUNCEMENTS}?wait=true"
-
-      - name: Record announcement Discord delivery
-        if: success() && steps.reserve-announcement.outcome == 'success' && steps.reserve-announcement.outputs.skip != 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          PYTHONPATH=src python3 -m pullbox.release_discord_delivery success \
-            --channel announcements \
-            --version "${{ steps.release.outputs.version }}" \
-            --deployment-id "${{ steps.reserve-announcement.outputs.deployment_id }}"
+          python3 handoff-code/scripts/submit_stable_release_handoff.py \
+            --tag "$PULLBOX_RELEASE_TAG" \
+            --release-id "$PULLBOX_RELEASE_ID" \
+            --commit-sha "$PULLBOX_RELEASE_SHA" \
+            --image-digest "$PULLBOX_IMAGE_DIGEST" \
+            --changelog curated_changelog.md
