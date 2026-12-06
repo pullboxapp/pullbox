@@ -27,7 +27,7 @@ def _instruction_index(lines: list[str], prefix: str) -> int:
 
 
 def _runtime_stage(lines: list[str]) -> list[str]:
-    runtime_start = _instruction_index(lines, "FROM dhi.io/python:3.14-debian13 AS runtime")
+    runtime_start = lines.index("FROM dhi.io/python:3.14-debian13 AS runtime")
     return lines[runtime_start:]
 
 
@@ -47,6 +47,21 @@ def test_dockerfile_uses_expected_dhi_builder_and_runtime_images() -> None:
     assert lines[0] == "FROM dhi.io/python:3.14-debian13-dev AS mega-builder"
     assert "FROM dhi.io/python:3.14-debian13-dev AS builder" in lines
     assert "FROM dhi.io/python:3.14-debian13 AS runtime" in lines
+
+
+def test_runtime_openssl_patch_overrides_every_copied_helper_library() -> None:
+    """Both helper closures must be copied before the fixed runtime packages."""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    overlay = "COPY --from=runtime-security /openssl-runtime/ /"
+    assert overlay in text
+    assert text.index(overlay) > text.index("COPY --from=mega-builder /mega-runtime/ /")
+    assert text.index(overlay) > text.index("COPY --from=builder /runtime-root/ /")
+    assert 'ARG OPENSSL_DEBIAN_VERSION="3.5.10-1~deb13u1"' in text
+    for package in ("libssl3t64", "openssl", "openssl-provider-legacy"):
+        assert f'"{package}=${{OPENSSL_DEBIAN_VERSION}}"' in text
+    assert "scripts/stage_runtime_openssl.py" in text
+    assert "COPY --from=runtime-base /var/lib/dpkg/status /base-dpkg/status" in text
+    assert "COPY --from=runtime-base /var/lib/dpkg/info/ /base-dpkg/info/" in text
 
 
 def test_runtime_user_is_non_root_before_runtime_entrypoints() -> None:

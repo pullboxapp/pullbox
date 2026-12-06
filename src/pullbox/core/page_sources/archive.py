@@ -173,7 +173,12 @@ def _prepare_image_payload(
                         optimize=True,
                     )
                 elif source_media_type == "image/png":
-                    normalized.save(output, format="PNG", optimize=True)
+                    if normalized.mode == "I":
+                        # Pillow 13 requires the previously implicit 16-bit conversion.
+                        with normalized.convert("I;16") as png:
+                            png.save(output, format="PNG", optimize=True)
+                    else:
+                        normalized.save(output, format="PNG", optimize=True)
                 elif source_media_type == "image/webp":
                     normalized.save(output, format="WEBP", quality=88, method=4)
                 elif source_media_type == "image/gif":
