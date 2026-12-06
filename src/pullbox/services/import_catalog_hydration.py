@@ -118,11 +118,15 @@ def schedule_catalog_hydration(
                 )
                 return
             await asyncio.sleep(0)
+            if await load_pending_catalog_hydration(session_factory, limit=1):
+                continue
+            if await ensure_catalog_hydration_retry_scheduled(
+                session_factory,
+                series_service=series_service,
+            ):
+                return
+            # The pause can expire between the queue check and the retry lookup.
             if not await load_pending_catalog_hydration(session_factory, limit=1):
-                await ensure_catalog_hydration_retry_scheduled(
-                    session_factory,
-                    series_service=series_service,
-                )
                 return
 
     task = asyncio.create_task(run_hydration())
@@ -134,13 +138,13 @@ async def ensure_catalog_hydration_retry_scheduled(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     series_service: Any,
-) -> None:
-    """Wake the catalog drain when the shared provider cooldown expires."""
+) -> bool:
+    """Return whether a wake-up is scheduled for the shared provider cooldown."""
     retry_delay = await load_catalog_hydration_retry_delay(session_factory)
     if retry_delay is None:
-        return
+        return False
     if any(not task.done() for task in catalog_hydration_retry_tasks):
-        return
+        return True
 
     async def retry_after_cooldown() -> None:
         await asyncio.sleep(retry_delay)
@@ -157,6 +161,7 @@ async def ensure_catalog_hydration_retry_scheduled(
     task = asyncio.create_task(retry_after_cooldown())
     catalog_hydration_retry_tasks.add(task)
     task.add_done_callback(catalog_hydration_retry_tasks.discard)
+    return True
 
 
 async def run_pending_catalog_hydration(

@@ -368,9 +368,11 @@ async def test_retryable_provider_failure_pauses_hydration_without_failing_backl
     assert notice.detail_snapshot["pending"] == 3
 
 
+@pytest.mark.parametrize("expires_during_handoff", [False, True], ids=["timer", "handoff"])
 async def test_scheduled_catalog_hydration_resumes_after_provider_cooldown(
     db_session,
     monkeypatch,
+    expires_during_handoff: bool,
 ) -> None:
     series = Series(
         title="Cooldown Recovery",
@@ -401,11 +403,27 @@ async def test_scheduled_catalog_hydration_resumes_after_provider_cooldown(
             return {"comicvine_id": comicvine_id}, []
 
     service = TransientRateLimitService()
-    monkeypatch.setattr(
-        hydration_module,
-        "CATALOG_HYDRATION_RETRY_DELAY",
-        timedelta(milliseconds=25),
-    )
+    retry_delay = timedelta(milliseconds=25)
+    monkeypatch.setattr(hydration_module, "CATALOG_HYDRATION_RETRY_DELAY", retry_delay)
+    if expires_during_handoff:
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        original_load = hydration_module.load_pending_catalog_hydration
+
+        class ControlledClock:
+            @staticmethod
+            def now(_tz):
+                return now
+
+        async def load_then_expire(factory, *, limit=None):
+            nonlocal now
+            pending = await original_load(factory, limit=limit)
+            if limit == 1 and not pending and service.prefetch_calls == [6350]:
+                # Expire the pause after the drain sees an empty queue, before it schedules.
+                now += retry_delay
+            return pending
+
+        monkeypatch.setattr(hydration_module, "datetime", ControlledClock)
+        monkeypatch.setattr(hydration_module, "load_pending_catalog_hydration", load_then_expire)
 
     hydration_module.schedule_catalog_hydration(
         session_factory,
