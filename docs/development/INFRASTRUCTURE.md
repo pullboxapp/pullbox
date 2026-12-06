@@ -229,6 +229,25 @@ tracked in the active CI/CD path.
 | `Docker Release Benchmark` | Manual dispatch | GHCR-only distributed AMD64/ARM64 build timing with temporary package cleanup |
 | `Docker Release` | Version tag push and manual dispatch | Release image build, Grype scan, smoke test, GHCR/Docker Hub publish, Cosign signing, and signature verification |
 | `Release` | Successful `Docker Release` workflow run | GitHub Release creation with curated changelog, generated commit details, Docker pull commands, signature verification, and full changelog link |
+| `Discord Bug Reports` | Issue opened with `bug` or `bug` label added | One quiet GitHub issue notification to Pullbox `#bug-reports` |
+
+### GitHub bug reports in Discord
+
+Create an incoming webhook in Pullbox `#bug-reports` and save its URL as the
+`DISCORD_WEBHOOK_BUG_REPORTS` GitHub Actions repository secret. Use a separate
+webhook from release announcements. The workflow verifies the channel before
+sending. It only runs from the default branch, so a merge to `develop` alone
+does not activate notifications.
+
+The Bug Report issue form adds `bug` on submission. An open issue also
+qualifies if `bug` is added later; `triage` does not hold the notification.
+The message includes only the issue number, title, and GitHub link and sends
+without mentions or a push notification. There is no backfill.
+
+The `pullbox-discord-bug-reports` deployment records are delivery receipts,
+not app deployments. Keep them to prevent reposting older issues. A reservation
+without a confirmed receipt fails closed on retries. Check `#bug-reports` for the
+issue before repairing that record; do not clear it and retry blindly.
 
 ### 3.2 Required standard
 
