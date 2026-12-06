@@ -1,0 +1,37 @@
+name: Discord Bug Reports
+run-name: 'Discord bug report #${{ github.event.issue.number }}'
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Notify Discord Bug Reports
+    if: >-
+      github.repository == 'pullboxapp/pullbox' &&
+      github.event.issue.state == 'open' &&
+      ((github.event.action == 'opened' && contains(github.event.issue.labels.*.name, 'bug')) ||
+       (github.event.action == 'labeled' && github.event.label.name == 'bug'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: discord-bug-report-${{ github.event.issue.id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Check out trusted workflow source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Post one quiet bug report to Discord
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK_BUG_REPORTS: ${{ secrets.DISCORD_WEBHOOK_BUG_REPORTS }}
+        run: python3 -m scripts.discord_bug_reports
