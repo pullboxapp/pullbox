@@ -2904,6 +2904,8 @@ function importCollectionPage(config) {
     jobId: initialJobId,
     jobStatus: initialJobStatus,
     loadedPanels: {},
+    reviewPanelState: "idle",
+    reviewPanelGeneration: 0,
 
     init: function () {
       if (this.jobStatus === "review") {
@@ -2948,6 +2950,7 @@ function importCollectionPage(config) {
         payload.jobId !== this.jobId
       ) {
         this.loadedPanels = {};
+        this.resetReviewPanel();
       }
 
       if (payload.jobId != null) {
@@ -2967,7 +2970,7 @@ function importCollectionPage(config) {
           }
         }
         if (payload.forceReload === true && payload.step === 3) {
-          delete this.loadedPanels["import-step-review"];
+          this.resetReviewPanel();
         }
         if (payload.step === 4) {
           delete this.loadedPanels["import-step-execute"];
@@ -3021,6 +3024,53 @@ function importCollectionPage(config) {
       this.loadPanel(targetId, url, key);
     },
 
+    resetReviewPanel: function () {
+      this.reviewPanelGeneration += 1;
+      var target = this.$root.querySelector("#import-step-review");
+      if (target && this.reviewPanelState === "loading" && typeof htmx !== "undefined") {
+        htmx.trigger(target, "htmx:abort");
+      }
+      this.reviewPanelState = "idle";
+    },
+
+    loadReviewPanel: async function () {
+      if (this.reviewPanelState !== "idle") {
+        return;
+      }
+      var target = this.$root.querySelector("#import-step-review");
+      if (!target || typeof htmx === "undefined") {
+        this.reviewPanelState = "error";
+        return;
+      }
+
+      var generation = this.reviewPanelGeneration;
+      var previousShell = target.querySelector("#import-step-review-shell");
+      this.reviewPanelState = "loading";
+      var loaded = false;
+      try {
+        await htmx.ajax("GET", "/import/" + this.jobId + "/review-partial", {
+          source: target,
+          target: target,
+          swap: "innerHTML",
+        });
+        // An HTTP error can resolve the request without swapping the panel.
+        var shell = target.querySelector("#import-step-review-shell");
+        loaded = Boolean(shell && shell !== previousShell);
+      } catch (_error) {
+        loaded = false;
+      }
+      if (generation === this.reviewPanelGeneration && target.isConnected) {
+        this.reviewPanelState = loaded ? "loaded" : "error";
+      }
+    },
+
+    retryReviewPanel: function () {
+      if (this.step === 3 && this.jobId && this.reviewPanelState === "error") {
+        this.reviewPanelState = "idle";
+        this.loadReviewPanel();
+      }
+    },
+
     loadCurrentStep: function () {
       if (!this.jobId || this.step < 2) {
         return;
@@ -3036,11 +3086,7 @@ function importCollectionPage(config) {
       }
 
       if (this.step === 3) {
-        this.loadPanel(
-          "import-step-review",
-          "/import/" + this.jobId + "/review-partial",
-          "review:" + this.jobId,
-        );
+        this.loadReviewPanel();
         return;
       }
 
