@@ -63,6 +63,11 @@ async def test_skip_contended_file(authenticated_client, sec_db, tmp_path, conte
 
     url = f"/import/{job}/files/{target_id}/safety/skip?status=fix_source"
     headers = {**csrf(authenticated_client), "HX-Request": "true"}
+    # Opening Review is setup; the timed request starts when the user clicks Skip.
+    review = await authenticated_client.get(f"/import/{job}/review-partial?status=fix_source")
+    assert review.status_code == 200
+    assert f'hx-post="{url}' in review.text
+
     saw_busy = asyncio.Event()
     busy_count = 0
     scope_reads = 0
