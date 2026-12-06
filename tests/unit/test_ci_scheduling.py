@@ -75,7 +75,8 @@ def test_split_jobs_keep_gates_routing_and_fail_closed_dependencies(job_name: st
         "needs.release_sync_check.outputs.is_sync != 'true' "
         "&& needs.full_ci_check.outputs.run_full == 'true'"
     )
-    assert job["runs-on"] == jobs["test"]["runs-on"]
+    if job_name != "test":
+        assert job["runs-on"] == jobs["test-production"]["runs-on"]
     assert job["permissions"] == {"contents": "read"}
     assert job["timeout-minutes"] == 30
     assert job["strategy"]["fail-fast"] is False
@@ -86,6 +87,17 @@ def test_split_jobs_keep_gates_routing_and_fail_closed_dependencies(job_name: st
         if job_name.startswith("test")
         else "E2E Tests (${{ matrix.browser }}, group ${{ matrix.group }}/4)"
     )
+
+
+def test_python312_hosted_probe_is_limited_to_manual_experiment_dispatch() -> None:
+    jobs = _jobs()
+    production_route = jobs["test-production"]["runs-on"]
+    probe = (
+        "(github.event_name == 'workflow_dispatch' && "
+        "github.ref == 'refs/heads/feature/ci-python312-hosted-probe') || "
+    )
+    expected_route = production_route.replace("fromJSON((", f"fromJSON(({probe}", 1)
+    assert jobs["test"]["runs-on"] == expected_route
 
 
 def _run_gate(results: dict[str, str], *, sync: bool = False, full: bool = True) -> int:
@@ -164,7 +176,7 @@ def test_only_python313_is_split_and_preserves_required_aggregate() -> None:
         "matrix": {"include": [{"group": group} for group in PY313_GROUPS]},
     }
     assert groups["needs"] == jobs["test"]["needs"]
-    assert groups["runs-on"] == jobs["test"]["runs-on"]
+    assert groups["runs-on"] == jobs["test-production"]["runs-on"]
     assert aggregate["name"] == "Test (Python 3.13)"
     assert aggregate["needs"] == [*groups["needs"], PY313_JOBS[0]]
     for job in (groups, aggregate):
