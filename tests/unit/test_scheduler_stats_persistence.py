@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +11,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import URL, select
+from sqlalchemy import URL, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -23,6 +25,7 @@ from pullbox.core.scheduler_stats_persistence import (
     upsert_task_stat_row,
 )
 from pullbox.models.scheduler_task_stat import ScheduledTaskStat
+from tests.sqlite_schema import create_test_schema
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -130,6 +133,74 @@ async def test_persist_task_stat_with_retries_recovers_from_transient_lock(async
     assert upsert.await_count == 2
     sleep.assert_awaited_once()
     mark_persisted.assert_called_once()
+
+
+@pytest.mark.parametrize("journal_mode", ["DELETE", "WAL"])
+async def test_task_stats_release_sqlite_connection_before_retry(tmp_path, journal_mode) -> None:
+    db = tmp_path / "stats.db"
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db}", pool_size=1, max_overflow=0, pool_timeout=1
+    )
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    task_id = "monitor_downloads"
+    original_timeout = 500
+    seen_timeouts: list[int] = []
+    retry_delays: list[float] = []
+    mark_persisted = MagicMock()
+    try:
+        async with engine.begin() as conn:
+            assert (
+                await conn.exec_driver_sql(f"PRAGMA journal_mode={journal_mode}")
+            ).scalar_one() == journal_mode.lower()
+            await create_test_schema(conn)
+            await conn.exec_driver_sql(f"PRAGMA busy_timeout={original_timeout}")
+
+        async def upsert_with_timeout_check(session, task_id, stats):
+            seen_timeouts.append(await session.scalar(text("PRAGMA busy_timeout")))
+            await upsert_task_stat_row(session, task_id, stats)
+
+        with closing(sqlite3.connect(db)) as blocker:
+            if journal_mode == "DELETE":
+                # The upsert can write, but the real COMMIT needs this reader to leave.
+                blocker.execute("BEGIN")
+                blocker.execute("SELECT count(*) FROM scheduled_task_stats").fetchone()
+            else:
+                blocker.execute("BEGIN IMMEDIATE")
+
+            async def release_after_rollback(delay: float) -> None:
+                retry_delays.append(delay)
+                async with engine.connect() as conn:
+                    assert (
+                        await conn.exec_driver_sql("PRAGMA busy_timeout")
+                    ).scalar_one() == original_timeout
+                    assert (
+                        await conn.exec_driver_sql("SELECT count(*) FROM scheduled_task_stats")
+                    ).scalar_one() == 0
+                blocker.rollback()
+
+            stats = TaskStats(last_status="completed")
+            await persist_task_stat_with_retries(
+                session_factory=factory,
+                persist_lock=None,
+                task_id=task_id,
+                stats=stats,
+                upsert_task_stat_row=upsert_with_timeout_check,
+                mark_stats_persisted=mark_persisted,
+                log_missing_persisted_table=MagicMock(),
+                disable_task_stats_persistence=MagicMock(),
+                is_hot_task=lambda _: True,
+                sleep=release_after_rollback,
+            )
+
+        assert seen_timeouts == [0, 0]
+        assert retry_delays == [0.25]
+        mark_persisted.assert_called_once_with(task_id, stats)
+        async with factory() as session:
+            assert await session.scalar(text("PRAGMA busy_timeout")) == original_timeout
+            row = await session.get(ScheduledTaskStat, task_id)
+            assert row is not None and row.last_status == "completed"
+    finally:
+        await engine.dispose()
 
 
 def test_resolve_runtime_db_url_prefers_session_factory_bind(async_engine) -> None:

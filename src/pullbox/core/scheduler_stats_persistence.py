@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,8 @@ import structlog
 from sqlalchemy import delete, func, make_url, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import ArgumentError, DatabaseError, OperationalError
+from sqlalchemy.exc import ArgumentError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from pullbox.core.scheduler_error_helpers import (
     is_locked_error,
@@ -79,6 +81,34 @@ async def load_persisted_task_stat_rows(
     return loaded
 
 
+@asynccontextmanager
+async def _task_stat_session(session_factory: Any) -> AsyncIterator[AsyncSession]:
+    engine = getattr(session_factory, "kw", {}).get("bind")
+    if not isinstance(engine, AsyncEngine) or engine.dialect.name != "sqlite":
+        async with session_factory() as session:
+            yield session
+        return
+
+    async with engine.connect() as conn:
+        previous = int((await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar_one())
+        try:
+            # A waiting SQLite commit can block foreground readers in DELETE mode.
+            # Let the outer retry back off after releasing this connection instead.
+            await conn.exec_driver_sql("PRAGMA busy_timeout=0")
+            await conn.commit()
+            async with session_factory(bind=conn) as session:
+                yield session
+        finally:
+            if not conn.invalidated:
+                try:
+                    await conn.rollback()
+                    await conn.exec_driver_sql(f"PRAGMA busy_timeout={previous}")
+                    await conn.rollback()
+                except BaseException:
+                    await conn.invalidate()
+                    raise
+
+
 async def persist_task_stat_with_retries(
     *,
     session_factory: Any,
@@ -98,51 +128,46 @@ async def persist_task_stat_with_retries(
     lock = persist_lock or _NullAsyncLock()
     async with lock:
         for attempt in range(8):
-            async with session_factory() as session:
-                try:
-                    await upsert_task_stat_row(session, task_id, stats)
-                    await session.commit()
+            try:
+                async with _task_stat_session(session_factory) as session:
+                    try:
+                        await upsert_task_stat_row(session, task_id, stats)
+                        await session.commit()
+                    except BaseException:
+                        await session.rollback()
+                        raise
+            except OperationalError as exc:
+                if is_missing_task_stats_table_error(exc):
+                    log_missing_persisted_table(
+                        task_id=task_id,
+                        table_name="scheduled_task_stats",
+                        phase="stats",
+                    )
+                    return
+                if is_locked_error(exc) and attempt < 7:
+                    await sleep(0.25 * (attempt + 1))
+                    continue
+                if is_locked_error(exc) and is_hot_task(task_id):
                     mark_stats_persisted(task_id, stats)
+                    if log_persist_skipped_locked is not None:
+                        log_persist_skipped_locked(task_id)
                     return
-                except OperationalError as exc:
-                    await session.rollback()
-                    if is_missing_task_stats_table_error(exc):
-                        log_missing_persisted_table(
-                            task_id=task_id,
-                            table_name="scheduled_task_stats",
-                            phase="stats",
-                        )
-                        return
-                    if is_locked_error(exc) and attempt < 7:
-                        await sleep(0.25 * (attempt + 1))
-                        continue
-                    if is_locked_error(exc) and is_hot_task(task_id):
-                        mark_stats_persisted(task_id, stats)
-                        if log_persist_skipped_locked is not None:
-                            log_persist_skipped_locked(task_id)
-                        return
-                    if is_unusable_persist_error(exc):
-                        disable_task_stats_persistence(task_id=task_id, exc=exc)
-                        return
-                    if log_persist_failed is not None:
-                        log_persist_failed(task_id)
+                if is_unusable_persist_error(exc):
+                    disable_task_stats_persistence(task_id=task_id, exc=exc)
                     return
-                except DatabaseError as exc:
-                    await session.rollback()
-                    if is_unusable_persist_error(exc):
-                        disable_task_stats_persistence(task_id=task_id, exc=exc)
-                        return
-                    if log_persist_failed is not None:
-                        log_persist_failed(task_id)
+                if log_persist_failed is not None:
+                    log_persist_failed(task_id)
+                return
+            except Exception as exc:
+                if is_unusable_persist_error(exc):
+                    disable_task_stats_persistence(task_id=task_id, exc=exc)
                     return
-                except Exception as exc:
-                    await session.rollback()
-                    if is_unusable_persist_error(exc):
-                        disable_task_stats_persistence(task_id=task_id, exc=exc)
-                        return
-                    if log_persist_failed is not None:
-                        log_persist_failed(task_id)
-                    return
+                if log_persist_failed is not None:
+                    log_persist_failed(task_id)
+                return
+            else:
+                mark_stats_persisted(task_id, stats)
+                return
 
 
 async def upsert_task_stat_row(session: Any, task_id: str, stats: TaskStats) -> None:
