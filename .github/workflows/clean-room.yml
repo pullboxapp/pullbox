@@ -6,6 +6,11 @@ run-name: Self-hosted Python first-wave scheduling probe
 
 on:
   workflow_dispatch:
+    inputs:
+      fail_python314_first_attempt:
+        description: Fail only the Python 3.14 placeholder on attempt one
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -20,8 +25,9 @@ jobs:
     runs-on: &ci-runners [self-hosted, Linux, X64, ci]
     env:
       HOLD_SECONDS: "45"
-    steps: &hold
-      - name: Hold a runner slot
+    steps:
+      - &hold
+        name: Hold a runner slot
         shell: bash
         run: |
           printf '%s holding for %ss at %s UTC\n' \
@@ -34,7 +40,14 @@ jobs:
     runs-on: *ci-runners
     env:
       HOLD_SECONDS: "55"
-    steps: *hold
+    steps:
+      - *hold
+      - name: Inject first-attempt failure
+        if: ${{ inputs.fail_python314_first_attempt && github.run_attempt == 1 }}
+        shell: bash
+        run: |
+          echo "Expected failure for the scheduling probe."
+          exit 1
 
   remaining-python:
     name: First wave / Python 3.13 remaining-python
@@ -42,31 +55,35 @@ jobs:
     runs-on: *ci-runners
     env:
       HOLD_SECONDS: "30"
-    steps: *hold
+    steps:
+      - *hold
 
   chromium:
     name: Follow-on / Chromium
     needs: python312
-    if: *probe-ref
+    if: &follow-on ${{ !cancelled() && github.ref == 'refs/heads/feature/ci-start-order-probe' }}
     runs-on: *ci-runners
     env:
       HOLD_SECONDS: "10"
-    steps: *hold
+    steps:
+      - *hold
 
   firefox:
     name: Follow-on / Firefox
     needs: python314
-    if: *probe-ref
+    if: *follow-on
     runs-on: *ci-runners
     env:
       HOLD_SECONDS: "10"
-    steps: *hold
+    steps:
+      - *hold
 
   metadata:
     name: Follow-on / Python 3.13 metadata-identity
     needs: remaining-python
-    if: *probe-ref
+    if: *follow-on
     runs-on: *ci-runners
     env:
       HOLD_SECONDS: "10"
-    steps: *hold
+    steps:
+      - *hold
