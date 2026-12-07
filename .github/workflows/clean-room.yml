@@ -1,10 +1,7 @@
 ---
-# Pullbox Clean-Room Verification
-# Fresh install sanity lane to catch cache-masked dependency or environment
-# drift without slowing normal PR CI.
-# Legacy/manual fallback. The scheduled clean-room lane is disabled.
-
-name: Clean Room
+# Disposable manual benchmark on a registered workflow path. Not a CI gate.
+name: Browser Fixture Linux Profile
+run-name: Targeted Chromium and Firefox fixture before and after
 
 on:
   workflow_dispatch:
@@ -12,19 +9,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: clean-room-${{ github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  fresh-install:
-    name: Fresh Install Verification
-    runs-on: ${{ fromJSON(vars.PULLBOX_CHECKS_RUNNER == 'github-hosted' && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
+  profile:
+    name: Compare nine browser cases on one existing Linux runner
+    if: github.ref == 'refs/heads/feature/ci-browser-linux-profile'
+    runs-on: [self-hosted, Linux, X64, ci]
     timeout-minutes: 45
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -34,36 +29,39 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Runner preflight
-        run: .github/scripts/preflight-runner.sh python node
-
-      - name: Create clean-room venv
+      - name: Prepare exact snapshots and shared dependencies
+        shell: bash
         run: |
-          VENV_PATH="/tmp/pullbox-clean-room-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          python -m venv "${VENV_PATH}"
-          echo "VENV_PATH=${VENV_PATH}" >> "$GITHUB_ENV"
-          echo "${VENV_PATH}/bin" >> "$GITHUB_PATH"
-
-      - name: Install clean-room dependencies
-        run: |
-          python -m pip install --upgrade pip wheel
-          pip install -e ".[dev]"
+          PROFILE_ROOT="$RUNNER_TEMP/browser-profile-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "PROFILE_ROOT=$PROFILE_ROOT" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PROFILE_ROOT/browsers" >> "$GITHUB_ENV"
+          before=78813d3adbf4f1e965518d04fd13e7deba39695e
+          after=8ad0d2f7fa856c986fcfc3e915a0678d199dba26
+          git diff --exit-code "$before" "$after" -- src alembic pyproject.toml \
+            package.json package-lock.json ':(glob)tests/e2e/test_*.py'
+          mkdir -p "$PROFILE_ROOT"/{before,after,results}
+          git archive "$before" | tar -xf - -C "$PROFILE_ROOT/before"
+          git archive "$after" | tar -xf - -C "$PROFILE_ROOT/after"
+          printf 'before=%s\nafter=%s\n' "$before" "$after" > "$PROFILE_ROOT/results/revisions.txt"
+          cd "$PROFILE_ROOT/after"
+          PULLBOX_RUNNER_VENV_ROOT="$PROFILE_ROOT/venvs" .github/scripts/setup-runner-venv.sh "dev,e2e"
           npm ci
+          ln -s "$PROFILE_ROOT/after/node_modules" "$PROFILE_ROOT/before/node_modules"
 
-      - name: Lint
-        run: ruff check src/ tests/
+      - name: Prepare isolated Playwright browsers
+        run: |
+          python -m playwright install chromium firefox
+          python --version
+          python -m playwright --version
 
-      - name: Format
-        run: ruff format --check src/ tests/
+      - name: Run matched targeted browser trials
+        run: python .github/scripts/browser_fixture_profile.py "$PROFILE_ROOT"
 
-      - name: Type check
-        run: mypy src/pullbox/
-
-      - name: Unit tests
-        env:
-          PULLBOX_SECRET_KEY: test-ci-key
-        run: pytest tests/unit/ -n 4 -q
-
-      - name: Cleanup
+      - name: Upload browser profile timings
         if: always()
-        run: rm -rf "${VENV_PATH:-}"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: targeted-browser-profile-${{ github.run_id }}
+          path: ${{ env.PROFILE_ROOT }}/results
+          if-no-files-found: error
+          retention-days: 7
