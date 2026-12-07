@@ -1,10 +1,8 @@
 ---
-# Pullbox Clean-Room Verification
-# Fresh install sanity lane to catch cache-masked dependency or environment
-# drift without slowing normal PR CI.
-# Legacy/manual fallback. The scheduled clean-room lane is disabled.
-
-name: Clean Room
+# Disposable manual rehearsal. Reuse a workflow path registered on the default branch.
+# This produces selection inventories only, never CI, coverage, or release evidence.
+name: Python 3.13 Collection Rehearsal
+run-name: Parallel Python 3.13 collection rehearsal
 
 on:
   workflow_dispatch:
@@ -12,58 +10,113 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: clean-room-${{ github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  fresh-install:
-    name: Fresh Install Verification
-    runs-on: ${{ fromJSON(vars.PULLBOX_CHECKS_RUNNER == 'github-hosted' && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
+  collect:
+    name: Collect ${{ matrix.kind }} (no test execution)
+    if: &probe-ref ${{ github.ref == 'refs/heads/feature/ci-python313-collection-rehearsal' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [baseline, groups]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.14"
+          persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          node-version: "24"
+          python-version: "3.13.18"
 
-      - name: Runner preflight
-        run: .github/scripts/preflight-runner.sh python node
+      - &venv
+        name: Setup runner-local venv
+        run: .github/scripts/setup-runner-venv.sh "dev"
 
-      - name: Create clean-room venv
-        run: |
-          VENV_PATH="/tmp/pullbox-clean-room-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          python -m venv "${VENV_PATH}"
-          echo "VENV_PATH=${VENV_PATH}" >> "$GITHUB_ENV"
-          echo "${VENV_PATH}/bin" >> "$GITHUB_PATH"
-
-      - name: Install clean-room dependencies
-        run: |
-          python -m pip install --upgrade pip wheel
-          pip install -e ".[dev]"
-          npm ci
-
-      - name: Lint
-        run: ruff check src/ tests/
-
-      - name: Format
-        run: ruff format --check src/ tests/
-
-      - name: Type check
-        run: mypy src/pullbox/
-
-      - name: Unit tests
+      - name: Collect test IDs and stamp provenance
+        shell: bash
         env:
+          KIND: ${{ matrix.kind }}
           PULLBOX_SECRET_KEY: test-ci-key
-        run: pytest tests/unit/ -n 4 -q
+          PULLBOX_DATA_API_BASE_URL: http://127.0.0.1:1
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          dir="$RUNNER_TEMP/collection-probe"
+          mkdir -p "$dir/selection"
+          args=(tests/ --ignore=tests/e2e --collect-only -q -p scripts.python_test_groups)
+          if [ "$KIND" = baseline ]; then
+            time -p python -m pytest "${args[@]}" --python-selection-dir "$dir/selection" > "$dir/baseline.log"
+            tail -n 2 "$dir/baseline.log"
+          else
+            for group in release-contracts database-lifecycle metadata-identity-integration remaining-python; do
+              time -p python -m pytest "${args[@]}" --python-test-group "$group" \
+                --python-selection-dir "$dir/selection" > "$dir/$group.log"
+              tail -n 2 "$dir/$group.log"
+            done
+          fi
+          jq -n --arg kind "$KIND" --arg run "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" \
+            --argjson attempt "$GITHUB_RUN_ATTEMPT" --arg python "$(python --version)" \
+            --arg platform "$RUNNER_OS/$RUNNER_ARCH" \
+            --arg deps "$(python -m pip list --format=freeze | LC_ALL=C sort | sha256sum | cut -d ' ' -f1)" \
+            '{kind:$kind,run_id:$run,sha:$sha,attempt:$attempt,python:$python,platform:$platform,deps:$deps}' \
+            > "$dir/receipt.json"
 
-      - name: Cleanup
-        if: always()
-        run: rm -rf "${VENV_PATH:-}"
+      - name: Upload same-run inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: py313-collection-probe-${{ github.run_id }}-${{ matrix.kind }}
+          path: ${{ runner.temp }}/collection-probe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  verify:
+    name: Verify rehearsal inventories (not a required CI check)
+    if: *probe-ref
+    needs: collect
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - *python
+      - *venv
+
+      - name: Download both current-run inventories
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: py313-collection-probe-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/collection-probe-downloads
+          digest-mismatch: error
+
+      - name: Check provenance and exact group membership
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base="$RUNNER_TEMP/collection-probe-downloads/py313-collection-probe-$GITHUB_RUN_ID"
+          receipt_matches() {
+            jq -e --arg kind "$1" --arg run "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" \
+              --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+              '.kind == $kind and .run_id == $run and .sha == $sha and
+               (.attempt | type == "number") and .attempt >= 1 and .attempt <= $attempt and
+               .python == "Python 3.13.18" and .platform == "Linux/X64" and
+               (.deps | test("^[0-9a-f]{64}$"))' "$2" >/dev/null
+          }
+          receipt_matches baseline "$base-baseline/receipt.json"
+          receipt_matches groups "$base-groups/receipt.json"
+          test "$(jq -er '.deps' "$base-baseline/receipt.json")" = "$(jq -er '.deps' "$base-groups/receipt.json")"
+
+          for key in run_id sha; do
+            jq --arg key "$key" '.[$key] = "wrong"' "$base-baseline/receipt.json" > "$RUNNER_TEMP/wrong-receipt.json"
+            if receipt_matches baseline "$RUNNER_TEMP/wrong-receipt.json"; then
+              echo "Unexpected acceptance of wrong $key" >&2
+              exit 1
+            fi
+            echo "Rejected wrong $key as expected."
+          done
+
+          # A serial collect-only rehearsal uses master inventories, not xdist test results.
+          audit="$RUNNER_TEMP/collection-probe-audit"
+          mkdir -p "$audit"
+          cp -R "$base-baseline/selection" "$audit/baseline"
+          cp -R "$base-groups/selection" "$audit/groups"
+          time -p python -m scripts.python_test_groups --reports "$audit" --sha "$GITHUB_SHA" --workers 0
