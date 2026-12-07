@@ -1,69 +1,295 @@
 ---
-# Pullbox Clean-Room Verification
-# Fresh install sanity lane to catch cache-masked dependency or environment
-# drift without slowing normal PR CI.
-# Legacy/manual fallback. The scheduled clean-room lane is disabled.
-
-name: Clean Room
-
-on:
+# Isolated rehearsal; not evidence for a release or a required PR check.
+name: Python shard retry rehearsal (no release)
+'on':
   workflow_dispatch:
-
+    inputs:
+      compatibility_coverage_core:
+        description: Unused by the production 3.14 rehearsal
+        type: string
+        default: sysmon
 permissions:
   contents: read
-
-concurrency:
-  group: clean-room-${{ github.ref || github.run_id }}
-  cancel-in-progress: true
-
+env:
+  PYTEST_WORKERS: '3'
 jobs:
-  fresh-install:
-    name: Fresh Install Verification
-    runs-on: ${{ fromJSON(vars.PULLBOX_CHECKS_RUNNER == 'github-hosted' && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    timeout-minutes: 45
+  test-python314-groups:
+    name: Test (Python ${{ matrix.python-version }}, group ${{ matrix.group }}/4)
+    runs-on:
+    - self-hosted
+    - Linux
+    - X64
+    - ci
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        python-version:
+        - '3.14'
+        group:
+        - '1'
+        - '2'
+        - '3'
+        - '4'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Setup runner-local venv
+      run: .github/scripts/setup-runner-venv.sh "dev"
+    - name: Runner preflight
+      run: .github/scripts/preflight-runner.sh python
+    - name: Inject one first-attempt failure (rehearsal only)
+      if: github.run_attempt == 1 && matrix.group == '2'
+      run: |
+        mkdir -p test-results/python-group
+        printf "intentional first-attempt failure\n" > test-results/python-group/rehearsal-failure.txt
+        exit 17
+    - name: Run Python group with coverage
+      env:
+        PYTHON_TEST_GROUP: ${{ matrix.group }}
+        PULLBOX_SECRET_KEY: test-ci-key
+        COVERAGE_FILE: test-results/python-group/coverage-data
+        PULLBOX_CI_COVERAGE_REPORT_DIR: test-results/python-group/coverage-core
+        PULLBOX_CI_COVERAGE_EXPECTED_CORE: ${{ matrix.python-version != '3.14' && (github.event_name == 'workflow_dispatch' && inputs.compatibility_coverage_core || 'sysmon') || 'auto' }}
+      run: |
+        case "$PULLBOX_CI_COVERAGE_EXPECTED_CORE" in
+          auto) unset COVERAGE_CORE ;;
+          ctrace|sysmon) export COVERAGE_CORE="$PULLBOX_CI_COVERAGE_EXPECTED_CORE" ;;
+          *) echo "Unsupported coverage engine" >&2; exit 2 ;;
+        esac
+        mkdir -p test-results/python-group
+        # Do not let an earlier run's output on a persistent runner count.
+        test ! -e "$COVERAGE_FILE"
+        if command -v vmstat >/dev/null 2>&1; then
+          vmstat -w -t 5 > test-results/python-group/runner-resources.log &
+          RESOURCE_MONITOR_PID=$!
+          trap 'kill "$RESOURCE_MONITOR_PID" 2>/dev/null || true' EXIT
+        fi
+        python -m pytest tests/ \
+          --ignore=tests/e2e \
+          -p tests.ci_coverage_core -p scripts.python_test_groups \
+          --python-test-group "$PYTHON_TEST_GROUP" \
+          --python-selection-dir test-results/python-group/selection \
+          -n "${PYTEST_WORKERS}" --dist=worksteal \
+          --cov=pullbox --cov-config=.github/python-groups-coveragerc --cov-report= \
+          --junitxml=test-results/python-group/test-results.xml \
+          --durations=25 --durations-min=1.0 \
+          -o faulthandler_timeout=180 -q
+    - name: Upload Python group evidence
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        overwrite: true
+        name: python-group-${{ matrix.python-version }}-${{ matrix.group }}
+        path: test-results/python-group
+        if-no-files-found: error
+        retention-days: 30
+  test-python314-required:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - python-version: '3.14'
+          coverage_fail_under: 90
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 2
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Setup runner-local venv
+      run: .github/scripts/setup-runner-venv.sh "dev"
+    - name: Download Python group evidence
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: python-group-${{ matrix.python-version }}-*
+        path: test-results/python
+    - name: Reject the first attempt placeholder
+      run: test -z "$(find test-results/python -name rehearsal-failure.txt -print -quit)"
+    - name: Verify Python group coverage
+      env:
+        PULLBOX_SECRET_KEY: test-ci-key
+        PYTHON_VERSION: ${{ matrix.python-version }}
+      run: |
+        shopt -s nullglob
+        archives=(test-results/python/python-group-"$PYTHON_VERSION"-*)
+        if (( ${#archives[@]} != 4 )); then
+          echo "Expected exactly four Python group artifacts" >&2
+          exit 1
+        fi
+        mkdir -p test-results/python-selection
+        for group in 1 2 3 4; do
+          mv "test-results/python/python-group-$PYTHON_VERSION-$group" "test-results/python/$group"
+          cp -R "test-results/python/$group/selection" "test-results/python-selection/$group"
+        done
+        if ! python -m pytest tests/ --ignore=tests/e2e --collect-only -q \
+          -p scripts.python_test_groups --python-selection-dir test-results/python-selection/baseline \
+          > test-results/python-collection.txt; then
+          tail -n 80 test-results/python-collection.txt
+          exit 1
+        fi
+        python -m scripts.python_test_groups --reports test-results/python-selection \
+          --sha "$GITHUB_SHA" --workers "$PYTEST_WORKERS"
+    - name: Combine Python coverage
+      env:
+        COVERAGE_FAIL_UNDER: ${{ matrix.coverage_fail_under }}
+      run: |
+        python -m scripts.merge_python_group_junit --reports test-results/python --output test-results.xml
+        python -m scripts.combine_python_group_coverage --reports test-results/python \
+          --fail-under "$COVERAGE_FAIL_UNDER"
+    - name: Measure CI reuse candidates
+      run: |
+        if ! python -m scripts.ci_reuse_shadow test-results.xml; then
+          echo "::warning::CI reuse shadow report unavailable; all required tests still ran."
+        fi
+    - name: Upload coverage report
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        overwrite: true
+        name: coverage-report-py${{ matrix.python-version }}
+        path: coverage.xml
+        if-no-files-found: error
+        retention-days: 30
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        overwrite: true
+        name: test-results-py${{ matrix.python-version }}
+        path: |
+          test-results.xml
+          ci-reuse-shadow.json
+        if-no-files-found: error
+        retention-days: 30
+    - name: Upload coverage core evidence
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        overwrite: true
+        name: coverage-core-py${{ matrix.python-version }}
+        path: test-results/python/*/coverage-core/*.json
+        if-no-files-found: error
+        retention-days: 30
+    - name: Upload runner resource samples
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        overwrite: true
+        name: runner-resources-py${{ matrix.python-version }}
+        path: test-results/python/*/runner-resources.log
+        if-no-files-found: warn
+        retention-days: 7
+    needs:
+    - test-python314-groups
+  collect-compatibility:
+    name: Check partition (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+        - '3.12'
+        - '3.13'
+    env:
+      PULLBOX_SECRET_KEY: test-ci-key
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 2
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Setup runner-local venv
+      run: .github/scripts/setup-runner-venv.sh "dev"
+    - name: Audit full collection against every shard
+      run: |
+        python -m pytest tests/ --ignore=tests/e2e --collect-only -q -p scripts.python_test_groups \
+          --python-selection-dir /tmp/pullbox-rehearsal-selection >/tmp/pullbox-rehearsal-baseline.txt
+        for group in 1 2 3 4; do
+          python -m pytest tests/ --ignore=tests/e2e --collect-only -q -p scripts.python_test_groups \
+            --python-test-group "$group" --python-selection-dir /tmp/pullbox-rehearsal-selection \
+            >"/tmp/pullbox-rehearsal-$group.txt"
+        done
+        python -m scripts.python_test_groups --reports /tmp/pullbox-rehearsal-selection --sha "$GITHUB_SHA" --workers 0
+  rehearsal-required:
+    name: Python shard retry rehearsal
+    runs-on: ubuntu-latest
+    needs:
+    - test-python314-groups
+    - test-python314-required
+    - collect-compatibility
+    if: always()
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Verify rehearsal jobs
+      env:
+        NEEDS_CONTEXT: ${{ toJson(needs) }}
+        RELEASE_SYNC_PR: 'false'
+        RUN_FULL: 'true'
+        LABEL_REQUIRED: 'false'
+      run: |
+        python - <<'PY'
+        import json
+        import os
+        import sys
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
+        needs = json.loads(os.environ["NEEDS_CONTEXT"])
+        release_sync_pr = os.environ["RELEASE_SYNC_PR"].lower() == "true"
+        run_full = os.environ["RUN_FULL"].lower() == "true"
+        label_required = os.environ["LABEL_REQUIRED"].lower() == "true"
+        if release_sync_pr:
+            release_sync = needs.get("release_sync_check", {}).get("result")
+            if release_sync != "success":
+                print(f"Release sync validation failed: {release_sync}", file=sys.stderr)
+                sys.exit(1)
+            unexpected = {
+                name: info.get("result")
+                for name, info in needs.items()
+                if name != "release_sync_check" and info.get("result") not in {"skipped", "success"}
+            }
+            if unexpected:
+                print(f"Release sync fast path saw unexpected job results: {unexpected}", file=sys.stderr)
+                sys.exit(1)
+            print("Release sync fast path validated; heavyweight CI jobs intentionally skipped.")
+            sys.exit(0)
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
+        if not run_full:
+            preflight = needs.get("quality-gate", {}).get("result")
+            if preflight != "success":
+                print(f"CI preflight did not pass: {preflight}", file=sys.stderr)
+                sys.exit(1)
+            if label_required:
+                print("CI preflight passed. Add the ci:full label when the PR is ready for the full required gate.", file=sys.stderr)
+            else:
+                print("CI preflight passed, but full CI was intentionally not requested for this PR state.", file=sys.stderr)
+            sys.exit(1)
 
-      - name: Runner preflight
-        run: .github/scripts/preflight-runner.sh python node
-
-      - name: Create clean-room venv
-        run: |
-          VENV_PATH="/tmp/pullbox-clean-room-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          python -m venv "${VENV_PATH}"
-          echo "VENV_PATH=${VENV_PATH}" >> "$GITHUB_ENV"
-          echo "${VENV_PATH}/bin" >> "$GITHUB_PATH"
-
-      - name: Install clean-room dependencies
-        run: |
-          python -m pip install --upgrade pip wheel
-          pip install -e ".[dev]"
-          npm ci
-
-      - name: Lint
-        run: ruff check src/ tests/
-
-      - name: Format
-        run: ruff format --check src/ tests/
-
-      - name: Type check
-        run: mypy src/pullbox/
-
-      - name: Unit tests
-        env:
-          PULLBOX_SECRET_KEY: test-ci-key
-        run: pytest tests/unit/ -n 4 -q
-
-      - name: Cleanup
-        if: always()
-        run: rm -rf "${VENV_PATH:-}"
+        failed = {
+            name: info.get("result")
+            for name, info in needs.items()
+            if info.get("result") != "success"
+        }
+        if failed:
+            print(f"Required CI jobs did not all pass: {failed}", file=sys.stderr)
+            sys.exit(1)
+        print("All required CI jobs passed.")
+        PY
