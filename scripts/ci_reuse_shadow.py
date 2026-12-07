@@ -195,7 +195,7 @@ def main() -> None:
     elapsed, groups, group_seconds = _read_timings(args.junit)
     comparison = compare_trees(previous, current)
     # The grouped report is prepared on a separate runner, not the test runners.
-    python = platform.python_version() if group_seconds is None else "3.13"
+    python = platform.python_version()
     report: dict[str, object] = {
         "schema": SCHEMA,
         "mode": "shadow-only",
@@ -246,9 +246,7 @@ def main() -> None:
                 f"{timing['test_seconds']:.2f} | {comparison[name]} |\n"
             )
         if group_seconds is not None:
-            output.write(
-                "\n| Python 3.13 execution group | Pytest elapsed seconds |\n| --- | ---: |\n"
-            )
+            output.write("\n| Python execution group | Pytest elapsed seconds |\n| --- | ---: |\n")
             for name, seconds in group_seconds.items():
                 output.write(f"| {name} | {seconds:.2f} |\n")
         output.write(

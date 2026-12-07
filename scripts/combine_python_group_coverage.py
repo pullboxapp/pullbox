@@ -1,14 +1,15 @@
-"""Combine required Python 3.13 group coverage data."""
+"""Combine coverage from every required group on one Python version."""
 
 import argparse
 from pathlib import Path, PurePosixPath
 
 from coverage import Coverage, CoverageData
 from coverage.exceptions import CoverageException
+from coverage.results import should_fail_under
 
 from scripts.python_test_groups import GROUPS
 
-CONFIG = Path(__file__).resolve().parents[1] / ".github" / "python313-coveragerc"
+CONFIG = Path(__file__).resolve().parents[1] / ".github" / "python-groups-coveragerc"
 SOURCE = PurePosixPath("src/pullbox")
 
 
@@ -73,11 +74,16 @@ def combine_reports(reports: Path) -> Coverage:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reports", type=Path, required=True)
+    parser.add_argument("--fail-under", type=int, default=0)
     args = parser.parse_args()
+    if not 0 <= args.fail_under <= 100:
+        parser.error("--fail-under must be a percentage from 0 to 100")
     try:
         reporter = combine_reports(args.reports)
-        reporter.report(show_missing=True)
+        total = reporter.report(show_missing=True)
         reporter.xml_report(outfile="coverage.xml")
+        if should_fail_under(total, args.fail_under, reporter.get_option("report:precision")):
+            parser.error(f"Combined coverage {total:.2f}% is below {args.fail_under}%")
     except (CoverageException, OSError, ValueError) as exc:
         parser.error(str(exc))
 

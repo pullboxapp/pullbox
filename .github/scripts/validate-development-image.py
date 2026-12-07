@@ -23,21 +23,15 @@ REQUIRED_JOBS: dict[str, dict[str, tuple[str, ...]]] = {
             "Verify migrations apply from empty DB",
             "Verify app boots after migration",
         ),
-        "Test (Python 3.12)": ("Run tests with coverage",),
         **{
-            f"Test (Python 3.13, {group})": ("Run Python 3.13 group with coverage",)
-            for group in (
-                "release-contracts",
-                "database-lifecycle",
-                "metadata-identity-integration",
-                "remaining-python",
-            )
+            f"Test (Python {version}, group {group}/4)": ("Run Python group with coverage",)
+            for version in ("3.12", "3.13", "3.14")
+            for group in range(1, 5)
         },
-        "Test (Python 3.13)": (
-            "Verify Python 3.13 group coverage",
-            "Combine Python 3.13 coverage",
-        ),
-        "Test (Python 3.14)": ("Run tests with coverage",),
+        **{
+            f"Test (Python {version})": ("Verify Python group coverage", "Combine Python coverage")
+            for version in ("3.12", "3.13", "3.14")
+        },
         "Accessibility Checks": ("Run contrast audit", "Run accessibility browser tests"),
         **{
             f"E2E Tests ({browser}, group {group}/4)": ("Run E2E tests",)
@@ -164,7 +158,7 @@ def validate_evidence(
                 or selected[0].get("conclusion") not in conclusions
             ):
                 raise ValidationError(
-                    f"{workflow}: required step {step_name!r} did not run successfully."
+                    f"{workflow}: required step {step_name!r} in {name!r} did not run successfully."
                 )
 
 

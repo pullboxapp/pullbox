@@ -246,23 +246,28 @@ def test_ci_and_local_full_ci_enforce_v1_coverage_gate() -> None:
 
     matrix_rows = [
         row
-        for name in ("test", "test-production")
+        for name in (
+            "test-python312-required",
+            "test-python313-required",
+            "test-python314-required",
+        )
         for row in ci_config["jobs"][name]["strategy"]["matrix"]["include"]
     ]
     assert matrix_rows == [
         {"python-version": "3.12", "coverage_fail_under": 0},
+        {"python-version": "3.13", "coverage_fail_under": 0},
         {"python-version": "3.14", "coverage_fail_under": 90},
     ]
     grouped_test = ci_config["jobs"]["test-python313-groups"]
     group_step = next(
         step
         for step in grouped_test["steps"]
-        if step.get("name") == "Run Python 3.13 group with coverage"
+        if step.get("name") == "Run Python group with coverage"
     )
     assert "--cov=pullbox" in group_step["run"]
     assert not group_step.get("continue-on-error", False)
     assert "test-python313-required" in ci_config["jobs"]["ci-required"]["needs"]
-    assert '--cov-fail-under="${COVERAGE_FAIL_UNDER}"' in ci_workflow
+    assert '--fail-under "$COVERAGE_FAIL_UNDER"' in ci_workflow
     assert "--cov-fail-under=60" not in ci_workflow
     assert ci_local_match is not None
     assert "--cov-fail-under=90 -v" in ci_local_match.group(0)
@@ -274,29 +279,15 @@ def test_ci_uploads_coverage_for_each_python_matrix_version() -> None:
     ci_workflow = _load_yaml(WORKFLOW_DIR / "ci.yml")
     jobs = ci_workflow.get("jobs")
     assert isinstance(jobs, dict)
-    test_job = jobs.get("test")
-    assert isinstance(test_job, dict)
-
-    upload_steps = [
-        step
-        for step in test_job.get("steps", [])
-        if isinstance(step, dict) and step.get("name") == "Upload coverage report"
-    ]
-    assert len(upload_steps) == 1
-    upload_step = upload_steps[0]
-
-    assert upload_step.get("if") == "always()"
-    upload_with = upload_step.get("with")
-    assert isinstance(upload_with, dict)
-    assert upload_with.get("name") == "coverage-report-py${{ matrix.python-version }}"
-    grouped_upload = next(
-        step
-        for step in jobs["test-python313-required"]["steps"]
-        if step.get("name") == "Upload coverage report"
-    )
-    assert grouped_upload["with"]["name"] == "coverage-report-py3.13"
-    assert grouped_upload["with"]["path"] == "coverage.xml"
-    assert grouped_upload["with"]["if-no-files-found"] == "error"
+    for version in ("312", "313", "314"):
+        grouped_upload = next(
+            step
+            for step in jobs[f"test-python{version}-required"]["steps"]
+            if step.get("name") == "Upload coverage report"
+        )
+        assert grouped_upload["with"]["name"] == "coverage-report-py${{ matrix.python-version }}"
+        assert grouped_upload["with"]["path"] == "coverage.xml"
+        assert grouped_upload["with"]["if-no-files-found"] == "error"
 
 
 def test_required_gate_workflows_are_pr_triggered_and_label_gated() -> None:
@@ -416,8 +407,9 @@ def test_release_sync_fast_path_is_wired_to_required_aggregate_workflows() -> No
                 "quality-gate",
                 "typecheck",
                 "alembic-check",
-                "test",
-                "test-production",
+                "test-python312-groups",
+                "test-python313-groups",
+                "test-python314-groups",
                 "accessibility",
                 "e2e",
                 "e2e-firefox",
@@ -519,8 +511,9 @@ def test_self_hosted_jobs_separate_heavy_ci_from_lightweight_checks() -> None:
             "ci": [
                 "quality-gate",
                 "typecheck",
-                "test",
-                "test-production",
+                "test-python312-groups",
+                "test-python313-groups",
+                "test-python314-groups",
                 "alembic-check",
                 "e2e",
                 "e2e-firefox",
@@ -547,25 +540,34 @@ def test_self_hosted_jobs_separate_heavy_ci_from_lightweight_checks() -> None:
                 assert selector in runs_on
 
 
-def test_ci_python_matrix_uses_five_parallel_workers() -> None:
+def test_ci_python_shards_keep_workstealing() -> None:
     workflow = _load_yaml(WORKFLOW_DIR / "ci.yml")
     env = workflow.get("env")
     assert isinstance(env, dict)
-    assert env.get("PYTEST_WORKERS") == "5"
+    assert "|| '3'" in env["PYTEST_WORKERS"]
 
     jobs = workflow.get("jobs")
     assert isinstance(jobs, dict)
-    test_job = jobs.get("test")
+    test_job = jobs.get("test-python312-groups")
     assert isinstance(test_job, dict)
     test_step = next(
-        step for step in test_job.get("steps", []) if step.get("name") == "Run tests with coverage"
+        step
+        for step in test_job.get("steps", [])
+        if step.get("name") == "Run Python group with coverage"
     )
     assert "--dist=worksteal" in test_step.get("run", "")
 
 
 def test_validation_jobs_are_peers_and_all_e2e_groups_are_required() -> None:
     jobs = _load_yaml(WORKFLOW_DIR / "ci.yml")["jobs"]
-    for name in ("test", "test-production", "accessibility", "e2e", "e2e-firefox"):
+    for name in (
+        "test-python312-groups",
+        "test-python313-groups",
+        "test-python314-groups",
+        "accessibility",
+        "e2e",
+        "e2e-firefox",
+    ):
         assert jobs[name]["needs"] == ["release_sync_check", "full_ci_check"]
     for name in ("e2e", "e2e-firefox"):
         entries = jobs[name]["strategy"]["matrix"]["include"]

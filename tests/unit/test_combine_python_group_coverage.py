@@ -139,3 +139,19 @@ def test_cli_reports_partial_coverage_without_a_new_threshold(
     assert "Missing" in output and "25%" in output
     root = parse(Path("coverage.xml")).getroot()
     assert root is not None and root.attrib["line-rate"] == "0.25"
+
+
+def test_cli_rejects_aggregate_below_production_threshold(
+    reports: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for group in GROUPS:
+        _write_group(reports, group)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["combine_python_group_coverage", "--reports", str(reports), "--fail-under", "90"],
+    )
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert parse(Path("coverage.xml")).getroot().attrib["line-rate"] == "0.25"

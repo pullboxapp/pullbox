@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.python_test_groups import group_for_path
+
 ROOT = Path(__file__).resolve().parents[2]
 pytest_plugins = ["pytester"]
 
@@ -21,7 +23,9 @@ def test_workflow_launcher_loads_checkout_plugin_before_collection(
     """Run the real shell step without pytester's sys.path bootstrap."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     step = next(
-        s for s in workflow["jobs"]["test"]["steps"] if s.get("name") == "Run tests with coverage"
+        s
+        for s in workflow["jobs"]["test-python312-groups"]["steps"]
+        if s.get("name") == "Run Python group with coverage"
     )
     package = tmp_path / "pullbox"
     package.mkdir()
@@ -35,6 +39,13 @@ def test_workflow_launcher_loads_checkout_plugin_before_collection(
         "@pytest.mark.parametrize('value', range(6))\ndef test_double(value):\n"
         "    assert double(value) == value + value\n"
     )
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(ROOT / "scripts/python_test_groups.py", scripts / "python_test_groups.py")
+    config = tmp_path / ".github"
+    config.mkdir()
+    for filename in ("python-groups.json", "python-groups-coveragerc"):
+        shutil.copyfile(ROOT / ".github" / filename, config / filename)
     env = os.environ.copy()
     for name in ("PYTHONPATH", "PYTEST_ADDOPTS", "COVERAGE_RCFILE", "COVERAGE_FILE"):
         env.pop(name, None)
@@ -44,7 +55,9 @@ def test_workflow_launcher_loads_checkout_plugin_before_collection(
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
         PYTEST_PLUGINS="pytest_cov.plugin,xdist.plugin",
         PYTEST_WORKERS="2",
-        COVERAGE_FAIL_UNDER="100",
+        COVERAGE_FILE="test-results/python-group/coverage-data",
+        PYTHON_TEST_GROUP=group_for_path("tests/test_probe.py"),
+        GITHUB_SHA="a" * 40,
         PULLBOX_CI_COVERAGE_EXPECTED_CORE=core,
         PULLBOX_CI_COVERAGE_REPORT_DIR=str(directory),
     )
@@ -59,8 +72,9 @@ def test_workflow_launcher_loads_checkout_plugin_before_collection(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "6 passed" in result.stdout
-    assert (tmp_path / "coverage.xml").is_file()
-    assert (tmp_path / "test-results.xml").is_file()
+    artifacts = tmp_path / "test-results/python-group"
+    assert (artifacts / "coverage-data").is_file()
+    assert (artifacts / "test-results.xml").is_file()
     reports = [json.loads(path.read_text()) for path in directory.glob("*.json")]
     assert len(reports) == 3
     assert {item["worker"] for item in reports} == {"controller", "gw0", "gw1"}
@@ -169,7 +183,9 @@ def test_probe_is_inert_outside_explicit_measurements(
     assert reports == []
 
 
-@pytest.mark.parametrize("job_name", ["test", "test-production"])
+@pytest.mark.parametrize(
+    "job_name", ["test-python312-groups", "test-python313-groups", "test-python314-groups"]
+)
 def test_workflow_defaults_compatibility_to_sysmon_and_records_workers(job_name: str) -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     events = workflow.get("on", workflow.get(True))
@@ -178,7 +194,7 @@ def test_workflow_defaults_compatibility_to_sysmon_and_records_workers(job_name:
     assert selection.get("type") == "choice"
     assert selection.get("options") == ["auto", "ctrace", "sysmon"]
     steps = workflow["jobs"][job_name]["steps"]
-    run = next(s for s in steps if s.get("name") == "Run tests with coverage")
+    run = next(s for s in steps if s.get("name") == "Run Python group with coverage")
     assert run["env"]["PULLBOX_CI_COVERAGE_EXPECTED_CORE"] == (
         "${{ matrix.python-version != '3.14' && (github.event_name == 'workflow_dispatch' "
         "&& inputs.compatibility_coverage_core || 'sysmon') || 'auto' }}"
@@ -187,12 +203,8 @@ def test_workflow_defaults_compatibility_to_sysmon_and_records_workers(job_name:
     assert "auto) unset COVERAGE_CORE" in run["run"]
     assert 'ctrace|sysmon) export COVERAGE_CORE="$PULLBOX_CI_COVERAGE_EXPECTED_CORE"' in run["run"]
     assert "-p tests.ci_coverage_core" in run["run"]
-    assert (
-        run["env"]["PULLBOX_CI_COVERAGE_REPORT_DIR"]
-        == "${{ runner.temp }}/coverage-core-${{ github.run_id }}-"
-        "${{ github.run_attempt }}-py${{ matrix.python-version }}"
-    )
-    upload = next(s for s in steps if s.get("name") == "Upload coverage core evidence")
+    assert run["env"]["PULLBOX_CI_COVERAGE_REPORT_DIR"] == "test-results/python-group/coverage-core"
+    upload = next(s for s in steps if s.get("name") == "Upload Python group evidence")
     assert upload["if"] == "always()"
     assert upload["with"]["if-no-files-found"] == "error"
     assert not run.get("continue-on-error", False)
@@ -207,9 +219,11 @@ def test_core_selection_shell_preserves_default_and_rejects_unknown_values(
 ) -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     step = next(
-        s for s in workflow["jobs"]["test"]["steps"] if s.get("name") == "Run tests with coverage"
+        s
+        for s in workflow["jobs"]["test-python312-groups"]["steps"]
+        if s.get("name") == "Run Python group with coverage"
     )
-    selection = step["run"].split("# VM-wide", 1)[0]
+    selection = step["run"].split("mkdir -p", 1)[0]
     result = subprocess.run(
         ["bash", "-e", "-c", selection + '\nprintf "%s" "${COVERAGE_CORE-unset}"'],
         env=os.environ | {"COVERAGE_CORE": "inherited", "PULLBOX_CI_COVERAGE_EXPECTED_CORE": mode},

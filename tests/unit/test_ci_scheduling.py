@@ -9,13 +9,12 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-TEST_JOBS = ("test", "test-production", "e2e", "e2e-firefox")
-PY313_JOBS = ("test-python313-groups", "test-python313-required")
-PY313_GROUPS = (
-    "release-contracts",
-    "database-lifecycle",
-    "metadata-identity-integration",
-    "remaining-python",
+TEST_JOBS = ("e2e", "e2e-firefox")
+VERSIONS = ("3.12", "3.13", "3.14")
+SHARDS = ["1", "2", "3", "4"]
+PYTHON_GROUP_JOBS = tuple(f"test-python{version.replace('.', '')}-groups" for version in VERSIONS)
+PYTHON_REQUIRED_JOBS = tuple(
+    f"test-python{version.replace('.', '')}-required" for version in VERSIONS
 )
 
 
@@ -37,12 +36,9 @@ def test_browser_groups_and_python_versions_are_independent_peers() -> None:
         assert workers.get("options") == choices, browser
     assert workflow["env"]["E2E_WORKERS"] == "3"
     assert "E2E_WORKERS" not in jobs["e2e"]["env"]
-    assert "test-production" in jobs, "Production Python needs an independent completion signal"
     assert "e2e-firefox" in jobs, "Firefox must be scheduled independently of Chromium"
     assert jobs["e2e-firefox"]["needs"] == ["release_sync_check", "full_ci_check"]
     assert jobs["e2e"]["needs"] == ["release_sync_check", "full_ci_check"]
-    assert jobs["test-production"]["needs"] == jobs["test"]["needs"]
-    assert "test" not in jobs["test-production"]["needs"]
     assert jobs["e2e"]["strategy"]["matrix"]["include"] == [
         {"browser": "chromium", "group": group, "pytest_extra_args": ""} for group in range(1, 5)
     ]
@@ -66,7 +62,7 @@ def test_browser_groups_and_python_versions_are_independent_peers() -> None:
     }
 
 
-@pytest.mark.parametrize("job_name", TEST_JOBS)
+@pytest.mark.parametrize("job_name", (*TEST_JOBS, *PYTHON_GROUP_JOBS))
 def test_split_jobs_keep_gates_routing_and_fail_closed_dependencies(job_name: str) -> None:
     jobs = _jobs()
     assert job_name in jobs
@@ -75,14 +71,14 @@ def test_split_jobs_keep_gates_routing_and_fail_closed_dependencies(job_name: st
         "needs.release_sync_check.outputs.is_sync != 'true' "
         "&& needs.full_ci_check.outputs.run_full == 'true'"
     )
-    assert job["runs-on"] == jobs["test"]["runs-on"]
+    assert job["runs-on"] == jobs[PYTHON_GROUP_JOBS[0]]["runs-on"]
     assert job["permissions"] == {"contents": "read"}
     assert job["timeout-minutes"] == 30
     assert job["strategy"]["fail-fast"] is False
     assert not job.get("continue-on-error", False)
     assert all(not step.get("continue-on-error", False) for step in job["steps"])
     assert job["name"] == (
-        "Test (Python ${{ matrix.python-version }})"
+        "Test (Python ${{ matrix.python-version }}, group ${{ matrix.group }}/4)"
         if job_name.startswith("test")
         else "E2E Tests (${{ matrix.browser }}, group ${{ matrix.group }}/4)"
     )
@@ -100,7 +96,8 @@ def _run_gate(results: dict[str, str], *, sync: bool = False, full: bool = True)
         "accessibility",
         "e2e-coverage",
         *TEST_JOBS,
-        *PY313_JOBS,
+        *PYTHON_GROUP_JOBS,
+        *PYTHON_REQUIRED_JOBS,
     }
     step = next(step for step in gate["steps"] if step.get("name") == "Verify required CI jobs")
     assert step["env"]["NEEDS_CONTEXT"] == "${{ toJson(needs) }}"
@@ -124,7 +121,9 @@ def _success_results() -> dict[str, str]:
     return {name: "success" for name in _jobs() if name != "ci-required"}
 
 
-@pytest.mark.parametrize("job_name", (*TEST_JOBS, *PY313_JOBS, "e2e-coverage"))
+@pytest.mark.parametrize(
+    "job_name", (*TEST_JOBS, *PYTHON_GROUP_JOBS, *PYTHON_REQUIRED_JOBS, "e2e-coverage")
+)
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
 def test_required_gate_rejects_every_unsuccessful_test_lane(job_name: str, result: str) -> None:
     results = _success_results()
@@ -147,56 +146,58 @@ def test_validated_release_sync_still_allows_intentional_skips() -> None:
     assert _run_gate(results, sync=True, full=False) == 0
 
 
-def test_only_python313_is_split_and_preserves_required_aggregate() -> None:
+@pytest.mark.parametrize(("version", "threshold"), [("3.12", 0), ("3.13", 0), ("3.14", 90)])
+def test_python_versions_share_four_shards_and_independent_aggregates(
+    version: str, threshold: int
+) -> None:
     jobs = _jobs()
-    groups, aggregate = (jobs[job] for job in PY313_JOBS)
-    assert jobs["test"]["strategy"]["matrix"]["include"] == [
-        {"python-version": "3.12", "coverage_fail_under": 0}
-    ]
-    assert jobs["test-production"]["strategy"]["matrix"]["include"] == [
-        {"python-version": "3.14", "coverage_fail_under": 90}
-    ]
-    assert jobs["test"]["steps"] == jobs["test-production"]["steps"]
-    assert groups["name"] == "Test (Python 3.13, ${{ matrix.group }})"
+    group_job = f"test-python{version.replace('.', '')}-groups"
+    groups = jobs[group_job]
+    aggregate = jobs[group_job.replace("-groups", "-required")]
+    assert groups["steps"] == jobs[PYTHON_GROUP_JOBS[0]]["steps"]
     assert groups["strategy"] == {
         "fail-fast": False,
         "max-parallel": 2,
-        "matrix": {"include": [{"group": group} for group in PY313_GROUPS]},
+        "matrix": {"python-version": [version], "group": SHARDS},
     }
-    assert groups["needs"] == jobs["test"]["needs"]
-    assert groups["runs-on"] == jobs["test"]["runs-on"]
-    assert aggregate["name"] == "Test (Python 3.13)"
-    assert aggregate["needs"] == [*groups["needs"], PY313_JOBS[0]]
-    for job in (groups, aggregate):
-        assert job["if"] == jobs["test"]["if"]
-        assert job["permissions"] == {"contents": "read"}
-        assert not job.get("continue-on-error", False)
-        assert all(not step.get("continue-on-error", False) for step in job["steps"])
+    assert aggregate["steps"] == jobs[PYTHON_REQUIRED_JOBS[0]]["steps"]
+    assert aggregate["name"] == "Test (Python ${{ matrix.python-version }})"
+    assert aggregate["needs"] == [*groups["needs"], group_job]
+    assert aggregate["strategy"]["matrix"]["include"] == [
+        {"python-version": version, "coverage_fail_under": threshold}
+    ]
+    assert aggregate["if"] == groups["if"]
+    assert aggregate["permissions"] == {"contents": "read"}
+    assert not aggregate.get("continue-on-error", False)
 
 
-def test_python313_checks_fresh_test_and_coverage_evidence() -> None:
+def test_python_checks_fresh_test_and_coverage_evidence() -> None:
     jobs = _jobs()
-    groups, aggregate = (jobs[job] for job in PY313_JOBS)
+    groups = jobs[PYTHON_GROUP_JOBS[0]]
+    aggregate = jobs[PYTHON_REQUIRED_JOBS[0]]
     group_steps = {step.get("name"): step for step in groups["steps"]}
-    run = group_steps["Run Python 3.13 group with coverage"]
-    assert run["env"]["PYTEST_WORKERS"] == "3"
+    run = group_steps["Run Python group with coverage"]
     assert '--python-test-group "$PYTHON_TEST_GROUP"' in run["run"]
     assert "--cov=pullbox" in run["run"]
     assert "--ignore=tests/e2e" in run["run"]
-    assert group_steps["Upload Python 3.13 group evidence"]["with"] == {
+    assert group_steps["Upload Python group evidence"]["with"] == {
         "overwrite": True,
-        "name": "py313-group-${{ matrix.group }}",
-        "path": "test-results/py313-group",
+        "name": "python-group-${{ matrix.python-version }}-${{ matrix.group }}",
+        "path": "test-results/python-group",
         "if-no-files-found": "error",
         "retention-days": 30,
     }
     steps = {step.get("name"): step for step in aggregate["steps"]}
-    audit = steps["Verify Python 3.13 group coverage"]["run"]
+    download = steps["Download Python group evidence"]
+    assert download["with"]["pattern"] == "python-group-${{ matrix.python-version }}-*"
+    assert "run-id" not in download["with"]
+    audit = steps["Verify Python group coverage"]["run"]
     assert "--collect-only" in audit and "--ignore=tests/e2e" in audit
-    assert '"$GITHUB_SHA" --workers 3' in audit
+    assert '"$GITHUB_SHA" --workers "$PYTEST_WORKERS"' in audit
     assert "python -m scripts.python_test_groups" in audit
-    combine = steps["Combine Python 3.13 coverage"]["run"]
+    combine = steps["Combine Python coverage"]["run"]
     assert "python -m scripts.combine_python_group_coverage" in combine
+    assert '--fail-under "$COVERAGE_FAIL_UNDER"' in combine
     assert "python -m scripts.merge_python_group_junit" in combine
     for job in (groups, aggregate):
         assert not any("actions/cache" in step.get("uses", "") for step in job["steps"])

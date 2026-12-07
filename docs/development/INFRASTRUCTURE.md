@@ -27,10 +27,10 @@ requirements.
 - CI runs the complete test suite and uploads coverage for Python 3.12, 3.13,
   and 3.14. The blocking 90% coverage gate applies to the production/default
   Python 3.14 runtime and local full CI.
-- The unsplit Python 3.12 and 3.14 jobs use six pytest workers on self-hosted
-  runners and five on GitHub-hosted runners. Manual dispatch can select five
-  or six workers for those jobs. Python 3.13 uses three workers per named
-  group, with at most two groups running at once.
+- All three Python versions use the same four module groups and three pytest
+  workers per shard, with at most two shards running per version. Manual
+  dispatch can select five or six workers per shard. Each version independently
+  audits complete collection and combines coverage and JUnit results.
 - Python 3.12/3.13 CI jobs default to coverage.py's `sysmon` engine on both
   hosted and self-hosted runners. Manual dispatch can select `auto` (coverage.py's
   default), `ctrace` (the previous compatibility engine), or `sysmon` with
@@ -45,11 +45,10 @@ requirements.
   enabling those features rather than suppressing a fallback warning. Engine
   changes can change line attribution, so compare statement inventories and
   covered lines, not percentages alone.
-- Functional E2E jobs default to four isolated pytest workers for Chromium and
-  five for Firefox. Manual dispatch retains Chromium 3/4 and Firefox 3/4/5 choices.
-- Firefox starts after the independent production Python 3.14 job succeeds;
-  Chromium waits for all Python versions. The compatibility matrix and both
-  browsers remain blocking dependencies of `CI Required`. Shared YAML steps
+- Functional E2E jobs default to three isolated pytest workers for both browsers.
+  Manual dispatch retains Chromium 3/4 and Firefox 3/4/5 choices.
+- Firefox, Chromium, and Python shards are independently scheduled. All Python
+  versions and both browsers remain blocking dependencies of `CI Required`. Shared YAML steps
   keep test commands, artifact names, and browser setup identical across lanes.
 - Normal PR E2E runs disable video encoding; manual CI dispatches can enable
   retained failure video and tracing with the `e2e_diagnostics` input.
