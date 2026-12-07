@@ -17,6 +17,7 @@ from alembic.script import ScriptDirectory
 from alembic import command
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -27,7 +28,13 @@ class MigratedHeadTemplate:
         self.path = directory / "head.db"
         self._ready = False
 
-    def copy_to(self, destination: Path, config: Config) -> None:
+    def copy_to(
+        self,
+        destination: Path,
+        config: Config,
+        *,
+        build: Callable[[Path], None] | None = None,
+    ) -> None:
         """Populate only a new file; never overwrite or share caller state."""
         destination.touch(exist_ok=False)
         if not self._ready:
@@ -39,11 +46,13 @@ class MigratedHeadTemplate:
             )
             url = f"sqlite+aiosqlite:///{self.path}"
             template_config.set_main_option("sqlalchemy.url", url)
-            # Alembic's environment reads this override. Restore the caller's
-            # test database immediately; no engine or connection is retained.
-            with pytest.MonkeyPatch.context() as patch:
-                patch.setenv("PULLBOX_DB_URL", url)
-                command.upgrade(template_config, "head")
+            if build is None:
+                # Alembic reads this override; don't change the caller's database.
+                with pytest.MonkeyPatch.context() as patch:
+                    patch.setenv("PULLBOX_DB_URL", url)
+                    command.upgrade(template_config, "head")
+            else:
+                build(self.path)
             with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as source:
                 version = source.execute("SELECT version_num FROM alembic_version").fetchone()
             assert version == (ScriptDirectory.from_config(template_config).get_current_head(),)

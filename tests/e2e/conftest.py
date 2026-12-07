@@ -16,6 +16,7 @@ import base64
 import contextlib
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from urllib.parse import urlparse
 
 import pytest
 import uvicorn
+from alembic.config import Config
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -37,6 +39,8 @@ if TYPE_CHECKING:
     from typing import Any
 
     from playwright.sync_api import Browser, Locator, Page
+
+    from tests.migration_template import MigratedHeadTemplate
 
 
 _TRACE_ENABLED = os.environ.get("PULLBOX_E2E_TRACE", "").strip().lower() in {
@@ -1178,11 +1182,31 @@ class _LiveServerURL(str):
             raise
 
 
+def _migrate_live_server_db(alembic_ini: Path, *, db_url: str | None = None) -> None:
+    env = os.environ.copy()
+    if db_url is not None:
+        env["PULLBOX_DB_URL"] = db_url
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(alembic_ini), "upgrade", "head"],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(Path(__file__).resolve().parents[2]),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Alembic migration failed:\n{result.stderr}\n{result.stdout}")
+
+
 @contextlib.contextmanager
 def _running_live_server(
-    *, before_migration: Callable[[Path, Path], None] | None = None
+    *,
+    before_migration: Callable[[Path, Path], None] | None = None,
+    migrated_template: MigratedHeadTemplate | None = None,
 ) -> Generator[_LiveServerURL, None, None]:
     """Start an isolated live server, optionally upgrading an existing test library."""
+    if before_migration is not None and migrated_template is not None:
+        raise ValueError("Upgrade fixtures must migrate their existing database")
+
     # Create a temp directory for the test database
     # The app-owned catalog rejects symlink ancestors, including macOS's /var alias.
     tmp_dir = Path(tempfile.mkdtemp(prefix="pullbox-e2e-")).resolve(strict=True)
@@ -1196,6 +1220,20 @@ def _running_live_server(
     library_root = data_dir / "library"
     for path in (data_dir, logs_dir, covers_dir, temp_dir, backup_dir, library_root):
         path.mkdir(parents=True, exist_ok=True)
+    alembic_ini = Path(__file__).resolve().parents[2] / "alembic" / "alembic.ini"
+    if migrated_template is not None:
+        try:
+            # Playwright can already own the worker thread's event loop.
+            migrated_template.copy_to(
+                db_path,
+                Config(str(alembic_ini)),
+                build=lambda path: _migrate_live_server_db(
+                    alembic_ini, db_url=f"sqlite+aiosqlite:///{path}"
+                ),
+            )
+        except BaseException:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
     if before_migration is not None:
         before_migration(db_path, library_root)
 
@@ -1226,17 +1264,8 @@ def _running_live_server(
         original_env[key] = os.environ.get(key)
         os.environ[key] = val
 
-    # Run Alembic migrations to set up the schema
-    alembic_ini = Path(__file__).resolve().parents[2] / "alembic" / "alembic.ini"
-    result = subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", str(alembic_ini), "upgrade", "head"],
-        capture_output=True,
-        text=True,
-        env={**os.environ},
-        cwd=str(Path(__file__).resolve().parents[2]),
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"Alembic migration failed:\n{result.stderr}\n{result.stdout}")
+    if migrated_template is None:
+        _migrate_live_server_db(alembic_ini)
 
     # Clear any cached state from previous app imports
     from pullbox.api.middleware import reset_setup_cache
@@ -1311,16 +1340,15 @@ def _running_live_server(
         get_settings.cache_clear()
         reset_setup_cache()
 
-        # Cleanup temp database
-        import shutil
-
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @pytest.fixture(scope="module")
-def live_server() -> Generator[_LiveServerURL, None, None]:
-    """Keep a module's real migrations, imports and library edits out of other modules."""
-    with _running_live_server() as base_url:
+def live_server(
+    migrated_head_template: MigratedHeadTemplate,
+) -> Generator[_LiveServerURL, None, None]:
+    """Give each module a private, migrated database and library."""
+    with _running_live_server(migrated_template=migrated_head_template) as base_url:
         yield base_url
 
 
