@@ -84,6 +84,90 @@ def test_audit_accepts_exact_partition(reports: Path) -> None:
     }
 
 
+@pytest.fixture
+def parallel_evidence(reports: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    download = reports / "download"
+    groups = reports / "groups"
+    download.mkdir()
+    groups.mkdir()
+    (reports / "baseline-master.json").rename(download / "baseline-master.json")
+    for report in reports.glob("*.json"):
+        report.rename(groups / report.name)
+    monkeypatch.setenv("GITHUB_RUN_ID", "123456")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    (download / "receipt.json").write_text(
+        json.dumps({"run_id": "123456", "sha": SHA, "attempt": 1}), encoding="utf-8"
+    )
+    return groups, download
+
+
+def test_audit_accepts_a_parallel_baseline_from_an_earlier_same_run_attempt(
+    parallel_evidence: tuple[Path, Path],
+) -> None:
+    groups, download = parallel_evidence
+    assert audit_reports(groups, SHA, 3, parallel_baseline=download) == {
+        "sha": SHA,
+        "tests": 8,
+        "workers": 3,
+        "groups": dict.fromkeys(MODULES, 2),
+    }
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("run_id", "123457"),
+        ("sha", "b" * 40),
+        ("attempt", 3),
+        ("attempt", 0),
+        ("attempt", True),
+        ("attempt", "1"),
+        ("extra", True),
+    ],
+)
+def test_audit_rejects_a_parallel_baseline_without_current_run_provenance(
+    parallel_evidence: tuple[Path, Path], key: str, value: object
+) -> None:
+    groups, download = parallel_evidence
+    receipt = download / "receipt.json"
+    manifest = json.loads(receipt.read_text(encoding="utf-8"))
+    manifest[key] = value
+    receipt.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid parallel Python baseline receipt"):
+        audit_reports(groups, SHA, 3, parallel_baseline=download)
+
+
+@pytest.mark.parametrize("name", ["receipt.json", "baseline-master.json"])
+def test_audit_requires_both_parallel_baseline_files(
+    parallel_evidence: tuple[Path, Path], name: str
+) -> None:
+    groups, download = parallel_evidence
+    (download / name).unlink()
+    with pytest.raises(ValueError, match="Missing or invalid parallel Python baseline"):
+        audit_reports(groups, SHA, 3, parallel_baseline=download)
+
+
+def test_audit_still_requires_all_three_worker_reports_with_parallel_baseline(
+    parallel_evidence: tuple[Path, Path],
+) -> None:
+    groups, download = parallel_evidence
+    (groups / "remaining-python-gw2.json").unlink()
+    with pytest.raises(ValueError, match="required Python group worker is missing"):
+        audit_reports(groups, SHA, 3, parallel_baseline=download)
+
+
+def test_audit_rejects_a_mismatched_inventory_even_with_a_valid_receipt(
+    parallel_evidence: tuple[Path, Path],
+) -> None:
+    groups, download = parallel_evidence
+    report = download / "baseline-master.json"
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data["selected_nodeids"].pop()
+    report.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="differs from the full suite"):
+        audit_reports(groups, SHA, 3, parallel_baseline=download)
+
+
 @pytest.mark.parametrize(
     "failure",
     [

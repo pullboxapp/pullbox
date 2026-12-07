@@ -11,6 +11,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 TEST_JOBS = ("test", "test-production", "e2e", "e2e-firefox")
 PY313_JOBS = ("test-python313-groups", "test-python313-required")
+PY313_BASELINE = "test-python313-baseline"
+PY313_PARALLEL = "needs.full_ci_check.outputs.parallel_python313"
 PY313_GROUPS = (
     "release-contracts",
     "database-lifecycle",
@@ -201,12 +203,40 @@ def test_only_python313_is_split_and_preserves_required_aggregate() -> None:
     assert groups["needs"] == jobs["test"]["needs"]
     assert groups["runs-on"] == jobs["test-production"]["runs-on"]
     assert aggregate["name"] == "Test (Python 3.13)"
-    assert aggregate["needs"] == [*groups["needs"], PY313_JOBS[0]]
+    assert aggregate["needs"] == [*groups["needs"], PY313_JOBS[0], PY313_BASELINE]
+    assert jobs["test"]["if"] in aggregate["if"]
+    assert groups["if"] == jobs["test"]["if"]
     for job in (groups, aggregate):
-        assert job["if"] == jobs["test"]["if"]
         assert job["permissions"] == {"contents": "read"}
         assert not job.get("continue-on-error", False)
         assert all(not step.get("continue-on-error", False) for step in job["steps"])
+
+
+def test_parallel_python313_baseline_is_experiment_only_and_required_when_enabled() -> None:
+    jobs = _jobs()
+    assert PY313_BASELINE in jobs, "The experiment must collect the independent baseline early"
+    baseline = jobs[PY313_BASELINE]
+    aggregate = jobs["test-python313-required"]
+    assert baseline["needs"] == jobs["test-python313-groups"]["needs"]
+    assert baseline["runs-on"] == aggregate["runs-on"] == "ubuntu-latest"
+    assert baseline["timeout-minutes"] == aggregate["timeout-minutes"] == 15
+    assert baseline["permissions"] == {"contents": "read"}
+    gate = jobs["full_ci_check"]
+    assert gate["outputs"]["parallel_python313"] == "${{ steps.gate.outputs.parallel_python313 }}"
+    assert (
+        "parallel_python313=${{ github.event_name == 'workflow_dispatch' && "
+        "github.ref == 'refs/heads/feature/ci-python312-hosted-comparison' }}"
+    ) in gate["steps"][0]["run"]
+    assert baseline["if"] == f"{jobs['test']['if']} && {PY313_PARALLEL} == 'true'"
+    assert aggregate["if"] == (
+        "!cancelled() && needs.release_sync_check.result == 'success' "
+        "&& needs.full_ci_check.result == 'success' "
+        f"&& {jobs['test']['if']} && needs.test-python313-groups.result == 'success' "
+        f"&& (({PY313_PARALLEL} == 'true' && needs.{PY313_BASELINE}.result == 'success') "
+        f"|| ({PY313_PARALLEL} == 'false' && needs.{PY313_BASELINE}.result == 'skipped'))"
+    )
+    assert not baseline.get("continue-on-error", False)
+    assert all(not step.get("continue-on-error", False) for step in baseline["steps"])
 
 
 def test_python313_checks_fresh_test_and_coverage_evidence() -> None:
@@ -225,13 +255,25 @@ def test_python313_checks_fresh_test_and_coverage_evidence() -> None:
         "if-no-files-found": "error",
         "retention-days": 30,
     }
+    baseline = jobs[PY313_BASELINE]
+    baseline_steps = {step.get("name"): step for step in baseline["steps"]}
+    baseline_run = baseline_steps["Collect independent Python 3.13 baseline"]["run"]
+    assert "--collect-only" in baseline_run and "--ignore=tests/e2e" in baseline_run
+    assert "--python-test-group" not in baseline_run
+    upload = baseline_steps["Upload Python 3.13 baseline evidence"]["with"]
     steps = {step.get("name"): step for step in aggregate["steps"]}
+    download = steps["Download parallel Python 3.13 baseline"]
+    assert download["if"] == f"{PY313_PARALLEL} == 'true'"
+    assert download["with"]["name"] == upload["name"] == "py313-baseline-${{ github.run_id }}"
+    assert download["with"]["digest-mismatch"] == "error"
+    assert "run-id" not in download["with"] and "github-token" not in download["with"]
     audit = steps["Verify Python 3.13 group coverage"]["run"]
     assert "--collect-only" in audit and "--ignore=tests/e2e" in audit
+    assert "--parallel-baseline test-results/py313-parallel-baseline" in audit
     assert '"$GITHUB_SHA" --workers 3' in audit
     assert "python -m scripts.python_test_groups" in audit
     combine = steps["Combine Python 3.13 coverage"]["run"]
     assert "python -m scripts.combine_python_group_coverage" in combine
     assert "python -m scripts.merge_python_group_junit" in combine
-    for job in (groups, aggregate):
+    for job in (groups, aggregate, baseline):
         assert not any("actions/cache" in step.get("uses", "") for step in job["steps"])

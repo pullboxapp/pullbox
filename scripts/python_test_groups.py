@@ -125,7 +125,34 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     )
 
 
-def audit_reports(directory: Path, sha: str, workers: int) -> dict[str, object]:
+def _verified_parallel_baseline(directory: Path, sha: str) -> Path:
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if not all(re.fullmatch(r"[1-9][0-9]*", field) for field in (run_id, attempt)):
+        raise ValueError("Current workflow run and attempt are required for the parallel baseline")
+
+    receipt = directory / "receipt.json"
+    baseline = directory / "baseline-master.json"
+    if directory.is_symlink() or any(
+        path.is_symlink() or not path.is_file() for path in (receipt, baseline)
+    ):
+        raise ValueError("Missing or invalid parallel Python baseline")
+    expected = json.loads(receipt.read_text(encoding="utf-8"))
+    if (
+        not isinstance(expected, dict)
+        or set(expected) != {"run_id", "sha", "attempt"}
+        or expected["run_id"] != run_id
+        or expected["sha"] != sha
+        or type(expected["attempt"]) is not int
+        or not 1 <= expected["attempt"] <= int(attempt)
+    ):
+        raise ValueError("Invalid parallel Python baseline receipt")
+    return baseline
+
+
+def audit_reports(
+    directory: Path, sha: str, workers: int, *, parallel_baseline: Path | None = None
+) -> dict[str, object]:
     """Require same-commit worker inventories matching the independent full suite."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or type(workers) is not int or not 0 <= workers <= 64:
         raise ValueError("An exact source SHA and valid worker count are required")
@@ -134,8 +161,11 @@ def audit_reports(directory: Path, sha: str, workers: int) -> dict[str, object]:
         f"{group}-{worker}.json": (group, worker) for group in GROUPS for worker in worker_ids
     }
     expected_files["baseline-master.json"] = ("baseline", "master")
+    paths = sorted(directory.rglob("*.json"))
+    if parallel_baseline is not None:
+        paths.append(_verified_parallel_baseline(parallel_baseline, sha))
     records: dict[tuple[str, str], set[str]] = {}
-    for path in sorted(directory.rglob("*.json")):
+    for path in paths:
         if path.name not in expected_files or path.is_symlink():
             raise ValueError("Unexpected Python selection evidence")
         key = expected_files[path.name]
@@ -183,8 +213,12 @@ if __name__ == "__main__":
     parser.add_argument("--reports", type=Path, required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--workers", type=int, required=True)
+    parser.add_argument("--parallel-baseline", type=Path)
     args = parser.parse_args()
     try:
-        print(json.dumps(audit_reports(args.reports, args.sha, args.workers), sort_keys=True))
+        report = audit_reports(
+            args.reports, args.sha, args.workers, parallel_baseline=args.parallel_baseline
+        )
+        print(json.dumps(report, sort_keys=True))
     except (ValueError, OSError) as error:
         parser.exit(1, f"Python selection audit failed: {error}\n")

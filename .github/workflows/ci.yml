@@ -128,6 +128,7 @@ jobs:
     outputs:
       run_full: ${{ steps.gate.outputs.run_full }}
       label_required: ${{ steps.gate.outputs.label_required }}
+      parallel_python313: ${{ steps.gate.outputs.parallel_python313 }}
     permissions:
       contents: read
     steps:
@@ -136,6 +137,7 @@ jobs:
         run: |
           echo "run_full=${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]' || startsWith(github.event.pull_request.head.ref, 'dependabot/') || contains(github.event.pull_request.labels.*.name, 'ci:full'))) }}" >> "$GITHUB_OUTPUT"
           echo "label_required=${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && !startsWith(github.event.pull_request.head.ref, 'dependabot/') && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}" >> "$GITHUB_OUTPUT"
+          echo "parallel_python313=${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/ci-python312-hosted-comparison' }}" >> "$GITHUB_OUTPUT"
 
   # ──────────────────────────────────────────────
   # Job 1: Quality Gate (~45s)
@@ -426,13 +428,66 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # The experiment collects the independent baseline while the groups run.
+  test-python313-baseline:
+    name: Collect Python 3.13 baseline (experiment)
+    runs-on: ubuntu-latest
+    needs: [release_sync_check, full_ci_check]
+    if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true' && needs.full_ci_check.outputs.parallel_python313 == 'true'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Setup runner-local venv
+        run: .github/scripts/setup-runner-venv.sh "dev"
+
+      - name: Collect independent Python 3.13 baseline
+        env:
+          PULLBOX_SECRET_KEY: test-ci-key
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p test-results/py313-baseline
+          if ! python -m pytest tests/ --ignore=tests/e2e --collect-only -q \
+            -p scripts.python_test_groups --python-selection-dir test-results/py313-baseline \
+            > test-results/py313-collection.txt; then
+            tail -n 80 test-results/py313-collection.txt
+            exit 1
+          fi
+          test -s test-results/py313-baseline/baseline-master.json
+          jq -n --arg run_id "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" \
+            --argjson attempt "$GITHUB_RUN_ATTEMPT" '{run_id:$run_id,sha:$sha,attempt:$attempt}' \
+            > test-results/py313-baseline/receipt.json
+
+      - name: Upload Python 3.13 baseline evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: py313-baseline-${{ github.run_id }}
+          path: test-results/py313-baseline
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+
   # Preserve the existing visible check but require fresh, complete evidence
   # from the current workflow run, including jobs that passed an earlier attempt.
   test-python313-required:
     name: Test (Python 3.13)
     runs-on: ubuntu-latest
-    needs: [release_sync_check, full_ci_check, test-python313-groups]
-    if: needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
+    needs: [release_sync_check, full_ci_check, test-python313-groups, test-python313-baseline]
+    if: >-
+      !cancelled() && needs.release_sync_check.result == 'success'
+      && needs.full_ci_check.result == 'success'
+      && needs.release_sync_check.outputs.is_sync != 'true' && needs.full_ci_check.outputs.run_full == 'true'
+      && needs.test-python313-groups.result == 'success'
+      && ((needs.full_ci_check.outputs.parallel_python313 == 'true' && needs.test-python313-baseline.result == 'success')
+      || (needs.full_ci_check.outputs.parallel_python313 == 'false' && needs.test-python313-baseline.result == 'skipped'))
     timeout-minutes: 15
     permissions:
       contents: read
@@ -454,9 +509,18 @@ jobs:
           pattern: py313-group-*
           path: test-results/py313
 
+      - name: Download parallel Python 3.13 baseline
+        if: needs.full_ci_check.outputs.parallel_python313 == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: py313-baseline-${{ github.run_id }}
+          path: test-results/py313-parallel-baseline
+          digest-mismatch: error
+
       - name: Verify Python 3.13 group coverage
         env:
           PULLBOX_SECRET_KEY: test-ci-key
+          PARALLEL_PYTHON313: ${{ needs.full_ci_check.outputs.parallel_python313 }}
         run: |
           shopt -s nullglob
           archives=(test-results/py313/py313-group-*)
@@ -469,14 +533,17 @@ jobs:
             mv "test-results/py313/py313-group-$group" "test-results/py313/$group"
             cp -R "test-results/py313/$group/selection" "test-results/py313-selection/$group"
           done
-          if ! python -m pytest tests/ --ignore=tests/e2e --collect-only -q \
+          baseline_args=()
+          if [ "$PARALLEL_PYTHON313" = true ]; then
+            baseline_args=(--parallel-baseline test-results/py313-parallel-baseline)
+          elif ! python -m pytest tests/ --ignore=tests/e2e --collect-only -q \
             -p scripts.python_test_groups --python-selection-dir test-results/py313-selection/baseline \
             > test-results/py313-collection.txt; then
             tail -n 80 test-results/py313-collection.txt
             exit 1
           fi
           python -m scripts.python_test_groups --reports test-results/py313-selection \
-            --sha "$GITHUB_SHA" --workers 3
+            --sha "$GITHUB_SHA" --workers 3 "${baseline_args[@]}"
 
       - name: Combine Python 3.13 coverage
         run: |
