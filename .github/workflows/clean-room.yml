@@ -1,69 +1,72 @@
 ---
-# Pullbox Clean-Room Verification
-# Fresh install sanity lane to catch cache-masked dependency or environment
-# drift without slowing normal PR CI.
-# Legacy/manual fallback. The scheduled clean-room lane is disabled.
-
-name: Clean Room
+# Reuse a registered manual workflow path on this disposable branch only.
+# This probe tests runner scheduling, not Python, browser behavior, or coverage.
+name: CI Scheduling Probe
+run-name: Self-hosted Python first-wave scheduling probe
 
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: clean-room-${{ github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: ci-start-order-probe
+  cancel-in-progress: false
 
 jobs:
-  fresh-install:
-    name: Fresh Install Verification
-    runs-on: ${{ fromJSON(vars.PULLBOX_CHECKS_RUNNER == 'github-hosted' && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-
-      - name: Runner preflight
-        run: .github/scripts/preflight-runner.sh python node
-
-      - name: Create clean-room venv
+  python312:
+    name: First wave / Python 3.12
+    if: &probe-ref ${{ github.ref == 'refs/heads/feature/ci-start-order-probe' }}
+    runs-on: &ci-runners [self-hosted, Linux, X64, ci]
+    env:
+      HOLD_SECONDS: "45"
+    steps: &hold
+      - name: Hold a runner slot
+        shell: bash
         run: |
-          VENV_PATH="/tmp/pullbox-clean-room-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          python -m venv "${VENV_PATH}"
-          echo "VENV_PATH=${VENV_PATH}" >> "$GITHUB_ENV"
-          echo "${VENV_PATH}/bin" >> "$GITHUB_PATH"
+          printf '%s holding for %ss at %s UTC\n' \
+            "$RUNNER_NAME" "$HOLD_SECONDS" "$(date -u +'%H:%M:%S')"
+          sleep "$HOLD_SECONDS"
 
-      - name: Install clean-room dependencies
-        run: |
-          python -m pip install --upgrade pip wheel
-          pip install -e ".[dev]"
-          npm ci
+  python314:
+    name: First wave / Python 3.14
+    if: *probe-ref
+    runs-on: *ci-runners
+    env:
+      HOLD_SECONDS: "55"
+    steps: *hold
 
-      - name: Lint
-        run: ruff check src/ tests/
+  remaining-python:
+    name: First wave / Python 3.13 remaining-python
+    if: *probe-ref
+    runs-on: *ci-runners
+    env:
+      HOLD_SECONDS: "30"
+    steps: *hold
 
-      - name: Format
-        run: ruff format --check src/ tests/
+  chromium:
+    name: Follow-on / Chromium
+    needs: python312
+    if: *probe-ref
+    runs-on: *ci-runners
+    env:
+      HOLD_SECONDS: "10"
+    steps: *hold
 
-      - name: Type check
-        run: mypy src/pullbox/
+  firefox:
+    name: Follow-on / Firefox
+    needs: python314
+    if: *probe-ref
+    runs-on: *ci-runners
+    env:
+      HOLD_SECONDS: "10"
+    steps: *hold
 
-      - name: Unit tests
-        env:
-          PULLBOX_SECRET_KEY: test-ci-key
-        run: pytest tests/unit/ -n 4 -q
-
-      - name: Cleanup
-        if: always()
-        run: rm -rf "${VENV_PATH:-}"
+  metadata:
+    name: Follow-on / Python 3.13 metadata-identity
+    needs: remaining-python
+    if: *probe-ref
+    runs-on: *ci-runners
+    env:
+      HOLD_SECONDS: "10"
+    steps: *hold
