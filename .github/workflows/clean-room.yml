@@ -1,10 +1,6 @@
 ---
-# Pullbox Clean-Room Verification
-# Fresh install sanity lane to catch cache-masked dependency or environment
-# drift without slowing normal PR CI.
-# Legacy/manual fallback. The scheduled clean-room lane is disabled.
-
-name: Clean Room
+# Scratch-branch benchmark only. This is not a release or required CI run.
+name: Independent Linux Capacity Probe
 
 on:
   workflow_dispatch:
@@ -12,58 +8,136 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: clean-room-${{ github.ref || github.run_id }}
-  cancel-in-progress: true
+env:
+  TESTED_SHA: 78813d3adbf4f1e965518d04fd13e7deba39695e
+  PULLBOX_SECRET_KEY: test-ci-key
 
 jobs:
-  fresh-install:
-    name: Fresh Install Verification
-    runs-on: ${{ fromJSON(vars.PULLBOX_CHECKS_RUNNER == 'github-hosted' && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","ci"]') }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
+  capacity:
+    name: Hosted Linux (${{ matrix.workload }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - workload: firefox-3
+            python: '3.14.6'
+            extras: dev,e2e
+          - workload: remaining-python
+            python: '3.13.14'
+            extras: dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python }}
+
+      - name: Setup runner-local venv
+        env:
+          EXTRAS: ${{ matrix.extras }}
+        run: .github/scripts/setup-runner-venv.sh "$EXTRAS"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.workload == 'firefox-3'
         with:
-          node-version: "24"
+          node-version: '24.18.0'
 
-      - name: Runner preflight
-        run: .github/scripts/preflight-runner.sh python node
+      - name: Install Node dependencies
+        if: matrix.workload == 'firefox-3'
+        run: npm ci
 
-      - name: Create clean-room venv
+      - name: Verify exact checkout and record runner facts
         run: |
-          VENV_PATH="/tmp/pullbox-clean-room-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          python -m venv "${VENV_PATH}"
-          echo "VENV_PATH=${VENV_PATH}" >> "$GITHUB_ENV"
-          echo "${VENV_PATH}/bin" >> "$GITHUB_PATH"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          mkdir -p test-results
+          {
+            git rev-parse HEAD
+            uname -m
+            nproc
+            lscpu | grep -E '^(Model name|CPU\(s\)|Thread\(s\) per core):'
+            free -m
+            python --version
+            python -m pip list --format=freeze
+          } | tee test-results/capacity-probe.txt
 
-      - name: Install clean-room dependencies
-        run: |
-          python -m pip install --upgrade pip wheel
-          pip install -e ".[dev]"
-          npm ci
+      - name: Runner preflight (Firefox)
+        if: matrix.workload == 'firefox-3'
+        run: .github/scripts/preflight-runner.sh python node playwright
 
-      - name: Lint
-        run: ruff check src/ tests/
+      - name: Install Firefox and Linux browser dependencies
+        if: matrix.workload == 'firefox-3'
+        run: playwright install --with-deps firefox
 
-      - name: Format
-        run: ruff format --check src/ tests/
-
-      - name: Type check
-        run: mypy src/pullbox/
-
-      - name: Unit tests
+      - name: Run Firefox group 3 with 3 workers
+        if: matrix.workload == 'firefox-3'
         env:
-          PULLBOX_SECRET_KEY: test-ci-key
-        run: pytest tests/unit/ -n 4 -q
+          PULLBOX_RATE_LIMIT_ENABLED: 'false'
+          PULLBOX_DB_URL: sqlite+aiosqlite:///test_e2e_${{ github.run_id }}_${{ github.run_attempt }}_firefox_3.db
+          PULLBOX_E2E_TRACE: 'false'
+        run: |
+          mkdir -p test-results/e2e test-results/playwright
+          vmstat -w -t 5 > test-results/runner-resources.log &
+          RESOURCE_MONITOR_PID=$!
+          trap 'kill "$RESOURCE_MONITOR_PID" 2>/dev/null || true' EXIT
+          python -m pytest tests/e2e/ \
+            -p scripts.e2e_groups \
+            --e2e-group 3 \
+            --e2e-selection-dir=test-results/e2e-selection \
+            -v \
+            -m 'not accessibility' \
+            -n 3 \
+            --dist=worksteal \
+            --browser firefox \
+            --video off \
+            --screenshot only-on-failure \
+            --full-page-screenshot \
+            --output=test-results/e2e \
+            --junitxml=test-results/e2e-junit.xml
 
-      - name: Cleanup
+      - name: Runner preflight (Python)
+        if: matrix.workload == 'remaining-python'
+        run: .github/scripts/preflight-runner.sh python
+
+      - name: Run remaining-python with 3 workers and coverage
+        if: matrix.workload == 'remaining-python'
+        env:
+          COVERAGE_CORE: sysmon
+          COVERAGE_FILE: test-results/py313-group/coverage-data
+          PULLBOX_CI_COVERAGE_REPORT_DIR: test-results/py313-group/coverage-core
+          PULLBOX_CI_COVERAGE_EXPECTED_CORE: sysmon
+        run: |
+          mkdir -p test-results/py313-group
+          test ! -e "$COVERAGE_FILE"
+          vmstat -w -t 5 > test-results/py313-group/runner-resources.log &
+          RESOURCE_MONITOR_PID=$!
+          trap 'kill "$RESOURCE_MONITOR_PID" 2>/dev/null || true' EXIT
+          python -m pytest tests/ \
+            --ignore=tests/e2e \
+            -p tests.ci_coverage_core -p scripts.python_test_groups \
+            --python-test-group remaining-python \
+            --python-selection-dir test-results/py313-group/selection \
+            -n 3 --dist=worksteal \
+            --cov=pullbox --cov-config=.github/python313-coveragerc --cov-report= \
+            --junitxml=test-results/py313-group/test-results.xml \
+            --durations=25 --durations-min=1.0 \
+            -o faulthandler_timeout=180 -q
+
+      - name: Upload benchmark evidence
         if: always()
-        run: rm -rf "${VENV_PATH:-}"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capacity-${{ matrix.workload }}
+          path: |
+            test-results/capacity-probe.txt
+            test-results/runner-resources.log
+            test-results/e2e-selection/
+            test-results/e2e-junit.xml
+            test-results/py313-group/
+          if-no-files-found: error
+          retention-days: 14
