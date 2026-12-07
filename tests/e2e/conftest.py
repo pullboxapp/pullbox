@@ -1441,7 +1441,6 @@ def seeded_server(live_server: _LiveServerURL) -> Generator[str, None, None]:
     """
     import httpx
 
-    # Step 1: Create admin user via setup endpoint
     setup_resp = httpx.post(
         f"{live_server}/api/v1/system/setup",
         json={
@@ -1456,15 +1455,6 @@ def seeded_server(live_server: _LiveServerURL) -> Generator[str, None, None]:
         status = httpx.get(f"{live_server}/setup", timeout=5.0, follow_redirects=False)
         if status.status_code != 302 or status.headers.get("location") != "/login":
             raise RuntimeError(f"Setup failed ({setup_resp.status_code}): {setup_resp.text}")
-
-    # Step 2: Login for authenticated requests used during data seeding
-    login_resp = httpx.post(
-        f"{live_server}/api/v1/auth/login",
-        json={"username": "admin", "password": "TestPassword1!"},
-        timeout=10.0,
-    )
-    if login_resp.status_code != 200:
-        raise RuntimeError(f"Login failed ({login_resp.status_code}): {login_resp.text}")
 
     async def seed() -> None:
         await _seed_series_library_data()
