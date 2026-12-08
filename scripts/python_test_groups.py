@@ -3,37 +3,37 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 from fnmatch import fnmatchcase
-from pathlib import Path, PurePosixPath
+from functools import cache
+from pathlib import Path
 
 import pytest
 
-from scripts.ci_reuse_shadow import RELEASE_MODULES
+GROUPS = ("1", "2", "3", "4")
+ASSIGNMENTS = Path(__file__).resolve().parents[1] / ".github" / "python-groups.json"
 
-GROUPS = (
-    "release-contracts",
-    "database-lifecycle",
-    "metadata-identity-integration",
-    "remaining-python",
-)
-DATABASE_PREFIXES = ("test_migration", "test_postgres", "test_database_migration")
-INTEGRATION = PurePosixPath("tests/integration")
-METADATA_IDENTITY = INTEGRATION / "metadata_identity"
+
+@cache
+def _assignments() -> dict[str, str]:
+    assignments = json.loads(ASSIGNMENTS.read_text(encoding="utf-8"))
+    if not isinstance(assignments, dict) or any(
+        not isinstance(path, str) or group not in GROUPS for path, group in assignments.items()
+    ):
+        raise ValueError("Invalid Python group assignments")
+    return assignments
 
 
 def group_for_path(path: str) -> str:
-    """Assign an exact release module or a repository-scoped integration group."""
-    if path in RELEASE_MODULES:
-        return "release-contracts"
-    module = PurePosixPath(path)
-    if module.parent == INTEGRATION and module.stem.startswith(DATABASE_PREFIXES):
-        return "database-lifecycle"
-    if METADATA_IDENTITY in module.parents:
-        return "metadata-identity-integration"
-    return "remaining-python"
+    """Keep existing modules balanced and place new modules deterministically."""
+    group = _assignments().get(path)
+    if group is not None:
+        return group
+    digest = hashlib.sha256(path.encode()).digest()
+    return GROUPS[int.from_bytes(digest[:8], "big") % len(GROUPS)]
 
 
 def _module_for_nodeid(nodeid: str) -> str:

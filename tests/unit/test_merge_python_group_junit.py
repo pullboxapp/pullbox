@@ -7,13 +7,7 @@ import pytest
 from defusedxml.ElementTree import parse
 
 from scripts.merge_python_group_junit import main, merge_reports
-
-GROUPS = (
-    "release-contracts",
-    "database-lifecycle",
-    "metadata-identity-integration",
-    "remaining-python",
-)
+from scripts.python_test_groups import GROUPS
 
 
 def _junit(cases: str, *, tests: int = 1, skipped: int = 0, time: str = "2.500") -> str:
@@ -35,7 +29,7 @@ def reports(tmp_path: Path) -> Path:
 
 
 def test_merges_reports_with_original_case_payload_and_labeled_duration(reports: Path) -> None:
-    (reports / "release-contracts" / "test-results.xml").write_text(
+    (reports / "1" / "test-results.xml").write_text(
         _junit(
             '<testcase classname="tests.test_release" name="test_skip[param]" time="4.250">'
             '<skipped message="not configured" /><system-out>preserved &amp; escaped</system-out>'
@@ -60,10 +54,10 @@ def test_merges_reports_with_original_case_payload_and_labeled_duration(reports:
     properties = {p.attrib["name"]: p.attrib["value"] for p in suite.findall("properties/property")}
     assert properties == {
         "duration_semantics": "sum-of-group-pytest-elapsed-seconds",
-        "group.release-contracts.pytest_elapsed_seconds": "7.125",
-        "group.database-lifecycle.pytest_elapsed_seconds": "2.500",
-        "group.metadata-identity-integration.pytest_elapsed_seconds": "2.500",
-        "group.remaining-python.pytest_elapsed_seconds": "2.500",
+        "group.1.pytest_elapsed_seconds": "7.125",
+        "group.2.pytest_elapsed_seconds": "2.500",
+        "group.3.pytest_elapsed_seconds": "2.500",
+        "group.4.pytest_elapsed_seconds": "2.500",
     }
     [case] = suite.findall("testcase[@classname='tests.test_release']")
     assert case.attrib["name"] == "test_skip[param]"
@@ -74,8 +68,8 @@ def test_merges_reports_with_original_case_payload_and_labeled_duration(reports:
 
 
 def test_requires_every_group(reports: Path) -> None:
-    (reports / "database-lifecycle" / "test-results.xml").unlink()
-    with pytest.raises(ValueError, match="database-lifecycle"):
+    (reports / "2" / "test-results.xml").unlink()
+    with pytest.raises(ValueError, match="2"):
         merge_reports(reports)
 
 
@@ -98,14 +92,14 @@ def test_requires_every_group(reports: Path) -> None:
     ],
 )
 def test_rejects_invalid_or_failed_junit(reports: Path, report: str) -> None:
-    (reports / "database-lifecycle" / "test-results.xml").write_text(report, encoding="utf-8")
-    with pytest.raises(ValueError, match="database-lifecycle"):
+    (reports / "2" / "test-results.xml").write_text(report, encoding="utf-8")
+    with pytest.raises(ValueError, match="2"):
         merge_reports(reports)
 
 
 def test_rejects_case_overlap_between_groups(reports: Path) -> None:
-    (reports / "database-lifecycle" / "test-results.xml").write_text(
-        (reports / "release-contracts" / "test-results.xml").read_text(encoding="utf-8"),
+    (reports / "2" / "test-results.xml").write_text(
+        (reports / "1" / "test-results.xml").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="Duplicate testcase"):
@@ -122,7 +116,7 @@ def test_cli_writes_only_a_complete_aggregate(
         main()
         assert parse(output).findall("testsuite/testcase")
     else:
-        (reports / "remaining-python" / "test-results.xml").unlink()
+        (reports / "4" / "test-results.xml").unlink()
         with pytest.raises(SystemExit) as error:
             main()
         assert error.value.code == 2

@@ -7,12 +7,8 @@ from xml.etree.ElementTree import Element, ElementTree, ParseError, SubElement
 
 from defusedxml.ElementTree import parse
 
-GROUPS = (
-    "release-contracts",
-    "database-lifecycle",
-    "metadata-identity-integration",
-    "remaining-python",
-)
+from scripts.python_test_groups import GROUPS
+
 DURATION_SEMANTICS = "sum-of-group-pytest-elapsed-seconds"
 
 

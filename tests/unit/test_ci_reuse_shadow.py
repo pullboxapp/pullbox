@@ -143,7 +143,7 @@ def grouped_report(tmp_path: Path) -> Path:
     for idx, group in enumerate(merger.GROUPS, start=1):
         names = (
             [_classname(path) for path in RELEASE_DEPENDENT_MODULES]
-            if group == "release-contracts"
+            if group == "1"
             else [f"tests.test_{group}"]
         )
         cases = "".join(
@@ -179,14 +179,14 @@ def test_grouped_cli_labels_sum_and_omits_aggregate_runner_evidence(
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["pytest_elapsed_seconds"] is None
     assert report["runtime_snapshot"] is None
-    assert report["python"] == "3.13"
+    assert report["python"] == shadow.platform.python_version()
     assert report["duration_semantics"] == merger.DURATION_SEMANTICS
     assert report["group_elapsed_seconds_sum"] == 10.5
     assert report["group_pytest_elapsed_seconds"] == {
-        "release-contracts": 1.125,
-        "database-lifecycle": 2.125,
-        "metadata-identity-integration": 3.125,
-        "remaining-python": 4.125,
+        "1": 1.125,
+        "2": 2.125,
+        "3": 3.125,
+        "4": 4.125,
     }
     assert report["schema"] == 2 and not report["reuse_enabled"]
     assert set(report["groups"]) == set(shadow.GROUPS)
@@ -202,7 +202,7 @@ def test_grouped_cli_labels_sum_and_omits_aggregate_runner_evidence(
     ("field", "replacement"),
     [
         ("duration_semantics", "unrecognized_semantics"),
-        ("group.remaining-python.pytest_elapsed_seconds", "unknown_elapsed_seconds"),
+        ("group.4.pytest_elapsed_seconds", "unknown_elapsed_seconds"),
         ('time="10.500"', 'time="12.500"'),
     ],
 )
@@ -244,19 +244,15 @@ def test_incomplete_failed_or_invalid_junit_is_not_a_measurement(tmp_path: Path,
         shadow.read_timings(report)
 
 
-def test_measurement_follows_full_required_python_run() -> None:
+def test_measurement_follows_each_required_python_aggregate() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-    for job_name in ("test", "test-production"):
-        steps = jobs[job_name]["steps"]
-        run = next(step for step in steps if step.get("name") == "Run tests with coverage")
+    for version in ("312", "313", "314"):
+        job = jobs[f"test-python{version}-required"]
+        assert f"test-python{version}-groups" in job["needs"]
+        steps = job["steps"]
+        combine = next(step for step in steps if step.get("name") == "Combine Python coverage")
         measure = next(step for step in steps if step.get("name") == "Measure CI reuse candidates")
-        assert "--ignore=tests/e2e" in run["run"]
-        assert '-n "${PYTEST_WORKERS}"' in run["run"]
-        assert "--cov-fail-under" in run["run"]
-        assert "if" not in run
-        assert "if" in measure and measure["if"] == "success()"
-        assert steps.index(run) < steps.index(measure)
-        assert "scripts.ci_reuse_shadow" in measure["run"]
-        assert "test-results.xml" in measure["run"]
-        assert not run.get("continue-on-error")
-    assert jobs["test-production"]["strategy"]["matrix"]["include"][0]["coverage_fail_under"] == 90
+        assert steps.index(combine) < steps.index(measure)
+        assert "if" not in measure  # Implicit success(), never after a failed gate.
+        assert "scripts.ci_reuse_shadow test-results.xml" in measure["run"]
+        assert not combine.get("continue-on-error", False)

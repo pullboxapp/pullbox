@@ -351,18 +351,22 @@ plugin keeps the normal full local suite. Rebalance `.github/e2e-groups.json`
 using recorded JUnit module durations when the slowest group grows; do not
 exclude tests to meet the time limit.
 
-#### CI reuse shadow measurement
+#### Python shards and retries
 
-Each Python version still runs its full suite. Python 3.12 and 3.14 run
-unsplit. Python 3.13 runs four named jobs: release contracts, database
-lifecycle, metadata identity integration, and remaining Python. At most two
-groups run at once with three workers per group; the dispatch worker setting
-still applies to the unsplit lanes. The existing `Test (Python 3.13)` check
-compares every group's worker inventories with a separate full collection,
-then merges coverage and JUnit reports. All four jobs and the aggregate must
-pass. A same-run retry can rerun a failed group and its dependent checks
-without rerunning successful siblings. No evidence is borrowed from another
-workflow run or commit.
+Each Python version runs its full suite across the same four module groups.
+`.github/python-groups.json` uses historical 3.12/3.13/3.14 JUnit module durations
+to balance the groups; new modules get a stable path-based assignment. Keep
+modules whole when rebalancing. At most two shards per version run at once,
+with three workers per shard by default.
+
+The existing `Test (Python <version>)` check compares every worker inventory
+with an independent full collection on that version, then merges coverage
+and JUnit reports. Python 3.14 retains its combined 90% coverage requirement.
+Each shard and aggregate must pass. Use GitHub's **Re-run failed jobs** on
+the same run to retry the failed shard and its dependent checks without
+rerunning successful siblings. No evidence comes from another run or commit.
+
+#### CI reuse shadow measurement
 
 After a successful execution, the
 test-results artifact includes `ci-reuse-shadow.json`, and the job summary shows
@@ -381,9 +385,8 @@ application code, shared fixtures, runner setup, readiness code and scanner
 policies, remain dependencies of both groups. Re-audit direct readers before
 changing the projection. The group definition changed in schema 2, so do not
 compare its fingerprints directly to schema 1. Aggregate test duration sums
-parallel test work; it is not expected wall-clock savings. Unsplit reports
-record actual pytest elapsed time and the observed environment. Grouped
-reports label summed group elapsed time separately; use Actions job
+parallel test work; it is not expected wall-clock savings. Grouped reports
+label summed group elapsed time separately; use Actions job
 timestamps for wall-clock comparisons.
 
 Nothing reads or restores a cached test result. Production coverage, required
