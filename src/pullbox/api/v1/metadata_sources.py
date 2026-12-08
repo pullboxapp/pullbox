@@ -484,6 +484,9 @@ async def _save_source(
                 keep_previous=keep_previous,
                 disconnect=disconnect,
             )
+        if source is MetadataSource.GCD_LOCAL:
+            # The browser reads catalog history as soon as a save succeeds.
+            await session.commit()
     except SourceConfigurationConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:

@@ -9,8 +9,23 @@
     <div id="import-step-progress"></div>
   </div>
 
-  <div x-show="step === 3" x-cloak data-testid="import-collection-step-review">
-    <div id="import-step-review"></div>
+  <div x-show="step === 3" x-cloak :aria-busy="reviewPanelState === 'loading'"
+    data-testid="import-collection-step-review">
+    <p x-show="reviewPanelState === 'loading'" role="status" class="text-sm text-pb-text-sec">
+      Loading review...
+    </p>
+    <div x-show="reviewPanelState === 'error'" x-cloak
+      class="inline-alert inline-alert-danger mb-3" data-testid="import-review-load-error">
+      <div class="space-y-2">
+        <p role="alert">Could not load the review. Your import has not changed.</p>
+        <button type="button" class="btn-ghost btn-sm" @click="retryReviewPanel()">
+          Retry loading review
+        </button>
+      </div>
+    </div>
+    <div x-show="reviewPanelState === 'loaded'">
+      <div id="import-step-review"></div>
+    </div>
   </div>
 
   <div x-show="step === 4" x-cloak data-testid="import-collection-step-execute">

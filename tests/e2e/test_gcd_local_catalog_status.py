@@ -1,15 +1,53 @@
 """GCD Settings distinguishes the mounted dump, saved validation, and editable path."""
 
+import asyncio
 import hashlib
+from threading import Event
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.api.v1 import metadata_sources
 from tests.api.test_gcd_local import gcd_dump
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.pages.settings import SettingsPage
 
 pytestmark = pytest.mark.e2e
+
+
+def test_gcd_save_commits_before_the_catalog_card_refreshes(
+    authed_page, seeded_server, tmp_path, monkeypatch
+):
+    committed = Event()
+    activate = metadata_sources.activate_validated_candidate
+    commit = AsyncSession.commit
+
+    async def mark_activation(session, *args, **kwargs):
+        await activate(session, *args, **kwargs)
+        session.info["test_gcd_activation_pending_commit"] = True
+
+    async def delay_activation_commit(session):
+        if not session.info.pop("test_gcd_activation_pending_commit", False):
+            await commit(session)
+            return
+        # Let a post-response commit lose the race with the browser's catalog read.
+        await asyncio.sleep(1)
+        await commit(session)
+        committed.set()
+
+    monkeypatch.setattr(metadata_sources, "activate_validated_candidate", mark_activation)
+    monkeypatch.setattr(AsyncSession, "commit", delay_activation_commit)
+    path = gcd_dump(tmp_path / "first.db")
+    page = authed_page
+    SettingsPage(page, seeded_server).goto("metadata")
+    card = page.get_by_test_id("gcd-local-access")
+    card.get_by_label("GCD SQLite database", exact=True).fill(str(path))
+    with page.expect_response("**/api/v1/metadata/sources/gcd_local") as saved:
+        card.get_by_role("button", name="Validate and enable GCD").click()
+    assert saved.value.ok
+    assert committed.is_set(), "Save reported success before the catalog commit"
+    expect(card.get_by_role("group", name="Last validated catalog")).to_contain_text(path.name)
 
 
 def test_saved_catalog_survives_invalid_candidate_and_reports_missing_mount(

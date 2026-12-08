@@ -1,6 +1,7 @@
 """Recorded Mylar identity disagreements are actionable without replacing the shell."""
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -197,7 +198,7 @@ def test_changed_link_after_confirm_can_be_reviewed_and_skipped(
     assert all(path.read_bytes() == content for path, content in originals.items())
 
 
-async def _seed(root, namespace, theme, action, mapped_source):
+async def _seed(root, namespace, theme, action, mapped_source, *, identity_offset=0):
     from pullbox.database import get_session_factory
 
     base = (
@@ -206,6 +207,7 @@ async def _seed(root, namespace, theme, action, mapped_source):
         + ["metron", "gcd"].index(namespace) * 1000
         + (1000000 if action == "skip" else 0)
         + (2000000 if not mapped_source else 0)
+        + identity_offset
     )
     async with get_session_factory()() as session:
         job, service, *_, extra = await seed_mylar_native_extra(
@@ -221,6 +223,63 @@ async def _seed(root, namespace, theme, action, mapped_source):
         )
         await service.start_scan(session, job.id)
         return job.id, tracked, base
+
+
+@pytest.mark.parametrize("failure", ["connection", "unavailable"])
+def test_retry_loading_recorded_mylar_review_preserves_the_import(
+    authed_page, seeded_server, tmp_path, failure
+):
+    page = authed_page
+    job_id, tracked, _ = _run_async_blocking(
+        _seed(
+            tmp_path,
+            "metron",
+            "system",
+            "recheck",
+            False,
+            identity_offset=5_000_000 + (1000 if failure == "unavailable" else 0),
+        )
+    )
+    original = tracked.read_bytes()
+    job_url = f"{seeded_server}/api/v1/import/{job_id}"
+    before = page.request.get(job_url).json()
+    assert before["status"] == "review"
+    import_requests = []
+
+    def capture_import_request(request):
+        path = urlsplit(request.url).path
+        if path.startswith(("/import", "/api/v1/import")):
+            import_requests.append((request.method, path))
+
+    def fail_first_review(route):
+        if failure == "connection":
+            route.abort()
+        else:
+            route.fulfill(status=503, body="Service temporarily unavailable")
+
+    partial = f"/import/{job_id}/review-partial"
+    page.on("request", capture_import_request)
+    page.route(f"**{partial}", fail_first_review, times=1)
+    workspace = f"{seeded_server}/import?tab=collection&resume_job_id={job_id}&resume_step=3"
+    page.goto(workspace)
+    panel = page.get_by_test_id("import-collection-step-review")
+    expect(panel.get_by_role("alert")).to_contain_text("Could not load the review")
+    retry = panel.get_by_role("button", name="Retry loading review")
+    expect(retry).to_be_enabled()
+    assert_no_axe_violations(
+        page,
+        name=f"review-load-retry-{failure}",
+        include=["[data-testid='import-review-load-error']"],
+    )
+    retry.focus()
+    retry.press("Enter")
+    expect(page.get_by_test_id("import-review-lane-decide")).to_be_visible()
+    expect(retry).not_to_be_visible()
+    expect(page).to_have_url(workspace)
+    assert [path for method, path in import_requests if path == partial] == [partial, partial]
+    assert all(method == "GET" for method, _ in import_requests)
+    assert page.request.get(job_url).json() == before
+    assert tracked.read_bytes() == original
 
 
 @pytest.mark.parametrize("namespace", ["metron", "gcd"])
