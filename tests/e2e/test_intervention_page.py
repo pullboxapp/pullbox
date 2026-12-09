@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from playwright.sync_api import expect
 
 from tests.e2e.conftest import wait_for_htmx
 from tests.e2e.pages.intervention import InterventionPage
@@ -13,6 +14,67 @@ pytestmark = pytest.mark.e2e
 
 class TestInterventionPage:
     """Behavior-first E2E checks for the intervention shell."""
+
+    def test_unverified_coverage_modal_preserves_queue(
+        self, authed_page, seeded_server, live_server, monkeypatch
+    ):
+        from unittest.mock import AsyncMock
+
+        from pullbox.database import get_session_factory
+        from pullbox.models.pending_match import PendingMatch
+        from pullbox.services.direct_acquisition_planner_service import (
+            DirectAcquisitionPlanningError,
+        )
+        from pullbox.services.intervention_service import InterventionService
+
+        title = "Civil War - Opening Shot Sketchbook (2006)"
+
+        async def seed():
+            async with get_session_factory()() as session:
+                row = PendingMatch(
+                    issue_id=1,
+                    release_title=title,
+                    download_url="pullbox-direct://attempt/17",
+                    confidence="high",
+                    match_details={"source_kind": "direct", "provider_name": "GetComics"},
+                )
+                session.add(row)
+                await session.commit()
+                return row.id
+
+        async def cleanup(row_id):
+            async with get_session_factory()() as session:
+                await session.delete(await session.get_one(PendingMatch, row_id))
+                await session.commit()
+
+        approval = AsyncMock(
+            side_effect=DirectAcquisitionPlanningError("artifact_coverage_unverified", "Unverified")
+        )
+        monkeypatch.setattr(InterventionService, "approve_match", approval)
+        row_id = live_server.run_on_server(seed())
+        try:
+            page = authed_page
+            intervention = InterventionPage(page, seeded_server)
+            intervention.goto()
+            trigger = page.get_by_test_id(f"intervention-approve-{row_id}")
+            dialog = page.get_by_role("dialog", name="Download not started")
+            for dismiss in ("Close", "Escape"):
+                trigger.click()
+                expect(dialog).to_be_visible()
+                assert dialog.evaluate("el => el.matches(':modal')")
+                expect(dialog).to_contain_text(title)
+                expect(dialog).to_contain_text("GetComics returned download links")
+                expect(dialog).to_contain_text("No download was started")
+                if dismiss == "Escape":
+                    page.keyboard.press("Escape")
+                else:
+                    dialog.get_by_role("button", name="Close", exact=True).click()
+                expect(dialog).not_to_be_visible()
+                expect(trigger).to_be_focused()
+                expect(intervention.item_by_text("Alt Source")).to_be_visible()
+            assert approval.await_count == 2
+        finally:
+            live_server.run_on_server(cleanup(row_id))
 
     def test_intervention_renders_stable_shell(
         self,

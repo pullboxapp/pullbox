@@ -234,7 +234,8 @@ window.pbResolveCheckboxSelection = function (options) {
 
   document.body.addEventListener("htmx:beforeSwap", function (evt) {
     var elt = evt.detail.elt;
-    if (!isPollingElement(elt)) return;
+    // An action can retarget its response to a dialog instead of this polled list.
+    if (!isPollingElement(elt) || evt.detail.target !== elt) return;
 
     // A poll may already be in flight when a lazy detail opens. Preserve the
     // interactive row instead of letting that stale response replace it.
@@ -21476,7 +21477,7 @@ function interventionQueueRefreshEnabled() {
     return false;
   }
 
-  if (document.querySelector("[data-metadata-recovery-open='true']")) {
+  if (document.querySelector("[data-metadata-recovery-open='true'], #intervention-action-feedback[open]")) {
     return false;
   }
 

@@ -142,7 +142,7 @@
                       hx-target="#intervention-queue-results"
                       hx-swap="outerHTML"
                       hx-sync="#intervention-queue-results:replace"
-                      hx-on::after-request="if ($event.detail.successful) { removeSelection({{ pm.id }}) }"
+                      @htmx:after-request="if ($event.detail.successful && !$event.detail.xhr.getResponseHeader('HX-Retarget')) removeSelection({{ pm.id }})"
                     >
                       <input type="hidden" name="tab" value="{{ tab }}">
                       <input type="hidden" name="reason" value="{{ reason_filter }}">
@@ -157,6 +157,7 @@
                       {% elif meta.lane != 'recovery' %}<button
                         type="submit"
                         data-testid="intervention-approve-{{ pm.id }}"
+                        id="intervention-approve-{{ pm.id }}"
                         class="downloads-action-btn"
                         data-tip="Approve"
                         data-tip-pos="left"

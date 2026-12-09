@@ -1,0 +1,13 @@
+<section class="modal-panel library-browser-modal library-browser-modal--compact"
+         data-return-focus="intervention-approve-{{ pending_id }}">
+  <header class="modal-header">
+    <h2 id="intervention-coverage-title" class="library-browser-modal__title">Download not started</h2>
+  </header>
+  <div class="modal-body library-browser-modal__body space-y-3 p-5 text-sm">
+    <p class="break-words font-semibold">{{ title }}</p>
+    <p id="intervention-coverage-message">{{ message }}</p>
+  </div>
+  <footer class="modal-footer">
+    <button type="button" class="btn-primary" @click="$el.closest('dialog').close()">Close</button>
+  </footer>
+</section>

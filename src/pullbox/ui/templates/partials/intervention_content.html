@@ -18,6 +18,10 @@
     x-data="interventionPage({ csrfToken: '{{ csrf_token }}', bulkActionsEnabled: {{ 'false' if tab == 'recovery' else 'true' }} })"
   >
     {% include "partials/intervention_results.html" %}
+    <dialog id="intervention-action-feedback" aria-labelledby="intervention-coverage-title"
+            aria-describedby="intervention-coverage-message" class="m-auto bg-transparent p-0 text-pb-text"
+            @intervention-coverage-warning.window="$el.showModal()"
+            @close="document.getElementById($el.firstElementChild?.dataset.returnFocus)?.focus()"></dialog>
     {% with recovery_mode=true %}{% include "partials/issue_file_metadata.html" %}{% endwith %}
   </div>
 {% endif %}

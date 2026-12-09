@@ -741,6 +741,23 @@ async def htmx_intervention_approve(
             pending_id=pending_id,
             failure_code=exc.code,
         )
+        if exc.code == "artifact_coverage_unverified":
+            return _templates().TemplateResponse(
+                request,
+                "partials/intervention_coverage_warning.html",
+                _ctx(
+                    request,
+                    user,
+                    pending_id=pending_id,
+                    title=release_title,
+                    message=_direct_approval_failure_message(pm, exc),
+                ),
+                headers={
+                    "HX-Retarget": "#intervention-action-feedback",
+                    "HX-Reswap": "innerHTML",
+                    "HX-Trigger-After-Settle": "intervention-coverage-warning",
+                },
+            )
         return _templates().TemplateResponse(
             request,
             "partials/intervention_action_result.html",
