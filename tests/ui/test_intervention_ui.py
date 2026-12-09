@@ -41,6 +41,32 @@ if TYPE_CHECKING:
 os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-intervention-ui")
 
 
+async def test_metadata_recovery_uses_named_icon_action(client, _db_factory):
+    [pending_id] = await _seed_pending_matches(_db_factory, count=1)
+    async with _db_factory.begin() as session:
+        pending = await session.get(PendingMatch, pending_id)
+        pending.match_details = {
+            "source_kind": "direct",
+            "failure_class": "post_process",
+            "failure_code": "direct_metadata_review_required",
+        }
+    response = await client.get("/intervention?tab=recovery")
+    assert response.status_code == 200
+    button = re.search(
+        rf'<button\b[^>]*data-testid="intervention-review-metadata-{pending_id}"[^>]*>.*?</button>',
+        response.text,
+        re.DOTALL,
+    )
+    assert button is not None
+    markup = button.group()
+    assert "downloads-action-btn" in markup
+    assert 'aria-label="Review metadata"' in markup
+    assert 'data-tip="Review metadata"' in markup
+    assert "<svg " in markup and 'aria-hidden="true"' in markup
+    assert not re.sub(r"<[^>]+>", "", markup).strip()
+    assert f"$dispatch('review-direct-metadata', {{ pendingId: {pending_id} }})" in markup
+
+
 @pytest.mark.parametrize("embedded_only", [False, True])
 async def test_partial_issue_recovery_offers_replacement_not_metadata_review(
     client, _db_factory, embedded_only
