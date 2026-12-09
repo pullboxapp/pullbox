@@ -329,6 +329,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On series pages, **Rescan folder** and **Rescan results** now match the
+  width of the surrounding action buttons.
+
 - After navigating from an issue to its series, **Link provider** no longer
   shows a JavaScript error above valid search results. A provider link is
   still saved only when you confirm it.

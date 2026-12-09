@@ -8,6 +8,21 @@ from playwright.sync_api import expect
 pytestmark = pytest.mark.e2e
 
 
+def _assert_action_widths_match(page, *, with_results=False):
+    buttons = [
+        page.get_by_test_id("series-action-search"),
+        page.get_by_test_id("series-action-rescan"),
+        page.get_by_test_id("series-action-refresh"),
+    ]
+    if with_results:
+        buttons.append(page.get_by_role("button", name="Rescan results", exact=True))
+    widths = []
+    for button in buttons:
+        expect(button).to_be_visible()
+        widths.append(button.bounding_box()["width"])
+    assert max(widths) - min(widths) <= 1, widths
+
+
 def test_rescan_progress_completes_without_replacing_the_page(authed_page, seeded_server, tmp_path):
     page = authed_page
     state = {"started": False, "complete": False}
@@ -45,7 +60,9 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
         )
 
     page.route("**/api/v1/series/1/rescan**", report)
+    page.set_viewport_size({"width": 1440, "height": 900})
     page.goto(f"{seeded_server}/series/1")
+    _assert_action_widths_match(page)
     page.evaluate(
         "window.rescanPageSentinel = document.querySelector('[data-testid=series-detail-page]')"
     )
@@ -83,6 +100,7 @@ def test_rescan_progress_completes_without_replacing_the_page(authed_page, seede
         lambda route: route.fulfill(content_type="text/html", body="Import review"),
     )
     page.set_viewport_size({"width": 390, "height": 844})
+    _assert_action_widths_match(page, with_results=True)
     page.get_by_role("button", name="Rescan results", exact=True).click()
     bounds = dialog.bounding_box()
     assert bounds is not None and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 390

@@ -1,4 +1,4 @@
-<div x-data="seriesRescan({{ series.id }})" class="flex items-center gap-2">
+<div x-data="seriesRescan({{ series.id }})" class="series-domain-action-form flex flex-col gap-2">
   <button type="button" class="btn-ghost" data-testid="series-action-rescan"
           @click="start()" :disabled="{{ 'false' if series.path else 'true' }} || busy || (report.job && report.job.active)"
           {% if not series.path %}disabled title="This series has no configured folder"{% endif %}>Rescan folder</button>
