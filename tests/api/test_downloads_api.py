@@ -383,6 +383,26 @@ class TestDownloadQueueAndHistory:
 
 
 class TestDownloadPostProcessingRetry:
+    async def test_cannot_review_metadata_on_an_unplaced_download(
+        self, client: AsyncClient, db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        issue_id = await _seed_issue(db_factory)
+        download_id = await _seed_download(db_factory, issue_id, downloaded_path="/downloads/a.cbz")
+        async with db_factory() as session:
+            user = await session.scalar(select(User).where(User.username == "downloadsapi"))
+            assert user is not None
+            token = AuthService.create_session_token(user.id, user.session_version)
+        csrf = AuthService.get_csrf_token_from_session(token)
+        assert csrf is not None
+        client.headers.pop("X-Api-Key")
+        client.cookies.set(SESSION_COOKIE_NAME, token)
+        response = await client.post(
+            f"/api/v1/downloads/{download_id}/file-metadata/preview",
+            headers={"X-CSRF-Token": csrf},
+            json={},
+        )
+        assert response.status_code == 409, response.text
+
     @pytest.mark.parametrize(
         "case", ["eligible", "unsafe", "missing", "changed_size", "stale_review"]
     )

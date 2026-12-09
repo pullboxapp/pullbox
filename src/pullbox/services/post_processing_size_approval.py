@@ -122,7 +122,7 @@ def approved_metadata_budget(path: Path, approval: dict[str, object]) -> int:
     return _expanded_bytes(approval) + 2 * MAX_METADATA_BYTES
 
 
-def _build_approval(path: Path, expanded: int) -> dict[str, object]:
+def build_archive_size_approval(path: Path, expanded: int) -> dict[str, object]:
     approval: dict[str, object] = {"expanded_bytes": expanded, "source_signature": _identity(path)}
     recheck_approved_archive(path, approval)
     approval["content_digest"] = _content_digest(path)
@@ -155,7 +155,7 @@ async def queue_approved_post_processing(session: AsyncSession, download: Downlo
     if not resolved:
         raise PostProcessingSizeApprovalError("The completed download path could not be resolved.")
     await session.rollback()
-    approval = await asyncio.to_thread(_build_approval, Path(resolved), expanded)
+    approval = await asyncio.to_thread(build_archive_size_approval, Path(resolved), expanded)
     result = await session.execute(
         update(DownloadHistory)
         .where(

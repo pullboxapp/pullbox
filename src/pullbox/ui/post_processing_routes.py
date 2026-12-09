@@ -459,6 +459,7 @@ async def load_post_processing_history_context(
         .offset(offset)
     )
     history_items = list(history_result.unique().scalars().all())
+    from pullbox.services.post_processing_metadata_review import has_download_metadata_review
     from pullbox.services.post_processing_size_approval import size_approval_details
 
     size_approvals = {
@@ -475,6 +476,9 @@ async def load_post_processing_history_context(
         "history_items": history_items,
         "history_id": history_id,
         "size_approvals": size_approvals,
+        "metadata_reviews": {
+            item.id for item in history_items if has_download_metadata_review(item)
+        },
         "history_total": history_total,
         "history_imported_count": int(history_imported_count or 0),
         "history_failed_count": int(history_failed_count or 0),

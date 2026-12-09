@@ -160,11 +160,11 @@ function issueEditorDraftState(fieldIdPrefix) {
   };
 }
 
-function issueFileMetadata(issueId) {
+function issueFileMetadata(issueId, downloadReview = false) {
   var endpoint = issueId ? "/api/v1/issues/" + issueId + "/file-metadata" : "";
   return {
     ...issueEditorDraftState("editor-"),
-    recovery: !issueId, resolved: false, editor: false,
+    recovery: !issueId, resolved: false, editor: false, downloadReview,
     open: false, busy: false, error: "", preview: null, job: null, choices: {}, choicesDirty: false,
     timer: null, disposed: false, trigger: null, generation: 0, jobGeneration: 0,
     editReceipt: null, unconfirmed: false, missingReceipt: false,
@@ -215,13 +215,13 @@ function issueFileMetadata(issueId) {
       clearTimeout(this.timer);
       this.jobGeneration += 1;
       this.generation += 1;
-      endpoint = "/api/v1/intervention/" + pendingId + "/file-metadata";
+      endpoint = (this.downloadReview ? "/api/v1/downloads/" : "/api/v1/intervention/") + pendingId + "/file-metadata";
       this.editor = false; this.editorDrafts = {}; this.allFields = false; this.choicesDirty = false;
       this.preview = null; this.job = null; this.choices = {}; this.error = ""; this.resolved = false;
       this.trigger = document.activeElement;
       this.open = true; this.busy = true;
       this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
-      await this.loadJob();
+      if (!this.downloadReview) await this.loadJob();
       this.busy = false;
       if (this.open && !this.active() && !this.resolved && !(this.job && this.job.state === "PAUSED")) await this.loadPreview();
     },
@@ -295,7 +295,7 @@ function issueFileMetadata(issueId) {
         var edits = reset ? {} : this.editorEdits();
         var body = Object.keys(choices).length ? { choices: choices } : {};
         if (this.recovery && editRecovery) body.editor = { edits: edits };
-        else if (this.recovery && reset) body.offer_field_repair = true;
+        else if (this.recovery && !this.downloadReview && reset) body.offer_field_repair = true;
         else if (this.editor) body = { edits: edits };
         var data = await this.request(this.reviewEndpoint() + "/preview", body);
         if (this.disposed || generation !== this.generation) return;
@@ -316,6 +316,10 @@ function issueFileMetadata(issueId) {
       let submittingEdit = false;
       try {
         var approval = { review_key: this.preview.review_key };
+        if (this.downloadReview) {
+          approval.expanded_bytes = this.preview.expanded_bytes;
+          approval.limit_bytes = this.preview.limit_bytes;
+        }
         if (this.editor && this.recovery) approval.editor = { edits: this.editorEdits() };
         else if (this.editor) approval.edits = this.editorEdits();
         if ((!this.editor || this.recovery) && Object.keys(this.choices).length) approval.choices = Object.assign({}, this.choices);
@@ -330,6 +334,12 @@ function issueFileMetadata(issueId) {
         }
         var result = await this.request(this.reviewEndpoint() + "/write", approval);
         if (this.disposed) return;
+        if (this.downloadReview) {
+          this.close();
+          showToast({ message: "Queued to finish post-processing.", level: "success" });
+          htmx.trigger(document.body, "post-processing:refresh");
+          return;
+        }
         if (submittingEdit && (!result?.job_id || !result.state)) throw new Error("Missing job receipt.");
         this.jobGeneration += 1;
         this.job = { id: result.job_id, state: result.state, percent: 0, message: "Queued", error: null };

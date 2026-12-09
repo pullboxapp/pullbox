@@ -527,6 +527,23 @@ class TestPostProcessingPage:
             assert 'aria-label="Allow once and process"' in response.text
             assert "Move failed: disk full" not in response.text
 
+    async def test_failed_metadata_handoff_offers_review_on_the_saved_copy(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        issue_id = await _ensure_issue(_db_factory, series_title="Thor")
+        download_id = await _seed_download(
+            _db_factory,
+            issue_id,
+            DownloadState.FAILED,
+            downloaded_path="/Downloads/Thor.cbz",
+            final_path="/comics/Thor.cbz",
+            error_message="The download's embedded metadata disagrees with its library metadata.",
+        )
+        response = await client.get(f"/post-processing?tab=history&history_id={download_id}")
+        assert response.status_code == 200
+        assert f'data-testid="pp-history-review-metadata-{download_id}"' in response.text
+        assert 'aria-label="Review metadata"' in response.text
+
     async def test_history_toolbar_uses_processing_failed_label(
         self,
         client: AsyncClient,

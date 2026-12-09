@@ -27,9 +27,14 @@ from pullbox.models.import_job import (
 )
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.schemas.issue_file_metadata import DownloadMetadataApproval
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services import issue_file_metadata
 from pullbox.services.direct_artifact_post_processing import run_direct_artifact_post_processing
+from pullbox.services.post_processing_metadata_review import (
+    preview_download_metadata,
+    queue_download_metadata_review,
+)
 from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
     queue_approved_post_processing,
@@ -215,6 +220,95 @@ async def test_size_exception_uses_only_the_retained_paired_download(
             with ZipFile(file.file_path) as archive:
                 assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(archive.namelist())
                 assert archive.read("page.jpg") == page
+    assert source.read_bytes() == original
+
+
+@pytest.mark.usefixtures("paired_download_setting")
+@pytest.mark.parametrize("case", ["finish", "missing_original", "stale_review", "changed_copy"])
+async def test_oversized_metadata_conflict_finishes_on_existing_copy(
+    identity_probe_db, tmp_path, monkeypatch, case
+):
+    _, factory, _ = identity_probe_db
+    download_id, issue_id, source = await completed_download(factory, tmp_path, method="move")
+    page = b"a" * (1024 * 1024 + 16)
+    summary = "First paragraph!\n\nNext paragraph."
+    with ZipFile(source, "w") as archive:
+        archive.writestr("page.jpg", page)
+        archive.writestr(
+            "ComicInfo.xml",
+            "<ComicInfo><Series>Canonical series</Series><Number>50-X</Number>"
+            f"<Summary>{summary}</Summary></ComicInfo>",
+        )
+    original = source.read_bytes()
+    async with factory.begin() as session:
+        (
+            await session.get(DownloadHistory, download_id)
+        ).download_client = DownloadClientType.SABNZBD
+        (await session.get(Issue, issue_id)).description = "First paragraph!Next paragraph."
+        session.add(SystemConfig(key="archive_size_limit_mb", value="1", value_type="int"))
+    await drain(factory)
+    async with factory() as session:
+        await queue_approved_post_processing(
+            session, await session.get(DownloadHistory, download_id)
+        )
+        await session.commit()
+    await drain(factory)
+
+    async def never_transfer(*args, **kwargs):
+        pytest.fail("Metadata recovery must not replace or transfer the download again")
+
+    monkeypatch.setattr(download_task, "transfer_and_register_library_file", never_transfer)
+    async with factory() as session:
+        row = await session.get(DownloadHistory, download_id)
+        path = Path(row.final_path)
+        assert row.state is DownloadState.FAILED and row.post_processing_size_approval is None
+        assert path.read_bytes() == original
+        preview = await preview_download_metadata(session, row, {})
+        assert not preview.ready and [c.key for c in preview.conflicts] == ["issue.description"]
+        choices = {"issue.description": "ComicInfo.xml"}
+        approved = await preview_download_metadata(session, row, choices)
+        assert approved.ready and approved.expanded_bytes > approved.limit_bytes
+        request = DownloadMetadataApproval(
+            review_key=approved.review_key,
+            choices=choices,
+            expanded_bytes=approved.expanded_bytes,
+            limit_bytes=approved.limit_bytes,
+        )
+        if case == "missing_original":
+            source.unlink()
+        if case == "stale_review":
+            request = request.model_copy(update={"expanded_bytes": request.expanded_bytes + 1})
+        if case in {"missing_original", "stale_review"}:
+            with pytest.raises(PostProcessingSizeApprovalError):
+                await queue_download_metadata_review(session, row, request)
+            assert path.read_bytes() == original
+            return
+        await queue_download_metadata_review(session, row, request)
+        await session.commit()
+    if case == "changed_copy":
+        with ZipFile(path, "a") as archive:
+            archive.writestr("more.jpg", b"another page")
+    expected = path.read_bytes()
+    await drain(factory)
+    async with factory() as session:
+        row = await session.get(DownloadHistory, download_id)
+        assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+        assert row.post_processing_size_approval is None
+        if case == "changed_copy":
+            assert row.imported_at is None and path.read_bytes() == expected
+        else:
+            assert row.imported_at is not None, row.error_message
+            assert row.final_path == str(path)
+            with ZipFile(path) as archive:
+                assert archive.read("page.jpg") == page
+                assert (
+                    ElementTree.fromstring(archive.read("ComicInfo.xml")).findtext("Summary")
+                    == summary
+                )
+                assert (
+                    ElementTree.fromstring(archive.read("MetronInfo.xml")).findtext("Summary")
+                    == summary
+                )
     assert source.read_bytes() == original
 
 

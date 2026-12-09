@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.database import get_session_factory
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.services.post_processing_metadata_review import DOWNLOAD_METADATA_CONFLICT
 from pullbox.services.post_processing_operation_progress import (
     project_post_processing_operation_progress,
 )
@@ -234,6 +235,14 @@ async def process_completed(
                                 if dl:
                                     dl.state = DownloadState.FAILED
                                     dl.error_message = str(exc) or "Post-processing failed"
+                                    if "metadata_review" in (
+                                        dl.post_processing_size_approval or {}
+                                    ) and not dl.error_message.startswith(
+                                        DOWNLOAD_METADATA_CONFLICT
+                                    ):
+                                        dl.error_message = (
+                                            f"{DOWNLOAD_METADATA_CONFLICT} {dl.error_message}"
+                                        )
                                     dl.post_processing_size_approval = None
                                     dl.post_processing_claim_token = None
                                     dl.post_processing_claimed_at = None

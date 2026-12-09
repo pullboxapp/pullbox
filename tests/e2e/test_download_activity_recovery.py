@@ -23,7 +23,10 @@ from tests.e2e.conftest import _run_async_blocking
 pytestmark = pytest.mark.e2e
 
 
-def test_activity_view_opens_history_size_icon_and_confirms_retry(authed_page, seeded_server):
+@pytest.mark.parametrize("metadata_review", [False, True], ids=["size", "metadata"])
+def test_activity_view_opens_history_and_confirms_recovery(
+    authed_page, seeded_server, metadata_review
+):
     async def seed():
         async with get_session_factory().begin() as session:
             series = Series(title="Thor Omnibus", sort_title="Thor Omnibus")
@@ -38,9 +41,12 @@ def test_activity_view_opens_history_size_icon_and_confirms_retry(authed_page, s
                 download_client=DownloadClientType.AIRDCPP,
                 download_url="adc://test.invalid",
                 downloaded_path="/Downloads/Thor Omnibus #001.cbz",
+                final_path="/comics/Thor Omnibus #001.cbz" if metadata_review else None,
                 state=DownloadState.FAILED,
                 error_message=(
-                    "File safety: Archive decompressed size (2,489,078,729 bytes) "
+                    "The download's embedded metadata disagrees with its library metadata."
+                    if metadata_review
+                    else "File safety: Archive decompressed size (2,489,078,729 bytes) "
                     "exceeds limit (2,097,152,000 bytes)"
                 ),
             )
@@ -63,8 +69,42 @@ def test_activity_view_opens_history_size_icon_and_confirms_retry(authed_page, s
 
     series_id, download_id = _run_async_blocking(seed())
     page = authed_page
-    approval_path = f"/api/v1/downloads/{download_id}/allow-size-and-process"
+    endpoint = f"/api/v1/downloads/{download_id}"
+    approval_path = endpoint + (
+        "/file-metadata/write" if metadata_review else "/allow-size-and-process"
+    )
+    sizes = {"expanded_bytes": 2_489_078_729, "limit_bytes": 2_097_152_000}
     page.route(f"**{approval_path}", lambda route: route.fulfill(json={"status": "queued"}))
+    if metadata_review:
+
+        def preview(route):
+            selected = route.request.post_data_json.get("choices", {}).get("issue.description")
+            route.fulfill(
+                json={
+                    **sizes,
+                    "ready": bool(selected),
+                    "unchanged": False,
+                    "changes": [],
+                    "review_key": "a" * 64,
+                    "conflicts": [
+                        {
+                            "key": "issue.description",
+                            "label": "Issue description",
+                            "selected": selected,
+                            "options": [
+                                {"source": "library", "value": "One.Two.", "selectable": True},
+                                {
+                                    "source": "ComicInfo.xml",
+                                    "value": "One.\n\nTwo.",
+                                    "selectable": True,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            )
+
+        page.route(f"**{endpoint}/file-metadata/preview", preview)
     try:
         page.goto(f"{seeded_server}/series")
         page.get_by_test_id("header-activity").locator(":scope > button").click()
@@ -72,21 +112,33 @@ def test_activity_view_opens_history_size_icon_and_confirms_retry(authed_page, s
         entry.get_by_role("link", name="View", exact=True).click()
 
         row = page.locator(f"#pp-history-item-{download_id}")
-        icon = row.get_by_role("button", name="Allow once and process")
+        action = "Review metadata" if metadata_review else "Allow once and process"
+        icon = row.get_by_role("button", name=action)
         expect(icon).to_be_visible()
         assert icon.locator("svg").count() == 1
         icon.focus()
         icon.press("Enter")
-        dialog = page.get_by_role("dialog", name="Allow once and process")
-        expect(dialog).to_contain_text("2,489,078,729 bytes")
+        dialog = page.get_by_role("dialog", name=action)
+        expect(dialog).to_contain_text(
+            "2,489,078,729 expanded bytes" if metadata_review else "2,489,078,729 bytes"
+        )
+        if metadata_review:
+            expect(dialog.get_by_role("button", name="Finish processing")).to_be_disabled()
+            dialog.get_by_role("radio", name="ComicInfo.xml", exact=False).check()
+            dialog.get_by_role("button", name="Update preview").click()
+            with page.expect_request(lambda request: request.url.endswith(approval_path)) as queued:
+                dialog.get_by_role("button", name="Finish processing").click()
+            assert queued.value.post_data_json == {
+                **sizes,
+                "review_key": "a" * 64,
+                "choices": {"issue.description": "ComicInfo.xml"},
+            }
+            return
         expect(dialog).to_contain_text("Use the file already downloaded")
         with page.expect_request(lambda request: request.url.endswith(approval_path)) as queued:
             dialog.get_by_role("button", name="Allow once and process").click()
         assert queued.value.method == "POST"
-        assert queued.value.post_data_json == {
-            "expanded_bytes": 2_489_078_729,
-            "limit_bytes": 2_097_152_000,
-        }
+        assert queued.value.post_data_json == sizes
     finally:
 
         async def cleanup():

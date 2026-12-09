@@ -27,6 +27,11 @@ from pullbox.schemas.download import (
     DownloadQueueItem,
     PostProcessingSizeApprovalRequest,
 )
+from pullbox.schemas.issue_file_metadata import (
+    DownloadMetadataApproval,
+    DownloadMetadataPreview,
+    FileMetadataReview,
+)
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.blocklist_service import BlocklistService
 from pullbox.services.direct_acquisition_switch import (
@@ -37,6 +42,11 @@ from pullbox.services.direct_acquisition_switch import (
 from pullbox.services.download_history_classification import (
     download_history_clause,
     post_processing_history_clause,
+)
+from pullbox.services.issue_file_metadata import file_metadata_error
+from pullbox.services.post_processing_metadata_review import (
+    preview_download_metadata,
+    queue_download_metadata_review,
 )
 from pullbox.services.post_processing_size_approval import (
     PostProcessingSizeApprovalError,
@@ -553,6 +563,52 @@ async def allow_size_and_process(
 
     _trigger_process_completed_now()
     logger.info("post_processing_size_exception_queued", download_id=download_id)
+    return {"status": "queued"}
+
+
+@router.post("/{download_id}/file-metadata/preview", response_model=DownloadMetadataPreview)
+async def download_metadata_preview(
+    download_id: int, body: FileMetadataReview, session: DbSession, _user: InteractiveOperatorUser
+) -> DownloadMetadataPreview:
+    download = await session.get(DownloadHistory, download_id)
+    if download is None:
+        raise NotFoundError("Download", download_id)
+    try:
+        return await preview_download_metadata(session, download, body.choices)
+    except (ValueError, OSError) as exc:
+        detail = (
+            str(exc)
+            if isinstance(exc, PostProcessingSizeApprovalError)
+            else file_metadata_error(exc)
+        )
+        raise HTTPException(status_code=409, detail=detail) from exc
+
+
+@router.post("/{download_id}/file-metadata/write", status_code=202)
+async def download_metadata_write(
+    download_id: int,
+    body: DownloadMetadataApproval,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+) -> dict[str, str]:
+    download = await session.get(DownloadHistory, download_id)
+    if download is None:
+        raise NotFoundError("Download", download_id)
+    try:
+        await queue_download_metadata_review(session, download, body)
+        await session.commit()
+    except (ValueError, OSError) as exc:
+        detail = (
+            str(exc)
+            if isinstance(exc, PostProcessingSizeApprovalError)
+            else file_metadata_error(exc)
+        )
+        raise HTTPException(status_code=409, detail=detail) from exc
+
+    from pullbox.tasks.download_task import _trigger_process_completed_now
+
+    _trigger_process_completed_now()
+    logger.info("post_processing_metadata_review_queued", download_id=download_id)
     return {"status": "queued"}
 
 

@@ -1,6 +1,7 @@
 {% from "components/dropdown_select.html" import dropdown_select %}
-<div x-data="issueFileMetadata({{ 'null' if recovery_mode|default(false) else issue.id }})" class="mt-3 space-y-2" data-testid="issue-file-metadata"
-  {% if recovery_mode|default(false) %}@review-direct-metadata.window="showRecovery($event.detail.pendingId)" :data-metadata-recovery-open="open ? 'true' : 'false'"{% endif %}>
+<div x-data="issueFileMetadata({{ 'null' if recovery_mode|default(false) else issue.id }}, {{ 'true' if post_processing_review|default(false) else 'false' }})" class="mt-3 space-y-2" data-testid="issue-file-metadata"
+  {% if post_processing_review|default(false) %}@review-post-processing-metadata.window="showRecovery($event.detail.downloadId)"
+  {% elif recovery_mode|default(false) %}@review-direct-metadata.window="showRecovery($event.detail.pendingId)" :data-metadata-recovery-open="open ? 'true' : 'false'"{% endif %}>
   {% if not recovery_mode|default(false) %}
   <div class="flex flex-wrap gap-2">
     <button type="button" class="btn-ghost btn-sm" @click="show(true)" :disabled="busy">Edit metadata</button>
@@ -12,12 +13,16 @@
     <div class="modal-shell" x-show="open" x-cloak @keydown.escape.window="if (open) close()" @keydown.tab.window="trapFocus($event)">
       <div class="modal-backdrop" @click="close()"></div>
       <section class="modal-panel max-w-2xl max-h-[calc(100dvh-5rem)] min-h-0" role="dialog" aria-modal="true" aria-labelledby="file-metadata-title" tabindex="-1" x-ref="dialog">
-        <header class="modal-header shrink-0"><h2 id="file-metadata-title" class="modal-title" x-text="recovery ? 'Recover downloaded file' : editor ? 'Edit issue metadata' : 'Write file metadata'">Write file metadata</h2></header>
+        <header class="modal-header shrink-0"><h2 id="file-metadata-title" class="modal-title" x-text="downloadReview ? 'Review metadata' : recovery ? 'Recover downloaded file' : editor ? 'Edit issue metadata' : 'Write file metadata'">Write file metadata</h2></header>
         <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy">
           <p class="text-sm text-pb-text-sec" x-show="!recovery && !editor && (!preview || !preview.converts_to_cbz)">ComicInfo.xml and MetronInfo.xml will use the same reconciled metadata. Comic pages and your edits are preserved. This does not rename or move the file.</p>
           <p class="text-sm text-pb-text-sec" x-show="editor && !recovery">Update this issue and both XML metadata files together. Corrections survive metadata refresh. No pages, filenames, series values or other issues are changed. Sources below are already saved values; this does not query providers.</p>
           <p class="text-sm text-pb-text-sec" x-show="!recovery && preview && preview.converts_to_cbz" x-cloak>This managed file will be converted to CBZ with both reconciled XML files. Reading order and your metadata choices are preserved. Its original is saved in your configured library trash directory. Download originals are not changed. After completion, retry the failed download in Post-processing.</p>
-          <p class="text-sm text-pb-text-sec" x-show="recovery && !(preview && preview.replacement_required)">Review the retained file and reconcile its metadata. No new download is requested, and the original download is preserved. The recovery entry clears only after verified completion.</p>
+          <p class="text-sm text-pb-text-sec" x-show="recovery && !downloadReview && !(preview && preview.replacement_required)">Review the retained file and reconcile its metadata. No new download is requested, and the original download is preserved. The recovery entry clears only after verified completion.</p>
+          {% if post_processing_review|default(false) %}
+          <p class="text-sm text-pb-text-sec">Choose the values to keep. Pullbox writes to the existing library copy only. It does not download the file again or change the original.</p>
+          <p class="text-sm text-pb-warning" x-show="preview && preview.expanded_bytes > preview.limit_bytes" x-text="preview && preview.expanded_bytes > preview.limit_bytes ? 'Finishing will allow this archive once (' + preview.expanded_bytes.toLocaleString() + ' expanded bytes; limit ' + preview.limit_bytes.toLocaleString() + ' bytes). The global limit and other safety checks stay in place.' : ''"></p>
+          {% endif %}
           <div x-show="preview && preview.replacement_required" x-cloak class="space-y-3" data-testid="incomplete-copy-recovery">
             <h3 class="text-pb-text font-semibold">Incomplete copy: replacement needed</h3>
             <p class="text-sm text-pb-text-sec">This file contains a story-only extract, not a complete issue. Changing metadata cannot restore missing stories. Find or import a complete copy, then confirm replacement. The current file stays in place until replacement succeeds.</p>
@@ -84,7 +89,7 @@
           <button type="button" class="btn-primary" @click="loadPreview()" x-show="!resolved && !active() && (!preview || job) && (!job || job.state !== 'PAUSED')" :disabled="busy">Preview again</button>
           <button type="button" class="btn-ghost" @click="loadPreview()" x-show="preview && preview.replacement_required && !job" :disabled="busy">Recheck replacement</button>
           <button type="button" class="btn-ghost" @click="loadPreview(false)" x-show="preview && !job && !unconfirmed && (editor || (preview.conflicts || []).length || choicesDirty)" :disabled="busy || !choicesDirty">Update preview</button>
-          <button type="button" class="btn-primary" @click="write()" x-show="preview && !preview.replacement_required && !job && !unconfirmed && (!preview.unchanged || recovery || editor)" :disabled="busy || !canWrite()" x-text="recovery ? (preview && preview.restores_copy ? 'Restore and finish recovery' : 'Finish recovery') : editor ? 'Apply selected changes' : (preview && preview.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Write both metadata files')">Write both metadata files</button>
+          <button type="button" class="btn-primary" @click="write()" x-show="preview && !preview.replacement_required && !job && !unconfirmed && (!preview.unchanged || recovery || editor)" :disabled="busy || !canWrite()" x-text="downloadReview ? 'Finish processing' : recovery ? (preview && preview.restores_copy ? 'Restore and finish recovery' : 'Finish recovery') : editor ? 'Apply selected changes' : (preview && preview.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Write both metadata files')">Write both metadata files</button>
         </footer>
       </section>
     </div>

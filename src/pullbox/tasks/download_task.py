@@ -511,7 +511,12 @@ async def _run_post_processing(
             )
         ) and ingest_policy.update_embedded_comicinfo_from_match
         finish_metadata = metadata_finisher or finish_download_metadata
-        if paired_metadata and download.final_path is not None:
+        review_queued = isinstance(download, DownloadHistory) and (
+            "metadata_review" in (download.post_processing_size_approval or {})
+        )
+        if review_queued and not download.final_path:
+            raise RuntimeError("The reviewed library copy is missing. No files were changed.")
+        if (paired_metadata or review_queued) and download.final_path is not None:
             dest_path = await finish_metadata(session, download, runtime)
             download.final_path = str(dest_path)
             trace.final_path = str(dest_path)

@@ -2,4 +2,7 @@
   <section data-testid="post-processing-shell" class="downloads-page-shell">
     {% include "partials/pp_content.html" %}
   </section>
+  {% with recovery_mode=true, post_processing_review=true %}
+    {% include "partials/issue_file_metadata.html" %}
+  {% endwith %}
 </div>

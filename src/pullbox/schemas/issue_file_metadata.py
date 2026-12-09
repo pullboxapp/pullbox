@@ -73,3 +73,13 @@ class FileMetadataPreview(BaseModel):
 
 class FileMetadataApproval(FileMetadataReview):
     review_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class DownloadMetadataPreview(FileMetadataPreview):
+    expanded_bytes: int
+    limit_bytes: int
+
+
+class DownloadMetadataApproval(FileMetadataApproval):
+    expanded_bytes: int = Field(strict=True, gt=0, lt=2**63)
+    limit_bytes: int = Field(strict=True, gt=0, lt=2**63)

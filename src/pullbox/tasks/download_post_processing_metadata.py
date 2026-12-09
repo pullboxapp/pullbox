@@ -27,6 +27,10 @@ from pullbox.services.issue_file_service import resolve_configured_utility_trash
 from pullbox.services.library_conversion_files import decode_plan, inspect_conversion, matches
 from pullbox.services.library_conversion_recovery import recover_conversion
 from pullbox.services.library_convert_service import convert_library_file
+from pullbox.services.post_processing_metadata_review import (
+    DOWNLOAD_METADATA_CONFLICT,
+    saved_download_metadata_review,
+)
 from pullbox.services.post_processing_size_approval import approved_metadata_budget
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
 
@@ -67,6 +71,8 @@ async def finish_download_metadata(
     """
     download_id, issue_id = download.id, download.issue_id
     final_path, claim = download.final_path, download.post_processing_claim_token
+    approval = download.post_processing_size_approval or {}
+    review = saved_download_metadata_review(download)
     if not final_path:
         raise ValidationError("The download has no registered library copy to update.")
     await session.commit()
@@ -83,6 +89,7 @@ async def finish_download_metadata(
                 or current.state is not DownloadState.COMPLETED
                 or current.imported_at is not None
                 or current.post_processing_claim_token != claim
+                or (review is not None and current.post_processing_size_approval != approval)
             ):
                 raise ValidationError("The download changed; review it before retrying.")
 
@@ -100,6 +107,10 @@ async def finish_download_metadata(
                 )
             )
             if conversion is not None:
+                if review is not None:
+                    raise ValidationError(
+                        "The download has conversion history. Review the issue before retrying."
+                    )
                 plan = decode_plan(conversion.plan_json)
                 if (
                     plan.binding.issue_id != issue_id
@@ -130,6 +141,10 @@ async def finish_download_metadata(
                 raise ValidationError(
                     "The registered download copy changed; review before retrying."
                 )
+            if review is not None and (
+                file.file_format is not FileFormat.CBZ or file.id != approval.get("library_file_id")
+            ):
+                raise ValidationError("The reviewed library copy changed. Preview it again.")
             if conversion is not None and file.id != plan.binding.file_id:
                 raise ValidationError("The download conversion's library binding changed.")
             if file.file_format in {FileFormat.CBR, FileFormat.CB7, FileFormat.PDF}:
@@ -177,23 +192,33 @@ async def finish_download_metadata(
                     "Convert this copy to CBZ before retrying; the download original is unchanged."
                 )
             limit = await get_archive_size_limit_bytes(reader)
-            if (
-                download.post_processing_size_approval
-                and recovered is not PublicationState.FINALIZED
-            ):
+            if "expanded_bytes" in approval and recovered is not PublicationState.FINALIZED:
                 await reader.commit()
                 limit = max(
                     limit,
                     await asyncio.to_thread(
                         approved_metadata_budget,
                         Path(final_path),
-                        download.post_processing_size_approval,
+                        approval,
                     ),
                 )
-            prepared = await prepare_file_metadata(reader, issue_id)
+            choices = (
+                review.choices
+                if review is not None and recovered is not PublicationState.FINALIZED
+                else None
+            )
+            prepared = await prepare_file_metadata(reader, issue_id, choices=choices)
+        if (
+            choices is not None
+            and review is not None
+            and prepared.preview.review_key != review.review_key
+        ):
+            raise ValidationError(
+                "The file or metadata changed. Review it again before processing."
+            )
         if not prepared.preview.ready:
             raise ValidationError(
-                "The download's embedded metadata disagrees with its library metadata. "
+                f"{DOWNLOAD_METADATA_CONFLICT} "
                 "Review file metadata on the issue, then retry post-processing. "
                 "The download original and library copy were left unchanged."
             )
@@ -215,6 +240,7 @@ async def finish_download_metadata(
             limit=limit,
             check_control=check_control,
             progress=progress,
+            choices=choices,
         )
         await check_control()
         return Path(final_path)
