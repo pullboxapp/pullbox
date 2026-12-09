@@ -14,6 +14,7 @@ from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_one_shot
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -76,6 +77,7 @@ async def refresh_issue_from_sources(
                 overrides=member.overrides,
                 replace_managed=True,
                 parent_identities=before.series.identities,
+                reviewed_issue_year=before.series.values.year_start,
             )
     except TimeoutError as exc:
         raise ValueError(
@@ -112,7 +114,11 @@ async def refresh_issue_from_sources(
         )
     if any(
         not isinstance(item, ProviderIssueRead)
-        or normalize_issue_number_text(item.issue_number_text) != member.values.issue_number_text
+        or (
+            not is_gcd_unnumbered(item)
+            and normalize_issue_number_text(item.issue_number_text)
+            != member.values.issue_number_text
+        )
         for item in fetched.candidates
     ):
         raise ValueError(
@@ -133,6 +139,11 @@ async def refresh_issue_from_sources(
                 "Issue metadata, identities or source settings changed. Retry the refresh; "
                 "no metadata was changed."
             )
+        if any(
+            isinstance(item, ProviderIssueRead) and is_gcd_unnumbered(item)
+            for item in fetched.candidates
+        ):
+            await recheck_one_shot(session, registry, series_id, issue_id)
         rechecked_facts = await read_series_release_facts(
             session, current.series.identities, now=datetime.now(UTC), lock=True
         )

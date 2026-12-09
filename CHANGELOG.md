@@ -329,6 +329,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A GCD issue marked `[nn]` (unnumbered) can now be reviewed, linked and
+  refreshed as library #1 when GCD Local verifies the exact issue in the
+  linked one-shot. Neither the library number nor the comic file is changed.
+
 - A small import rollback that finishes before the progress page loads now
   stays in rollback mode, including after a refresh, so **View import history**
   remains available instead of showing scan controls.

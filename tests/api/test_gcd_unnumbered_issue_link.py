@@ -1,0 +1,199 @@
+"""A reviewed, unnumbered GCD one-shot is not a general alias for issue #1."""
+
+import os
+import sqlite3
+import sys
+from contextlib import closing
+
+import pytest
+from sqlalchemy import select
+
+from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from tests.api.test_gcd_local import activate, gcd_dump
+from tests.api.test_metadata_sources_api import csrf
+from tests.api.test_series_metadata_links import confirmation
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+pytest_plugins = ["conftest_security"]
+
+
+@pytest.fixture
+async def civil_war(authenticated_client, sec_db, tmp_path, request):
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+            ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+            INSERT INTO gcd_series VALUES
+                (18798,'Civil War: Opening Shot','Civil War',2006,2006,1,1,1,0,0,1,'',1,
+                 'one-shot; giveaway');
+            INSERT INTO gcd_issue VALUES
+                (300965,18798,'[nn]','Opening Shot',1,0,NULL,'','2006-04-01','',32);
+        """)
+        if getattr(request, "param", None) == "ambiguous":
+            db.execute(
+                "INSERT INTO gcd_issue VALUES (300966,18798,'[nn]','Second',2,0,NULL,'','','',24)"
+            )
+    assert (await activate(authenticated_client, path)).status_code == 200
+    async with sec_db.begin() as session:
+        series = Series(
+            title="Civil War: Opening Shot Sketchbook", sort_title="civil war", year_start=2006
+        )
+        session.add(series)
+        await session.flush()
+        session.add(
+            SeriesExternalIdentity(
+                series_id=series.id,
+                identity_namespace="gcd",
+                external_id="18798",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+        issue = Issue(
+            series_id=series.id, issue_number=1, issue_number_text="1", status=IssueStatus.OWNED
+        )
+        session.add(issue)
+        await session.flush()
+        return issue.id
+
+
+async def test_unnumbered_one_shot_link_and_refresh(authenticated_client, sec_db, civil_war):
+    client = authenticated_client
+    base = f"/api/v1/issues/{civil_war}/metadata-links"
+    page = await client.post(
+        base + "/candidates", json={"source": "gcd_local"}, headers=csrf(client)
+    )
+    (row,) = page.json()["data"]["results"]
+    assert (row["external_id"], row["issue_number_text"]) == ("300965", "[nn]")
+    result = await client.post(
+        base + "/preview",
+        json={"source": "gcd_local", "external_id": "300965"},
+        headers=csrf(client),
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["candidate"]["issue_number_text"] == "[nn]"
+    assert result.json()["current"]["issue_number_text"] == "1"
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+    receipt = await client.post(
+        base + "/confirm", json=confirmation(result.json()), headers=csrf(client)
+    )
+    assert receipt.status_code == 200, receipt.text
+    refreshed = await client.post(
+        f"/api/v1/issues/{civil_war}/refresh-metadata", headers=csrf(client)
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    origins = {row["field"]: row["source"] for row in (await client.get(base)).json()["origins"]}
+    assert origins["page_count"] == "gcd_local" and not origins.get("issue_number_text")
+    async with sec_db() as session:
+        link = await session.scalar(select(IssueExternalIdentity))
+        assert (link.issue_id, link.external_id, link.verification_state) == (
+            civil_war,
+            "300965",
+            "verified",
+        )
+        issue = await session.get(Issue, civil_war)
+        assert (issue.issue_number_text, issue.page_count, issue.status) == (
+            "1",
+            32,
+            IssueStatus.OWNED,
+        )
+
+
+@pytest.mark.parametrize(
+    "civil_war,local_number", [("ambiguous", 1), ("singleton", 2)], indirect=["civil_war"]
+)
+async def test_unproven_unnumbered_issue_stays_unlinked(
+    authenticated_client, sec_db, civil_war, local_number
+):
+    client = authenticated_client
+    if local_number != 1:
+        async with sec_db.begin() as session:
+            issue = await session.get(Issue, civil_war)
+            issue.issue_number, issue.issue_number_text = local_number, str(local_number)
+    result = await client.post(
+        f"/api/v1/issues/{civil_war}/metadata-links/preview",
+        json={"source": "gcd_local", "external_id": "300965"},
+        headers=csrf(client),
+    )
+    assert result.status_code == 409 and "one-shot" in result.json()["detail"], result.text
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize("change", ["catalog", "series_year", "second_local_issue"])
+async def test_confirm_rejects_changed_one_shot_evidence(
+    authenticated_client, sec_db, tmp_path, civil_war, change
+):
+    client = authenticated_client
+    base = f"/api/v1/issues/{civil_war}/metadata-links"
+    result = await client.post(
+        base + "/preview",
+        json={"source": "gcd_local", "external_id": "300965"},
+        headers=csrf(client),
+    )
+    assert result.status_code == 200, result.text
+    if change == "catalog":
+        with closing(sqlite3.connect(tmp_path / "gcd.db")) as dump, dump:
+            dump.execute("UPDATE gcd_series SET publishing_format='ongoing' WHERE id=18798")
+    else:
+        async with sec_db.begin() as session:
+            issue = await session.get(Issue, civil_war)
+            if change == "series_year":
+                (await session.get(Series, issue.series_id)).year_start = 2007
+            else:
+                session.add(Issue(series_id=issue.series_id, issue_number=2, issue_number_text="2"))
+    confirmed = await client.post(
+        base + "/confirm", json=confirmation(result.json()), headers=csrf(client)
+    )
+    assert confirmed.status_code == 409, confirmed.text
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize("identifier", [300965, 300966])
+async def test_gcd_api_requires_exact_local_one_shot_member(
+    authenticated_client, sec_app, monkeypatch, civil_war, identifier
+):
+    import httpx
+
+    from pullbox.api.deps import get_settings_dep
+    from pullbox.config import get_settings
+    from pullbox.providers.metadata import sources
+    from tests.api.test_metadata_sources_api import policy
+    from tests.unit.test_gcd_api_v2 import TOKEN, issue_row, source
+
+    client = authenticated_client
+    settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
+    sec_app.dependency_overrides[get_settings_dep] = lambda: settings
+    saved = await client.put(
+        "/api/v1/metadata/sources/gcd_api_v2/production",
+        json=policy(credential=TOKEN),
+        headers={**csrf(client), "X-GCD-Credential-Origin": "https://www.comics.org"},
+    )
+    assert saved.status_code == 200, saved.text
+
+    def handle(request):
+        assert request.url.path == f"/api/v2/issues/{identifier}/"
+        row = issue_row(identifier, "[nn]")
+        row["series"] = {"id": 18798}
+        return httpx.Response(200, json=row)
+
+    monkeypatch.setattr(sources, "GcdApiV2Source", lambda credential: source(handle))
+    base = f"/api/v1/issues/{civil_war}/metadata-links"
+    result = await client.post(
+        base + "/preview",
+        json={"source": "gcd_api_v2", "external_id": str(identifier)},
+        headers=csrf(client),
+    )
+    if identifier == 300965:
+        assert result.status_code == 200, result.text
+        confirmed = await client.post(
+            base + "/confirm", json=confirmation(result.json()), headers=csrf(client)
+        )
+        assert confirmed.status_code == 200, confirmed.text
+    else:
+        assert result.status_code == 409 and "one-shot" in result.json()["detail"], result.text

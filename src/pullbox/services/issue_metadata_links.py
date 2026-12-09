@@ -43,6 +43,12 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.schemas.series_metadata_links import SeriesLinkConfirm, SeriesLinkIdentity
+from pullbox.services.gcd_unnumbered import (
+    is_gcd_unnumbered,
+    proof_token,
+    recheck_one_shot,
+    verify_unnumbered_issue,
+)
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_discovery import MetadataSourceRegistry, describe_source_policies
 from pullbox.services.metadata_identity_review import (
@@ -64,6 +70,7 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS, link_review_fa
 @dataclass(frozen=True)
 class IssueLinkContext:
     current: IssueLinkCurrent
+    series_year: int | None
     parents: tuple[tuple[ExternalIdentityRef, State | None, int], ...]
     other_claims: tuple[tuple[str, str, str, int], ...]
 
@@ -102,6 +109,7 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
             cover_date=issue.values.cover_date,
             page_count=issue.values.page_count,
         ),
+        state.series.values.year_start,
         state.series.claims,
         claims,
     )
@@ -114,7 +122,9 @@ def _parent(context: IssueLinkContext, source: MetadataSource) -> ExternalIdenti
     raise ValueError("Link this provider to the series first, then review this issue match.")
 
 
-def _revision(context: IssueLinkContext, source: MetadataSource, revision: int) -> str:
+def _revision(
+    context: IssueLinkContext, source: MetadataSource, revision: int, *, proof: str | None = None
+) -> str:
     # Only a review freshness digest, never authentication or password storage.
     payload = {
         "purpose": "issue-link-v1",
@@ -127,6 +137,8 @@ def _revision(context: IssueLinkContext, source: MetadataSource, revision: int) 
         "source": source.value,
         "revision": revision,
     }
+    if proof is not None:
+        payload["unnumbered_one_shot"] = (context.series_year, proof)
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -239,18 +251,28 @@ async def preview_issue_link(
     if result.status is not SourceStatus.OK or result.data is None:
         raise ValueError(link_review_failure(query, result))
     candidate = result.data
+    unnumbered = is_gcd_unnumbered(candidate)
     if (
         candidate.source is not query.source
         or candidate.identity_namespace is not query.source.identity_namespace
         or candidate.external_id != query.external_id
         or candidate.series_external_id != parent.external_id
-        or normalize_issue_number_text(candidate.issue_number_text)
-        != context.current.issue_number_text
+        or (
+            not unnumbered
+            and normalize_issue_number_text(candidate.issue_number_text)
+            != context.current.issue_number_text
+        )
     ):
         raise ValueError(
             "This provider issue disagrees with the series or exact issue number. "
             "Choose another match; no links were changed."
         )
+    proof = None
+    if unnumbered:
+        await verify_unnumbered_issue(
+            registry, candidate, context.current.issue_number_text, context.series_year
+        )
+        proof = proof_token(registry)
     if any(
         cross.entity_kind is not MetadataEntityKind.ISSUE
         or any(
@@ -270,8 +292,11 @@ async def preview_issue_link(
             updated.runtime[query.source].policy.revision != revision
             or updated._unavailable(query.source, capability=SourceCapability.ISSUE_DETAILS)
             or context != await _context(session, issue_id, query.source)
+            or (proof is not None and proof != proof_token(updated))
         ):
             raise ValueError("The issue or source settings changed. Preview the match again.")
+        if proof is not None:
+            await recheck_one_shot(session, updated, context.current.series_id, issue_id)
         identity = ExternalIdentityRef(
             query.source.identity_namespace, MetadataEntityKind.ISSUE, query.external_id
         )
@@ -285,7 +310,7 @@ async def preview_issue_link(
                     ExactIdentityEvidence(
                         identity, IdentityEvidenceKind.PROVIDER_RESULT, query.source
                     ),
-                    _revision(context, query.source, revision),
+                    _revision(context, query.source, revision, proof=proof),
                     source_identity=identity,
                     parent_identity=parent,
                 ),
@@ -325,11 +350,19 @@ async def confirm_issue_link(
         current = await _context(session, issue_id, source)
         registry = await _registry(session, gcd_api_enabled=gcd_api_enabled)
         _parent(current, source)
+        digest_matches = digest == _revision(current, source, body.source_revision)
+        if not digest_matches and source.identity_namespace is IdentityNamespace.GCD:
+            proof = proof_token(registry)
+            digest_matches = proof is not None and digest == _revision(
+                current, source, body.source_revision, proof=proof
+            )
+            if digest_matches:
+                await recheck_one_shot(session, registry, current.current.series_id, issue_id)
         if (
             state.series.local_id != current.current.series_id
             or registry.runtime[source].policy.revision != body.source_revision
             or registry._unavailable(source, capability=SourceCapability.ISSUE_DETAILS)
-            or digest != _revision(current, source, body.source_revision)
+            or not digest_matches
         ):
             raise ValueError("The issue or source settings changed. Preview the match again.")
         receipt = await apply_identity_review(

@@ -16,6 +16,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
 from pullbox.services.metadata_assembly import (
     MetadataAssemblyError,
     MetadataCandidate,
@@ -46,6 +47,7 @@ async def fetch_metadata_snapshot(
     replace_managed: bool = False,
     parent_identities: Sequence[ExternalIdentityRef] = (),
     initial_candidates: Sequence[MetadataCandidate] = (),
+    reviewed_issue_year: int | None = None,
 ) -> MetadataRefreshSnapshot:
     """Fetch only attached identities and stop each domain at its first usable value.
 
@@ -73,6 +75,7 @@ async def fetch_metadata_snapshot(
     )
     policies = [runtime.policy for runtime in reader.runtime.values()]
     candidates: list[MetadataCandidate] = []
+    unnumbered: dict[MetadataSource, ProviderIssueRead] = {}
 
     def assemble(*, local: bool) -> MetadataSnapshot:
         return assemble_metadata(
@@ -186,11 +189,29 @@ async def fetch_metadata_snapshot(
             # Falling back would let provider priority conceal exact disagreement.
             raise MetadataAssemblyError("Source metadata requires review before refresh.")
         if result.status is SourceStatus.OK and result.data is not None:
-            candidates.append(result.data)
+            candidate = result.data
+            if (
+                reviewed_issue_year is not None
+                and isinstance(candidate, ProviderIssueRead)
+                and is_gcd_unnumbered(candidate)
+            ):
+                await verify_unnumbered_issue(
+                    reader,
+                    candidate,
+                    current.issue_number_text if current else None,
+                    reviewed_issue_year,
+                )
+                # Assemble descriptive fields under the proven library designation.
+                # GCD supplied no number: never attribute the local #1 to the provider.
+                requested_fields = requested_fields - {"issue_number_text"}
+                needed.discard("issue_number_text")
+                unnumbered[source] = candidate
+                candidate = candidate.model_copy(update={"issue_number_text": "1"})
+            candidates.append(candidate)
             snapshot = assemble(local=True)
     return MetadataRefreshSnapshot(
         snapshot=snapshot,
         outcomes=tuple(outcomes.values()),
         revisions=revisions,
-        candidates=tuple(candidates),
+        candidates=tuple(unnumbered.get(item.source, item) for item in candidates),
     )
