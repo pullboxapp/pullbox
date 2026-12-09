@@ -16,6 +16,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series
 from pullbox.services.direct_acquisition_planner_service import DirectAcquisitionPlanningError
+from pullbox.services.direct_one_shot_review import OneShotReview, SeriesLinkOffer
 from pullbox.services.direct_pack_review import legacy_pack_review_rows
 from pullbox.ui.intervention_context_loaders import (
     build_intervention_queue_filters,
@@ -656,6 +657,69 @@ def _direct_approval_failure_message(
     return "This direct result cannot be queued until its provider configuration is corrected."
 
 
+def _coverage_warning(
+    request: Request,
+    user: object,
+    pm: PendingMatch | None,
+    pending_id: int,
+    message: str,
+    offer: SeriesLinkOffer | OneShotReview | None,
+    *,
+    rechecked: bool = False,
+) -> Response:
+    return _templates().TemplateResponse(
+        request,
+        "partials/intervention_coverage_warning.html",
+        _ctx(
+            request,
+            user,
+            pending_id=pending_id,
+            issue_id=pm.issue_id if pm else None,
+            title=pm.release_title if pm else "",
+            message=message,
+            one_shot=offer if isinstance(offer, OneShotReview) else None,
+            series_link_offer=offer if isinstance(offer, SeriesLinkOffer) else None,
+            rechecked=rechecked,
+        ),
+        headers={
+            "HX-Retarget": "#intervention-action-feedback",
+            "HX-Reswap": "innerHTML",
+            "HX-Trigger-After-Settle": "intervention-coverage-warning",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post(
+    "/htmx/intervention/{pending_id}/recheck-one-shot",
+    include_in_schema=False,
+    response_class=HTMLResponse,
+)
+async def htmx_recheck_one_shot(
+    request: Request, pending_id: int, user: AuthenticatedUser, session: DbSession
+) -> Response:
+    from pullbox.services.intervention_service import InterventionService
+
+    pm = await session.get(PendingMatch, pending_id)
+    offer = None
+    if pm is None or pm.status != PendingMatchStatus.PENDING:
+        message = "This item is no longer pending. No download was started by this check."
+    else:
+        form = await request.form()
+        offer = await InterventionService().one_shot_offer(
+            session, pm, None, resume_token=str(form.get("return_token", ""))
+        )
+        message = (
+            f"{offer.provider_label} verifies this publication as a one-shot. "
+            "Review the file before downloading."
+            if isinstance(offer, OneShotReview)
+            else "Pullbox could not verify this unnumbered file as a one-shot. "
+            "The link may not match, or the review may have expired. "
+            "Find another result or reopen this item to check again. No download was started."
+        )
+    return _coverage_warning(request, user, pm, pending_id, message, offer, rechecked=True)
+
+
 @router.post(
     "/htmx/intervention/{pending_id}/approve",
     response_class=HTMLResponse,
@@ -750,25 +814,18 @@ async def htmx_intervention_approve(
             failure_code=exc.code,
         )
         if exc.code == "artifact_coverage_unverified" or one_shot is not None:
-            return _templates().TemplateResponse(
+            if exc.review_artifact is not None:
+                # Persist the failed plan before Metron uses its own rate-limit transaction.
+                await session.commit()
+            return _coverage_warning(
                 request,
-                "partials/intervention_coverage_warning.html",
-                _ctx(
-                    request,
-                    user,
-                    pending_id=pending_id,
-                    issue_id=pm.issue_id,
-                    title=release_title,
-                    message=str(exc)
-                    if exc.code == "one_shot_review_changed"
-                    else _direct_approval_failure_message(pm, exc),
-                    one_shot=await svc.one_shot_offer(session, pm, exc.review_artifact),
-                ),
-                headers={
-                    "HX-Retarget": "#intervention-action-feedback",
-                    "HX-Reswap": "innerHTML",
-                    "HX-Trigger-After-Settle": "intervention-coverage-warning",
-                },
+                user,
+                pm,
+                pending_id,
+                str(exc)
+                if exc.code == "one_shot_review_changed"
+                else _direct_approval_failure_message(pm, exc),
+                await svc.one_shot_offer(session, pm, exc.review_artifact),
             )
         return _templates().TemplateResponse(
             request,

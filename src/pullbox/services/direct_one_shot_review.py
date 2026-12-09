@@ -6,26 +6,20 @@ import hashlib
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from pydantic import ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 
 from pullbox.core.config_resolver import get_application_secret
-from pullbox.core.metadata_identity import IdentityNamespace
-from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.partial_issue import is_story_extract
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile
-from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
-from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState, Series
 from pullbox.providers.direct.contract import DirectArtifactRoute
-from pullbox.providers.metadata.gcd_local import GcdLocalSource
-from pullbox.services.gcd_local_activation import active_snapshot
-from pullbox.services.metadata_discovery import MetadataSourceError
+from pullbox.services.one_shot_catalogs import one_shot_catalogs
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -61,6 +55,56 @@ class OneShotFile:
     fingerprint: str
 
 
+@dataclass(frozen=True, slots=True)
+class SeriesLinkOffer:
+    series_id: int
+    token: str
+    sources: tuple[MetadataSource, ...]
+
+    @property
+    def label(self) -> str:
+        if len(self.sources) > 1:
+            return "Link series"
+        return (
+            "Link Metron series"
+            if self.sources == (MetadataSource.METRON_API,)
+            else "Link GCD series"
+        )
+
+
+def _link_signer() -> URLSafeTimedSerializer:
+    # This token can resume a preview, never confirm a download.
+    return URLSafeTimedSerializer(get_application_secret(), salt="one-shot-link-return-v1")
+
+
+def _return_binding(
+    attempt: DirectAcquisitionAttempt, pending_id: int, series_id: int
+) -> list[object]:
+    return [
+        pending_id,
+        attempt.id,
+        attempt.issue_id,
+        series_id,
+        attempt.provider_config_id,
+        attempt.provider_candidate_id,
+        attempt.progress_revision,
+    ]
+
+
+def returned_file(
+    token: str, attempt: DirectAcquisitionAttempt, pending_id: int, series_id: int
+) -> OneShotFile | None:
+    if not token or len(token) > 8192:
+        return None
+    try:
+        binding, file = _link_signer().loads(token, max_age=900)
+    except BadSignature:
+        return None
+    if binding != _return_binding(attempt, pending_id, series_id):
+        return None
+    return OneShotFile(**file)
+
+
 def review_file(artifacts: Sequence[DirectArtifact]) -> OneShotFile | None:
     if len(artifacts) != 1:
         return None
@@ -84,11 +128,16 @@ def review_file(artifacts: Sequence[DirectArtifact]) -> OneShotFile | None:
 class OneShotReview:
     title: str
     year: int
-    gcd_series_id: str
+    provider_series_id: str
     artifact_label: str
     size_bytes: int | None
     token: str
     evidence: str
+    source: MetadataSource
+
+    @property
+    def provider_label(self) -> str:
+        return "Metron" if self.source == MetadataSource.METRON_API else "GCD Local"
 
     def accepts(self, token: str) -> bool:
         try:
@@ -103,6 +152,18 @@ async def preview_one_shot(
     pending_id: int,
     file: OneShotFile,
 ) -> OneShotReview | None:
+    offer = await assess_one_shot(session, attempt, pending_id, file, offer_link=False)
+    return offer if isinstance(offer, OneShotReview) else None
+
+
+async def assess_one_shot(
+    session: AsyncSession,
+    attempt: DirectAcquisitionAttempt,
+    pending_id: int,
+    file: OneShotFile,
+    *,
+    offer_link: bool,
+) -> OneShotReview | SeriesLinkOffer | None:
     if (
         attempt.provider_identity != "pullbox.getcomics"
         or attempt.replace_existing_file
@@ -144,48 +205,21 @@ async def preview_one_shot(
         or _title_key(file.label) != title
     ):
         return None
-    link = await session.scalar(
-        select(SeriesExternalIdentity).where(
-            SeriesExternalIdentity.series_id == series.id,
-            SeriesExternalIdentity.identity_namespace == IdentityNamespace.GCD,
-            SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
-        )
-    )
-    if not link or not await session.scalar(
-        select(MetadataSourceConfig.enabled).where(MetadataSourceConfig.source == "gcd_local")
-    ):
-        return None
     if await session.scalar(
         select(func.count(Issue.id)).where(Issue.series_id == series.id)
     ) != 1 or await session.scalar(
         select(LibraryFile.id).where(LibraryFile.issue_id == issue.id).limit(1)
     ):
         return None
-    try:
-        catalog = await active_snapshot(session)
-        if not catalog:
-            return None
-        verified = await GcdLocalSource(catalog).one_shot_issue(link.external_id, series.year_start)
-    except (MetadataSourceError, ValidationError):
-        return None
-    if not verified or verified[1].strip().casefold() not in {"1", "[nn]"}:
-        return None
-    issue_links = await session.scalars(
-        select(IssueExternalIdentity).where(
-            IssueExternalIdentity.identity_namespace == IdentityNamespace.GCD,
-            or_(
-                IssueExternalIdentity.issue_id == issue.id,
-                IssueExternalIdentity.external_id == verified[0],
-            ),
-        )
+    proofs, sources = await one_shot_catalogs(
+        session, series, issue, series.year_start, offer_link=offer_link
     )
-    if any(
-        identity.issue_id != issue.id
-        or identity.external_id != verified[0]
-        or identity.verification_state != IdentityVerificationState.VERIFIED
-        for identity in issue_links
-    ):
-        return None
+    if not proofs:
+        if not sources:
+            return None
+        binding = _return_binding(attempt, pending_id, series.id)
+        return SeriesLinkOffer(series.id, _link_signer().dumps([binding, asdict(file)]), sources)
+    proof = proofs[0]
     binding = [
         pending_id,
         attempt.id,
@@ -195,19 +229,17 @@ async def preview_one_shot(
         series.id,
         title,
         series.year_start,
-        link.external_id,
-        link.revision,
-        verified[0],
-        catalog.sha256,
+        [asdict(item) for item in proofs],
         file.fingerprint,
     ]
     evidence = hashlib.sha256(json.dumps(binding).encode()).hexdigest()
     return OneShotReview(
         series.title,
         series.year_start,
-        link.external_id,
+        proof.series_id,
         file.label,
         file.size,
         _signer().dumps(evidence),
         evidence,
+        proof.source,
     )

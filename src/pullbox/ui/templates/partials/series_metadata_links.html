@@ -1,4 +1,3 @@
-{% from "components/dropdown_select.html" import dropdown_select %}
 <section class="rounded-lg border border-pb-border bg-pb-card p-4 space-y-3" data-testid="series-metadata-links" x-data="seriesMetadataLinks({{ series.id }})" aria-labelledby="series-metadata-heading">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div class="space-y-2">
@@ -37,44 +36,7 @@
         <header class="modal-header"><h2 id="series-link-title" class="modal-title">Link metadata provider</h2></header>
         <div class="modal-body space-y-4 p-5" :aria-busy="busy">
           <p class="text-sm text-pb-text-sec">Link another provider to this existing series. This does not add a series, rematch issues, or change files. Refresh metadata afterward to fill gaps using your source priority.</p>
-          <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
-          <p class="text-sm text-pb-text-sec" role="status" x-show="busy">Loading provider metadata...</p>
-          <div x-show="!candidate" class="space-y-4">
-            <p x-show="!sources.length" class="text-sm text-pb-text-sec">Every available provider is already linked, or no other provider is enabled. Enable another provider in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>, then return here.</p>
-            <form @submit.prevent="search(0)" class="space-y-3" x-show="sources.length">
-              <div><label for="series-link-source-trigger" class="field-label">Provider</label>
-                {{ dropdown_select(name="series-link-source", trigger_id="series-link-source-trigger", local_model="source", options_expression="sourceOptions()", local_on_change="resetSearch()", disabled_expression="busy") }}
-              </div>
-              <div><label for="series-link-query" class="field-label">Series title</label>
-                <input id="series-link-query" x-ref="linkQuery" type="search" class="input w-full" x-model="query" @input="resetSearch()" maxlength="300" :disabled="busy">
-              </div>
-              <button type="submit" class="btn-primary btn-sm" :disabled="busy || !query.trim()">Search provider</button>
-            </form>
-            <div class="space-y-2" data-testid="series-link-results">
-              <template x-for="result in results" :key="result.source + ':' + result.external_id">
-                <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
-                  <div class="min-w-0"><p class="text-sm font-semibold text-pb-text break-words" x-text="result.title"></p><p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p></div>
-                  <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="'Review ' + result.title">Review</button>
-                </article>
-              </template>
-              <p x-show="searched && !results.length" role="status" class="text-sm text-pb-text-sec">No matches found. Try a shorter title or another provider.</p>
-            </div>
-            <div class="flex items-center justify-between gap-2" x-show="searched && (offset > 0 || nextOffset !== null)">
-              <button type="button" class="btn-ghost btn-sm" @click="search(offset - 10)" :disabled="busy || offset === 0">Previous</button>
-              <span class="text-sm text-pb-text-sec" x-text="'Page ' + (offset / 10 + 1)"></span>
-              <button type="button" class="btn-ghost btn-sm" @click="search(nextOffset)" :disabled="busy || nextOffset === null">Next</button>
-            </div>
-          </div>
-          <div x-show="candidate" class="space-y-3" data-testid="series-link-review">
-            <h3 class="text-sm font-semibold text-pb-text" tabindex="-1" x-ref="reviewHeading">Confirm this is the same series</h3>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.current.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
-              <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.candidate.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
-            </div>
-            <p class="text-sm text-pb-text-sec">Check the title, publisher, and publication years. Providers may count editions differently. Linking does not combine their issue lists.</p>
-            <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
-            <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>
-          </div>
+          {% include "partials/series_link_picker_fields.html" %}
         </div>
         <footer class="modal-footer">
           <button type="button" class="btn-ghost" @click="closeLink()">Cancel</button>

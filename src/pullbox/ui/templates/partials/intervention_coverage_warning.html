@@ -1,28 +1,59 @@
 <section class="modal-panel library-browser-modal library-browser-modal--compact"
-         data-return-focus="intervention-approve-{{ pending_id }}" x-data="{ reviewing: false }">
+         data-return-focus="intervention-approve-{{ pending_id }}"
+         x-data="{% if series_link_offer %}interventionSeriesLink({{ series_link_offer.series_id }}, {{ series_link_offer.sources|tojson|forceescape }}){% else %}{ reviewing: false, picking: false, linked: false }{% endif %}"
+         {% if series_link_offer %}@keydown.escape="if (picking) { $event.preventDefault(); $event.stopPropagation(); cancelPick(); }"{% endif %}>
   <header class="modal-header">
-    <h2 id="intervention-coverage-title" class="library-browser-modal__title">Download not started</h2>
+    <h2 id="intervention-coverage-title" class="library-browser-modal__title">
+      <span x-show="!picking">Download not started</span>
+      {% if series_link_offer %}<span x-show="picking" x-cloak>{{ series_link_offer.label }}</span>{% endif %}
+    </h2>
   </header>
   <div class="modal-body library-browser-modal__body space-y-3 p-5 text-sm">
     <p class="break-words font-semibold">{{ title }}</p>
-    <p id="intervention-coverage-message">{{ message }}</p>
+    <p id="intervention-coverage-message" x-show="!picking && !linked"{% if rechecked %} role="status"{% endif %}>{% if series_link_offer %}GetComics returned one unnumbered file matching the title and year. No download was started.{% else %}{{ message }}{% endif %}</p>
+    {% if series_link_offer %}
+    <p x-show="!picking && !linked">Link this series to a metadata provider to check whether the unnumbered file is a one-shot.</p>
+    <div x-show="picking" x-cloak class="space-y-3">
+      <p>Choose the provider series that matches your library series. Linking does not start a download.</p>
+      <p x-show="loading" role="status">Loading available providers...</p>
+      {% include "partials/series_link_picker_fields.html" %}
+    </div>
+    <p x-show="linked && !recheckFailed" x-cloak role="status">Series linked. Rechecking this item for one-shot review.</p>
+    <p x-show="linked && recheckFailed" x-cloak role="alert">Series linked, but the recheck did not finish. Select Recheck linked series to try again. No download was started.</p>
+    {% endif %}
     {% if one_shot %}
     <div x-show="reviewing" x-cloak id="one-shot-review" class="space-y-2">
       <p><strong>File:</strong> {{ one_shot.artifact_label }}{% if one_shot.size_bytes %} ({{ one_shot.size_bytes|filesizeformat }}){% endif %}</p>
-      <p>Your linked GCD catalog identifies this {{ one_shot.year }} publication as a one-shot. The release title and year match, but the file is unnumbered.</p>
+      <p>{{ one_shot.provider_label }} identifies this {{ one_shot.year }} publication as a one-shot. The release title and year match, but the file is unnumbered.</p>
       <p>Download this file for issue #1? Pullbox will still check the archive and its metadata before importing.</p>
     </div>
     {% endif %}
   </div>
   <footer class="modal-footer flex-wrap">
-    <button type="button" class="btn-ghost" @click="$el.closest('dialog').close()">Close</button>
-    <form method="get" action="/issues/{{ issue_id }}" hx-boost="false">
+    <button type="button" class="btn-ghost" x-show="!picking" @click="$el.closest('dialog').close()"
+            {% if rechecked and not one_shot %}x-init="$nextTick(() => $el.focus())"{% endif %}>Close</button>
+    {% if issue_id %}
+    <form x-show="!picking && !linked" method="get" action="/issues/{{ issue_id }}" hx-boost="false">
       <input type="hidden" name="replacement" value="search">
       <button type="submit" class="btn-ghost">Find another result</button>
     </form>
+    {% endif %}
+    {% if series_link_offer %}
+    <button type="button" class="btn-ghost" x-ref="pick" x-show="!picking && !linked" @click="pick()">{{ series_link_offer.label }}</button>
+    <button type="button" class="btn-ghost" x-ref="cancelPick" x-show="picking" x-cloak @click="cancelPick()" :disabled="linking">Cancel</button>
+    <button type="button" class="btn-primary" x-show="picking && candidate" x-cloak
+            :disabled="busy || !candidate || !!conflict()" @click="confirm()">Link this series</button>
+    <form x-ref="recheck" x-show="linked" x-cloak hx-post="/htmx/intervention/{{ pending_id }}/recheck-one-shot"
+          @htmx:before-request="recheckFailed = false" @htmx:after-request="recheckFailed = !$event.detail.successful"
+          hx-target="#intervention-action-feedback" hx-swap="innerHTML" hx-sync="this:drop" hx-disabled-elt="find button">
+      <input type="hidden" name="return_token" value="{{ series_link_offer.token }}">
+      <button type="submit" x-ref="recheckButton" class="btn-ghost">Recheck linked series</button>
+    </form>
+    {% endif %}
     {% if one_shot %}
     <button type="button" class="btn-ghost" aria-controls="one-shot-review"
-            :aria-expanded="reviewing" @click="reviewing = !reviewing">Review as one-shot</button>
+            :aria-expanded="reviewing" @click="reviewing = !reviewing"
+            {% if rechecked %}x-init="$nextTick(() => $el.focus())"{% endif %}>Review as one-shot</button>
     <form x-show="reviewing" x-cloak hx-post="/htmx/intervention/{{ pending_id }}/approve"
           hx-target="#intervention-page" hx-swap="outerHTML" hx-include="#intervention-filter-form"
           hx-sync="this:drop" hx-disabled-elt="find button">

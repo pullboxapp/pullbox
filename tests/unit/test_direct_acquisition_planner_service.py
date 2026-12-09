@@ -213,8 +213,9 @@ async def test_transfer_recovery_skips_the_already_failed_primary_provider(
 
 
 @pytest.fixture
-async def session() -> AsyncGenerator[AsyncSession, None]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+async def session(request, tmp_path) -> AsyncGenerator[AsyncSession, None]:
+    db = tmp_path / "planner.db" if getattr(request, "param", None) == "disk" else ":memory:"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db}")
     async with engine.begin() as connection:
         await create_test_schema(connection)
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -699,6 +700,221 @@ async def test_planning_rejects_unsafe_volume_only_coverage(
     assert error.value.code == "artifact_coverage_unverified"
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "standard",
+        "wrong_year",
+        "no_count",
+        "ongoing",
+        "unknown_status",
+        "multi",
+        "partial",
+        "next_page",
+        "wrong_parent",
+        "wrong_number",
+        "timeout",
+        "rate_limited",
+        "issue_conflict",
+        "series_crosswalk",
+        "issue_crosswalk",
+        "stale",
+        "no_credentials",
+        "both_agree",
+        "both_issue_conflict",
+        "both_year_conflict",
+    ],
+)
+@pytest.mark.parametrize("session", ["disk"], indirect=True)
+async def test_metron_one_shot_verification(session, monkeypatch, failure, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from pullbox.core.encryption import encrypt_secret
+    from pullbox.core.metadata_identity import (
+        ExternalIdentityRef,
+        IdentityNamespace,
+        MetadataEntityKind,
+        MetadataSource,
+    )
+    from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+    from pullbox.models.metadata_source import MetadataSourceConfig
+    from pullbox.providers.metadata.metron import MetronSource
+    from pullbox.schemas.metadata_sources import (
+        MetadataFetch,
+        MetadataPage,
+        ProviderIssueRead,
+        ProviderSeriesRead,
+        SourceStatus,
+    )
+    from pullbox.services.direct_one_shot_review import assess_one_shot, review_file
+
+    src = MetadataSource.METRON_API
+    attempt = await session.get(DirectAcquisitionAttempt, 1)
+    attempt.provider_identity = "pullbox.getcomics"
+    provider = await session.get(DirectProviderConfig, 1)
+    provider.provider_id = "pullbox.getcomics"
+    attempt.state = DirectAcquisitionState.INTERVENTION
+    attempt.failure_code = "artifact_coverage_unverified"
+    title = "Planner Series"
+    attempt.candidate_snapshot = {
+        "display_title": f"{title} (2026)",
+        "parsed": {"year": 2026, "series_title": title, "issue_numbers": []},
+    }
+    session.add(
+        MetadataSourceConfig(
+            source=src.value,
+            enabled=True,
+            priority=1,
+            credential_secret=None if failure == "no_credentials" else encrypt_secret("fixture"),
+        )
+    )
+    session.add(
+        SeriesExternalIdentity(
+            series_id=1,
+            identity_namespace="metron",
+            external_id="71",
+            verification_state="stale" if failure == "stale" else "verified",
+            evidence_kind="user_selection",
+        )
+    )
+    if failure == "issue_conflict":
+        session.add(
+            IssueExternalIdentity(
+                issue_id=1,
+                identity_namespace="metron",
+                external_id="99",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    if failure in {"both_agree", "both_issue_conflict", "both_year_conflict"}:
+        import sqlite3
+        from contextlib import closing
+
+        from pullbox.models.config import SystemConfig
+        from pullbox.providers.metadata.gcd_local_database import validate_candidate
+        from pullbox.services.gcd_local_activation import ACTIVE_KEY
+        from tests.api.test_gcd_local import gcd_dump
+
+        path = gcd_dump(tmp_path / "gcd.db")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER")
+            db.execute("ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT")
+            db.execute(
+                "UPDATE gcd_series SET is_singleton=1, publishing_format='one-shot', "
+                "year_began=? WHERE id=3001",
+                (2025 if failure == "both_year_conflict" else 2026,),
+            )
+        snapshot = await validate_candidate(str(path))
+        session.add_all(
+            [
+                SystemConfig(key=ACTIVE_KEY, value=snapshot.model_dump_json()),
+                MetadataSourceConfig(
+                    source="gcd_local",
+                    enabled=True,
+                    priority=2,
+                    settings={"database_path": snapshot.path},
+                ),
+                SeriesExternalIdentity(
+                    series_id=1,
+                    identity_namespace="gcd",
+                    external_id="3001",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                ),
+            ]
+        )
+    await session.commit()
+    profile = ProviderSeriesRead(
+        source=src,
+        identity_namespace=src.identity_namespace,
+        external_id="71",
+        title=title,
+        year_start=2025 if failure == "wrong_year" else 2026,
+        series_type="standard" if failure == "standard" else "one_shot",
+        issue_count=None if failure == "no_count" else 1,
+        status={"ongoing": "continuing", "unknown_status": None}.get(failure, "ended"),
+        cross_identities=[
+            ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.SERIES, "123")
+        ]
+        if failure == "series_crosswalk"
+        else [],
+    )
+    member = ProviderIssueRead(
+        source=src,
+        identity_namespace=src.identity_namespace,
+        external_id="88",
+        series_external_id="72" if failure == "wrong_parent" else "71",
+        issue_number_text="2" if failure == "wrong_number" else "1",
+        cross_identities=[
+            ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.ISSUE, "123")
+        ]
+        if failure == "issue_crosswalk"
+        else [],
+    )
+    if failure in {"both_agree", "both_issue_conflict"}:
+        member.cross_identities = [
+            ExternalIdentityRef(
+                IdentityNamespace.GCD,
+                MetadataEntityKind.ISSUE,
+                "10" if failure == "both_issue_conflict" else "15",
+            )
+        ]
+    series_read = AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=profile))
+    issues_read = AsyncMock(
+        return_value=MetadataFetch(
+            status=SourceStatus(failure)
+            if failure in {"timeout", "rate_limited"}
+            else SourceStatus.OK,
+            data=None
+            if failure in {"timeout", "rate_limited"}
+            else MetadataPage(
+                results=[member],
+                total=2 if failure == "multi" else 1,
+                next_page=2 if failure == "next_page" else None,
+                truncated=failure == "partial",
+            ),
+        )
+    )
+    monkeypatch.setattr(MetronSource, "series", series_read)
+    monkeypatch.setattr(MetronSource, "issues", issues_read)
+    response = _generic_response()
+    response.artifacts[0].coverage = DirectArtifactCoverage(description=title)
+    response.quota = DirectQuotaStatus(remaining=22, limit=25, window_seconds=64_800)
+    file = review_file(response.artifacts)
+    assert file is not None
+
+    async def assess():
+        return await assess_one_shot(session, attempt, 327, file, offer_link=True)
+
+    result = await assess()
+    if failure not in {None, "both_agree"}:
+        assert result is None
+        if failure in {"no_credentials", "stale"}:
+            series_read.assert_not_awaited()
+    else:
+        assert result and result.source == src and result.provider_series_id == "71"
+        review_token = result.token
+        member.external_id = "89"
+        changed = await assess()
+        assert changed and not changed.accepts(review_token)
+        assert not attempt.artifact_attempts
+        member.external_id = "88"
+        planned = await plan_direct_acquisition(
+            session,
+            acquisition_id=1,
+            one_shot=(327, review_token),
+            provider_client_factory=lambda **_: _ResolveClient(response),
+            provider_secret_loader=lambda _: _provider_material(),
+            now=lambda: NOW,
+        )
+        assert planned.plan.complete
+        proof = attempt.plan_snapshot["one_shot_review"]
+        assert proof["source"] == "metron_api" and proof["series_external_id"] == "71"
+        assert "gcd_series_id" not in proof
+
+
 @pytest.mark.asyncio
 async def test_verified_one_shot_needs_fresh_explicit_confirmation(session, tmp_path):
     import sqlite3
@@ -706,16 +922,25 @@ async def test_verified_one_shot_needs_fresh_explicit_confirmation(session, tmp_
     from functools import partial
     from unittest.mock import AsyncMock
 
-    from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
+    from pullbox.core.encryption import encrypt_secret
+    from pullbox.core.metadata_identity import MetadataSource
     from pullbox.core.metadata_identity_state import IdentityVerificationState
     from pullbox.models.config import SystemConfig
     from pullbox.models.metadata_identity import SeriesExternalIdentity
     from pullbox.models.metadata_source import MetadataSourceConfig
     from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+    from pullbox.models.user import User
     from pullbox.providers.metadata.gcd_local_database import validate_candidate
-    from pullbox.services.direct_one_shot_review import preview_one_shot
+    from pullbox.schemas.metadata_sources import SeriesPreviewQuery
+    from pullbox.schemas.series_metadata_links import SeriesLinkConfirm
+    from pullbox.services.direct_one_shot_review import (
+        OneShotReview,
+        SeriesLinkOffer,
+        preview_one_shot,
+    )
     from pullbox.services.gcd_local_activation import ACTIVE_KEY
     from pullbox.services.intervention_service import InterventionService
+    from pullbox.services.series_metadata_links import confirm_series_link, preview_series_link
     from tests.api.test_gcd_local import gcd_dump
 
     path = gcd_dump(tmp_path / "gcd.db")
@@ -723,14 +948,17 @@ async def test_verified_one_shot_needs_fresh_explicit_confirmation(session, tmp_
         db.executescript("""
           ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
           ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
-          UPDATE gcd_series SET year_began=2006, is_singleton=1,
+          UPDATE gcd_series SET name='Civil War: Opening Shot', year_began=2006, is_singleton=1,
             publishing_format='one-shot; giveaway'
             WHERE id=3001;
           UPDATE gcd_issue SET number='[nn]' WHERE id=15;
         """)
     snap = await validate_candidate(str(path))
     session.add(SystemConfig(key=ACTIVE_KEY, value=snap.model_dump_json()))
-    session.add(MetadataSourceConfig(source="gcd_local", enabled=True, priority=1, settings={}))
+    config = MetadataSourceConfig(
+        source="gcd_local", enabled=True, priority=1, settings={"database_path": snap.path}
+    )
+    session.add_all([config, User(id=1, username="fixture", password_hash="unused")])
     title = "Civil War: Opening Shot Sketchbook"
     series = await session.get(Series, 1)
     series.title, series.year_start = title, 2006
@@ -770,15 +998,71 @@ async def test_verified_one_shot_needs_fresh_explicit_confirmation(session, tmp_
         await svc.approve_match(session, pm.id)
     assert blocked.value.review_artifact is not None
     assert await preview_one_shot(session, attempt, 327, blocked.value.review_artifact) is None
-    link = SeriesExternalIdentity(
-        series_id=1,
-        identity_namespace=IdentityNamespace.GCD,
-        external_id="3001",
-        evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
-        verification_state=IdentityVerificationState.VERIFIED,
+    offer = await svc.one_shot_offer(session, pm, blocked.value.review_artifact)
+    assert isinstance(offer, SeriesLinkOffer) and offer.series_id == series.id
+    assert offer.sources == (MetadataSource.GCD_LOCAL,)
+
+    metron = MetadataSourceConfig(
+        source="metron_api", enabled=True, priority=2, credential_secret=encrypt_secret("fixture")
     )
-    session.add(link)
+    session.add(metron)
     await session.flush()
+    both = await svc.one_shot_offer(session, pm, blocked.value.review_artifact)
+    assert isinstance(both, SeriesLinkOffer) and set(both.sources) == {
+        MetadataSource.GCD_LOCAL,
+        MetadataSource.METRON_API,
+    }
+    config.enabled = False
+    only = await svc.one_shot_offer(session, pm, blocked.value.review_artifact)
+    assert isinstance(only, SeriesLinkOffer) and only.sources == (MetadataSource.METRON_API,)
+    config.enabled, metron.enabled = True, False
+    assert await svc.one_shot_offer(session, pm, None, resume_token="invalid") is None
+    attempt.progress_revision += 1
+    assert await svc.one_shot_offer(session, pm, None, resume_token=offer.token) is None
+    attempt.progress_revision -= 1
+    series.year_start = 2005
+    assert await svc.one_shot_offer(session, pm, blocked.value.review_artifact) is None
+    series.year_start = 2006
+    config.enabled = False
+    assert await svc.one_shot_offer(session, pm, blocked.value.review_artifact) is None
+    config.enabled = True
+    pm.status = PendingMatchStatus.REJECTED
+    assert await svc.one_shot_offer(session, pm, None, resume_token=offer.token) is None
+    pm.status = PendingMatchStatus.PENDING
+    await session.commit()
+    preview = await preview_series_link(
+        session,
+        1,
+        SeriesPreviewQuery(source=MetadataSource.GCD_LOCAL, external_id="3001"),
+        gcd_api_enabled=False,
+    )
+    assert preview.candidate.title == "Civil War: Opening Shot"
+    await confirm_series_link(
+        session,
+        1,
+        SeriesLinkConfirm(
+            event_id=preview.review.event_id,
+            fingerprint=preview.review.fingerprint,
+            review_revision=preview.review.review_revision,
+            source_revision=preview.source_revision,
+        ),
+        user_id=1,
+        gcd_api_enabled=False,
+    )
+    await session.commit()
+    await session.refresh(pm)
+    await session.refresh(attempt)
+    await session.refresh(attempt, ["artifact_attempts"])
+    link = await session.scalar(
+        select(SeriesExternalIdentity).where(
+            SeriesExternalIdentity.series_id == 1,
+            SeriesExternalIdentity.identity_namespace == "gcd",
+        )
+    )
+    assert link and link.verification_state == IdentityVerificationState.VERIFIED
+    link.external_id = "999999"
+    assert await svc.one_shot_offer(session, pm, None, resume_token=offer.token) is None
+    link.external_id = "3001"
     original = attempt.candidate_snapshot
     for patch in [
         {"year": None},
@@ -791,11 +1075,16 @@ async def test_verified_one_shot_needs_fresh_explicit_confirmation(session, tmp_
     attempt.candidate_snapshot = original
     link.verification_state = IdentityVerificationState.STALE
     await session.flush()
+    assert await svc.one_shot_offer(session, pm, None, resume_token=offer.token) is None
     assert await preview_one_shot(session, attempt, 327, blocked.value.review_artifact) is None
     link.verification_state = IdentityVerificationState.VERIFIED
     await session.flush()
     review = await preview_one_shot(session, attempt, 327, blocked.value.review_artifact)
     assert review and review.year == 2006
+    resumed = await svc.one_shot_offer(session, pm, None, resume_token=offer.token)
+    assert isinstance(resumed, OneShotReview) and resumed.evidence == review.evidence
+    assert pm.status == PendingMatchStatus.PENDING and not attempt.artifact_attempts
+    runner.dispatch.assert_not_awaited()
     response.artifacts.append(artifact.model_copy(update={"artifact_id": "different-file"}))
     with pytest.raises(DirectAcquisitionPlanningError) as ambiguous:
         await plan_direct_acquisition(session, **kwargs, one_shot=(327, review.token))

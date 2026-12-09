@@ -301,12 +301,15 @@ async def confirm(
     settings: Settings,
 ) -> IdentityReviewReceiptRead:
     try:
-        return await confirm_series_link(
+        receipt = await confirm_series_link(
             session,
             series_id,
             body,
             user_id=user.id,
             gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         )
+        # The intervention dialog rechecks this link in a separate request immediately.
+        await session.commit()
+        return receipt
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc

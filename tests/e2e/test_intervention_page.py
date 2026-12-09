@@ -15,17 +15,35 @@ pytestmark = pytest.mark.e2e
 class TestInterventionPage:
     """Behavior-first E2E checks for the intervention shell."""
 
+    @pytest.mark.parametrize(
+        ("sources", "selected", "link_label", "verified_after_link"),
+        [
+            (["gcd_local"], "gcd_local", "Link GCD series", True),
+            (["metron_api"], "metron_api", "Link Metron series", True),
+            (["gcd_local", "metron_api"], "metron_api", "Link series", True),
+            (["gcd_local", "metron_api"], "gcd_local", "Link series", False),
+        ],
+    )
     def test_unverified_coverage_modal_preserves_queue(
-        self, authed_page, seeded_server, live_server, monkeypatch
+        self,
+        authed_page,
+        seeded_server,
+        live_server,
+        monkeypatch,
+        sources,
+        selected,
+        link_label,
+        verified_after_link,
     ):
         from unittest.mock import AsyncMock
 
+        from pullbox.core.metadata_identity import MetadataSource
         from pullbox.database import get_session_factory
         from pullbox.models.pending_match import PendingMatch
         from pullbox.services.direct_acquisition_planner_service import (
             DirectAcquisitionPlanningError,
         )
-        from pullbox.services.direct_one_shot_review import OneShotReview
+        from pullbox.services.direct_one_shot_review import OneShotReview, SeriesLinkOffer
         from pullbox.services.intervention_service import InterventionService
 
         title = "Civil War - Opening Shot Sketchbook (2006)"
@@ -70,6 +88,7 @@ class TestInterventionPage:
                 expect(find_result).to_be_visible()
                 assert "btn-ghost" in find_result.evaluate("el => Array.from(el.classList)")
                 expect(dialog.get_by_role("button", name="Review as one-shot")).to_have_count(0)
+                expect(dialog.get_by_role("button", name="Link GCD series")).to_have_count(0)
                 if dismiss == "Escape":
                     page.keyboard.press("Escape")
                 else:
@@ -80,26 +99,111 @@ class TestInterventionPage:
             assert approval.await_count == 2
             confirm = AsyncMock()
             monkeypatch.setattr(InterventionService, "confirm_one_shot", confirm)
-            monkeypatch.setattr(
-                InterventionService,
-                "one_shot_offer",
-                AsyncMock(
-                    return_value=OneShotReview(
-                        title,
-                        2006,
-                        "18798",
-                        "Opening Shot Sketchbook",
-                        100,
-                        "preview-token",
-                        "binding",
+            verified_offer = OneShotReview(
+                title,
+                2006,
+                "18798",
+                "Opening Shot Sketchbook",
+                100,
+                "preview-token",
+                "binding",
+                MetadataSource(selected),
+            )
+
+            async def offer(session, pending, file, *, resume_token=None):
+                assert pending.id == row_id
+                if resume_token is None:
+                    return SeriesLinkOffer(
+                        1, "return-to-this-item", tuple(map(MetadataSource, sources))
                     )
+                assert resume_token == "return-to-this-item" and file is None
+                return verified_offer if verified_after_link else None
+
+            monkeypatch.setattr(InterventionService, "one_shot_offer", AsyncMock(side_effect=offer))
+            result = dict(
+                source=selected,
+                identity_namespace=MetadataSource(selected).identity_namespace,
+                external_id="18798",
+                title="Civil War: Opening Shot",
+                year_start=2006,
+                issue_count=1,
+            )
+            page.route(
+                "**/series/1/metadata-links",
+                lambda route: route.fulfill(
+                    json={
+                        "current": {"title": title},
+                        "identities": [],
+                        "sources": [
+                            {"source": "comicvine_api", "label": "ComicVine"},
+                            {"source": "gcd_local", "label": "GCD Local"},
+                            {"source": "metron_api", "label": "Metron"},
+                        ],
+                    }
                 ),
             )
+
+            def search_provider(route):
+                assert route.request.post_data_json["sources"] == [selected]
+                route.fulfill(
+                    json={
+                        "results": [result],
+                        "sources": [{"source": selected, "status": "ok", "next_offset": None}],
+                    }
+                )
+
+            page.route("**/api/v1/metadata/search", search_provider)
+            page.route(
+                "**/series/1/metadata-links/preview",
+                lambda route: route.fulfill(
+                    json={
+                        "current": {"title": title},
+                        "candidate": result,
+                        "source_revision": 1,
+                        "review": {"event_id": 2, "fingerprint": "fixture", "review_revision": 1},
+                    }
+                ),
+            )
+            page.route(
+                "**/series/1/metadata-links/confirm",
+                lambda route: route.fulfill(json={"event_id": 2, "replayed": False}),
+            )
             trigger.click()
+            link = dialog.get_by_role("button", name=link_label, exact=True)
+            link.click()
+            picker = page.get_by_role("dialog", name=link_label, exact=True)
+            picker.get_by_role("button", name="Cancel").click()
+            expect(link).to_be_focused()
+            link.click()
+            provider_label = "Metron" if selected == "metron_api" else "GCD Local"
+            if len(sources) > 1:
+                expect(picker.get_by_role("radio", name="ComicVine")).to_have_count(0)
+                picker.get_by_role("radio", name=provider_label, exact=True).check()
+            else:
+                expect(picker.get_by_text("Provider: " + provider_label)).to_be_visible()
+            picker.get_by_role("button", name="Search provider").click()
+            pick_result = picker.get_by_role("button", name="Review Civil War: Opening Shot")
+            expect(pick_result).to_be_visible()
+            pick_result.click()
+            picker.get_by_role("button", name="Link this series").click()
+            if not verified_after_link:
+                expect(dialog).to_contain_text("could not verify this unnumbered file")
+                expect(dialog.get_by_role("button", name="Review as one-shot")).to_have_count(0)
+                expect(dialog.get_by_role("button", name="Confirm and download")).to_have_count(0)
+                expect(link).to_have_count(0)
+                expect(find_result).to_be_visible()
+                assert approval.await_count == 3
+                confirm.assert_not_awaited()
+                return
+            expect(dialog.get_by_role("button", name="Review as one-shot")).to_be_visible()
+            expect(link).to_have_count(0)
+            assert approval.await_count == 3
+            confirm.assert_not_awaited()
             confirm_button = dialog.get_by_role("button", name="Confirm and download")
             expect(confirm_button).not_to_be_visible()
             dialog.get_by_role("button", name="Review as one-shot").click()
             expect(dialog).to_contain_text("File: Opening Shot Sketchbook")
+            expect(dialog).to_contain_text(provider_label + " identifies")
             expect(confirm_button).to_be_visible()
             confirm.assert_not_awaited()
             confirm_button.click()

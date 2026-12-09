@@ -209,9 +209,6 @@ async def plan_direct_acquisition(
             deadline=clock() + timedelta(seconds=_RESOLVE_SECONDS),
             now=clock,
         )
-        if response.quota is not None:
-            record_provider_quota(provider, response.quota, observed_at=clock())
-        host_configs = await _load_host_configs(session)
         title_only_override = _allows_title_only_coverage(attempt, response.artifacts)
         review = None
         reviewed_file = None
@@ -224,12 +221,17 @@ async def plan_direct_acquisition(
                 and attempt.failure_code == "artifact_coverage_unverified"
                 else None
             )
+        # Record quota after catalog reads so the Metron admission check can write independently.
+        if response.quota is not None:
+            record_provider_quota(provider, response.quota, observed_at=clock())
+        if one_shot is not None:
             if not review or not review.accepts(one_shot[1]):
                 raise DirectAcquisitionPlanningError(
                     "one_shot_review_changed",
                     "The one-shot evidence changed or expired. Review the result again.",
                 )
             title_only_override = True
+        host_configs = await _load_host_configs(session)
         resolved_routes = _build_route_options(
             attempt,
             provider,
@@ -307,7 +309,8 @@ async def plan_direct_acquisition(
             snapshot["one_shot_review"] = {
                 "pending_id": one_shot[0],
                 "file": reviewed_file.fingerprint,
-                "gcd_series_id": review.gcd_series_id,
+                "source": review.source.value,
+                "series_external_id": review.provider_series_id,
             }
         record_acquisition_plan(
             attempt,

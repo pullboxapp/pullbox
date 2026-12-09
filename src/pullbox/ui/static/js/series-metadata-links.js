@@ -3,6 +3,41 @@ function seriesMetadataLinks(seriesId) {
   return metadataEntityLinks("series", seriesId);
 }
 
+function interventionSeriesLink(seriesId, eligibleSources) {
+  return {
+    ...seriesMetadataLinks(seriesId),
+    reviewing: false, picking: false, linked: false, recheckFailed: false,
+    init: function () {}, // Load the picker only when the operator opens it.
+    pick: async function () {
+      this.picking = true;
+      this.resetSearch();
+      this.sources = [];
+      this.open = true;
+      await this.load();
+      if (!this.picking || this.disposed) return;
+      this.sources = this.sources.filter(item => eligibleSources.includes(item.source));
+      this.source = this.sources.length ? this.sources[0].source : "";
+      if (this.linksUnavailable) this.error = "Could not load the available providers. Cancel and try again.";
+      this.$nextTick(() => (this.source ? this.$refs.linkQuery : this.$refs.cancelPick).focus());
+    },
+    cancelPick: function () {
+      if (this.linking) return;
+      this.open = this.picking = false;
+      this.readGeneration++;
+      this.resetSearch();
+      this.$nextTick(() => this.$refs.pick.focus());
+    },
+    afterLinked: function () {
+      this.open = this.picking = false;
+      this.linked = true;
+      this.$nextTick(() => {
+        this.$refs.recheckButton.focus();
+        this.$refs.recheck.requestSubmit();
+      });
+    },
+  };
+}
+
 function issueMetadataLinks(issueId) {
   return metadataEntityLinks("issues", issueId);
 }
@@ -203,6 +238,7 @@ function metadataEntityLinks(kind, localId) {
           review_revision: candidate.review.review_revision, source_revision: candidate.source_revision,
         });
         if (this.disposed) return;
+        if (this.afterLinked) { this.afterLinked(); return; }
         await this.load();
         this.candidate = null;
         this.results = [];

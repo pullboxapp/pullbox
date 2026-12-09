@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - When GetComics can't identify which issue a file contains, Intervention now
-  offers **Find another result**. For a single unnumbered file matching the
-  exact title and release year of a verified GCD-linked one-shot, you can
+  offers **Find another result**. If a verified series link is missing, choose
+  GCD Local or Metron in the series picker and return to the same pending
+  item without starting a download. For a single unnumbered file matching the
+  exact title and release year of a verified one-shot, you can
   review the file and confirm the download without bypassing archive or
   metadata checks.
 

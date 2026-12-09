@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from pullbox.providers.artifact_hosts.contract import HostResolutionRequest
     from pullbox.providers.base import ReleaseResult
     from pullbox.services.airdcpp_search_types import DcValidatedCandidate
-    from pullbox.services.direct_one_shot_review import OneShotFile, OneShotReview
+    from pullbox.services.direct_one_shot_review import OneShotFile, OneShotReview, SeriesLinkOffer
     from pullbox.services.direct_search_coordinator import DirectValidatedCandidate
     from pullbox.services.download_service import DownloadService
     from pullbox.services.release_validator import ValidationResult
@@ -444,17 +444,38 @@ class InterventionService:
         return download
 
     async def one_shot_offer(
-        self, session: AsyncSession, pm: PendingMatch, file: OneShotFile | None
-    ) -> OneShotReview | None:
-        from pullbox.services.direct_one_shot_review import preview_one_shot
+        self,
+        session: AsyncSession,
+        pm: PendingMatch,
+        file: OneShotFile | None,
+        *,
+        resume_token: str | None = None,
+    ) -> OneShotReview | SeriesLinkOffer | None:
+        from pullbox.models.issue import Issue
+        from pullbox.services.direct_one_shot_review import assess_one_shot, returned_file
 
-        if file is None or pm.status != PendingMatchStatus.PENDING:
+        if (file is None and not resume_token) or pm.status != PendingMatchStatus.PENDING:
             return None
         attempt_id = _direct_attempt_id(pm)
-        attempt = await session.get(DirectAcquisitionAttempt, attempt_id) if attempt_id else None
-        if not attempt or attempt.issue_id != pm.issue_id:
+        if not attempt_id:
             return None
-        return await preview_one_shot(session, attempt, pm.id, file)
+        attempt = await session.scalar(
+            select(DirectAcquisitionAttempt).where(
+                DirectAcquisitionAttempt.id == attempt_id,
+                DirectAcquisitionAttempt.issue_id == pm.issue_id,
+                DirectAcquisitionAttempt.state == DirectAcquisitionState.INTERVENTION,
+                DirectAcquisitionAttempt.failure_code == "artifact_coverage_unverified",
+                ~DirectAcquisitionAttempt.artifact_attempts.any(),
+            )
+        )
+        if not attempt:
+            return None
+        if resume_token is not None:
+            series_id = await session.scalar(select(Issue.series_id).where(Issue.id == pm.issue_id))
+            file = returned_file(resume_token, attempt, pm.id, series_id) if series_id else None
+        if not file:
+            return None
+        return await assess_one_shot(session, attempt, pm.id, file, offer_link=resume_token is None)
 
     async def confirm_one_shot(
         self, session: AsyncSession, pm: PendingMatch, token: str
