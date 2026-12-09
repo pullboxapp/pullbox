@@ -556,7 +556,9 @@ async def test_review_reuses_copy_or_restores_retained_download(
     )
     original = source.read_bytes()
     async with factory() as session:
-        prepared = await prepare_direct_metadata_recovery(session, pending_id)
+        prepared = await prepare_direct_metadata_recovery(
+            session, pending_id, offer_field_repair=True
+        )
         assert prepared is not None, "Recovery has no retained-file metadata review"
         assert prepared.preview.editor_available is (remove_copy or suffix == ".cbz")
         assert not prepared.preview.editor_fields
@@ -703,6 +705,53 @@ async def test_recovery_reset_commits_only_with_resolution(
             await prepare_file_metadata(session, issue_id, editor=IssueMetadataEditorReview())
         ).preview.editor_fields
         assert not next(f for f in fields if f.key == "issue.title").overridden
+
+
+@pytest.mark.usefixtures("paired_download_setting")
+@pytest.mark.parametrize("remove_copy", [False, True])
+async def test_recovery_opens_field_editor_for_unselectable_rating(
+    identity_probe_db, tmp_path, remove_copy
+):
+    _, factory, _ = identity_probe_db
+    attempt, artifact, issue_id, source = await direct_artifact(factory, tmp_path)
+    with ZipFile(source, "w") as z:
+        z.writestr("page.jpg", b"page bytes")
+        z.writestr(
+            "ComicInfo.xml",
+            "<ComicInfo><Number>50-X</Number><AgeRating>PG</AgeRating></ComicInfo>",
+        )
+    original = source.read_bytes()
+    assert (
+        await execute(factory, tmp_path, attempt, artifact)
+    ).state is DirectAcquisitionState.INTERVENTION
+    async with factory.begin() as session:
+        pending = (await session.scalar(select(PendingMatch))).id
+        file = await session.scalar(select(LibraryFile))
+        path = Path(file.file_path)
+        if remove_copy:
+            path.unlink()
+            await session.delete(file)
+            (await session.get(Issue, issue_id)).status = IssueStatus.WANTED
+    async with factory() as session:
+        result = await prepare_direct_metadata_recovery(session, pending, offer_field_repair=True)
+        assert not result.preview.ready
+        rating = next(
+            (f for f in result.preview.editor_fields if f.key == "issue.age_rating"), None
+        )
+        assert rating is not None and rating.editable and rating.differs and not rating.selected
+        assert "Teen" in rating.allowed_values and "PG" not in rating.allowed_values
+        assert any(o.value == "PG" and not o.selectable for o in rating.options)
+        edit = IssueMetadataEditorReview.model_validate(
+            {"edits": {"age_rating": {"source": "custom", "value": "Teen"}}}
+        )
+        result = await prepare_direct_metadata_recovery(session, pending, editor=edit)
+        assert result.preview.ready
+        assert (await session.get(PendingMatch, pending)).status == "pending"
+    assert source.read_bytes() == original
+    if remove_copy:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == original
 
 
 @pytest.mark.usefixtures("paired_download_setting")

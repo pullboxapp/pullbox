@@ -381,6 +381,13 @@ async def _check_source(owner: RecoveryOwner) -> dict[str, int | str] | None:
         ) from exc
 
 
+def _needs_rating_editor(conflicts: list[FileMetadataConflict]) -> bool:
+    return any(
+        conflict.key == "xml.AgeRating" and not any(o.selectable for o in conflict.options)
+        for conflict in conflicts
+    )
+
+
 async def prepare_direct_metadata_recovery(
     session: AsyncSession,
     pending_id: int,
@@ -425,6 +432,10 @@ async def prepare_direct_metadata_recovery(
             prepared = await prepare_file_metadata(session, owner.issue_id, editor=editor)
             if prepared.preview.ready:
                 raise
+        else:
+            if can_offer_repair and _needs_rating_editor(prepared.preview.conflicts):
+                editor = IssueMetadataEditorReview()
+                prepared = await prepare_file_metadata(session, owner.issue_id, editor=editor)
         if prepared.target.binding.library_file_id != owner.file_id:
             raise DirectMetadataRecoveryError("The library file changed. Preview again.")
         try:
@@ -474,6 +485,12 @@ async def prepare_direct_metadata_recovery(
             reviewed = await preview_manual_import_metadata(plan, owner.source, {}, editor=editor)
             if reviewed.preview.ready:
                 raise
+        else:
+            if can_offer_repair and _needs_rating_editor(reviewed.preview.conflicts):
+                editor = IssueMetadataEditorReview()
+                reviewed = await preview_manual_import_metadata(
+                    plan, owner.source, {}, editor=editor
+                )
         preview = DirectMetadataRecoveryPreview(
             issue_id=owner.issue_id,
             file_name=owner.source.name,

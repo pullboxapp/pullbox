@@ -8,6 +8,63 @@ from tests.e2e.accessibility import assert_no_axe_violations
 pytestmark = pytest.mark.e2e
 
 
+def test_recovery_can_correct_unselectable_rating_in_dialog(authed_page, seeded_server):
+    page = authed_page
+    endpoint = "**/api/v1/intervention/325/file-metadata"
+    page.route(endpoint + "/job", lambda route: route.fulfill(json={"job": None}))
+    requests = []
+
+    def preview(route):
+        body = route.request.post_data_json
+        requests.append(body)
+        ready = body.get("editor", {}).get("edits") == {
+            "age_rating": {"source": "custom", "value": "Teen"}
+        }
+        route.fulfill(
+            json={
+                "issue_id": 1,
+                "file_name": "Wolverine Paradise 002.cbz",
+                "ready": ready,
+                "review_key": "b" * 64 if ready else "a" * 64,
+                "editor_available": True,
+                "editor_fields": [
+                    {
+                        "key": "issue.age_rating",
+                        "label": "Age rating",
+                        "input_type": "text",
+                        "editable": True,
+                        "differs": True,
+                        "allowed_values": ["Unknown", "Everyone", "Teen"],
+                        "options": [
+                            {"source": "ComicInfo.xml", "value": "PG", "selectable": False}
+                        ],
+                    }
+                ],
+            }
+        )
+
+    page.route(endpoint + "/preview", preview)
+    page.goto(f"{seeded_server}/intervention?tab=recovery")
+    page.evaluate(
+        "window.dispatchEvent(new CustomEvent('review-direct-metadata', {detail: {pendingId: 325}}))"
+    )
+    dialog = page.get_by_role("dialog", name="Recover downloaded file")
+    expect(dialog.get_by_text("This rating has no exact equivalent", exact=False)).to_be_visible()
+    finish = dialog.get_by_role("button", name="Finish recovery", exact=True)
+    expect(finish).to_be_disabled()
+    dialog.get_by_role("checkbox", name="Update Age rating", exact=True).check()
+    dialog.get_by_role("button", name="Value source for Age rating").click()
+    page.get_by_role("option", name="Enter correction", exact=True).click()
+    dialog.get_by_role("button", name="New Age rating").click()
+    page.get_by_role("option", name="Teen", exact=True).click()
+    dialog.get_by_role("button", name="Update preview").click()
+    expect(finish).to_be_enabled()
+    assert requests == [
+        {"offer_field_repair": True},
+        {"editor": {"edits": {"age_rating": {"source": "custom", "value": "Teen"}}}},
+    ]
+
+
 def test_partial_queue_dismiss_confirmation(authed_page, seeded_server):
     from pullbox.database import get_session_factory
     from pullbox.models.pending_match import PendingMatch

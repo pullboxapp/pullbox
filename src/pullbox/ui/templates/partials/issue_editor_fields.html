@@ -22,6 +22,11 @@
     <p class="text-xs text-pb-text-sec" x-show="field.overridden">Manual correction</p>
     <p class="text-sm text-pb-text whitespace-pre-wrap break-words max-h-32 overflow-y-auto" x-text="(field.key.startsWith('xml.') ? 'Embedded: ' : 'Library: ') + (editorValueLabel(field, field.current) || 'Not set')"></p>
     <p class="text-xs text-pb-text-sec" x-show="field.current_source_label" x-text="field.current_source_label ? 'Saved source: ' + field.current_source_label : ''"></p>
+    {% if recovery_mode|default(false) and not post_processing_review|default(false) %}
+    <template x-if="field.key === 'issue.age_rating' && field.options.some(option => option.selectable === false) && !preview.ready">
+      <p class="text-sm text-pb-warning">This rating has no exact equivalent in both files. Select Update Age rating, then choose Enter correction to pick a shared rating, or Clear value to remove it.</p>
+    </template>
+    {% endif %}
     <p class="text-sm text-pb-text whitespace-pre-wrap break-words max-h-32 overflow-y-auto" x-show="field.selected && !choicesDirty" x-text="'Approved preview: ' + (editorValueLabel(field, field.proposed) || 'Cleared')"></p>
     <p class="text-xs text-pb-text-sec" x-show="field.reason" x-text="field.reason"></p>
     <template x-if="field.supported_credit_roles && field.supported_credit_roles.length">
