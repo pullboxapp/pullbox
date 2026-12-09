@@ -64,9 +64,11 @@ def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_p
         description = page.get_by_test_id("issue-description-section")
         expect(description).to_contain_text(value)
         expect(description.locator("b")).to_have_count(0)
-        links.get_by_text("Field sources", exact=True).click()
-        origin = links.locator("dl > div").filter(has=page.get_by_text("description", exact=True))
-        expect(origin.locator("dd")).to_have_text(source)
+        links.get_by_text("Field Sources", exact=True).click()
+        origin = links.get_by_role("row").filter(
+            has=page.get_by_role("rowheader", name="Summary", exact=True)
+        )
+        expect(origin.get_by_role("cell")).to_have_text(source)
         with page.expect_response("**/metadata-editor/preview") as preview:
             page.get_by_role("button", name="Edit metadata", exact=True).click()
         assert preview.value.ok, preview.value.text()

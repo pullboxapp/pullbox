@@ -21,11 +21,26 @@
   <p class="text-sm text-pb-text-sec" role="status" x-show="refreshing" x-cloak>Refreshing this issue's metadata...</p>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
-  <details x-show="!linksUnavailable && origins.length" x-cloak>
-    <summary class="text-sm font-semibold text-pb-text cursor-pointer">Field sources</summary>
-    <dl class="mt-2 grid gap-2 sm:grid-cols-2">
-      <template x-for="origin in origins" :key="origin.field"><div class="flex justify-between gap-3 text-sm"><dt class="text-pb-text-sec" x-text="origin.field.replaceAll('_', ' ')"></dt><dd class="text-pb-text" x-text="originLabel(origin)"></dd></div></template>
-    </dl>
+  <details x-show="!linksUnavailable && origins.length" x-cloak x-data='{ labels: {{ issue_source_field_labels|tojson }} }'>
+    <summary id="issue-field-sources-heading" class="text-sm font-semibold text-pb-text cursor-pointer">Field Sources</summary>
+    <div class="table-shell mt-2">
+      <table class="table-base table-fixed" aria-labelledby="issue-field-sources-heading">
+        <thead class="table-head">
+          <tr class="table-head-row">
+            <th scope="col" class="table-head-cell-tight">Field</th>
+            <th scope="col" class="table-head-cell-tight">Source</th>
+          </tr>
+        </thead>
+        <tbody class="table-body table-row-hover">
+          <template x-for="origin in origins" :key="origin.field">
+            <tr class="table-row">
+              <th scope="row" class="table-cell-tight text-left font-medium text-pb-text" x-text="labels[origin.field]"></th>
+              <td class="table-cell-tight" x-text="originLabel(origin)"></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
   </details>
   <template x-teleport="body">
     <div class="modal-shell" x-show="open" x-cloak @keydown.escape.window="if (open) closeLink()" @keydown.tab.window="trapFocus($event)">

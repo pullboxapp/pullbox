@@ -32,12 +32,14 @@ from pullbox.models.library import LibraryFile
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.series import Series
 from pullbox.models.story_arc import IssueStoryArc, StoryArc
+from pullbox.schemas.metadata_snapshot import MetadataValues
 from pullbox.schemas.whats_new import WhatsNewIssueSelection
 from pullbox.services.airdcpp_route_tokens import (
     can_override_dc_rejection,
     get_airdcpp_route_token_store,
 )
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
+from pullbox.services.issue_metadata_editor import EDITABLE_FIELDS
 from pullbox.services.reader_arc_order import reader_arc_exists
 from pullbox.services.reader_state_service import load_reader_state
 from pullbox.services.reading_query_service import (
@@ -56,6 +58,20 @@ logger = structlog.get_logger(__name__)
 
 router = APIRouter()
 issue_router = APIRouter()
+
+_ISSUE_SOURCE_FIELD_LABELS = {
+    **{key: key.replace("_", " ").title() for key in MetadataValues.model_fields},
+    **{
+        key: " ".join(
+            word if word in {"and", "in", "or"} else word[:1].upper() + word[1:]
+            for word in label.split()
+        )
+        for key, (label, _kind) in EDITABLE_FIELDS.items()
+    },
+    "issue_number_text": "Issue Number",
+    "image_url": "Cover Image URL",
+    "archive_format": "Embedded Format",
+}
 
 _GetTemplates = Callable[[], Jinja2Templates]
 _BuildContext = Callable[..., dict[str, object]]
@@ -475,6 +491,7 @@ async def issue_detail(
             user,
             issue=issue,
             paired_import_metadata_enabled=paired_import_metadata_enabled,
+            issue_source_field_labels=_ISSUE_SOURCE_FIELD_LABELS,
             issue_metadata_credits=credits.get(issue.id, ()),
             issue_story_arc_origin=story_arc_origin,
             reader_manifest_url=reader_manifest_url,

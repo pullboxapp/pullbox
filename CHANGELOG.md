@@ -329,6 +329,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On issue pages, **Field Sources** now opens a read-only **Field** and
+  **Source** table with labels that match the issue editor. It stays collapsed
+  by default.
+
 - A GCD issue marked `[nn]` (unnumbered) can now be reviewed, linked and
   refreshed as library #1 when GCD Local verifies the exact issue in the
   linked one-shot. Neither the library number nor the comic file is changed.

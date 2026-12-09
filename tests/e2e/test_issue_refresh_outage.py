@@ -39,7 +39,9 @@ def test_issue_refresh_with_missing_preferred_catalog(
 
     def field_source(field):
         return (
-            links.locator("dl > div").filter(has=page.get_by_text(field, exact=True)).locator("dd")
+            links.get_by_role("row")
+            .filter(has=page.get_by_role("rowheader", name=field, exact=True))
+            .get_by_role("cell")
         )
 
     assert refresh().ok
@@ -76,10 +78,10 @@ def test_issue_refresh_with_missing_preferred_catalog(
     assert result.ok, result.text()
     assert any(o["source"] == "gcd_local" for o in result.json()["outcomes"])
     page.get_by_test_id("issue-detail-stat-strip").get_by_text("2020-01-09", exact=True).wait_for()
-    links.get_by_text("Field sources", exact=True).click()
-    expect(field_source("store date")).to_have_text("ComicVine API")
-    expect(field_source("description")).to_have_text("GCD Local")
-    expect(field_source("title")).to_have_text("Your edit")
+    links.get_by_text("Field Sources", exact=True).click()
+    expect(field_source("Store Date")).to_have_text("ComicVine API")
+    expect(field_source("Summary")).to_have_text("GCD Local")
+    expect(field_source("Title")).to_have_text("Your edit")
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute(
             "SELECT title,description,store_date FROM issues WHERE id=37"
