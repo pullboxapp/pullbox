@@ -7,7 +7,7 @@
   {% else %}
   <p x-show="!sources.length" class="text-sm text-pb-text-sec">Every available provider is already linked, or no other provider is enabled. Enable another provider in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>, then return here.</p>
   {% endif %}
-  <form hx-boost="false" @submit.prevent="search(0)" class="space-y-3" x-show="sources.length">
+  <form hx-boost="false" @submit.prevent="search()" class="space-y-3" x-show="sources.length">
     {% if series_link_offer %}
     <p class="text-sm text-pb-text-sec" x-show="sources.length === 1">Provider: <span x-text="sources[0]?.label"></span></p>
     <fieldset x-show="sources.length > 1" :disabled="busy">
@@ -18,6 +18,7 @@
         </template>
       </div>
     </fieldset>
+    <p x-show="source === 'gcd_local'" class="text-sm text-pb-text-sec" x-text="gcdApiAvailable ? 'Searches GCD Local first, then the GCD API if no matches are found.' : 'Searches GCD Local.'"></p>
     {% else %}
     <div><label for="series-link-source-trigger" class="field-label">Provider</label>
       {{ dropdown_select(name="series-link-source", trigger_id="series-link-source-trigger", local_model="source", options_expression="sourceOptions()", local_on_change="resetSearch()", disabled_expression="busy") }}
@@ -29,13 +30,19 @@
     <button type="submit" class="btn-primary btn-sm" :disabled="busy || !query.trim()">Search provider</button>
   </form>
   <div class="space-y-2" data-testid="series-link-results">
+    {% if series_link_offer %}
+    <p x-show="searched && resultSource === 'gcd_api_v2' && results.length" role="status">No matches in GCD Local. Showing results from the GCD API.</p>
+    {% endif %}
     <template x-for="result in results" :key="result.source + ':' + result.external_id">
       <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
         <div class="min-w-0"><p class="text-sm font-semibold text-pb-text break-words" x-text="result.title"></p><p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p></div>
         <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="'Review ' + result.title">Review</button>
       </article>
     </template>
-    <p x-show="searched && !results.length" role="status" class="text-sm text-pb-text-sec">No matches found. Try a shorter title<span x-show="sources.length > 1"> or another provider</span>.</p>
+    <p x-show="searched && !results.length" role="status" class="text-sm text-pb-text-sec">{% if series_link_offer %}<span x-text="resultSource === 'gcd_api_v2' && !offset ? 'No matches in GCD Local or the GCD API.' : 'No matches found.'"></span>{% else %}No matches found.{% endif %} Try a shorter title<span x-show="sources.length > 1"> or another provider</span>.</p>
+    {% if series_link_offer %}
+    <button type="button" class="btn-ghost btn-sm" x-show="shorterTitle()" :disabled="busy" @click="searchShorter()" x-text="'Search for ' + shorterTitle()"></button>
+    {% endif %}
   </div>
   <div class="flex items-center justify-between gap-2" x-show="searched && (offset > 0 || nextOffset !== null)">
     <button type="button" class="btn-ghost btn-sm" @click="search(offset - 10)" :disabled="busy || offset === 0">Previous</button>

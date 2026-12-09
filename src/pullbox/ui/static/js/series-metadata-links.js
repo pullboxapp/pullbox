@@ -7,6 +7,7 @@ function interventionSeriesLink(seriesId, eligibleSources) {
   return {
     ...seriesMetadataLinks(seriesId),
     reviewing: false, picking: false, linked: false, recheckFailed: false,
+    gcdApiAvailable: false,
     init: function () {}, // Load the picker only when the operator opens it.
     pick: async function () {
       this.picking = true;
@@ -15,10 +16,45 @@ function interventionSeriesLink(seriesId, eligibleSources) {
       this.open = true;
       await this.load();
       if (!this.picking || this.disposed) return;
-      this.sources = this.sources.filter(item => eligibleSources.includes(item.source));
+      // The offer names eligible verifiers; the API can discover the same GCD identity, not verify it.
+      this.gcdApiAvailable = this.sources.some(item => item.source === "gcd_api_v2");
+      this.sources = this.sources.filter(item => eligibleSources.includes(item.source))
+        .map(item => item.source === "gcd_local" ? { ...item, label: "GCD" } : item);
       this.source = this.sources.length ? this.sources[0].source : "";
       if (this.linksUnavailable) this.error = "Could not load the available providers. Cancel and try again.";
       this.$nextTick(() => (this.source ? this.$refs.linkQuery : this.$refs.cancelPick).focus());
+    },
+    findSeriesPage: async function (offset, generation) {
+      var query = this.query.trim();
+      // Pagination stays with the catalog that returned the results, including Previous to page 1.
+      var source = offset !== undefined && this.resultSource ? this.resultSource : this.source;
+      var page = await this.readSeriesPage(source, query, offset);
+      if (this.source !== "gcd_local" || this.disposed || generation !== this.generation) return page;
+      function completeMiss({ outcome, results }) {
+        return !results.length && outcome.status === "empty" && outcome.total === 0 &&
+          !outcome.truncated && !outcome.rejected_results && outcome.next_offset == null;
+      }
+      if (offset === undefined && this.gcdApiAvailable && completeMiss(page)) {
+        page = await this.readSeriesPage("gcd_api_v2", query, 0);
+      }
+      if (!offset && !page.results.length && !completeMiss(page)) {
+        throw new Error("GCD did not return a complete search result. Try searching again.");
+      }
+      return page;
+    },
+    shorterTitle: function () {
+      if (this.source !== "gcd_local" || !this.searched || this.offset || this.results.length) return "";
+      var title = this.query.trim();
+      var shorter = title.replace(/\s+\S+$/, "");
+      shorter = shorter.replace(/[\s:\u2013\u2014-]+$/, "");
+      return shorter && shorter !== title && /[\p{L}\p{N}]/u.test(shorter) ? shorter : "";
+    },
+    searchShorter: function () {
+      var title = this.shorterTitle();
+      if (!title || this.busy) return;
+      this.query = title;
+      this.$refs.linkQuery.focus();
+      this.search();
     },
     cancelPick: function () {
       if (this.linking) return;
@@ -49,7 +85,7 @@ function metadataEntityLinks(kind, localId) {
     open: false, loading: true, linksUnavailable: false, readGeneration: 0,
     busy: false, error: "", message: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
-    results: [], candidate: null, searched: false, offset: 0, nextOffset: null,
+    results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
     generation: 0, disposed: false, linking: false, refreshing: false,
     origins: [], canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
     init: function () { this.load(); },
@@ -122,6 +158,7 @@ function metadataEntityLinks(kind, localId) {
       this.results = [];
       this.candidate = null;
       this.searched = false;
+      this.resultSource = "";
       this.nextOffset = null;
       this.offset = 0;
       this.providerRows = [];
@@ -131,26 +168,36 @@ function metadataEntityLinks(kind, localId) {
       this.nextProviderPage = null;
       this.error = "";
     },
+    readSeriesPage: async function (source, query, offset) {
+      var data = await this.request("/api/v1/metadata/search", {
+        query, sources: [source], limit_per_source: 10,
+        offsets: { [source]: offset || 0 }, search_mode: "full",
+      });
+      var outcome = data.sources.find(item => item.source === source);
+      if (!outcome || (outcome.status !== "ok" && outcome.status !== "empty")) {
+        var label = { gcd_local: "GCD Local", gcd_api_v2: "The GCD API" }[source] || "This provider";
+        throw new Error(data.access_notices?.[source] || label + " is unavailable. Check Metadata settings or try again later.");
+      }
+      return { results: data.results, outcome };
+    },
+    findSeriesPage: function (offset) {
+      return this.readSeriesPage(this.source, this.query.trim(), offset);
+    },
     search: async function (offset) {
       if (issueMode) return this.browseIssues(offset || 0);
       if (this.busy || !this.source || !this.query.trim()) return;
+      if (offset === undefined) this.resetSearch();
       var generation = ++this.generation;
       if (!this.results.length) this.searched = false;
       this.busy = true;
       this.error = "";
       try {
-        var data = await this.request("/api/v1/metadata/search", {
-          query: this.query.trim(), sources: [this.source], limit_per_source: 10,
-          offsets: { [this.source]: offset || 0 }, search_mode: "full",
-        });
+        var page = await this.findSeriesPage(offset, generation);
         if (this.disposed || generation !== this.generation) return;
-        var outcome = data.sources.find(item => item.source === this.source);
-        if (!outcome || (outcome.status !== "ok" && outcome.status !== "empty")) {
-          throw new Error((outcome && data.access_notices?.[this.source]) || "This provider is unavailable. Check Metadata settings or try again later.");
-        }
-        this.results = data.results;
+        this.results = page.results;
+        this.resultSource = page.outcome.source;
         this.offset = offset || 0;
-        this.nextOffset = outcome.next_offset;
+        this.nextOffset = page.outcome.next_offset;
         this.candidate = null;
         this.searched = true;
       } catch (error) { if (generation === this.generation) this.error = error.message; }

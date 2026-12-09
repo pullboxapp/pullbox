@@ -16,12 +16,16 @@ class TestInterventionPage:
     """Behavior-first E2E checks for the intervention shell."""
 
     @pytest.mark.parametrize(
-        ("sources", "selected", "link_label", "verified_after_link"),
+        ("sources", "selected", "link_label", "verified_after_link", "gcd_case"),
         [
-            (["gcd_local"], "gcd_local", "Link GCD series", True),
-            (["metron_api"], "metron_api", "Link Metron series", True),
-            (["gcd_local", "metron_api"], "metron_api", "Link series", True),
-            (["gcd_local", "metron_api"], "gcd_local", "Link series", False),
+            (["gcd_local"], "gcd_local", "Link GCD series", True, "api_off"),
+            (["metron_api"], "metron_api", "Link Metron series", True, None),
+            (["gcd_local", "metron_api"], "metron_api", "Link series", True, None),
+            (["gcd_local", "metron_api"], "gcd_local", "Link series", False, "local_hit"),
+            (["gcd_local", "metron_api"], "gcd_api_v2", "Link series", False, "api_hit"),
+            (["gcd_local"], "gcd_local", "Link GCD series", True, "shorter"),
+            (["gcd_local"], "gcd_local", "Link GCD series", True, "local_error"),
+            (["gcd_local"], "gcd_api_v2", "Link GCD series", True, "api_error"),
         ],
     )
     def test_unverified_coverage_modal_preserves_queue(
@@ -34,6 +38,7 @@ class TestInterventionPage:
         selected,
         link_label,
         verified_after_link,
+        gcd_case,
     ):
         from unittest.mock import AsyncMock
 
@@ -47,6 +52,8 @@ class TestInterventionPage:
         from pullbox.services.intervention_service import InterventionService
 
         title = "Civil War - Opening Shot Sketchbook (2006)"
+        library_title = "Civil War: Opening Shot Sketchbook"
+        shorter = "Civil War: Opening Shot"
 
         async def seed():
             async with get_session_factory()() as session:
@@ -107,7 +114,7 @@ class TestInterventionPage:
                 100,
                 "preview-token",
                 "binding",
-                MetadataSource(selected),
+                MetadataSource.METRON_API if selected == "metron_api" else MetadataSource.GCD_LOCAL,
             )
 
             async def offer(session, pending, file, *, resume_token=None):
@@ -132,38 +139,65 @@ class TestInterventionPage:
                 "**/series/1/metadata-links",
                 lambda route: route.fulfill(
                     json={
-                        "current": {"title": title},
+                        "current": {"title": library_title},
                         "identities": [],
                         "sources": [
                             {"source": "comicvine_api", "label": "ComicVine"},
                             {"source": "gcd_local", "label": "GCD Local"},
+                            *(
+                                [{"source": "gcd_api_v2", "label": "GCD API v2"}]
+                                if gcd_case != "api_off"
+                                else []
+                            ),
                             {"source": "metron_api", "label": "Metron"},
                         ],
                     }
                 ),
             )
 
+            searches = []
+
             def search_provider(route):
-                assert route.request.post_data_json["sources"] == [selected]
+                body = route.request.post_data_json
+                (source,) = body["sources"]
+                searches.append((source, body["query"]))
+                error = (gcd_case == "local_error" and len(searches) == 1) or (
+                    gcd_case == "api_error" and len(searches) == 2
+                )
+                found = source == selected and (
+                    gcd_case not in {"shorter", "api_off"} or body["query"] == shorter
+                )
+                offset = body["offsets"][source]
                 route.fulfill(
                     json={
-                        "results": [result],
-                        "sources": [{"source": selected, "status": "ok", "next_offset": None}],
+                        "results": [result] if found and not error else [],
+                        "sources": [
+                            {
+                                "source": source,
+                                "status": "timeout" if error else "ok" if found else "empty",
+                                "total": 11 if gcd_case == "api_hit" and found else int(found),
+                                "next_offset": 10
+                                if gcd_case == "api_hit" and found and not offset
+                                else None,
+                            }
+                        ],
                     }
                 )
 
             page.route("**/api/v1/metadata/search", search_provider)
-            page.route(
-                "**/series/1/metadata-links/preview",
-                lambda route: route.fulfill(
+
+            def preview(route):
+                assert route.request.post_data_json == {"source": selected, "external_id": "18798"}
+                route.fulfill(
                     json={
                         "current": {"title": title},
                         "candidate": result,
                         "source_revision": 1,
                         "review": {"event_id": 2, "fingerprint": "fixture", "review_revision": 1},
                     }
-                ),
-            )
+                )
+
+            page.route("**/series/1/metadata-links/preview", preview)
             page.route(
                 "**/series/1/metadata-links/confirm",
                 lambda route: route.fulfill(json={"event_id": 2, "replayed": False}),
@@ -175,15 +209,59 @@ class TestInterventionPage:
             picker.get_by_role("button", name="Cancel").click()
             expect(link).to_be_focused()
             link.click()
-            provider_label = "Metron" if selected == "metron_api" else "GCD Local"
+            provider_label = "Metron" if selected == "metron_api" else "GCD"
             if len(sources) > 1:
                 expect(picker.get_by_role("radio", name="ComicVine")).to_have_count(0)
+                expect(picker.get_by_role("radio")).to_have_count(2)
                 picker.get_by_role("radio", name=provider_label, exact=True).check()
             else:
-                expect(picker.get_by_text("Provider: " + provider_label)).to_be_visible()
-            picker.get_by_role("button", name="Search provider").click()
+                expect(
+                    picker.get_by_text("Provider: " + provider_label, exact=True)
+                ).to_be_visible()
+            search_button = picker.get_by_role("button", name="Search provider")
+            search_button.click()
+            if gcd_case in {"local_error", "api_error"}:
+                expect(picker.get_by_role("alert")).to_be_visible()
+                expect(
+                    picker.get_by_role("button", name=f"Search for {shorter}", exact=True)
+                ).not_to_be_visible()
+                assert searches == [("gcd_local", library_title)] + (
+                    [("gcd_api_v2", library_title)] if gcd_case == "api_error" else []
+                )
+                searches_before_retry = len(searches)
+                search_button.click()
+            else:
+                searches_before_retry = 0
+            if gcd_case in {"shorter", "api_off"}:
+                suggestion = picker.get_by_role("button", name=f"Search for {shorter}", exact=True)
+                expect(suggestion).to_be_visible()
+                expect(picker.get_by_label("Series title")).to_have_value(library_title)
+                expected_misses = [("gcd_local", library_title)]
+                if gcd_case == "shorter":
+                    expected_misses.append(("gcd_api_v2", library_title))
+                    expect(
+                        picker.get_by_role("status").filter(
+                            has_text="No matches in GCD Local or the GCD API"
+                        )
+                    ).to_be_visible()
+                assert searches == expected_misses
+                confirm.assert_not_awaited()
+                suggestion.click()
+            if gcd_case == "api_hit":
+                picker.get_by_role("button", name="Next", exact=True).click()
+                picker.get_by_role("button", name="Previous", exact=True).click()
+                expect(picker.get_by_text("Page 1", exact=True)).to_be_visible()
             pick_result = picker.get_by_role("button", name="Review Civil War: Opening Shot")
             expect(pick_result).to_be_visible()
+            first = "metron_api" if selected == "metron_api" else "gcd_local"
+            expected = [(first, library_title)]
+            if selected == "gcd_api_v2" or gcd_case == "shorter":
+                expected.append(("gcd_api_v2", library_title))
+            if gcd_case in {"shorter", "api_off"}:
+                expected.append(("gcd_local", shorter))
+            if gcd_case == "api_hit":
+                expected.extend([("gcd_api_v2", library_title)] * 2)
+            assert searches[searches_before_retry:] == expected
             pick_result.click()
             picker.get_by_role("button", name="Link this series").click()
             if not verified_after_link:
@@ -203,7 +281,7 @@ class TestInterventionPage:
             expect(confirm_button).not_to_be_visible()
             dialog.get_by_role("button", name="Review as one-shot").click()
             expect(dialog).to_contain_text("File: Opening Shot Sketchbook")
-            expect(dialog).to_contain_text(provider_label + " identifies")
+            expect(dialog).to_contain_text(verified_offer.provider_label + " identifies")
             expect(confirm_button).to_be_visible()
             confirm.assert_not_awaited()
             confirm_button.click()
