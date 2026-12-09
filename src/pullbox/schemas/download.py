@@ -17,6 +17,15 @@ class DownloadRequest(BaseModel):
     indexer_id: int | None = Field(None, gt=0, description="Indexer that provided the release")
 
 
+class PostProcessingSizeApprovalRequest(BaseModel):
+    """Size values shown to the operator, not permissions or file paths."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expanded_bytes: int = Field(strict=True, gt=0, lt=2**63)
+    limit_bytes: int = Field(strict=True, gt=0, lt=2**63)
+
+
 class DownloadQueueItem(BaseModel):
     """Active download in the queue."""
 

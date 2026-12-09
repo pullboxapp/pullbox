@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import joinedload, selectinload
 
-from pullbox.api.deps import AuthenticatedUser, DbSession
+from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.core.exceptions import NotFoundError, ProviderError
 from pullbox.models.blocklist import BlocklistReason
@@ -25,6 +25,7 @@ from pullbox.schemas.download import (
     DirectSourceSwitchResponse,
     DownloadHistoryItem,
     DownloadQueueItem,
+    PostProcessingSizeApprovalRequest,
 )
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.blocklist_service import BlocklistService
@@ -36,6 +37,11 @@ from pullbox.services.direct_acquisition_switch import (
 from pullbox.services.download_history_classification import (
     download_history_clause,
     post_processing_history_clause,
+)
+from pullbox.services.post_processing_size_approval import (
+    PostProcessingSizeApprovalError,
+    queue_approved_post_processing,
+    size_approval_details,
 )
 
 logger = structlog.get_logger(__name__)
@@ -508,6 +514,7 @@ async def retry_post_processing(
         )
 
     download.state = DownloadState.COMPLETED
+    download.post_processing_size_approval = None
     download.post_processing_claim_token = None
     download.post_processing_claimed_at = None
     await session.flush()
@@ -518,6 +525,34 @@ async def retry_post_processing(
     get_scheduler().run_task_now("process_completed")
 
     logger.info("post_processing_retry_triggered", download_id=download_id)
+    return {"status": "queued"}
+
+
+@router.post("/{download_id}/allow-size-and-process")
+async def allow_size_and_process(
+    download_id: int,
+    body: PostProcessingSizeApprovalRequest,
+    _user: InteractiveOperatorUser,
+    session: DbSession,
+) -> dict[str, str]:
+    """Approve the retained archive for processing without requesting another download."""
+    download = await session.get(DownloadHistory, download_id)
+    if download is None:
+        raise NotFoundError("Download", download_id)
+    if size_approval_details(download) != (body.expanded_bytes, body.limit_bytes):
+        raise HTTPException(
+            status_code=409, detail="The size review changed. Reload History before approving."
+        )
+    try:
+        await queue_approved_post_processing(session, download)
+        await session.commit()
+    except PostProcessingSizeApprovalError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    from pullbox.tasks.download_task import _trigger_process_completed_now
+
+    _trigger_process_completed_now()
+    logger.info("post_processing_size_exception_queued", download_id=download_id)
     return {"status": "queued"}
 
 
@@ -920,6 +955,7 @@ async def cancel_download(
 
         download.state = DownloadState.FAILED
         download.error_message = "Cancelled by user"
+        download.post_processing_size_approval = None
         download.next_retry_at = None
         from pullbox.services.download_operation_progress import project_download_operation_progress
         from pullbox.services.download_operation_reconciliation import retire_download_operations

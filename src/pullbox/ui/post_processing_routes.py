@@ -384,6 +384,7 @@ async def load_post_processing_history_context(
     search_query: str,
     page: int,
     sort: str,
+    history_id: int | None = None,
 ) -> dict[str, object]:
     """Load the filtered post-processing history panel context."""
     normalized_result = normalize_post_processing_result_filter(result_value)
@@ -396,6 +397,8 @@ async def load_post_processing_history_context(
         imported_clause = and_(imported_clause, DownloadHistory.id.not_in(recent_completion_ids))
     failed_clause = post_processing_failed_clause()
     history_filters: list[ColumnElement[bool]] = [or_(imported_clause, failed_clause)]
+    if history_id is not None:
+        history_filters.append(DownloadHistory.id == history_id)
     if normalized_result == "imported":
         history_filters.append(imported_clause)
     elif normalized_result == "failed":
@@ -456,6 +459,13 @@ async def load_post_processing_history_context(
         .offset(offset)
     )
     history_items = list(history_result.unique().scalars().all())
+    from pullbox.services.post_processing_size_approval import size_approval_details
+
+    size_approvals = {
+        item.id: details
+        for item in history_items
+        if (details := size_approval_details(item)) is not None
+    }
     client_options = await load_post_processing_client_options(
         session,
         current_client=trimmed_client or None,
@@ -463,6 +473,8 @@ async def load_post_processing_history_context(
 
     return {
         "history_items": history_items,
+        "history_id": history_id,
+        "size_approvals": size_approvals,
         "history_total": history_total,
         "history_imported_count": int(history_imported_count or 0),
         "history_failed_count": int(history_failed_count or 0),
@@ -488,6 +500,7 @@ async def post_processing(
     search: str = Query(""),
     sort: str = Query("-completed_at"),
     page: int = Query(1, ge=1),
+    history_id: int | None = Query(None, ge=1, lt=2**63),
 ) -> Response:
     """Render the post-processing page showing file processing status."""
     normalized_tab = normalize_post_processing_tab(tab)
@@ -500,6 +513,7 @@ async def post_processing(
         search_query=search,
         page=page,
         sort=sort,
+        history_id=history_id,
     )
 
     ctx = _ctx(
@@ -606,6 +620,7 @@ async def htmx_pp_history(
     search: str = Query(""),
     sort: str = Query("-completed_at"),
     page: int = Query(1, ge=1),
+    history_id: int | None = Query(None, ge=1, lt=2**63),
 ) -> Response:
     """Return the post-processing history partial for HTMX polling."""
     result_filter = resolve_post_processing_result_filter(result, filter)
@@ -617,6 +632,7 @@ async def htmx_pp_history(
         search_query=search,
         page=page,
         sort=sort,
+        history_id=history_id,
     )
     return _templates().TemplateResponse(
         request,

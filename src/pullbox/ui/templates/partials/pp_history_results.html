@@ -9,6 +9,7 @@
   {%- set sort_qs = "tab=history&result=" ~ result_filter ~ "&sort=" ~ next_sort -%}
   {%- if client_filter %}{% set sort_qs = sort_qs ~ "&client=" ~ client_filter %}{% endif -%}
   {%- if search_query %}{% set sort_qs = sort_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif -%}
+  {%- if history_id %}{% set sort_qs = sort_qs ~ "&history_id=" ~ history_id %}{% endif -%}
   <th class="{{ extra_classes }} {{ width }}">
     <button
       type="button"
@@ -32,6 +33,7 @@
 {% if client_filter %}{% set _hist_qs = _hist_qs ~ "&client=" ~ client_filter %}{% endif %}
 {% if search_query %}{% set _hist_qs = _hist_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif %}
 {% if sort and sort != "-completed_at" %}{% set _hist_qs = _hist_qs ~ "&sort=" ~ sort %}{% endif %}
+{% if history_id %}{% set _hist_qs = _hist_qs ~ "&history_id=" ~ history_id %}{% endif %}
 
 <div
   id="pp-history-results"
@@ -42,6 +44,9 @@
   hx-target="#pp-history-results"
   hx-swap="outerHTML"
 >
+  {% if history_id %}
+    <a href="/post-processing?tab=history" class="btn-secondary control-size-sm mb-3 inline-flex">Show all history</a>
+  {% endif %}
   {% if history_items %}
     <table data-testid="pp-history-table" class="downloads-table">
       <thead>
@@ -118,6 +123,25 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/>
                     </svg>
                   </button>
+                  {% if dl.id in size_approvals %}
+                  {% set expanded_bytes, limit_bytes = size_approvals[dl.id] %}
+                  <button
+                    @click="allowSizeAndProcess({{ dl.id }}, $el)"
+                    data-testid="pp-history-allow-size-{{ dl.id }}"
+                    data-release-title="{{ dl.title }}"
+                    data-size-summary="Expanded size: {{ '{:,}'.format(expanded_bytes) }} bytes. Limit at failure: {{ '{:,}'.format(limit_bytes) }} bytes."
+                    data-size-review='{{ {"expanded_bytes": expanded_bytes, "limit_bytes": limit_bytes}|tojson }}'
+                    class="downloads-action-btn is-warn"
+                    data-tip="Allow once and process"
+                    data-tip-pos="left"
+                    aria-label="Allow once and process"
+                    type="button"
+                  >
+                    <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11zM8.5 12l2.5 2.5 4.5-5"/>
+                    </svg>
+                  </button>
+                  {% endif %}
                   <button
                     @click="retryProcessing({{ dl.id }}, $el)"
                     data-testid="pp-history-retry-{{ dl.id }}"

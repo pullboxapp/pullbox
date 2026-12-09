@@ -172,6 +172,7 @@ async def process_completed(
                         # State stays at COMPLETED; imported_at marks success.
                         download.imported_at = datetime.now(UTC)
                         download.error_message = None
+                        download.post_processing_size_approval = None
                         download.post_processing_claim_token = None
                         download.post_processing_claimed_at = None
                         _mark_post_processing_complete(dl_id)
@@ -233,6 +234,7 @@ async def process_completed(
                                 if dl:
                                     dl.state = DownloadState.FAILED
                                     dl.error_message = str(exc) or "Post-processing failed"
+                                    dl.post_processing_size_approval = None
                                     dl.post_processing_claim_token = None
                                     dl.post_processing_claimed_at = None
 

@@ -17,6 +17,11 @@ from pullbox.core.file_safety import (
     is_dangerous_file_blocking_enabled,
     run_safety_checks,
 )
+from pullbox.services.post_processing_size_approval import (
+    PostProcessingSizeApprovalError,
+    recheck_approved_archive,
+    require_approved_archive_identity,
+)
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
 from pullbox.utilities.executors.integrity_checker import check_file_integrity
 
@@ -64,11 +69,20 @@ async def resolve_and_validate_source(
     log.debug("post_processing_resolved_path", local_path=str(source_dir))
 
     allowed_exts = await get_allowed_extensions(session)
+    approval = getattr(download, "post_processing_size_approval", None)
+    if approval is not None:
+        await get_running_loop().run_in_executor(
+            None, require_approved_archive_identity, source_dir, approval
+        )
     source_probe = await probe_source(source_dir, allowed_exts)
     source_exists = source_probe.source_seen
     probe_root = source_probe.probe_root
     trace.probe_root = str(probe_root)
     comic_file = source_probe.comic_file
+    if approval is not None and (comic_file != source_dir or probe_root != source_dir):
+        raise PostProcessingSizeApprovalError(
+            "The approved download is no longer the exact file selected for processing."
+        )
 
     if probe_root.expanduser().resolve(strict=False) == Path("/"):
         log.error(
@@ -121,15 +135,17 @@ async def resolve_and_validate_source(
 
         safety_start = _time.monotonic()
         try:
-            await get_running_loop().run_in_executor(
-                None,
-                partial(
+            check = (
+                partial(recheck_approved_archive, comic_file, approval)
+                if approval is not None
+                else partial(
                     run_safety_checks,
                     probe_root,
                     block_dangerous=block_dangerous,
                     max_archive_size=max_archive_size,
-                ),
+                )
             )
+            await get_running_loop().run_in_executor(None, check)
         except FileSafetyError as exc:
             resource_block = classify_resource_safety_exception(exc)
             if allow_resource_safety_exception and resource_block is not None:

@@ -7,6 +7,7 @@ from datetime import datetime  # noqa: TC003 - SQLAlchemy needs this at runtime
 from typing import TYPE_CHECKING, assert_never
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     ForeignKey,
@@ -162,6 +163,9 @@ class DownloadHistory(Base, IdentityMixin, TimestampMixin):
     imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     post_processing_claimed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     post_processing_claim_token: Mapped[str | None] = mapped_column(String(64))
+    post_processing_size_approval: Mapped[dict[str, object] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
 
     # Relationships
     issue: Mapped[Issue] = relationship()

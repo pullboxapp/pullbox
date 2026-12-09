@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
@@ -26,6 +27,7 @@ from pullbox.services.issue_file_service import resolve_configured_utility_trash
 from pullbox.services.library_conversion_files import decode_plan, inspect_conversion, matches
 from pullbox.services.library_conversion_recovery import recover_conversion
 from pullbox.services.library_convert_service import convert_library_file
+from pullbox.services.post_processing_size_approval import approved_metadata_budget
 from pullbox.tasks.post_processing_progress import PostProcessingPhase
 
 if TYPE_CHECKING:
@@ -175,6 +177,19 @@ async def finish_download_metadata(
                     "Convert this copy to CBZ before retrying; the download original is unchanged."
                 )
             limit = await get_archive_size_limit_bytes(reader)
+            if (
+                download.post_processing_size_approval
+                and recovered is not PublicationState.FINALIZED
+            ):
+                await reader.commit()
+                limit = max(
+                    limit,
+                    await asyncio.to_thread(
+                        approved_metadata_budget,
+                        Path(final_path),
+                        download.post_processing_size_approval,
+                    ),
+                )
             prepared = await prepare_file_metadata(reader, issue_id)
         if not prepared.preview.ready:
             raise ValidationError(

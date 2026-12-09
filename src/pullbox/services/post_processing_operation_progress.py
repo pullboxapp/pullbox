@@ -72,6 +72,10 @@ def _source_label(client: object) -> str:
     return labels.get(client_type, client_type.value.replace("_", " ").title())
 
 
+def post_processing_history_url(download_id: int) -> str:
+    return f"/post-processing?tab=history&history_id={download_id}#pp-history-item-{download_id}"
+
+
 def build_post_processing_operation_update(
     download: DownloadHistory,
     snapshot: Any | None = None,
@@ -128,7 +132,7 @@ def build_post_processing_operation_update(
         title=download.title,
         message=message or "Post-processing",
         source_label=_source_label(download.download_client),
-        detail_url="/post-processing",
+        detail_url=post_processing_history_url(download.id) if is_failed else "/post-processing",
         visibility=OperationProgressVisibility.QUIET
         if superseded
         else OperationProgressVisibility.PROMINENT,

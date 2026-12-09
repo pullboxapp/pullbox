@@ -13,7 +13,7 @@ from pullbox.models.operation_progress import OperationProgress, OperationProgre
 from pullbox.models.operation_progress import OperationProgressType as Kind
 from pullbox.services.download_operation_progress import build_download_operation_update
 from pullbox.services.download_operation_reconciliation import reconcile_download_operations
-from pullbox.services.operation_progress import publish_operation_progress
+from pullbox.services.operation_progress import OperationProgressUpdate, publish_operation_progress
 from pullbox.services.operation_progress_dispatch import (
     drain_operation_progress_updates,
     queue_operation_progress,
@@ -21,6 +21,85 @@ from pullbox.services.operation_progress_dispatch import (
 from tests.e2e.conftest import _run_async_blocking
 
 pytestmark = pytest.mark.e2e
+
+
+def test_activity_view_opens_history_size_icon_and_confirms_retry(authed_page, seeded_server):
+    async def seed():
+        async with get_session_factory().begin() as session:
+            series = Series(title="Thor Omnibus", sort_title="Thor Omnibus")
+            session.add(series)
+            await session.flush()
+            issue = Issue(series_id=series.id, issue_number=1)
+            session.add(issue)
+            await session.flush()
+            download = DownloadHistory(
+                issue_id=issue.id,
+                title="Thor Omnibus #001.cbz",
+                download_client=DownloadClientType.AIRDCPP,
+                download_url="adc://test.invalid",
+                downloaded_path="/Downloads/Thor Omnibus #001.cbz",
+                state=DownloadState.FAILED,
+                error_message=(
+                    "File safety: Archive decompressed size (2,489,078,729 bytes) "
+                    "exceeds limit (2,097,152,000 bytes)"
+                ),
+            )
+            session.add(download)
+            await session.flush()
+            await publish_operation_progress(
+                session,
+                OperationProgressUpdate(
+                    operation_type=Kind.POST_PROCESSING,
+                    operation_key=str(download.id),
+                    revision=None,
+                    state=OperationProgressState.FAILED,
+                    phase="failed",
+                    title=download.title,
+                    detail_url="/downloads",
+                    attention_required=True,
+                ),
+            )
+            return series.id, download.id
+
+    series_id, download_id = _run_async_blocking(seed())
+    page = authed_page
+    approval_path = f"/api/v1/downloads/{download_id}/allow-size-and-process"
+    page.route(f"**{approval_path}", lambda route: route.fulfill(json={"status": "queued"}))
+    try:
+        page.goto(f"{seeded_server}/series")
+        page.get_by_test_id("header-activity").locator(":scope > button").click()
+        entry = page.get_by_test_id("header-activity-operation").filter(has_text="Thor Omnibus")
+        entry.get_by_role("link", name="View", exact=True).click()
+
+        row = page.locator(f"#pp-history-item-{download_id}")
+        icon = row.get_by_role("button", name="Allow once and process")
+        expect(icon).to_be_visible()
+        assert icon.locator("svg").count() == 1
+        icon.focus()
+        icon.press("Enter")
+        dialog = page.get_by_role("dialog", name="Allow once and process")
+        expect(dialog).to_contain_text("2,489,078,729 bytes")
+        expect(dialog).to_contain_text("Use the file already downloaded")
+        with page.expect_request(lambda request: request.url.endswith(approval_path)) as queued:
+            dialog.get_by_role("button", name="Allow once and process").click()
+        assert queued.value.method == "POST"
+        assert queued.value.post_data_json == {
+            "expanded_bytes": 2_489_078_729,
+            "limit_bytes": 2_097_152_000,
+        }
+    finally:
+
+        async def cleanup():
+            async with get_session_factory().begin() as session:
+                await session.execute(
+                    delete(OperationProgress).where(
+                        OperationProgress.operation_type == Kind.POST_PROCESSING,
+                        OperationProgress.operation_key == str(download_id),
+                    )
+                )
+                await session.execute(delete(Series).where(Series.id == series_id))
+
+        _run_async_blocking(cleanup())
 
 
 @pytest.fixture

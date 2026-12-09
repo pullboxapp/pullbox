@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import zipfile
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -13,12 +14,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from pullbox.api.v1 import downloads as downloads_api
 from pullbox.core.exceptions import NotFoundError
 from pullbox.models.airdcpp import AirDcppAcquisition
 from pullbox.models.client import DownloadClientConfig
+from pullbox.models.config import SystemConfig
 from pullbox.models.direct_acquisition import (
     DirectAcquisitionAttempt,
     DirectAcquisitionState,
@@ -37,10 +40,12 @@ from pullbox.providers.airdcpp.supervisor import AirDcppSupervisorState
 from pullbox.providers.download.qbittorrent import QBittorrentError
 from pullbox.providers.indexer.newznab import NewznabError
 from pullbox.providers.indexer.prowlarr import ProwlarrError
+from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from tests.sqlite_schema import create_test_schema
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from pathlib import Path
 
 os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-downloads-api")
 
@@ -378,6 +383,69 @@ class TestDownloadQueueAndHistory:
 
 
 class TestDownloadPostProcessingRetry:
+    @pytest.mark.parametrize(
+        "case", ["eligible", "unsafe", "missing", "changed_size", "stale_review"]
+    )
+    async def test_size_approval_checks_retained_archive_and_only_queues_processing(
+        self,
+        client: AsyncClient,
+        db_factory: async_sessionmaker[AsyncSession],
+        tmp_path: Path,
+        case: str,
+    ) -> None:
+        issue_id = await _seed_issue(db_factory)
+        source = tmp_path / "batman-004.cbz"
+        limit = 1024 * 1024
+        expanded = limit + 16
+        if case != "missing":
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr(
+                    "unsafe.exe" if case == "unsafe" else "001.jpg",
+                    b"a" * (expanded + 1 if case == "changed_size" else expanded),
+                )
+        async with db_factory() as session:
+            session.add(SystemConfig(key="archive_size_limit_mb", value="1", value_type="int"))
+            user = await session.scalar(select(User).where(User.username == "downloadsapi"))
+            assert user is not None
+            token = AuthService.create_session_token(user.id, user.session_version)
+            await session.commit()
+        csrf_token = AuthService.get_csrf_token_from_session(token)
+        assert csrf_token is not None
+        download_id = await _seed_download(
+            db_factory,
+            issue_id,
+            downloaded_path=str(source),
+            error_message=(
+                f"File safety: Archive decompressed size ({expanded:,} bytes) "
+                f"exceeds limit ({limit:,} bytes)"
+            ),
+        )
+        client.headers.pop("X-Api-Key")
+        client.cookies.set(SESSION_COOKIE_NAME, token)
+        scheduler = MagicMock()
+
+        with patch("pullbox.core.scheduler.get_scheduler", return_value=scheduler):
+            response = await client.post(
+                f"/api/v1/downloads/{download_id}/allow-size-and-process",
+                headers={"X-CSRF-Token": csrf_token},
+                json={"expanded_bytes": expanded - (case == "stale_review"), "limit_bytes": limit},
+            )
+
+        download = await _get_download(db_factory, download_id)
+        if case == "eligible":
+            assert response.status_code == 200, response.text
+            assert download.state is DownloadState.COMPLETED
+            approval = download.post_processing_size_approval
+            assert approval is not None and approval["expanded_bytes"] == expanded
+            scheduler.run_task_now.assert_called_once_with("process_completed")
+        else:
+            assert response.status_code == 409, response.text
+            assert download.state is DownloadState.FAILED
+            scheduler.run_task_now.assert_not_called()
+        async with db_factory() as session:
+            config = await session.get(SystemConfig, "archive_size_limit_mb")
+            assert config is not None and config.value == "1"
+
     @pytest.mark.asyncio
     async def test_retry_processing_requeues_failed_downloaded_file(
         self,

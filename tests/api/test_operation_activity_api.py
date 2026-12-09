@@ -94,6 +94,33 @@ async def test_activity_api_page_preserves_total(authenticated_client, sec_db):
         assert response.status_code == 422
 
 
+async def test_existing_failed_processing_links_to_exact_history_entry(
+    authenticated_client, sec_db
+):
+    async with sec_db() as session:
+        await publish_operation_progress(
+            session,
+            OperationProgressUpdate(
+                operation_type=OperationProgressType.POST_PROCESSING,
+                operation_key="3441",
+                revision=None,
+                state=OperationProgressState.FAILED,
+                phase="failed",
+                title="Thor Omnibus",
+                detail_url="/downloads",
+                attention_required=True,
+            ),
+        )
+        await session.commit()
+
+    response = await authenticated_client.get("/api/v1/activity")
+
+    assert response.status_code == 200
+    assert response.json()["operations"][0]["detail_url"] == (
+        "/post-processing?tab=history&history_id=3441#pp-history-item-3441"
+    )
+
+
 async def test_activity_api_acknowledges_attention_item(
     authenticated_client,  # type: ignore[no-untyped-def]
     sec_db: async_sessionmaker[AsyncSession],

@@ -33,6 +33,7 @@ from pullbox.services.post_processing_operation_progress import (
     queue_post_processing_phase,
     queue_post_processing_snapshot,
 )
+from pullbox.services.post_processing_size_approval import require_approved_archive_identity
 from pullbox.tasks import download_monitor_apply as _download_monitor_apply
 from pullbox.tasks import download_monitor_poll as _download_monitor_poll
 from pullbox.tasks import download_monitor_read as _download_monitor_read
@@ -711,6 +712,12 @@ async def _run_post_processing(
                     download,
                     snapshot,
                 )
+
+        size_approval = getattr(download, "post_processing_size_approval", None)
+        if size_approval is not None:
+            await operation_loop.run_in_executor(
+                None, require_approved_archive_identity, comic_file, size_approval
+            )
 
         dest_path = await transfer_and_register_library_file(
             session=session,

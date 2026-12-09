@@ -497,6 +497,36 @@ class TestPostProcessingPage:
         assert 'class="downloads-error-row table-detail-row"' in response.text
         assert 'class="downloads-error-content"' in response.text
 
+    async def test_size_approval_is_an_icon_on_the_exact_linked_history_row(
+        self,
+        client: AsyncClient,
+        _db_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        await _seed_post_processing_dataset(_db_factory)
+        issue_id = await _ensure_issue(_db_factory, series_title="Thor", issue_number=1)
+        download_id = await _seed_download(
+            _db_factory,
+            issue_id,
+            DownloadState.FAILED,
+            downloaded_path="/Downloads/Thor.cbz",
+            error_message=(
+                "File safety: Archive decompressed size (2,489,078,729 bytes) "
+                "exceeds limit (2,097,152,000 bytes)"
+            ),
+        )
+
+        for endpoint in (
+            "/post-processing?tab=history",
+            "/htmx/post-processing/history?result=all",
+        ):
+            response = await client.get(endpoint + f"&history_id={download_id}")
+            assert response.status_code == 200
+            assert f'id="pp-history-item-{download_id}"' in response.text
+            assert f'data-testid="pp-history-allow-size-{download_id}"' in response.text
+            assert 'data-tip="Allow once and process"' in response.text
+            assert 'aria-label="Allow once and process"' in response.text
+            assert "Move failed: disk full" not in response.text
+
     async def test_history_toolbar_uses_processing_failed_label(
         self,
         client: AsyncClient,

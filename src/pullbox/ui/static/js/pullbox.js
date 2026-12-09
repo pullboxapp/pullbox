@@ -16348,12 +16348,29 @@ function postProcessingPage(config) {
       this.refreshContent();
     },
 
-    retryProcessing: function (id, btn) {
+    allowSizeAndProcess: function (id, btn) {
+      var self = this;
+      var sizeReview = btn.dataset.sizeReview;
+      pbConfirm({
+        title: "Allow once and process",
+        message: btn.dataset.releaseTitle + "\n" + btn.dataset.sizeSummary +
+          "\nUse the file already downloaded. This approves only its size for one attempt. Other safety checks and the global limit stay in place.",
+        confirmText: "Allow once and process",
+      }).then(function (ok) {
+        if (ok) self.retryProcessing(id, btn, sizeReview);
+      });
+    },
+
+    retryProcessing: function (id, btn, sizeReview) {
       var self = this;
       btn.disabled = true;
-      fetch("/api/v1/downloads/" + id + "/retry-processing", {
+      var action = sizeReview ? "/allow-size-and-process" : "/retry-processing";
+      var headers = { "X-CSRF-Token": self.csrfToken() };
+      if (sizeReview) headers["Content-Type"] = "application/json";
+      fetch("/api/v1/downloads/" + id + action, {
         method: "POST",
-        headers: { "X-CSRF-Token": self.csrfToken() },
+        headers: headers,
+        body: sizeReview,
       })
         .then(function (response) {
           if (!response.ok) {

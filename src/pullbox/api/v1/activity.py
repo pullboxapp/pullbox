@@ -13,6 +13,7 @@ from pullbox.api.deps import (  # noqa: TC001 - FastAPI resolves route annotatio
     AuthenticatedUser,
     DbSession,
 )
+from pullbox.models.operation_progress import OperationProgressState, OperationProgressType
 from pullbox.schemas.operation_progress import (
     OperationAcknowledgementRead,
     OperationActivityRead,
@@ -21,6 +22,7 @@ from pullbox.schemas.operation_progress import (
     OperationProgressRead,
 )
 from pullbox.services.operation_activity import acknowledge_operation, list_operation_activity
+from pullbox.services.post_processing_operation_progress import post_processing_history_url
 from pullbox.utilities.sse import subscribe
 
 if TYPE_CHECKING:
@@ -34,6 +36,17 @@ _HEARTBEAT_SECONDS = 15.0
 
 def operation_progress_read(operation: OperationProgress) -> OperationProgressRead:
     """Serialize one ORM projection without exposing internal model structure."""
+    detail_url = operation.detail_url
+    key = operation.operation_key
+    if (
+        operation.operation_type is OperationProgressType.POST_PROCESSING
+        and operation.state is OperationProgressState.FAILED
+        and key.isascii()
+        and key.isdecimal()
+        and len(key) <= 19
+        and 0 < int(key) < 2**63
+    ):
+        detail_url = post_processing_history_url(int(key))
     item = None
     if operation.item_key is not None and operation.item_label is not None:
         item = OperationItemProgressRead(
@@ -57,7 +70,7 @@ def operation_progress_read(operation: OperationProgress) -> OperationProgressRe
         title=operation.title,
         message=operation.message,
         source_label=operation.source_label,
-        detail_url=operation.detail_url,
+        detail_url=detail_url,
         visibility=operation.visibility,
         tone=operation.tone,
         attention_required=operation.attention_required,

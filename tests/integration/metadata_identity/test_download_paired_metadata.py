@@ -30,6 +30,10 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services import issue_file_metadata
 from pullbox.services.direct_artifact_post_processing import run_direct_artifact_post_processing
+from pullbox.services.post_processing_size_approval import (
+    PostProcessingSizeApprovalError,
+    queue_approved_post_processing,
+)
 from pullbox.tasks import (
     download_post_processing_metadata,
     download_post_processing_queue,
@@ -159,6 +163,58 @@ async def test_paired_download_activation_preserves_direct_artifact_handoff(
     with ZipFile(result.final_path) as archive:
         assert archive.read("page.jpg") == page
         assert "ComicInfo.xml" in archive.namelist()
+    assert source.read_bytes() == original
+
+
+@pytest.mark.usefixtures("paired_download_setting")
+@pytest.mark.parametrize("source_changed", [False, True])
+async def test_size_exception_uses_only_the_retained_paired_download(
+    identity_probe_db, tmp_path, source_changed
+):
+    _, factory, _ = identity_probe_db
+    download_id, issue_id, source = await completed_download(factory, tmp_path, method="move")
+    page = b"a" * (1024 * 1024 + 16)
+    with ZipFile(source, "w") as archive:
+        archive.writestr("page.jpg", page)
+    async with factory.begin() as session:
+        download = await session.get(DownloadHistory, download_id)
+        download.download_client = DownloadClientType.SABNZBD
+        session.add(SystemConfig(key="archive_size_limit_mb", value="1", value_type="int"))
+
+    await drain(factory)
+    async with factory() as session:
+        download = await session.get(DownloadHistory, download_id)
+        assert download.state is DownloadState.FAILED
+        assert "exceeds limit" in download.error_message
+        await queue_approved_post_processing(session, download)
+        await session.commit()
+    async with factory() as session:
+        with pytest.raises(PostProcessingSizeApprovalError, match="does not allow"):
+            await queue_approved_post_processing(
+                session, await session.get(DownloadHistory, download_id)
+            )
+
+    if source_changed:
+        with ZipFile(source, "w") as archive:
+            archive.writestr("page.jpg", b"b" * len(page))
+    original = source.read_bytes()
+    await drain(factory)
+
+    async with factory() as session:
+        download = await session.get(DownloadHistory, download_id)
+        file = await session.scalar(select(LibraryFile).where(LibraryFile.issue_id == issue_id))
+        assert download.post_processing_size_approval is None
+        assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+        if source_changed:
+            assert download.state is DownloadState.FAILED
+            assert "changed after approval" in download.error_message
+            assert download.imported_at is None and file is None
+        else:
+            assert download.imported_at is not None, download.error_message
+            assert file is not None and file.file_path == download.final_path
+            with ZipFile(file.file_path) as archive:
+                assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(archive.namelist())
+                assert archive.read("page.jpg") == page
     assert source.read_bytes() == original
 
 
