@@ -710,10 +710,10 @@ async def htmx_recheck_one_shot(
             session, pm, None, resume_token=str(form.get("return_token", ""))
         )
         message = (
-            f"{offer.provider_label} verifies this publication as a one-shot. "
+            f"{offer.provider_label} verifies this publication as a {offer.publication_kind}. "
             "Review the file before downloading."
             if isinstance(offer, OneShotReview)
-            else "Pullbox could not verify this unnumbered file as a one-shot. "
+            else "Pullbox could not verify this unnumbered file against the linked publication. "
             "The link may not match, or the review may have expired. "
             "Find another result or reopen this item to check again. No download was started."
         )

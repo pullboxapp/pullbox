@@ -6,6 +6,7 @@ from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -188,11 +189,13 @@ class ProviderSeriesRead(BaseModel):
     year_end: int | None = None
     volume: str | None = None
     series_type: str | None = None
+    edition_catalog: GcdEditionSeries | None = Field(default=None, exclude=True)
     status: str | None = None
     language: str | None = None
 
 
 class ProviderIssueRead(BaseModel):
+    edition_printing: EditionPrinting | None = Field(default=None, exclude=True)
     credits: MetadataCredits | None = None
     source: MetadataSource
     identity_namespace: IdentityNamespace

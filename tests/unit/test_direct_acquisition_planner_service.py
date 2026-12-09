@@ -916,6 +916,364 @@ async def test_metron_one_shot_verification(session, monkeypatch, failure, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_collected_edition_requires_verified_file_match_and_explicit_review(
+    session, tmp_path
+):
+    import sqlite3
+    from contextlib import closing
+
+    from pullbox.models.config import SystemConfig
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.models.metadata_source import MetadataSourceConfig
+    from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+    from pullbox.services.direct_one_shot_review import SeriesLinkOffer, review_file
+    from pullbox.services.gcd_local_activation import ACTIVE_KEY
+    from pullbox.services.intervention_service import InterventionService
+    from tests.api.test_gcd_local import gcd_dump
+
+    label = "Captain America - The Death of Captain America - The Complete Collection"
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+            ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+            ALTER TABLE gcd_series ADD COLUMN binding TEXT;
+            ALTER TABLE gcd_issue ADD COLUMN valid_isbn TEXT;
+            ALTER TABLE gcd_issue ADD COLUMN volume TEXT;
+            UPDATE gcd_series SET is_singleton=1, publishing_format='collected edition',
+              binding='trade paperback', year_began=2013 WHERE id=3001;
+            UPDATE gcd_issue SET number='[nn]', variant_of_id=NULL, key_date='2013-02-06',
+               valid_isbn='9780785183792' WHERE id=15;
+        """)
+        db.execute("UPDATE gcd_series SET name=? WHERE id=3001", (label.replace(" - ", ": ", 1),))
+    snap = await validate_candidate(str(path))
+    session.add_all(
+        [
+            SystemConfig(key=ACTIVE_KEY, value=snap.model_dump_json()),
+            MetadataSourceConfig(
+                source="gcd_local", enabled=True, priority=1, settings={"database_path": snap.path}
+            ),
+        ]
+    )
+    series = await session.get(Series, 1)
+    series.title, series.year_start = "The Death of Captain America Complete Collection", 2013
+    issue = await session.get(Issue, 1)
+    issue.issue_type = IssueType.TPB
+    issue.status = IssueStatus.SKIPPED
+    attempt = await session.get(DirectAcquisitionAttempt, 1)
+    provider = await session.get(DirectProviderConfig, 1)
+    attempt.provider_identity = provider.provider_id = "pullbox.getcomics"
+    attempt.requested_coverage = {"issue_numbers": ["1"], "issue_type": "tpb", "volume": "1"}
+    snapshot = {
+        "display_title": f"{label} (2013)",
+        "raw_title": f"{label} (2013)",
+        "parsed": {"series_title": label, "year": 2013, "issue_numbers": []},
+        "semantic_decision": {"is_match": True, "series_similarity": 0.90},
+    }
+    attempt.candidate_snapshot = snapshot
+    pm = PendingMatch(
+        id=323,
+        issue_id=1,
+        release_title=snapshot["display_title"],
+        confidence="low",
+        download_url="pullbox-direct://attempt/1",
+        match_details={"source_kind": "direct", "direct_attempt_id": 1},
+    )
+    session.add(pm)
+    await session.commit()
+    response = _generic_response()
+    artifact = response.artifacts[0]
+    artifact.coverage = DirectArtifactCoverage(description=label)
+    kwargs = dict(
+        acquisition_id=1,
+        provider_client_factory=lambda **_: _ResolveClient(response),
+        provider_secret_loader=lambda _: _provider_material(),
+        now=lambda: NOW,
+    )
+    with pytest.raises(DirectAcquisitionPlanningError, match="No download was started") as blocked:
+        await plan_direct_acquisition(session, **kwargs)
+    svc = InterventionService()
+    offer = await svc.one_shot_offer(session, pm, blocked.value.review_artifact)
+    assert isinstance(offer, SeriesLinkOffer) and offer.label == "Link GCD series"
+    link = SeriesExternalIdentity(
+        series_id=1,
+        identity_namespace="gcd",
+        external_id="3001",
+        verification_state="verified",
+        evidence_kind="user_selection",
+    )
+    session.add(link)
+    await session.flush()
+
+    async def recheck():
+        return await svc.one_shot_offer(session, pm, None, resume_token=offer.token)
+
+    review = await recheck()
+    assert review and review.publication_kind == "collected edition"
+    assert review.isbn == "9780785183792"
+    assert pm.status == PendingMatchStatus.PENDING and not attempt.artifact_attempts
+    link.external_id = "2999"
+    assert await recheck() is None
+    link.external_id = "3001"
+    attempt.candidate_snapshot = {**snapshot, "raw_title": f"{label} (2014)"}
+    assert await recheck() is None
+    other = label.replace("Complete Collection", "Omnibus")
+    attempt.candidate_snapshot = {
+        **snapshot,
+        "parsed": {**snapshot["parsed"], "series_title": other},
+        "raw_title": f"{other} (2013)",
+        "display_title": f"{other} (2013)",
+    }
+    artifact.coverage.description = other
+    assert await svc.one_shot_offer(session, pm, review_file(response.artifacts)) is None
+    attempt.candidate_snapshot = snapshot
+    artifact.coverage.description = label.replace("Complete Collection", "Omnibus")
+    with pytest.raises(DirectAcquisitionPlanningError) as changed:
+        await plan_direct_acquisition(session, **kwargs, one_shot=(pm.id, review.token))
+    assert changed.value.code == "one_shot_review_changed"
+    artifact.coverage.description = label
+    link.verification_state = "stale"
+    assert await svc.one_shot_offer(session, pm, review_file(response.artifacts)) is None
+    link.verification_state = "verified"
+    planned = await plan_direct_acquisition(session, **kwargs, one_shot=(pm.id, review.token))
+    assert planned.plan.complete and len(attempt.artifact_attempts) == 1
+    assert attempt.plan_snapshot["collected_edition_review"]["issue_external_id"] == "15"
+    assert not attempt.plan_snapshot.get("safety_review")
+    artifact.size_bytes = 999
+    with pytest.raises(DirectAcquisitionPlanningError, match="reviewed collected edition"):
+        await resolve_planned_artifact_source(
+            session, **kwargs, artifact_id=planned.selected_artifact.id
+        )
+
+
+@pytest.mark.parametrize(
+    "mode", ["api_only", "local_miss", "local_conflict", "local_hit", "metron"]
+)
+async def test_collected_edition_provider_confirmation(session, tmp_path, monkeypatch, mode):
+    import sqlite3
+    from contextlib import closing
+
+    from pullbox.config import get_settings
+    from pullbox.core.encryption import encrypt_secret
+    from pullbox.models.config import SystemConfig
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.models.metadata_source import MetadataSourceConfig
+    from pullbox.providers.metadata.gcd_api_v2 import GcdApiV2Source
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+    from pullbox.providers.metadata.metron import MetronSource, _Response
+    from pullbox.schemas.metadata_sources import SourceStatus
+    from pullbox.services.direct_one_shot_review import (
+        SeriesLinkOffer,
+        assess_one_shot,
+        review_file,
+    )
+    from pullbox.services.gcd_local_activation import ACTIVE_KEY
+    from tests.api.test_gcd_local import gcd_dump
+
+    title = "Captain America: The Death of Captain America - The Complete Collection"
+    source = "metron_api" if mode == "metron" else "gcd_api_v2"
+    namespace = "metron" if mode == "metron" else "gcd"
+    settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
+    monkeypatch.setattr("pullbox.config.get_settings", lambda: settings)
+    session.add(
+        MetadataSourceConfig(
+            source=source, enabled=True, priority=1, credential_secret=encrypt_secret("fixture")
+        )
+    )
+    if namespace == "gcd":
+        session.add(
+            SystemConfig(key="gcd_www_comics_org_api_token", value=encrypt_secret("fixture"))
+        )
+    if mode.startswith("local_"):
+        path = gcd_dump(tmp_path / "edition.db")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript("""
+                ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+                ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+                ALTER TABLE gcd_series ADD COLUMN binding TEXT;
+                ALTER TABLE gcd_issue ADD COLUMN valid_isbn TEXT;
+                ALTER TABLE gcd_issue ADD COLUMN volume TEXT;
+                UPDATE gcd_issue SET variant_of_id=NULL, number='[nn]', key_date='2013-02-06'
+                    WHERE id=15;
+            """)
+            db.execute(
+                "UPDATE gcd_series SET is_singleton=1, publishing_format=?, "
+                "binding=?, name=?, year_began=2013 WHERE id=3001",
+                (
+                    "collected edition",
+                    "hardcover"
+                    if mode == "local_conflict"
+                    else ("" if mode == "local_miss" else "trade paperback"),
+                    title,
+                ),
+            )
+        snap = await validate_candidate(str(path))
+        session.add_all(
+            [
+                SystemConfig(key=ACTIVE_KEY, value=snap.model_dump_json()),
+                MetadataSourceConfig(
+                    source="gcd_local",
+                    enabled=True,
+                    priority=4,
+                    settings={"database_path": snap.path},
+                ),
+            ]
+        )
+    calls = []
+    series_wire = dict(
+        id=3001,
+        name=title,
+        year_began=2013,
+        year_ended=2013,
+        issue_count=1,
+        active_issue_ids=[15],
+        publishing_format="collected edition",
+        binding="trade paperback",
+        series_type={"id": 10, "name": "Trade Paperback"},
+        volume=1,
+        status="Completed",
+    )
+    member = dict(
+        id=15,
+        number="1",
+        series={"id": 3001},
+        key_date="2013-02-06",
+        cover_date="2013-02-06",
+        variant_of=None,
+        variant_name="",
+        volume="1",
+        variants=[],
+        isbn="9780785183792",
+    )
+
+    async def gcd_get(self, path, *args, **kwargs):
+        calls.append(path)
+        return SourceStatus.OK, {"series/3001/": series_wire, "issues/15/": member}[path]
+
+    async def metron_get(self, path, *args, **kwargs):
+        calls.append(path)
+        return _Response(
+            SourceStatus.OK,
+            {
+                "series/3001/": series_wire,
+                "issue/15/": member,
+                "series/3001/issue_list/": {"count": 1, "results": [member], "next": None},
+            }[path],
+        )
+
+    monkeypatch.setattr(GcdApiV2Source, "_get", gcd_get)
+    monkeypatch.setattr(MetronSource, "_get", metron_get)
+    series = await session.get(Series, 1)
+    series.year_start = 2013
+    issue = await session.get(Issue, 1)
+    issue.issue_type = IssueType.TPB
+    attempt = await session.get(DirectAcquisitionAttempt, 1)
+    provider = await session.get(DirectProviderConfig, 1)
+    attempt.provider_identity = provider.provider_id = "pullbox.getcomics"
+    attempt.requested_coverage = {"issue_numbers": ["1"], "volume": "1", "issue_type": "tpb"}
+    attempt.state = DirectAcquisitionState.INTERVENTION
+    attempt.failure_code = "artifact_coverage_unverified"
+    attempt.candidate_snapshot = {
+        "display_title": f"{title} (2013)",
+        "parsed": {"series_title": title, "year": 2013, "issue_numbers": []},
+    }
+    response = _generic_response()
+    response.artifacts[0].coverage = DirectArtifactCoverage(description=title)
+    file = review_file(response.artifacts)
+
+    async def assess():
+        return await assess_one_shot(session, attempt, 323, file, offer_link=True)
+
+    await session.flush()
+    offer = await assess()
+    assert isinstance(offer, SeriesLinkOffer)
+    assert offer.label == ("Link Metron series" if namespace == "metron" else "Link GCD series")
+    session.add(
+        SeriesExternalIdentity(
+            series_id=1,
+            identity_namespace=namespace,
+            external_id="3001",
+            verification_state="verified",
+            evidence_kind="user_selection",
+        )
+    )
+    await session.flush()
+    review = await assess()
+    if mode == "local_conflict":
+        assert review is None and not calls
+        return
+    assert review and review.publication_kind == "collected edition"
+    assert review.source == ("gcd_local" if mode == "local_hit" else source)
+    assert review.issue_external_id == "15"
+    assert not attempt.artifact_attempts
+    if mode == "local_hit":
+        assert not calls
+        # Two verified links do not let us choose whichever catalog agrees.
+        session.add_all(
+            [
+                MetadataSourceConfig(
+                    source="metron_api",
+                    enabled=True,
+                    priority=2,
+                    credential_secret=encrypt_secret("fixture"),
+                ),
+                SeriesExternalIdentity(
+                    series_id=1,
+                    identity_namespace="metron",
+                    external_id="3001",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                ),
+            ]
+        )
+        await session.flush()
+        member["gcd_id"] = 16
+        assert await assess() is None
+        member["gcd_id"] = 15
+        series_wire["series_type"] = {"id": 8, "name": "Hardcover"}
+        assert await assess() is None
+        series_wire["series_type"] = {"id": 10, "name": "Trade Paperback"}
+        both = await assess()
+        assert both and not both.accepts(review.token)
+        review = both
+    else:
+        assert review.isbn == "9780785183792"
+        member.update(variants=[{"id": 2}], variant_of=16)
+        assert await assess() is None
+        member.update(variants=[], variant_of=None)
+        series_wire["name"] = "Another edition"
+        assert await assess() is None
+        series_wire["name"] = title
+        if source == "gcd_api_v2":
+            series_wire["active_issue_ids"] = [15, 16]
+            assert await assess() is None
+            series_wire["active_issue_ids"] = [15]
+            hidden = settings.model_copy(update={"metadata_gcd_api_v2_enabled": False})
+            with monkeypatch.context() as patch:
+                patch.setattr("pullbox.config.get_settings", lambda: hidden)
+                before = len(calls)
+                assert await assess() is None and len(calls) == before
+        else:
+            del member["variants"]
+            assert await assess() is None  # missing is not the same as zero
+            member["variants"] = []
+    planned = await plan_direct_acquisition(
+        session,
+        acquisition_id=1,
+        one_shot=(323, review.token),
+        provider_client_factory=lambda **_: _ResolveClient(response),
+        provider_secret_loader=lambda _: _provider_material(),
+        now=lambda: NOW,
+    )
+    assert (
+        planned.plan.complete
+        and attempt.plan_snapshot["collected_edition_review"]["source"] == review.source
+    )
+    assert not attempt.plan_snapshot.get("safety_review")
+
+
+@pytest.mark.asyncio
 async def test_verified_one_shot_needs_fresh_explicit_confirmation(session, tmp_path):
     import sqlite3
     from contextlib import closing

@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import or_, select
 
+from pullbox import config
+from pullbox.core.edition_evidence import EditionConflictError
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -19,6 +21,7 @@ from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.metadata_sources import SourceStatus
 from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
 from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.remote_collected_editions import read_remote_edition
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +42,12 @@ class CatalogProof:
 
 class _CatalogConflictError(Exception):
     """Explicit evidence that must not be overridden by a different provider."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class EditionProof(CatalogProof):
+    title: str
+    isbn: str | None
 
 
 async def _metron_proof(
@@ -92,21 +101,26 @@ async def _metron_proof(
 
 
 async def _ownership_agrees(
-    session: AsyncSession, series: Series, issue: Issue, proofs: list[CatalogProof]
+    session: AsyncSession,
+    series: Series,
+    issue: Issue,
+    proofs: list[CatalogProof],
+    partial_refs: tuple[ExternalIdentityRef, ...] = (),
 ) -> bool:
     claims: dict[tuple[MetadataEntityKind, IdentityNamespace], str] = {}
+    refs = list(partial_refs)
     for proof in proofs:
         ns = proof.source.identity_namespace
-        for ref in (
-            ExternalIdentityRef(ns, MetadataEntityKind.SERIES, proof.series_id),
-            ExternalIdentityRef(ns, MetadataEntityKind.ISSUE, proof.issue_id),
-            *proof.cross_ids,
-        ):
-            if (
-                claims.setdefault((ref.entity_kind, ref.namespace), ref.external_id)
-                != ref.external_id
-            ):
-                return False
+        refs.extend(
+            (
+                ExternalIdentityRef(ns, MetadataEntityKind.SERIES, proof.series_id),
+                ExternalIdentityRef(ns, MetadataEntityKind.ISSUE, proof.issue_id),
+                *proof.cross_ids,
+            )
+        )
+    for ref in refs:
+        if claims.setdefault((ref.entity_kind, ref.namespace), ref.external_id) != ref.external_id:
+            return False
     local: Series | Issue
     model: type[SeriesExternalIdentity] | type[IssueExternalIdentity]
     for (kind, namespace), external_id in claims.items():
@@ -141,9 +155,20 @@ async def _ownership_agrees(
 
 
 async def one_shot_catalogs(
-    session: AsyncSession, series: Series, issue: Issue, year: int, *, offer_link: bool
+    session: AsyncSession,
+    series: Series,
+    issue: Issue,
+    year: int,
+    *,
+    offer_link: bool,
+    collection_binding: str | None = None,
+    title: str = "",
 ) -> tuple[list[CatalogProof], tuple[MetadataSource, ...]]:
-    supported = (MetadataSource.GCD_LOCAL, MetadataSource.METRON_API)
+    supported = (
+        (MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2, MetadataSource.METRON_API)
+        if collection_binding
+        else (MetadataSource.GCD_LOCAL, MetadataSource.METRON_API)
+    )
     links = {
         link.identity_namespace: link
         for link in await session.scalars(
@@ -159,10 +184,20 @@ async def one_shot_catalogs(
         link.verification_state != IdentityVerificationState.VERIFIED for link in links.values()
     ):
         return [], ()
-    registry = MetadataSourceRegistry(await load_source_runtime(session, gcd_api_enabled=False))
+    gcd_api = bool(collection_binding and config.get_settings().metadata_gcd_api_v2_enabled)
+    registry = MetadataSourceRegistry(
+        await load_source_runtime(session, gcd_api_enabled=gcd_api), gcd_api_enabled=gcd_api
+    )
     choices: list[MetadataSource] = []
-    proofs = []
-    for source in sorted(supported, key=lambda s: registry.runtime[s].policy.priority):
+    proofs: list[CatalogProof] = []
+    partial: list[EditionProof] = []
+    partial_refs: list[ExternalIdentityRef] = []
+    order = (
+        supported
+        if collection_binding
+        else sorted(supported, key=lambda s: registry.runtime[s].policy.priority)
+    )
+    for source in order:
         runtime = registry.runtime[source]
         link = links.get(source.identity_namespace)
         if (
@@ -172,15 +207,51 @@ async def one_shot_catalogs(
         ):
             continue
         try:
-            if source == MetadataSource.GCD_LOCAL:
-                snapshot = runtime.gcd_snapshot
-                if not snapshot:
-                    continue
-                catalog = GcdLocalSource(snapshot)
-                if not link:
+            if source == MetadataSource.GCD_API_V2 and any(
+                p.source == MetadataSource.GCD_LOCAL for p in proofs
+            ):
+                continue
+            snapshot = runtime.gcd_snapshot
+            catalog = (
+                GcdLocalSource(snapshot)
+                if source == MetadataSource.GCD_LOCAL and snapshot
+                else None
+            )
+            if not catalog and not runtime.credential:
+                continue
+            if not link:
+                if catalog:
                     await catalog.check()
-                    choices.append(source)
-                    continue
+                choices.append(source)
+                continue
+            if collection_binding:
+                if catalog and snapshot:
+                    edition = await catalog.collected_edition_member(
+                        link.external_id, year, collection_binding, title
+                    )
+                    revision = snapshot.sha256
+                else:
+                    edition = await read_remote_edition(
+                        registry, source, link.external_id, title, year, collection_binding
+                    )
+                    revision = str(runtime.policy.revision)
+                if edition and edition.member_id:
+                    (proofs if edition.complete else partial).append(
+                        EditionProof(
+                            source,
+                            link.external_id,
+                            edition.member_id,
+                            link.revision,
+                            revision,
+                            edition.cross_ids,
+                            title=edition.title,
+                            isbn=edition.isbn,
+                        )
+                    )
+                elif edition:
+                    partial_refs.extend(edition.cross_ids)
+                continue
+            if catalog and snapshot:
                 member = await catalog.one_shot_issue(link.external_id, year)
                 if member:
                     if member[1].strip().casefold() not in {"1", "[nn]"}:
@@ -200,16 +271,27 @@ async def one_shot_catalogs(
                     ):
                         return [], ()
             elif runtime.credential:
-                if not link:
-                    choices.append(source)
-                    continue
                 proof = await _metron_proof(registry, link, year)
                 if proof:
                     proofs.append(proof)
         except MetadataSourceError:
             continue
-        except _CatalogConflictError:
+        except (_CatalogConflictError, EditionConflictError):
             return [], ()
-    if proofs and not await _ownership_agrees(session, series, issue, proofs):
+    evidence = [*proofs, *partial]
+    if (
+        len(
+            {
+                item.isbn.replace("-", "").replace(" ", "").upper()
+                for item in evidence
+                if isinstance(item, EditionProof) and item.isbn
+            }
+        )
+        > 1
+    ):
+        return [], ()
+    if (evidence or partial_refs) and not await _ownership_agrees(
+        session, series, issue, evidence, tuple(partial_refs)
+    ):
         return [], ()
     return proofs, tuple(choices)

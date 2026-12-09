@@ -1,11 +1,9 @@
-"""Explicit, file-bound coverage review for an unnumbered GetComics one-shot."""
+"""Explicit, file-bound coverage review for a single unnumbered GetComics publication."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
-import unicodedata
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
@@ -13,13 +11,14 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import func, select
 
 from pullbox.core.config_resolver import get_application_secret
+from pullbox.core.edition_evidence import title_key as _title_key
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.partial_issue import is_story_extract
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import IssueCatalogState, Series
 from pullbox.providers.direct.contract import DirectArtifactRoute
-from pullbox.services.one_shot_catalogs import one_shot_catalogs
+from pullbox.services.one_shot_catalogs import EditionProof, one_shot_catalogs
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -28,11 +27,6 @@ if TYPE_CHECKING:
 
     from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
     from pullbox.providers.direct.contract import DirectArtifact
-
-
-def _title_key(title: str) -> str:
-    normalized = unicodedata.normalize("NFKC", title).casefold()
-    return " ".join(re.sub(r"[:\u2013\u2014-]", " ", normalized).split())
 
 
 def artifact_fingerprint(artifact: DirectArtifact) -> str:
@@ -53,6 +47,8 @@ class OneShotFile:
     label: str
     size: int | None
     fingerprint: str
+    format: str | None = None
+    edition: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,10 +56,11 @@ class SeriesLinkOffer:
     series_id: int
     token: str
     sources: tuple[MetadataSource, ...]
+    edition_query: str = ""
 
     @property
     def label(self) -> str:
-        if len(self.sources) > 1:
+        if len({s.identity_namespace for s in self.sources}) > 1:
             return "Link series"
         return (
             "Link Metron series"
@@ -120,7 +117,11 @@ def review_file(artifacts: Sequence[DirectArtifact]) -> OneShotFile | None:
     ):
         return None
     return OneShotFile(
-        artifact.coverage.description, artifact.size_bytes, artifact_fingerprint(artifact)
+        artifact.coverage.description,
+        artifact.size_bytes,
+        artifact_fingerprint(artifact),
+        artifact.format,
+        artifact.edition,
     )
 
 
@@ -134,10 +135,17 @@ class OneShotReview:
     token: str
     evidence: str
     source: MetadataSource
+    publication_kind: str = "one-shot"
+    issue_external_id: str | None = None
+    isbn: str | None = None
 
     @property
     def provider_label(self) -> str:
-        return "Metron" if self.source == MetadataSource.METRON_API else "GCD Local"
+        return {
+            MetadataSource.METRON_API: "Metron",
+            MetadataSource.GCD_LOCAL: "GCD Local",
+            MetadataSource.GCD_API_V2: "GCD API",
+        }[self.source]
 
     def accepts(self, token: str) -> bool:
         try:
@@ -164,19 +172,31 @@ async def assess_one_shot(
     *,
     offer_link: bool,
 ) -> OneShotReview | SeriesLinkOffer | None:
+    coverage = attempt.requested_coverage
+    requested_type = coverage.get("issue_type")
+    if not isinstance(requested_type, str):
+        return None
+    collection_binding = {"tpb": "trade paperback", "hc": "hardcover"}.get(requested_type)
     if (
         attempt.provider_identity != "pullbox.getcomics"
         or attempt.replace_existing_file
-        or attempt.requested_coverage.get("issue_numbers") != ["1"]
-        or attempt.requested_coverage.get("issue_type") not in {"issue", "one_shot"}
-        or attempt.requested_coverage.get("volume")
+        or coverage.get("issue_numbers") != ["1"]
+        or (
+            not collection_binding
+            and (requested_type not in {"issue", "one_shot"} or coverage.get("volume"))
+        )
+        or (collection_binding and coverage.get("volume") != "1")
     ):
         return None
     issue = await session.get(Issue, attempt.issue_id)
     if (
         not issue
         or issue.status in {IssueStatus.OWNED, IssueStatus.DOWNLOADING}
-        or issue.issue_type not in {IssueType.ISSUE, IssueType.ONE_SHOT}
+        or (
+            issue.issue_type.value != requested_type
+            if collection_binding
+            else issue.issue_type not in {IssueType.ISSUE, IssueType.ONE_SHOT}
+        )
         or issue.issue_number != 1
         or issue.issue_number_text not in {None, "1"}
     ):
@@ -192,17 +212,30 @@ async def assess_one_shot(
     title = _title_key(series.title)
     snapshot = attempt.candidate_snapshot
     parsed = snapshot.get("parsed")
+    if not isinstance(parsed, dict):
+        return None
+    if collection_binding:
+        # The verified edition title can differ from the library display name. Before linking,
+        # compare the sole file label with the dated release, never a fuzzy title score.
+        title = _title_key(str(parsed.get("series_title") or ""))
+        formats = (None, "", requested_type, collection_binding)
+        if (
+            file.format not in (*formats, "cbz", "cbr", "zip", "rar")
+            or parsed.get("format") not in formats
+            or file.edition
+            or parsed.get("edition")
+        ):
+            return None
     display_key = f"{title} ({series.year_start})"
     if (
         not title
-        or not isinstance(parsed, dict)
         or parsed.get("year") != series.year_start
         or parsed.get("issue_numbers") != []
         or parsed.get("volume")
         or _title_key(str(parsed.get("series_title") or "")) != title
         or _title_key(str(snapshot.get("display_title") or "")) != display_key
         or ("raw_title" in snapshot and _title_key(str(snapshot["raw_title"])) != display_key)
-        or _title_key(file.label) != title
+        or _title_key(file.label) not in ({title, display_key} if collection_binding else {title})
     ):
         return None
     if await session.scalar(
@@ -212,14 +245,29 @@ async def assess_one_shot(
     ):
         return None
     proofs, sources = await one_shot_catalogs(
-        session, series, issue, series.year_start, offer_link=offer_link
+        session,
+        series,
+        issue,
+        series.year_start,
+        offer_link=offer_link,
+        collection_binding=collection_binding,
+        title=title,
     )
     if not proofs:
         if not sources:
             return None
         binding = _return_binding(attempt, pending_id, series.id)
-        return SeriesLinkOffer(series.id, _link_signer().dumps([binding, asdict(file)]), sources)
+        return SeriesLinkOffer(
+            series.id,
+            _link_signer().dumps([binding, asdict(file)]),
+            sources,
+            str(parsed["series_title"]) if collection_binding else "",
+        )
     proof = proofs[0]
+    if collection_binding and (
+        not isinstance(proof, EditionProof) or _title_key(proof.title) != title
+    ):
+        return None
     binding = [
         pending_id,
         attempt.id,
@@ -232,9 +280,11 @@ async def assess_one_shot(
         [asdict(item) for item in proofs],
         file.fingerprint,
     ]
+    if collection_binding:
+        binding.extend(["collected edition", collection_binding])
     evidence = hashlib.sha256(json.dumps(binding).encode()).hexdigest()
     return OneShotReview(
-        series.title,
+        proof.title if isinstance(proof, EditionProof) else series.title,
         series.year_start,
         proof.series_id,
         file.label,
@@ -242,4 +292,7 @@ async def assess_one_shot(
         _signer().dumps(evidence),
         evidence,
         proof.source,
+        "collected edition" if collection_binding else "one-shot",
+        proof.issue_id,
+        proof.isbn if isinstance(proof, EditionProof) else None,
     )

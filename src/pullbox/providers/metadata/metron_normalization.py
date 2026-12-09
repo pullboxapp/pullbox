@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from typing import cast
 from urllib.parse import unquote, urlsplit
 
+from pullbox.core.edition_evidence import EditionPrinting, isbn_fact
 from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
@@ -213,7 +214,15 @@ def issue(value: object) -> ProviderIssueRead:
         key = normalize_issue_number_text(number)
     except ValueError:
         key = None
+    variants = row.get("variants")
+    cover_date = _date(row.get("cover_date"))
     return ProviderIssueRead(
+        edition_printing=EditionPrinting(
+            not variants if isinstance(variants, list) else None,
+            None,
+            cover_date.year if cover_date else None,
+            isbn_fact(row.get("isbn")),
+        ),
         credits=_credits(row.get("credits")),
         source=MetadataSource.METRON_API,
         identity_namespace=IdentityNamespace.METRON,
@@ -223,7 +232,7 @@ def issue(value: object) -> ProviderIssueRead:
         issue_number_key=key,
         title=_text(row.get("title")),
         description=_description(row),
-        cover_date=_date(row.get("cover_date")),
+        cover_date=cover_date,
         store_date=_date(row.get("store_date")),
         page_count=_integer(row.get("page")),
         resource_url=_url(row.get("resource_url"), "/issue/"),

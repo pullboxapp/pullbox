@@ -86,6 +86,49 @@ async def test_single_issue_count_is_not_one_shot_proof(tmp_path, singleton, des
     assert await source.one_shot_issue("3001", 2001) is None
 
 
+@pytest.mark.parametrize(
+    "disagreement",
+    ["wrong_year", "wrong_format", "wrong_binding", "variant", "numbered_volume", "not_singleton"],
+)
+async def test_collected_edition_requires_one_identifiable_printing(tmp_path, disagreement):
+    from pullbox.core.edition_evidence import EditionConflictError, title_key
+    from pullbox.providers.metadata.gcd_local import GcdLocalSource
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+
+    path = gcd_dump(tmp_path / "edition.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+            ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+            ALTER TABLE gcd_series ADD COLUMN binding TEXT;
+            ALTER TABLE gcd_issue ADD COLUMN valid_isbn TEXT;
+            ALTER TABLE gcd_issue ADD COLUMN volume TEXT;
+            UPDATE gcd_series SET is_singleton=1, publishing_format='collected edition',
+               binding='trade paperback' WHERE id=3001;
+            UPDATE gcd_issue SET variant_of_id=NULL, number='[nn]', key_date='2001-02-01'
+              WHERE id=15;
+        """)
+        db.execute(
+            {
+                "wrong_year": "UPDATE gcd_issue SET key_date='2002-02-01' WHERE id=15",
+                "wrong_format": "UPDATE gcd_series SET publishing_format='one-shot' WHERE id=3001",
+                "wrong_binding": "UPDATE gcd_series SET binding='hardcover' WHERE id=3001",
+                "variant": (
+                    "INSERT INTO gcd_issue (id,series_id,number,deleted,variant_of_id) "
+                    "VALUES (16,3001,'[nn]',0,15)"
+                ),
+                "numbered_volume": "UPDATE gcd_issue SET volume='2' WHERE id=15",
+                "not_singleton": "UPDATE gcd_series SET is_singleton=0 WHERE id=3001",
+            }[disagreement]
+        )
+    source = GcdLocalSource(await validate_candidate(str(path)))
+    profile = (await source.series("3001")).data
+    with pytest.raises(EditionConflictError):
+        await source.collected_edition_member(
+            "3001", 2001, "trade paperback", title_key(profile.title)
+        )
+
+
 async def test_bad_candidate_never_replaces_working_gcd(authenticated_client, tmp_path):
     path = gcd_dump(tmp_path / "gcd.db")
     assert (await activate(authenticated_client, path)).status_code == 200

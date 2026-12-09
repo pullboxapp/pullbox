@@ -26,6 +26,16 @@ class TestInterventionPage:
             (["gcd_local"], "gcd_local", "Link GCD series", True, "shorter"),
             (["gcd_local"], "gcd_local", "Link GCD series", True, "local_error"),
             (["gcd_local"], "gcd_api_v2", "Link GCD series", True, "api_error"),
+            (["gcd_local"], "gcd_local", "Link GCD series", True, "collection"),
+            (
+                ["gcd_local", "gcd_api_v2", "metron_api"],
+                "gcd_api_v2",
+                "Link series",
+                True,
+                "collection_fallback",
+            ),
+            (["gcd_api_v2"], "gcd_api_v2", "Link GCD series", True, "collection_api"),
+            (["metron_api"], "metron_api", "Link Metron series", True, "collection_metron"),
         ],
     )
     def test_unverified_coverage_modal_preserves_queue(
@@ -54,6 +64,13 @@ class TestInterventionPage:
         title = "Civil War - Opening Shot Sketchbook (2006)"
         library_title = "Civil War: Opening Shot Sketchbook"
         shorter = "Civil War: Opening Shot"
+        collection = (gcd_case or "").startswith("collection")
+        result_title = shorter
+        if collection:
+            library_title = "The Death of Captain America Complete Collection"
+            result_title = "Captain America: The Death of Captain America - The Complete Collection"
+            title = f"{result_title} (2013)"
+        review_name = "Review as collected edition" if collection else "Review as one-shot"
 
         async def seed():
             async with get_session_factory()() as session:
@@ -108,20 +125,28 @@ class TestInterventionPage:
             monkeypatch.setattr(InterventionService, "confirm_one_shot", confirm)
             verified_offer = OneShotReview(
                 title,
-                2006,
-                "18798",
-                "Opening Shot Sketchbook",
+                2013 if collection else 2006,
+                "185334" if collection else "18798",
+                result_title if collection else "Opening Shot Sketchbook",
                 100,
                 "preview-token",
                 "binding",
-                MetadataSource.METRON_API if selected == "metron_api" else MetadataSource.GCD_LOCAL,
+                MetadataSource(selected)
+                if collection or selected == "metron_api"
+                else MetadataSource.GCD_LOCAL,
+                "collected edition" if collection else "one-shot",
+                "2404162" if collection else None,
+                "9780785183792" if collection else None,
             )
 
             async def offer(session, pending, file, *, resume_token=None):
                 assert pending.id == row_id
                 if resume_token is None:
                     return SeriesLinkOffer(
-                        1, "return-to-this-item", tuple(map(MetadataSource, sources))
+                        1,
+                        "return-to-this-item",
+                        tuple(map(MetadataSource, sources)),
+                        result_title if collection else "",
                     )
                 assert resume_token == "return-to-this-item" and file is None
                 return verified_offer if verified_after_link else None
@@ -130,9 +155,9 @@ class TestInterventionPage:
             result = dict(
                 source=selected,
                 identity_namespace=MetadataSource(selected).identity_namespace,
-                external_id="18798",
-                title="Civil War: Opening Shot",
-                year_start=2006,
+                external_id=verified_offer.provider_series_id,
+                title=result_title,
+                year_start=verified_offer.year,
                 issue_count=1,
             )
             page.route(
@@ -187,7 +212,10 @@ class TestInterventionPage:
             page.route("**/api/v1/metadata/search", search_provider)
 
             def preview(route):
-                assert route.request.post_data_json == {"source": selected, "external_id": "18798"}
+                assert route.request.post_data_json == {
+                    "source": selected,
+                    "external_id": result["external_id"],
+                }
                 route.fulfill(
                     json={
                         "current": {"title": title},
@@ -251,12 +279,16 @@ class TestInterventionPage:
                 picker.get_by_role("button", name="Next", exact=True).click()
                 picker.get_by_role("button", name="Previous", exact=True).click()
                 expect(picker.get_by_text("Page 1", exact=True)).to_be_visible()
-            pick_result = picker.get_by_role("button", name="Review Civil War: Opening Shot")
+            pick_result = picker.get_by_role("button", name=f"Review {result_title}")
             expect(pick_result).to_be_visible()
-            first = "metron_api" if selected == "metron_api" else "gcd_local"
-            expected = [(first, library_title)]
-            if selected == "gcd_api_v2" or gcd_case == "shorter":
-                expected.append(("gcd_api_v2", library_title))
+            first = (
+                selected
+                if selected == "metron_api" or gcd_case == "collection_api"
+                else "gcd_local"
+            )
+            expected = [(first, result_title if collection else library_title)]
+            if (selected == "gcd_api_v2" and first != selected) or gcd_case == "shorter":
+                expected.append(("gcd_api_v2", result_title if collection else library_title))
             if gcd_case in {"shorter", "api_off"}:
                 expected.append(("gcd_local", shorter))
             if gcd_case == "api_hit":
@@ -273,15 +305,20 @@ class TestInterventionPage:
                 assert approval.await_count == 3
                 confirm.assert_not_awaited()
                 return
-            expect(dialog.get_by_role("button", name="Review as one-shot")).to_be_visible()
+            expect(dialog.get_by_role("button", name=review_name)).to_be_visible()
             expect(link).to_have_count(0)
             assert approval.await_count == 3
             confirm.assert_not_awaited()
             confirm_button = dialog.get_by_role("button", name="Confirm and download")
             expect(confirm_button).not_to_be_visible()
-            dialog.get_by_role("button", name="Review as one-shot").click()
-            expect(dialog).to_contain_text("File: Opening Shot Sketchbook")
-            expect(dialog).to_contain_text(verified_offer.provider_label + " identifies")
+            dialog.get_by_role("button", name=review_name).click()
+            expect(dialog).to_contain_text(f"File: {verified_offer.artifact_label}")
+            if collection:
+                expect(dialog.get_by_role("button", name="Review as one-shot")).to_have_count(0)
+                expect(dialog).to_contain_text(f"{verified_offer.provider_label} issue 2404162")
+                expect(dialog).to_contain_text("ISBN 9780785183792")
+            else:
+                expect(dialog).to_contain_text(verified_offer.provider_label + " identifies")
             expect(confirm_button).to_be_visible()
             confirm.assert_not_awaited()
             confirm_button.click()

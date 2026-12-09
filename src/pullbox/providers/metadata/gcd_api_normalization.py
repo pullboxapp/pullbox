@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
 
+from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries, text_fact
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_sources import (
@@ -78,10 +79,22 @@ def series(value: object) -> ProviderSeriesRead:
     row = object_row(value)
     identifier = external_id(row.get("id"))
     publisher = row.get("publisher")
+    active = row.get("active_issue_ids")
     return ProviderSeriesRead(
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=identifier,
+        edition_catalog=GcdEditionSeries(
+            text_fact(row.get("publishing_format")),
+            text_fact(row.get("binding")),
+            len(active) if isinstance(active, list) else None,
+            str(active[0])
+            if isinstance(active, list)
+            and len(active) == 1
+            and type(active[0]) is int
+            and active[0] > 0
+            else None,
+        ),
         title=_text(row.get("name"), required=True) or "",
         sort_title=_text(row.get("sort_name")),
         year_start=_integer(row.get("year_began"), year=True),
@@ -113,6 +126,7 @@ def issue(value: object) -> ProviderIssueRead:
         if decimal_pages == decimal_pages.to_integral_value():
             page_count = int(decimal_pages)
     return ProviderIssueRead(
+        edition_printing=EditionPrinting.gcd(row),
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=identifier,

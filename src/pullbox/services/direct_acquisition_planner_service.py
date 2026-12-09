@@ -228,7 +228,7 @@ async def plan_direct_acquisition(
             if not review or not review.accepts(one_shot[1]):
                 raise DirectAcquisitionPlanningError(
                     "one_shot_review_changed",
-                    "The one-shot evidence changed or expired. Review the result again.",
+                    "The publication or file evidence changed or expired. Review the result again.",
                 )
             title_only_override = True
         host_configs = await _load_host_configs(session)
@@ -306,11 +306,17 @@ async def plan_direct_acquisition(
             title_only_override=title_only_override,
         )
         if review is not None and reviewed_file is not None and one_shot is not None:
-            snapshot["one_shot_review"] = {
+            review_key = (
+                "collected_edition_review"
+                if review.publication_kind == "collected edition"
+                else "one_shot_review"
+            )
+            snapshot[review_key] = {
                 "pending_id": one_shot[0],
                 "file": reviewed_file.fingerprint,
                 "source": review.source.value,
                 "series_external_id": review.provider_series_id,
+                "issue_external_id": review.issue_external_id,
             }
         record_acquisition_plan(
             attempt,
@@ -492,7 +498,9 @@ async def resolve_planned_artifact_source(
         ),
         None,
     )
-    confirmed = (attempt.plan_snapshot or {}).get("one_shot_review")
+    snapshot = attempt.plan_snapshot or {}
+    collected = "collected_edition_review" in snapshot
+    confirmed = snapshot.get("collected_edition_review" if collected else "one_shot_review")
     if confirmed is not None:
         current = review_file(response.artifacts)
         if (
@@ -501,7 +509,10 @@ async def resolve_planned_artifact_source(
             or current.fingerprint != confirmed.get("file")
         ):
             raise DirectAcquisitionPlanningError(
-                "provider_artifact_changed", "The reviewed one-shot file changed."
+                "provider_artifact_changed",
+                "The reviewed collected edition file changed."
+                if collected
+                else "The reviewed one-shot file changed.",
             )
     if provider_artifact is None:
         raise DirectAcquisitionPlanningError(

@@ -10,6 +10,14 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import case, column, func, not_, or_, select
 
+from pullbox.core.edition_evidence import (
+    EditionConflictError,
+    EditionPrinting,
+    EditionReading,
+    agrees,
+    text_fact,
+    title_key,
+)
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
@@ -194,6 +202,66 @@ class GcdLocalSource:
             if len(issues) != 1:
                 return None
             return str(issues[0]["id"]), str(issues[0]["number"])
+
+        return await self._read(read)
+
+    async def collected_edition_member(
+        self, series_id: str, year: int, binding: str, title: str
+    ) -> EditionReading | None:
+        """Read the sole printing, not the numbered stories it reprints."""
+
+        def read(db: sqlite3.Connection) -> EditionReading | None:
+            titles = rows(
+                db,
+                select(
+                    SERIES.c.name,
+                    SERIES.c.year_began,
+                    SERIES.c.is_current,
+                    column("is_singleton"),
+                    column("publishing_format"),
+                    column("binding"),
+                ).where(PUBLIC, SERIES.c.id == series_id),
+            )
+            if not titles:
+                return None
+            series = titles[0]
+            valid = all(
+                (
+                    agrees(title_key(series["name"]), title),
+                    agrees(series["year_began"], year),
+                    agrees(series["is_current"], 0),
+                    agrees(series["is_singleton"], 1),
+                    agrees(text_fact(series["publishing_format"]), "collected edition"),
+                    agrees(text_fact(series["binding"]), binding),
+                )
+            )
+            # Include variants in the ambiguity check; never silently choose a printing.
+            members = rows(
+                db,
+                select(ISSUE, column("volume"), column("valid_isbn"))
+                .where(ISSUE_PUBLIC, ISSUE.c.series_id == series_id)
+                .limit(2),
+            )
+            if not members:
+                return EditionReading(series["name"], None, None, False)
+            if len(members) != 1:
+                raise EditionConflictError
+            member = members[0]
+            printing = EditionPrinting.gcd(
+                {**member, "variant_of": member["variant_of_id"], "isbn": member["valid_isbn"]}
+            )
+            if member["number"] not in (None, "", "[nn]", "1"):
+                raise EditionConflictError
+            ready = all(
+                (
+                    agrees(printing.base_printing, True),
+                    agrees(printing.first_volume, True),
+                    agrees(printing.year, year),
+                    bool(member["number"]),
+                    valid,
+                )
+            )
+            return EditionReading(series["name"], str(member["id"]), printing.isbn, ready)
 
         return await self._read(read)
 

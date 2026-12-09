@@ -3,7 +3,7 @@ function seriesMetadataLinks(seriesId) {
   return metadataEntityLinks("series", seriesId);
 }
 
-function interventionSeriesLink(seriesId, eligibleSources) {
+function interventionSeriesLink(seriesId, eligibleSources, editionQuery) {
   return {
     ...seriesMetadataLinks(seriesId),
     reviewing: false, picking: false, linked: false, recheckFailed: false,
@@ -16,10 +16,12 @@ function interventionSeriesLink(seriesId, eligibleSources) {
       this.open = true;
       await this.load();
       if (!this.picking || this.disposed) return;
-      // The offer names eligible verifiers; the API can discover the same GCD identity, not verify it.
+      if (editionQuery) this.query = editionQuery;
       this.gcdApiAvailable = this.sources.some(item => item.source === "gcd_api_v2");
-      this.sources = this.sources.filter(item => eligibleSources.includes(item.source))
-        .map(item => item.source === "gcd_local" ? { ...item, label: "GCD" } : item);
+      var eligible = this.sources.filter(item => eligibleSources.includes(item.source));
+      var hasLocal = eligible.some(item => item.source === "gcd_local");
+      this.sources = eligible.filter(item => !(hasLocal && item.source === "gcd_api_v2"))
+        .map(item => ["gcd_local", "gcd_api_v2"].includes(item.source) ? { ...item, label: "GCD" } : item);
       this.source = this.sources.length ? this.sources[0].source : "";
       if (this.linksUnavailable) this.error = "Could not load the available providers. Cancel and try again.";
       this.$nextTick(() => (this.source ? this.$refs.linkQuery : this.$refs.cancelPick).focus());
@@ -29,12 +31,12 @@ function interventionSeriesLink(seriesId, eligibleSources) {
       // Pagination stays with the catalog that returned the results, including Previous to page 1.
       var source = offset !== undefined && this.resultSource ? this.resultSource : this.source;
       var page = await this.readSeriesPage(source, query, offset);
-      if (this.source !== "gcd_local" || this.disposed || generation !== this.generation) return page;
+      if (!["gcd_local", "gcd_api_v2"].includes(this.source) || this.disposed || generation !== this.generation) return page;
       function completeMiss({ outcome, results }) {
         return !results.length && outcome.status === "empty" && outcome.total === 0 &&
           !outcome.truncated && !outcome.rejected_results && outcome.next_offset == null;
       }
-      if (offset === undefined && this.gcdApiAvailable && completeMiss(page)) {
+      if (source === "gcd_local" && offset === undefined && this.gcdApiAvailable && completeMiss(page)) {
         page = await this.readSeriesPage("gcd_api_v2", query, 0);
       }
       if (!offset && !page.results.length && !completeMiss(page)) {
@@ -43,7 +45,7 @@ function interventionSeriesLink(seriesId, eligibleSources) {
       return page;
     },
     shorterTitle: function () {
-      if (this.source !== "gcd_local" || !this.searched || this.offset || this.results.length) return "";
+      if (!["gcd_local", "gcd_api_v2"].includes(this.source) || !this.searched || this.offset || this.results.length) return "";
       var title = this.query.trim();
       var shorter = title.replace(/\s+\S+$/, "");
       shorter = shorter.replace(/[\s:\u2013\u2014-]+$/, "");

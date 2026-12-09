@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Intervention offers **Review as collected edition** for one unnumbered GetComics
+  file when its title and release year match a verified trade paperback or hardcover.
+  Link GCD (local catalog first, configured API as fallback) or Metron, review the
+  edition, then confirm to download one book. Conflicting editions stay pending;
+  archive and metadata checks still apply.
+
 - When GetComics can't identify which issue a file contains, Intervention now
   offers **Find another result**. If a verified series link is missing, choose
   GCD or Metron in the series picker and return to the same pending

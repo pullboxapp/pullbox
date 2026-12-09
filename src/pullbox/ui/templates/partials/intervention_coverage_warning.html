@@ -1,6 +1,6 @@
 <section class="modal-panel library-browser-modal library-browser-modal--compact"
          data-return-focus="intervention-approve-{{ pending_id }}"
-         x-data="{% if series_link_offer %}interventionSeriesLink({{ series_link_offer.series_id }}, {{ series_link_offer.sources|tojson|forceescape }}){% else %}{ reviewing: false, picking: false, linked: false }{% endif %}"
+         x-data="{% if series_link_offer %}interventionSeriesLink({{ series_link_offer.series_id }}, {{ series_link_offer.sources|tojson|forceescape }}, {{ series_link_offer.edition_query|tojson|forceescape }}){% else %}{ reviewing: false, picking: false, linked: false }{% endif %}"
          {% if series_link_offer %}@keydown.escape="if (picking) { $event.preventDefault(); $event.stopPropagation(); cancelPick(); }"{% endif %}>
   <header class="modal-header">
     <h2 id="intervention-coverage-title" class="library-browser-modal__title">
@@ -12,20 +12,26 @@
     <p class="break-words font-semibold">{{ title }}</p>
     <p id="intervention-coverage-message" x-show="!picking && !linked"{% if rechecked %} role="status"{% endif %}>{% if series_link_offer %}GetComics returned one unnumbered file matching the title and year. No download was started.{% else %}{{ message }}{% endif %}</p>
     {% if series_link_offer %}
-    <p x-show="!picking && !linked">Link this series to a metadata provider to check whether the unnumbered file is a one-shot.</p>
+    <p x-show="!picking && !linked">{% if series_link_offer.edition_query %}Link the matching provider series to check this file against its collected edition. Linking does not start a download.{% else %}Link this series to a metadata provider to check whether the unnumbered file is a one-shot.{% endif %}</p>
     <div x-show="picking" x-cloak class="space-y-3">
       <p>Choose the provider series that matches your library series. Linking does not start a download.</p>
       <p x-show="loading" role="status">Loading available providers...</p>
       {% include "partials/series_link_picker_fields.html" %}
     </div>
-    <p x-show="linked && !recheckFailed" x-cloak role="status">Series linked. Rechecking this item for one-shot review.</p>
+    <p x-show="linked && !recheckFailed" x-cloak role="status">Series linked. Rechecking this item for {{ 'collected edition' if series_link_offer.edition_query else 'one-shot' }} review.</p>
     <p x-show="linked && recheckFailed" x-cloak role="alert">Series linked, but the recheck did not finish. Select Recheck linked series to try again. No download was started.</p>
     {% endif %}
     {% if one_shot %}
     <div x-show="reviewing" x-cloak id="one-shot-review" class="space-y-2">
       <p><strong>File:</strong> {{ one_shot.artifact_label }}{% if one_shot.size_bytes %} ({{ one_shot.size_bytes|filesizeformat }}){% endif %}</p>
+      {% if one_shot.publication_kind == 'collected edition' %}
+      <p><strong>Verified edition:</strong> {{ one_shot.title }} ({{ one_shot.year }}) · {{ one_shot.provider_label }} issue {{ one_shot.issue_external_id }}{% if one_shot.isbn %} · ISBN {{ one_shot.isbn }}{% endif %}</p>
+      <p>The file title and release year match the linked edition. Download this as one book? Its reprinted issues will not be imported separately.</p>
+      {% else %}
       <p>{{ one_shot.provider_label }} identifies this {{ one_shot.year }} publication as a one-shot. The release title and year match, but the file is unnumbered.</p>
-      <p>Download this file for issue #1? Pullbox will still check the archive and its metadata before importing.</p>
+      <p>Download this file for issue #1?</p>
+      {% endif %}
+      <p>Pullbox will still check the archive and its metadata before importing.</p>
     </div>
     {% endif %}
   </div>
@@ -53,7 +59,7 @@
     {% if one_shot %}
     <button type="button" class="btn-ghost" aria-controls="one-shot-review"
             :aria-expanded="reviewing" @click="reviewing = !reviewing"
-            {% if rechecked %}x-init="$nextTick(() => $el.focus())"{% endif %}>Review as one-shot</button>
+            {% if rechecked %}x-init="$nextTick(() => $el.focus())"{% endif %}>Review as {{ one_shot.publication_kind }}</button>
     <form x-show="reviewing" x-cloak hx-post="/htmx/intervention/{{ pending_id }}/approve"
           hx-target="#intervention-page" hx-swap="outerHTML" hx-include="#intervention-filter-form"
           hx-sync="this:drop" hx-disabled-elt="find button">
