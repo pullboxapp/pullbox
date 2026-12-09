@@ -4,6 +4,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.pages.issue_detail import IssueDetailPage
 from tests.e2e.pages.series_detail import SeriesDetailPage
 
 pytestmark = pytest.mark.e2e
@@ -118,9 +119,9 @@ def test_provider_search_failures_are_not_shown_as_no_matches(authed_page, seede
     expect(button).to_be_enabled()
 
 
-@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390)])
+@pytest.mark.parametrize("theme,width,from_issue", [("light", 1280, True), ("dark", 390, False)])
 def test_provider_review_search_pagination_and_confirmation(
-    authed_page, seeded_server, theme, width
+    authed_page, seeded_server, theme, width, from_issue
 ):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000})
@@ -195,7 +196,12 @@ def test_provider_review_search_pagination_and_confirmation(
             route.fulfill(json={"event_id": 2, "replayed": False})
 
     page.route("**/api/v1/series/1/metadata-links/confirm", confirm)
-    SeriesDetailPage(page, seeded_server).goto(1)
+    if from_issue:
+        issue = IssueDetailPage(page, seeded_server)
+        issue.goto(1)
+        issue.open_back_link()
+    else:
+        SeriesDetailPage(page, seeded_server).goto(1)
     page.evaluate("theme => applyTheme(theme)", theme)
     card = page.get_by_test_id("series-metadata-links")
     expect(card).to_contain_text("GCD 2999")
@@ -209,12 +215,14 @@ def test_provider_review_search_pagination_and_confirmation(
     expect(
         dialog.get_by_role("button", name="Review Provider series 1", exact=True)
     ).to_be_visible()
+    expect(dialog.get_by_role("alert")).to_be_hidden()
     dialog.get_by_role("button", name="Next", exact=True).press("Enter")
     expect(
         dialog.get_by_role("button", name="Review Provider series 11", exact=True)
     ).to_be_visible()
     dialog.get_by_role("button", name="Review Provider series 11", exact=True).click()
     expect(dialog.get_by_role("heading", name="Confirm this is the same series")).to_be_focused()
+    expect(dialog.get_by_role("alert")).to_be_hidden()
     expect(dialog).to_contain_text("Linking does not combine their issue lists.")
     assert_no_axe_violations(
         page,

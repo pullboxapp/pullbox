@@ -329,6 +329,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After navigating from an issue to its series, **Link provider** no longer
+  shows a JavaScript error above valid search results. A provider link is
+  still saved only when you confirm it.
+
 - On issue pages, **Field Sources** now opens a read-only **Field** and
   **Source** table with labels that match the issue editor. It stays collapsed
   by default.
