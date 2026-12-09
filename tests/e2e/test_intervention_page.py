@@ -59,6 +59,7 @@ class TestInterventionPage:
             intervention.goto()
             trigger = page.get_by_test_id(f"intervention-approve-{row_id}")
             dialog = page.get_by_role("dialog", name="Download not started")
+            find_result = dialog.get_by_role("button", name="Find another result", exact=True)
             for dismiss in ("Close", "Escape"):
                 trigger.click()
                 expect(dialog).to_be_visible()
@@ -66,9 +67,8 @@ class TestInterventionPage:
                 expect(dialog).to_contain_text(title)
                 expect(dialog).to_contain_text("GetComics returned download links")
                 expect(dialog).to_contain_text("No download was started")
-                expect(dialog.get_by_role("link", name="Find another result")).to_have_attribute(
-                    "href", "/issues/1?replacement=search"
-                )
+                expect(find_result).to_be_visible()
+                assert "btn-ghost" in find_result.evaluate("el => Array.from(el.classList)")
                 expect(dialog.get_by_role("button", name="Review as one-shot")).to_have_count(0)
                 if dismiss == "Escape":
                     page.keyboard.press("Escape")
@@ -107,7 +107,9 @@ class TestInterventionPage:
             confirm.assert_awaited_once()
             assert confirm.await_args.args[-1] == "preview-token"
             trigger.click()
-            dialog.get_by_role("link", name="Find another result").click()
+            with page.expect_request(f"{seeded_server}/issues/1?replacement=search") as search:
+                find_result.press("Enter")
+            assert search.value.method == "GET"
             expect(page.get_by_test_id("issue-search-modal")).to_be_visible()
             confirm.assert_awaited_once()
         finally:

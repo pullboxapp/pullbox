@@ -16,9 +16,12 @@
   </div>
   <footer class="modal-footer flex-wrap">
     <button type="button" class="btn-ghost" @click="$el.closest('dialog').close()">Close</button>
-    <a class="btn-secondary" href="/issues/{{ issue_id }}?replacement=search" hx-boost="false">Find another result</a>
+    <form method="get" action="/issues/{{ issue_id }}" hx-boost="false">
+      <input type="hidden" name="replacement" value="search">
+      <button type="submit" class="btn-ghost">Find another result</button>
+    </form>
     {% if one_shot %}
-    <button type="button" class="btn-secondary" aria-controls="one-shot-review"
+    <button type="button" class="btn-ghost" aria-controls="one-shot-review"
             :aria-expanded="reviewing" @click="reviewing = !reviewing">Review as one-shot</button>
     <form x-show="reviewing" x-cloak hx-post="/htmx/intervention/{{ pending_id }}/approve"
           hx-target="#intervention-page" hx-swap="outerHTML" hx-include="#intervention-filter-form"
