@@ -17,19 +17,40 @@ def test_recovery_can_correct_unselectable_rating_in_dialog(authed_page, seeded_
     def preview(route):
         body = route.request.post_data_json
         requests.append(body)
-        ready = body.get("editor", {}).get("edits") == {
+        rating_chosen = body.get("editor", {}).get("edits") == {
             "age_rating": {"source": "custom", "value": "Teen"}
         }
+        title = body.get("choices", {}).get("series.title")
+        conflicts = [
+            {
+                "key": "series.title",
+                "label": "Series title",
+                "selected": title,
+                "options": [
+                    {"source": "library", "value": "Wolverine: Paradise", "selectable": True}
+                ],
+            }
+        ]
+        if not rating_chosen:
+            conflicts.append(
+                {
+                    "key": "xml.AgeRating",
+                    "label": "Age rating",
+                    "options": [{"source": "ComicInfo.xml", "value": "PG", "selectable": False}],
+                }
+            )
         route.fulfill(
             json={
                 "issue_id": 1,
                 "file_name": "Wolverine Paradise 002.cbz",
-                "ready": ready,
-                "review_key": "b" * 64 if ready else "a" * 64,
+                "ready": bool(rating_chosen and title),
+                "review_key": "b" * 64 if rating_chosen and title else "a" * 64,
                 "editor_available": True,
+                "conflicts": conflicts,
                 "editor_fields": [
                     {
                         "key": "issue.age_rating",
+                        "xml_conflict_key": "xml.AgeRating",
                         "label": "Age rating",
                         "input_type": "text",
                         "editable": True,
@@ -51,17 +72,32 @@ def test_recovery_can_correct_unselectable_rating_in_dialog(authed_page, seeded_
     dialog = page.get_by_role("dialog", name="Recover downloaded file")
     expect(dialog.get_by_text("This rating has no exact equivalent", exact=False)).to_be_visible()
     finish = dialog.get_by_role("button", name="Finish recovery", exact=True)
+    hint = dialog.locator("footer").get_by_role("status")
     expect(finish).to_be_disabled()
+    expect(hint).to_have_text("Choices needed: Series title, Age rating.")
+    dialog.get_by_role("radio", name="Library Wolverine: Paradise").check()
     dialog.get_by_role("checkbox", name="Update Age rating", exact=True).check()
+    expect(hint).to_have_text("Choices needed: Age rating.")
+    dialog.get_by_role("button", name="Update preview").click()
+    expect(dialog.get_by_role("button", name="Update preview")).to_be_disabled()
+    expect(hint).to_have_text("Choices needed: Age rating.")
     dialog.get_by_role("button", name="Value source for Age rating").click()
     page.get_by_role("option", name="Enter correction", exact=True).click()
+    expect(hint).to_have_text("Choices needed: Age rating.")
     dialog.get_by_role("button", name="New Age rating").click()
     page.get_by_role("option", name="Teen", exact=True).click()
+    expect(hint).to_have_text("Click Update preview to check your choices.")
+    expect(finish).to_be_disabled()
     dialog.get_by_role("button", name="Update preview").click()
     expect(finish).to_be_enabled()
+    expect(hint).not_to_be_visible()
     assert requests == [
         {"offer_field_repair": True},
-        {"editor": {"edits": {"age_rating": {"source": "custom", "value": "Teen"}}}},
+        {"editor": {"edits": {}}, "choices": {"series.title": "library"}},
+        {
+            "editor": {"edits": {"age_rating": {"source": "custom", "value": "Teen"}}},
+            "choices": {"series.title": "library"},
+        },
     ]
 
 
@@ -375,6 +411,8 @@ def test_recovery_review_scrolls_and_finishes_without_reacquisition(
     finish = dialog.get_by_role(
         "button", name="Restore and finish recovery" if restore else "Finish recovery", exact=True
     )
+    hint = dialog.locator("footer").get_by_role("status")
+    expect(hint).to_have_text("Choices needed: Issue count.")
     expect(finish).to_be_disabled()
     if editor:
         dialog.get_by_role("button", name="Edit issue fields", exact=True).click()
@@ -391,6 +429,8 @@ def test_recovery_review_scrolls_and_finishes_without_reacquisition(
         dialog.get_by_role("button", name="Use MetronInfo.xml", exact=True).click()
         expect(finish).to_be_disabled()
     dialog.get_by_role("radio", name="Library 12").check()
+    expect(hint).to_have_text("Click Update preview to check your choices.")
+    expect(finish).to_be_disabled()
     dialog.get_by_role("button", name="Update preview", exact=True).click()
     expect(finish).to_be_enabled()
     box = dialog.bounding_box()

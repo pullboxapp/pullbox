@@ -256,6 +256,31 @@ function issueFileMetadata(issueId, downloadReview = false) {
     canWrite: function () {
       return !this.unconfirmed && !!this.preview && this.preview.ready !== false && !this.choicesDirty && (this.recovery || !this.editor || this.preview.editor_changed);
     },
+    recoveryChoiceMissing: function (conflict, field) {
+      if (!this.choicesDirty) return conflict.selected == null;
+      if (!field) return !conflict.options.some(o => o.selectable && o.source === this.choices[conflict.key]);
+      const draft = this.editorDrafts[field.key];
+      if (!draft?.selected || draft.source === "unchanged") return true;
+      if (draft.source !== "custom") return false;
+      if (field.allowed_values?.length) return !field.allowed_values.includes(draft.value);
+      return Array.isArray(draft.value) ? !draft.value.length : !String(draft.value ?? "").trim();
+    },
+    get recoveryFooterHint() {
+      const preview = this.preview;
+      if (!this.open || !this.recovery || this.downloadReview || !preview || preview.replacement_required || this.job || this.unconfirmed) return "";
+      if (this.busy) return "Waiting for the current request to finish.";
+      if (this.canWrite()) return "";
+
+      const missing = new Set();
+      for (const conflict of preview.conflicts || []) {
+        const field = this.editor && preview.editor_fields?.find(f => f.key === conflict.key || f.xml_conflict_key === conflict.key);
+        if (this.recoveryChoiceMissing(conflict, field)) missing.add(field?.label || conflict.label);
+      }
+      if (missing.size) return "Choices needed: " + [...missing].join(", ") + ".";
+      if (this.error) return "Check the review error above before trying again.";
+      if (this.choicesDirty) return "Click Update preview to check your choices.";
+      return "Review the unresolved metadata before finishing recovery.";
+    },
     conflictChoices: function () {
       var conflicts = this.preview ? this.preview.conflicts || [] : [];
       return !this.editor ? conflicts : this.recovery ? conflicts.filter(row => row.key.startsWith("series.")) : [];

@@ -85,7 +85,11 @@
             <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="job && job.state === 'PAUSED'">Resume in Utilities</a>
           </div>
         </div>
-        <footer class="modal-footer shrink-0">
+        {% set direct_recovery = recovery_mode|default(false) and not post_processing_review|default(false) %}
+        <footer class="modal-footer shrink-0{% if direct_recovery %} flex-wrap gap-y-2{% endif %}">
+          {% if direct_recovery %}
+          <p id="recovery-footer-hint" class="w-full max-h-32 overflow-y-auto text-sm text-pb-text-sec" role="status" x-cloak x-show="recoveryFooterHint" x-text="recoveryFooterHint"></p>
+          {% endif %}
           <button type="button" class="btn-ghost" @click="close()">Close</button>
           <template x-if="unconfirmed">
             <button type="button" class="btn-ghost" :disabled="busy" @click="checkEdit()" x-init="$nextTick(() => { if (open) $el.focus() })">Check this edit</button>
@@ -95,7 +99,7 @@
           <button type="button" class="btn-primary" @click="loadPreview()" x-show="!resolved && !active() && (!preview || job) && (!job || job.state !== 'PAUSED')" :disabled="busy">Preview again</button>
           <button type="button" class="btn-ghost" @click="loadPreview()" x-show="preview && preview.replacement_required && !job" :disabled="busy">Recheck replacement</button>
           <button type="button" class="btn-ghost" @click="loadPreview(false)" x-show="preview && !job && !unconfirmed && (editor || (preview.conflicts || []).length || choicesDirty)" :disabled="busy || !choicesDirty">Update preview</button>
-          <button type="button" class="btn-primary" @click="write()" x-show="preview && !preview.replacement_required && !job && !unconfirmed && (!preview.unchanged || recovery || editor)" :disabled="busy || !canWrite()" x-text="downloadReview ? 'Finish processing' : recovery ? (preview && preview.restores_copy ? 'Restore and finish recovery' : 'Finish recovery') : editor ? 'Apply selected changes' : (preview && preview.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Write both metadata files')">Write both metadata files</button>
+          <button type="button" class="btn-primary" @click="write()" x-show="preview && !preview.replacement_required && !job && !unconfirmed && (!preview.unchanged || recovery || editor)" :disabled="busy || !canWrite()" {% if direct_recovery %}aria-describedby="recovery-footer-hint"{% endif %} x-text="downloadReview ? 'Finish processing' : recovery ? (preview && preview.restores_copy ? 'Restore and finish recovery' : 'Finish recovery') : editor ? 'Apply selected changes' : (preview && preview.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Write both metadata files')">Write both metadata files</button>
         </footer>
       </section>
     </div>
