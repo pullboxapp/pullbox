@@ -59,7 +59,13 @@
                   <template x-for="option in conflict.options" :key="option.source">
                     <label class="flex items-start gap-3 rounded-lg border border-pb-border p-3 text-pb-text" :class="option.selectable ? 'cursor-pointer hover:bg-pb-interactive-dim' : 'text-pb-text-sec'">
                       <input type="radio" class="checkbox-pb !rounded-full shrink-0 mt-1" :name="'metadata-' + conflict.key" :value="option.source" :checked="choices[conflict.key] === option.source" :disabled="busy || !option.selectable" @change="choose(conflict.key, option.source)">
-                      <span class="min-w-0 space-y-1"><span class="block text-xs font-semibold" x-text="option.source === 'library' ? 'Library' : option.source"></span><span class="block text-sm whitespace-pre-wrap break-words max-h-40 overflow-y-auto" x-text="option.value"></span></span>
+                      <span class="min-w-0 space-y-1"><span class="block text-xs font-semibold" x-text="option.source === 'library' ? 'Library' : option.source"></span><span class="block text-sm whitespace-pre-wrap break-words max-h-40 overflow-y-auto" x-text="option.value"></span>
+                        {% if post_processing_review|default(false) %}
+                        <template x-if="!choicesDirty && preview?.ready && conflict.key === 'issue.description' && conflict.selected === option.source">
+                          <span class="block text-xs font-semibold">This summary will be written to both XML files.</span>
+                        </template>
+                        {% endif %}
+                      </span>
                     </label>
                   </template>
                 </fieldset>

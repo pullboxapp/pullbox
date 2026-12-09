@@ -165,6 +165,22 @@ def test_long_synopsis_round_trips_in_both_documents_without_truncation():
     )
 
 
+def test_reviewed_summary_cannot_be_flattened_even_if_both_documents_agree(monkeypatch):
+    from pullbox.services import archive_metadata_rendering as rendering
+
+    series, issue = snapshots(description="One!\n\nTwo?\n\nThree.\n\nFour.")
+    issue = issue.model_copy(update={"origins": (origin("description", user=True),)})
+    set_text = rendering.set_text
+
+    def flatten_summary(root, path, value):
+        set_text(root, path, value.replace("\n", "") if path == "Summary" else value)
+
+    monkeypatch.setattr(rendering, "set_text", flatten_summary)
+    with pytest.raises(ArchiveMetadataRenderError) as caught:
+        render_archive_metadata(series, issue, files())
+    assert (caught.value.code, caught.value.field) == ("output_disagreement", "Summary")
+
+
 def test_generated_xml_validation_identifies_failed_summary_field():
     from pullbox.services.archive_metadata_rendering import _validated_pair
     from pullbox.services.issue_file_metadata import file_metadata_error

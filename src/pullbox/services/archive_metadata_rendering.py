@@ -303,7 +303,12 @@ def render_archive_metadata(
     ):
         raise ArchiveMetadataRenderError("label_override_changed", "StoryArc")
     coordinate_preserved_fields(ci, mi, shared_choices)
-    return _validated_pair(ci, mi, story_baseline=issue)
+    return _validated_pair(
+        ci,
+        mi,
+        story_baseline=issue,
+        reviewed_summary=issue.values.description if "description" in protected else None,
+    )
 
 
 def _document_ids(ci: ET.Element) -> tuple[set[str], set[str]]:
@@ -746,6 +751,7 @@ def _validated_pair(
     *,
     story_baseline: MetadataSnapshot | None = None,
     original_comicinfo: bytes | None = None,
+    reviewed_summary: str | None = None,
 ) -> RenderedArchiveMetadata:
     result = RenderedArchiveMetadata(
         original_comicinfo
@@ -765,6 +771,11 @@ def _validated_pair(
         ),
         story_baseline=story_baseline,
     )
+    if reviewed_summary is not None:
+        # XML readers normalize line endings and trim outer space, not paragraph breaks.
+        expected = reviewed_summary.replace("\r\n", "\n").replace("\r", "\n").strip() or None
+        if any(doc.issue.description != expected for doc in (check.comicinfo, check.metroninfo)):
+            raise ArchiveMetadataRenderError("output_disagreement", "Summary")
     if (
         check.differences
         or check.identity_conflicts

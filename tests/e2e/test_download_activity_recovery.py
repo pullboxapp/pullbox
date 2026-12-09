@@ -76,9 +76,12 @@ def test_activity_view_opens_history_and_confirms_recovery(
     sizes = {"expanded_bytes": 2_489_078_729, "limit_bytes": 2_097_152_000}
     page.route(f"**{approval_path}", lambda route: route.fulfill(json={"status": "queued"}))
     if metadata_review:
+        mismatches = iter(["source", "formatting"])
 
         def preview(route):
             selected = route.request.post_data_json.get("choices", {}).get("issue.description")
+            mismatch = next(mismatches, None) if selected else None
+            source_value = "One.Two." if mismatch == "formatting" else "One.\n\nTwo."
             route.fulfill(
                 json={
                     **sizes,
@@ -90,12 +93,12 @@ def test_activity_view_opens_history_and_confirms_recovery(
                         {
                             "key": "issue.description",
                             "label": "Issue description",
-                            "selected": selected,
+                            "selected": "library" if mismatch == "source" else selected,
                             "options": [
                                 {"source": "library", "value": "One.Two.", "selectable": True},
                                 {
                                     "source": "ComicInfo.xml",
-                                    "value": "One.\n\nTwo.",
+                                    "value": source_value,
                                     "selectable": True,
                                 },
                             ],
@@ -125,7 +128,18 @@ def test_activity_view_opens_history_and_confirms_recovery(
         if metadata_review:
             expect(dialog.get_by_role("button", name="Finish processing")).to_be_disabled()
             dialog.get_by_role("radio", name="ComicInfo.xml", exact=False).check()
+            for _ in range(2):
+                with page.expect_response(lambda rsp: rsp.url.endswith("/file-metadata/preview")):
+                    dialog.get_by_role("button", name="Update preview").click()
+                expect(dialog.get_by_role("alert")).to_contain_text("Update the preview again")
+                expect(dialog.get_by_role("button", name="Finish processing")).to_be_disabled()
+                expect(
+                    dialog.get_by_role("radio", name="ComicInfo.xml", exact=False)
+                ).to_be_checked()
             dialog.get_by_role("button", name="Update preview").click()
+            expect(
+                dialog.get_by_text("This summary will be written to both XML files.")
+            ).to_be_visible()
             with page.expect_request(lambda request: request.url.endswith(approval_path)) as queued:
                 dialog.get_by_role("button", name="Finish processing").click()
             assert queued.value.post_data_json == {

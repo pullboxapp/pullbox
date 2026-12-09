@@ -243,6 +243,16 @@ function issueFileMetadata(issueId, downloadReview = false) {
       this.choices[key] = source;
       this.choicesDirty = true;
     },
+    confirmsDownloadChoices: function (choices, conflicts) {
+      const reviewed = conflicts.filter(row => row.selected != null);
+      return reviewed.length === Object.keys(choices).length && reviewed.every(row => {
+        if (choices[row.key] !== row.selected) return false;
+        const prior = this.preview?.conflicts?.find(item => item.key === row.key);
+        const before = prior?.options.find(option => option.source === row.selected);
+        const after = row.options.find(option => option.source === row.selected);
+        return before?.selectable && after?.selectable && before.value === after.value;
+      });
+    },
     canWrite: function () {
       return !this.unconfirmed && !!this.preview && this.preview.ready !== false && !this.choicesDirty && (this.recovery || !this.editor || this.preview.editor_changed);
     },
@@ -299,6 +309,9 @@ function issueFileMetadata(issueId, downloadReview = false) {
         else if (this.editor) body = { edits: edits };
         var data = await this.request(this.reviewEndpoint() + "/preview", body);
         if (this.disposed || generation !== this.generation) return;
+        if (this.downloadReview && !this.confirmsDownloadChoices(choices, data.conflicts || [])) {
+          throw new Error("The preview did not confirm your selected source and value. Update the preview again, or reopen the review if the file changed. Nothing was queued.");
+        }
         this.preview = data; this.job = null;
         if (this.recovery) this.editor = !!(data.editor_fields && data.editor_fields.length);
         if (this.editor && reset) {
