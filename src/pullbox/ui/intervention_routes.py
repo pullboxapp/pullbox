@@ -682,6 +682,7 @@ async def htmx_intervention_approve(
     is_recovery = bool((pm.match_details or {}).get("failure_class"))
     form_getter = getattr(request, "form", None)
     form = await form_getter() if callable(form_getter) else {}
+    one_shot = form.get("confirm_one_shot") if "confirm_one_shot" in form else None
     reason = str(form.get("reason", "") or "")
     confidence = str(form.get("confidence", "") or "")
     protocol = str(form.get("protocol", "") or "")
@@ -693,7 +694,11 @@ async def htmx_intervention_approve(
         is_direct_pending_match,
     )
 
-    if is_direct_pending_match(pm) or (pm.match_details or {}).get("source_kind") == "dc":
+    if (
+        one_shot is not None
+        or is_direct_pending_match(pm)
+        or (pm.match_details or {}).get("source_kind") == "dc"
+    ):
         svc = InterventionService()
     else:
         from pullbox.composition.services import build_domain_download_service
@@ -720,7 +725,10 @@ async def htmx_intervention_approve(
     from pullbox.services.direct_artifact_quarantine import DirectArtifactValidationError
 
     try:
-        await svc.approve_match(session, pending_id)
+        if one_shot is None:
+            await svc.approve_match(session, pending_id)
+        else:
+            await svc.confirm_one_shot(session, pm, str(one_shot))
     except DirectArtifactValidationError as exc:
         return _templates().TemplateResponse(
             request,
@@ -741,7 +749,7 @@ async def htmx_intervention_approve(
             pending_id=pending_id,
             failure_code=exc.code,
         )
-        if exc.code == "artifact_coverage_unverified":
+        if exc.code == "artifact_coverage_unverified" or one_shot is not None:
             return _templates().TemplateResponse(
                 request,
                 "partials/intervention_coverage_warning.html",
@@ -749,8 +757,12 @@ async def htmx_intervention_approve(
                     request,
                     user,
                     pending_id=pending_id,
+                    issue_id=pm.issue_id,
                     title=release_title,
-                    message=_direct_approval_failure_message(pm, exc),
+                    message=str(exc)
+                    if exc.code == "one_shot_review_changed"
+                    else _direct_approval_failure_message(pm, exc),
+                    one_shot=await svc.one_shot_offer(session, pm, exc.review_artifact),
                 ),
                 headers={
                     "HX-Retarget": "#intervention-action-feedback",

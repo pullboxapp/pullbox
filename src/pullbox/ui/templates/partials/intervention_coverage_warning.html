@@ -1,13 +1,31 @@
 <section class="modal-panel library-browser-modal library-browser-modal--compact"
-         data-return-focus="intervention-approve-{{ pending_id }}">
+         data-return-focus="intervention-approve-{{ pending_id }}" x-data="{ reviewing: false }">
   <header class="modal-header">
     <h2 id="intervention-coverage-title" class="library-browser-modal__title">Download not started</h2>
   </header>
   <div class="modal-body library-browser-modal__body space-y-3 p-5 text-sm">
     <p class="break-words font-semibold">{{ title }}</p>
     <p id="intervention-coverage-message">{{ message }}</p>
+    {% if one_shot %}
+    <div x-show="reviewing" x-cloak id="one-shot-review" class="space-y-2">
+      <p><strong>File:</strong> {{ one_shot.artifact_label }}{% if one_shot.size_bytes %} ({{ one_shot.size_bytes|filesizeformat }}){% endif %}</p>
+      <p>Your linked GCD catalog identifies this {{ one_shot.year }} publication as a one-shot. The release title and year match, but the file is unnumbered.</p>
+      <p>Download this file for issue #1? Pullbox will still check the archive and its metadata before importing.</p>
+    </div>
+    {% endif %}
   </div>
-  <footer class="modal-footer">
-    <button type="button" class="btn-primary" @click="$el.closest('dialog').close()">Close</button>
+  <footer class="modal-footer flex-wrap">
+    <button type="button" class="btn-ghost" @click="$el.closest('dialog').close()">Close</button>
+    <a class="btn-secondary" href="/issues/{{ issue_id }}?replacement=search" hx-boost="false">Find another result</a>
+    {% if one_shot %}
+    <button type="button" class="btn-secondary" aria-controls="one-shot-review"
+            :aria-expanded="reviewing" @click="reviewing = !reviewing">Review as one-shot</button>
+    <form x-show="reviewing" x-cloak hx-post="/htmx/intervention/{{ pending_id }}/approve"
+          hx-target="#intervention-page" hx-swap="outerHTML" hx-include="#intervention-filter-form"
+          hx-sync="this:drop" hx-disabled-elt="find button">
+      <input type="hidden" name="confirm_one_shot" value="{{ one_shot.token }}">
+      <button type="submit" class="btn-primary">Confirm and download</button>
+    </form>
+    {% endif %}
   </footer>
 </section>

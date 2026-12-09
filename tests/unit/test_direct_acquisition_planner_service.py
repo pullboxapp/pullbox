@@ -700,6 +700,133 @@ async def test_planning_rejects_unsafe_volume_only_coverage(
 
 
 @pytest.mark.asyncio
+async def test_verified_one_shot_needs_fresh_explicit_confirmation(session, tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from functools import partial
+    from unittest.mock import AsyncMock
+
+    from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.config import SystemConfig
+    from pullbox.models.metadata_identity import SeriesExternalIdentity
+    from pullbox.models.metadata_source import MetadataSourceConfig
+    from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+    from pullbox.services.direct_one_shot_review import preview_one_shot
+    from pullbox.services.gcd_local_activation import ACTIVE_KEY
+    from pullbox.services.intervention_service import InterventionService
+    from tests.api.test_gcd_local import gcd_dump
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+          ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+          ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+          UPDATE gcd_series SET year_began=2006, is_singleton=1,
+            publishing_format='one-shot; giveaway'
+            WHERE id=3001;
+          UPDATE gcd_issue SET number='[nn]' WHERE id=15;
+        """)
+    snap = await validate_candidate(str(path))
+    session.add(SystemConfig(key=ACTIVE_KEY, value=snap.model_dump_json()))
+    session.add(MetadataSourceConfig(source="gcd_local", enabled=True, priority=1, settings={}))
+    title = "Civil War: Opening Shot Sketchbook"
+    series = await session.get(Series, 1)
+    series.title, series.year_start = title, 2006
+    attempt = await session.get(DirectAcquisitionAttempt, 1)
+    attempt.provider_identity = "pullbox.getcomics"
+    provider = await session.get(DirectProviderConfig, 1)
+    provider.provider_id = "pullbox.getcomics"
+    attempt.candidate_snapshot = {
+        "display_title": "Civil War \u2013 Opening Shot Sketchbook (2006)",
+        "parsed": {"series_title": title, "year": 2006, "issue_numbers": []},
+    }
+    response = _generic_response()
+    artifact = response.artifacts[0]
+    artifact.coverage = DirectArtifactCoverage(description=title)
+    adapters = dict(
+        provider_client_factory=lambda **_: _ResolveClient(response),
+        provider_secret_loader=lambda _: _provider_material(),
+        now=lambda: NOW,
+    )
+    kwargs = dict(acquisition_id=1, **adapters)
+    runner = SimpleNamespace(dispatch=AsyncMock(return_value=True))
+    svc = InterventionService(
+        direct_planner=partial(plan_direct_acquisition, **adapters),
+        direct_runner_getter=lambda: runner,
+    )
+    pm = PendingMatch(
+        id=327,
+        issue_id=1,
+        release_title=title,
+        confidence="high",
+        download_url="pullbox-direct://attempt/1",
+        match_details={"source_kind": "direct", "direct_attempt_id": 1},
+    )
+    session.add(pm)
+    await session.flush()
+    with pytest.raises(DirectAcquisitionPlanningError, match="No download was started") as blocked:
+        await svc.approve_match(session, pm.id)
+    assert blocked.value.review_artifact is not None
+    assert await preview_one_shot(session, attempt, 327, blocked.value.review_artifact) is None
+    link = SeriesExternalIdentity(
+        series_id=1,
+        identity_namespace=IdentityNamespace.GCD,
+        external_id="3001",
+        evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
+        verification_state=IdentityVerificationState.VERIFIED,
+    )
+    session.add(link)
+    await session.flush()
+    original = attempt.candidate_snapshot
+    for patch in [
+        {"year": None},
+        {"year": 2005},
+        {"series_title": "Civil War"},
+        {"issue_numbers": ["2"]},
+    ]:
+        attempt.candidate_snapshot = {**original, "parsed": {**original["parsed"], **patch}}
+        assert await preview_one_shot(session, attempt, 327, blocked.value.review_artifact) is None
+    attempt.candidate_snapshot = original
+    link.verification_state = IdentityVerificationState.STALE
+    await session.flush()
+    assert await preview_one_shot(session, attempt, 327, blocked.value.review_artifact) is None
+    link.verification_state = IdentityVerificationState.VERIFIED
+    await session.flush()
+    review = await preview_one_shot(session, attempt, 327, blocked.value.review_artifact)
+    assert review and review.year == 2006
+    response.artifacts.append(artifact.model_copy(update={"artifact_id": "different-file"}))
+    with pytest.raises(DirectAcquisitionPlanningError) as ambiguous:
+        await plan_direct_acquisition(session, **kwargs, one_shot=(327, review.token))
+    assert ambiguous.value.code == "one_shot_review_changed"
+    response.artifacts.pop()
+    for pending_id, token in [(326, review.token), (327, "not-a-review-token")]:
+        with pytest.raises(DirectAcquisitionPlanningError) as invalid:
+            await plan_direct_acquisition(session, **kwargs, one_shot=(pending_id, token))
+        assert invalid.value.code == "one_shot_review_changed"
+    artifact.size_bytes = 999
+    with pytest.raises(DirectAcquisitionPlanningError) as changed:
+        await plan_direct_acquisition(session, **kwargs, one_shot=(327, review.token))
+    assert changed.value.code == "one_shot_review_changed"
+    assert not attempt.artifact_attempts
+    artifact.size_bytes = 100
+    runner.dispatch.assert_not_awaited()
+    await svc.confirm_one_shot(session, pm, review.token)
+    assert pm.status == PendingMatchStatus.APPROVED
+    (selected,) = attempt.artifact_attempts
+    assert selected.state is DirectArtifactState.PLANNED
+    assert "one_shot_review" in attempt.plan_snapshot
+    assert not attempt.plan_snapshot.get("safety_review")
+    with pytest.raises(DirectAcquisitionPlanningError):
+        await svc.confirm_one_shot(session, pm, review.token)
+    runner.dispatch.assert_awaited_once()
+    artifact.coverage.issue_numbers = ["2"]
+    with pytest.raises(DirectAcquisitionPlanningError, match="reviewed one-shot file changed"):
+        await resolve_planned_artifact_source(session, **kwargs, artifact_id=selected.id)
+
+
+@pytest.mark.asyncio
 async def test_planning_accepts_one_exact_title_only_nonstandard_artifact(
     session: AsyncSession,
 ) -> None:

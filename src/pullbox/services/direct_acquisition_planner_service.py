@@ -66,6 +66,7 @@ from pullbox.services.direct_coverage_planner import (
     DirectRouteOption,
     plan_direct_coverage,
 )
+from pullbox.services.direct_one_shot_review import OneShotFile, preview_one_shot, review_file
 from pullbox.services.direct_provider_capabilities import manifest_artifact_host_kinds
 from pullbox.services.direct_provider_quota import (
     record_provider_quota,
@@ -122,12 +123,14 @@ class DirectAcquisitionPlanningError(RuntimeError):
         failure_class: DirectArtifactFailureClass = DirectArtifactFailureClass.USER_ACTION,
         retryable: bool = False,
         intervention: bool = True,
+        review_artifact: OneShotFile | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.failure_class = failure_class
         self.retryable = retryable
         self.intervention = intervention
+        self.review_artifact = review_artifact
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(code={self.code!r})"
@@ -172,6 +175,7 @@ async def plan_direct_acquisition(
     *,
     acquisition_id: int,
     pinned_route_identity: str | None = None,
+    one_shot: tuple[int, str] | None = None,
     provider_client_factory: DirectResolveClientFactory | None = None,
     provider_secret_loader: ProviderSecretLoader | None = None,
     now: Callable[[], datetime] | None = None,
@@ -209,6 +213,23 @@ async def plan_direct_acquisition(
             record_provider_quota(provider, response.quota, observed_at=clock())
         host_configs = await _load_host_configs(session)
         title_only_override = _allows_title_only_coverage(attempt, response.artifacts)
+        review = None
+        reviewed_file = None
+        if one_shot is not None:
+            reviewed_file = review_file(response.artifacts)
+            review = (
+                await preview_one_shot(session, attempt, one_shot[0], reviewed_file)
+                if reviewed_file
+                and pre_plan_review
+                and attempt.failure_code == "artifact_coverage_unverified"
+                else None
+            )
+            if not review or not review.accepts(one_shot[1]):
+                raise DirectAcquisitionPlanningError(
+                    "one_shot_review_changed",
+                    "The one-shot evidence changed or expired. Review the result again.",
+                )
+            title_only_override = True
         resolved_routes = _build_route_options(
             attempt,
             provider,
@@ -248,6 +269,9 @@ async def plan_direct_acquisition(
                     "establish coverage of the requested issue. No download was started. "
                     "Update the provider and retry, or choose a result with explicit "
                     "issue coverage.",
+                    review_artifact=review_file(response.artifacts)
+                    if attempt.provider_identity == "pullbox.getcomics"
+                    else None,
                 )
             raise DirectAcquisitionPlanningError(
                 "no_eligible_complete_plan",
@@ -279,6 +303,12 @@ async def plan_direct_acquisition(
             selected_route,
             title_only_override=title_only_override,
         )
+        if review is not None and reviewed_file is not None and one_shot is not None:
+            snapshot["one_shot_review"] = {
+                "pending_id": one_shot[0],
+                "file": reviewed_file.fingerprint,
+                "gcd_series_id": review.gcd_series_id,
+            }
         record_acquisition_plan(
             attempt,
             revision=(attempt.plan_revision or 0) + 1,
@@ -316,6 +346,8 @@ async def plan_direct_acquisition(
             initial_source,
         )
     except DirectAcquisitionPlanningError as exc:
+        if exc.code == "one_shot_review_changed":
+            raise
         preserve_pre_plan_review = (
             pre_plan_review and exc.failure_class is DirectArtifactFailureClass.PROVIDER_UNAVAILABLE
         )
@@ -457,6 +489,17 @@ async def resolve_planned_artifact_source(
         ),
         None,
     )
+    confirmed = (attempt.plan_snapshot or {}).get("one_shot_review")
+    if confirmed is not None:
+        current = review_file(response.artifacts)
+        if (
+            not isinstance(confirmed, dict)
+            or not current
+            or current.fingerprint != confirmed.get("file")
+        ):
+            raise DirectAcquisitionPlanningError(
+                "provider_artifact_changed", "The reviewed one-shot file changed."
+            )
     if provider_artifact is None:
         raise DirectAcquisitionPlanningError(
             "provider_artifact_changed",

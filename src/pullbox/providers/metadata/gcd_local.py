@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import case, func, not_, or_, select
+from sqlalchemy import case, column, func, not_, or_, select
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
@@ -166,6 +166,36 @@ class GcdLocalSource:
 
     async def check(self) -> None:
         await self._read(lambda db: rows(db, series_query().limit(1)))
+
+    async def one_shot_issue(self, series_id: str, year: int) -> tuple[str, str] | None:
+        """Require explicit one-shot format and one canonical issue in the linked volume."""
+
+        def read(db: sqlite3.Connection) -> tuple[str, str] | None:
+            query = (
+                series_query()
+                .add_columns(column("publishing_format"))
+                .where(
+                    SERIES.c.id == series_id,
+                    SERIES.c.year_began == year,
+                    SERIES.c.is_current == 0,
+                    column("is_singleton") == 1,
+                )
+            )
+            matches = rows(db, query)
+            if not matches or matches[0]["issue_count"] != 1:
+                return None
+            publication = matches[0]["publishing_format"]
+            if not isinstance(publication, str):
+                return None
+            formats = publication.casefold().split(";")
+            if not any(term.strip() in {"one-shot", "one shot"} for term in formats):
+                return None
+            issues = rows(db, issue_query().where(ISSUE.c.series_id == series_id).limit(2))
+            if len(issues) != 1:
+                return None
+            return str(issues[0]["id"]), str(issues[0]["number"])
+
+        return await self._read(read)
 
     async def cache_token(self) -> str:
         return await self._read(

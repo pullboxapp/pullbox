@@ -69,6 +69,23 @@ async def search(client, query="Swamp Thing"):
     )
 
 
+@pytest.mark.parametrize(("singleton", "description"), [(0, "one-shot"), (1, ""), (1, "ongoing")])
+async def test_single_issue_count_is_not_one_shot_proof(tmp_path, singleton, description):
+    from pullbox.providers.metadata.gcd_local import GcdLocalSource
+    from pullbox.providers.metadata.gcd_local_database import validate_candidate
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER")
+        db.execute("ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT")
+        db.execute(
+            "UPDATE gcd_series SET is_singleton=?, publishing_format=? WHERE id=3001",
+            (singleton, description),
+        )
+    source = GcdLocalSource(await validate_candidate(str(path)))
+    assert await source.one_shot_issue("3001", 2001) is None
+
+
 async def test_bad_candidate_never_replaces_working_gcd(authenticated_client, tmp_path):
     path = gcd_dump(tmp_path / "gcd.db")
     assert (await activate(authenticated_client, path)).status_code == 200

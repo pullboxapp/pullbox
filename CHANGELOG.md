@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- When GetComics can't identify which issue a file contains, Intervention now
+  offers **Find another result**. For a single unnumbered file matching the
+  exact title and release year of a verified GCD-linked one-shot, you can
+  review the file and confirm the download without bypassing archive or
+  metadata checks.
+
 - Each successful edge image publication now posts its complete update to
   Discord announcements, labeled Edge / Preview and linked to the published
   source. The first message includes `@here`; long changelogs continue without

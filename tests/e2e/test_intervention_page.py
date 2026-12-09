@@ -25,6 +25,7 @@ class TestInterventionPage:
         from pullbox.services.direct_acquisition_planner_service import (
             DirectAcquisitionPlanningError,
         )
+        from pullbox.services.direct_one_shot_review import OneShotReview
         from pullbox.services.intervention_service import InterventionService
 
         title = "Civil War - Opening Shot Sketchbook (2006)"
@@ -65,6 +66,10 @@ class TestInterventionPage:
                 expect(dialog).to_contain_text(title)
                 expect(dialog).to_contain_text("GetComics returned download links")
                 expect(dialog).to_contain_text("No download was started")
+                expect(dialog.get_by_role("link", name="Find another result")).to_have_attribute(
+                    "href", "/issues/1?replacement=search"
+                )
+                expect(dialog.get_by_role("button", name="Review as one-shot")).to_have_count(0)
                 if dismiss == "Escape":
                     page.keyboard.press("Escape")
                 else:
@@ -73,6 +78,38 @@ class TestInterventionPage:
                 expect(trigger).to_be_focused()
                 expect(intervention.item_by_text("Alt Source")).to_be_visible()
             assert approval.await_count == 2
+            confirm = AsyncMock()
+            monkeypatch.setattr(InterventionService, "confirm_one_shot", confirm)
+            monkeypatch.setattr(
+                InterventionService,
+                "one_shot_offer",
+                AsyncMock(
+                    return_value=OneShotReview(
+                        title,
+                        2006,
+                        "18798",
+                        "Opening Shot Sketchbook",
+                        100,
+                        "preview-token",
+                        "binding",
+                    )
+                ),
+            )
+            trigger.click()
+            confirm_button = dialog.get_by_role("button", name="Confirm and download")
+            expect(confirm_button).not_to_be_visible()
+            dialog.get_by_role("button", name="Review as one-shot").click()
+            expect(dialog).to_contain_text("File: Opening Shot Sketchbook")
+            expect(confirm_button).to_be_visible()
+            confirm.assert_not_awaited()
+            confirm_button.click()
+            expect(dialog).not_to_be_visible()
+            confirm.assert_awaited_once()
+            assert confirm.await_args.args[-1] == "preview-token"
+            trigger.click()
+            dialog.get_by_role("link", name="Find another result").click()
+            expect(page.get_by_test_id("issue-search-modal")).to_be_visible()
+            confirm.assert_awaited_once()
         finally:
             live_server.run_on_server(cleanup(row_id))
 

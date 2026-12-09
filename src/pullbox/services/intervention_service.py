@@ -51,6 +51,7 @@ if TYPE_CHECKING:
     from pullbox.providers.artifact_hosts.contract import HostResolutionRequest
     from pullbox.providers.base import ReleaseResult
     from pullbox.services.airdcpp_search_types import DcValidatedCandidate
+    from pullbox.services.direct_one_shot_review import OneShotFile, OneShotReview
     from pullbox.services.direct_search_coordinator import DirectValidatedCandidate
     from pullbox.services.download_service import DownloadService
     from pullbox.services.release_validator import ValidationResult
@@ -442,11 +443,36 @@ class InterventionService:
         )
         return download
 
+    async def one_shot_offer(
+        self, session: AsyncSession, pm: PendingMatch, file: OneShotFile | None
+    ) -> OneShotReview | None:
+        from pullbox.services.direct_one_shot_review import preview_one_shot
+
+        if file is None or pm.status != PendingMatchStatus.PENDING:
+            return None
+        attempt_id = _direct_attempt_id(pm)
+        attempt = await session.get(DirectAcquisitionAttempt, attempt_id) if attempt_id else None
+        if not attempt or attempt.issue_id != pm.issue_id:
+            return None
+        return await preview_one_shot(session, attempt, pm.id, file)
+
+    async def confirm_one_shot(
+        self, session: AsyncSession, pm: PendingMatch, token: str
+    ) -> DirectAcquisitionAttempt:
+        attempt_id = _direct_attempt_id(pm)
+        if not attempt_id or pm.status != PendingMatchStatus.PENDING or not token:
+            raise DirectAcquisitionPlanningError(
+                "one_shot_review_changed", "Review the current result again."
+            )
+        return await self._approve_direct_match(session, pm, attempt_id, one_shot_token=token)
+
     async def _approve_direct_match(
         self,
         session: AsyncSession,
         pending_match: PendingMatch,
         attempt_id: int,
+        *,
+        one_shot_token: str | None = None,
     ) -> DirectAcquisitionAttempt:
         attempt = (
             await session.execute(
@@ -457,6 +483,14 @@ class InterventionService:
         ).scalar_one_or_none()
         if attempt is None or attempt.issue_id != pending_match.issue_id:
             raise ValueError("Pending match has an invalid direct attempt reference")
+        if one_shot_token is not None and (
+            attempt.state != DirectAcquisitionState.INTERVENTION
+            or attempt.artifact_attempts
+            or attempt.failure_code != "artifact_coverage_unverified"
+        ):
+            raise DirectAcquisitionPlanningError(
+                "one_shot_review_changed", "Review the current result again."
+            )
 
         from pullbox.services.direct_pack_completion import (
             is_pack_ownership_failure,
@@ -515,7 +549,14 @@ class InterventionService:
             if attempt.failure_class is DirectArtifactFailureClass.SAFETY:
                 raise ValueError("Safety recovery requires a retained artifact, not a new download")
             try:
-                planned = await self._direct_planner(session, acquisition_id=attempt_id)
+                if one_shot_token is None:
+                    planned = await self._direct_planner(session, acquisition_id=attempt_id)
+                else:
+                    planned = await self._direct_planner(
+                        session,
+                        acquisition_id=attempt_id,
+                        one_shot=(pending_match.id, one_shot_token),
+                    )
             except DirectAcquisitionPlanningError as exc:
                 if exc.code == "candidate_not_found":
                     pending_match.status = PendingMatchStatus.EXPIRED
