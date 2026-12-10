@@ -661,9 +661,13 @@ class TestSeriesPage:
                 }
                 const fillStyle = window.getComputedStyle(fill);
                 const bgStyle = window.getComputedStyle(bg);
+                const ring = fill.closest(".series-wall-ring").getBoundingClientRect();
+                const frame = fill.closest(".series-wall-cover-wrap").getBoundingClientRect();
                 return {
                     stroke: fillStyle.stroke,
                     bgStroke: bgStyle.stroke,
+                    rightInset: frame.right - ring.right,
+                    bottomInset: frame.bottom - ring.bottom,
                 };
             }"""
         )
@@ -671,6 +675,8 @@ class TestSeriesPage:
         assert grid_progress is not None
         assert grid_progress["stroke"] not in ("none", "rgba(0, 0, 0, 0)")
         assert grid_progress["stroke"] != grid_progress["bgStroke"]
+        assert grid_progress["rightInset"] >= 4
+        assert grid_progress["bottomInset"] >= 4
 
     def test_paused_complete_series_keeps_green_completion_tone(
         self,
