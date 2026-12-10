@@ -271,10 +271,14 @@ async def test_arc_file_retry_is_csrf_protected_idempotent_and_background_only(
     assert list(Path(str(ids["destination"])).iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    "decision", ["replace", "keep_then_library_changes", "keep_then_arc_changes"]
+)
 async def test_changed_copy_review_previews_one_work_item_before_confirmation(
     authenticated_client: AsyncClient,
     sec_db: async_sessionmaker[AsyncSession],
     tmp_path: Path,
+    decision: str,
 ) -> None:
     import re
     from html import unescape
@@ -284,6 +288,7 @@ async def test_changed_copy_review_previews_one_work_item_before_confirmation(
         process_story_arc_sync_work,
     )
 
+    keep = decision != "replace"
     ids = await _seed_placement_arc(sec_db, tmp_path)
     arc, member = int(ids["arc"]), int(ids["membership"])
     service = StoryArcPlacementSyncService()
@@ -332,13 +337,37 @@ async def test_changed_copy_review_previews_one_work_item_before_confirmation(
     )
     preview = await authenticated_client.get(url)
     assert "Replace arc copy" in preview.text
+    assert "Why this copy is flagged" in preview.text
+    assert "could not verify whether the pages changed" in preview.text
+    assert "Keep current copy" in preview.text
     assert target.read_bytes() == b"canonical story arc issue"
     token = unescape(re.search(r'name="preview_token" value="([^"]+)"', preview.text)[1])
-    denied = await authenticated_client.post(url, data={"preview_token": token})
-    assert denied.status_code == 403
-    done = await authenticated_client.post(
-        url, data={"preview_token": token}, headers=_csrf_header_for(authenticated_client)
+    denied = await authenticated_client.post(
+        url, data={"preview_token": token, "decision": "keep" if keep else "replace"}
     )
+    assert denied.status_code == 403
+    data = {"preview_token": token, "decision": "keep" if keep else "replace"}
+    before = (source.stat().st_ctime_ns, target.stat().st_ctime_ns)
+    done = await authenticated_client.post(
+        url, data=data, headers=_csrf_header_for(authenticated_client)
+    )
+    if keep:
+        assert "1 kept by choice" in done.text
+        assert "1 of 1 synchronized" not in done.text
+        assert ">0 review</span>" in done.text
+        assert target.read_bytes() == b"canonical story arc issue"
+        async with sec_db() as session:
+            assert (
+                await service.sync_membership(session, arc, member)
+            ).outcome == "kept_after_review"
+            assert (source.stat().st_ctime_ns, target.stat().st_ctime_ns) == before
+            changed = source if decision == "keep_then_library_changes" else target
+            changed.write_bytes(b"an edit after the choice")
+            with pytest.raises(story_arc_routes.StoryArcPlacementIntegrationError):
+                await service.sync_membership(session, arc, member)
+            assert changed.read_bytes() == b"an edit after the choice"
+        assert not list(trash.iterdir())
+        return
     assert "1 of 1 synchronized" in done.text
     assert target.read_bytes() == source.read_bytes() == b"the newer library comic"
 

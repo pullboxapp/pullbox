@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Story Arc copy previews explain whether CBZ pages, reading order, embedded
+  metadata, or other archive contents differ. Choose **Keep current copy** to
+  acknowledge that exact file pair without replacing it or ignoring later changes.
+
 - Post-processing History now offers **Review metadata** when a direct download
   has a library copy and a pending metadata conflict. You can finish the same
   recovery there or in Intervention without downloading the file again.

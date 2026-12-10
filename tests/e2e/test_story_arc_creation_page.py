@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import parse_qs
 
 import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -14,8 +15,9 @@ from tests.e2e.story_arc_file_helpers import configure_arc_file_defaults
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize("decision", ["keep", "replace"])
 def test_changed_copy_preview_button_toggles_only_its_chapter(
-    authed_page: Page, seeded_server: str
+    authed_page: Page, seeded_server: str, decision: str
 ) -> None:
     page = authed_page
     page.goto(f"{seeded_server}/story-arcs")
@@ -77,6 +79,39 @@ def test_changed_copy_preview_button_toggles_only_its_chapter(
         ("GET", "71"),
         ("GET", "71"),
     ]
+    review = template.environment.get_template("partials/story_arc_copy_review.html").render(
+        arc_id=2,
+        work_id=71,
+        review={
+            "copy": {
+                "difference": {
+                    "pages": "All 22 pages are identical and in the same reading order.",
+                    "details": ["MetronInfo.xml added."],
+                    "consequence": "Replace only to update metadata.",
+                }
+            },
+            "trash_root": "/trash",
+            "token": "exact-preview",
+            "target_path": "/arc/book.cbz",
+            "source_path": "/library/book.cbz",
+            "source_size": 1234,
+            "target_size": 1233,
+        },
+    )
+    with page.expect_request("**/file-sync/71/replacement"):
+        toggle.click()
+    held[-1].fulfill(content_type="text/html", body=review)
+    expect(panel.get_by_text("MetronInfo.xml added.")).to_be_visible()
+    with page.expect_request("**/file-sync/71/replacement") as submission:
+        panel.get_by_role(
+            "button", name="Keep current copy" if decision == "keep" else "Replace arc copy"
+        ).click()
+    assert submission.value.method == "POST"
+    assert parse_qs(submission.value.post_data or "") == {
+        "decision": [decision],
+        "preview_token": ["exact-preview"],
+    }
+    held[-1].fulfill(status=204)
 
 
 @pytest.mark.parametrize("delayed_endpoint", ["library-roots", "naming/preview"])

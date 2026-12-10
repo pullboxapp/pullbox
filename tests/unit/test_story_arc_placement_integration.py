@@ -1588,12 +1588,13 @@ async def test_remounted_copies_recheck_without_writes_then_require_fresh_replac
         assert review.source_size > review.target_size
         assert target.read_bytes() == b"canonical archive"
         source.write_bytes(b"newer replacement")
-        with pytest.raises(StoryArcPlacementIntegrationError):
-            await service.replace_changed_copy(session, arc, member, review.token)
+        for keep in (True, False):
+            with pytest.raises(StoryArcPlacementIntegrationError):
+                await service.resolve_changed_copy(session, arc, member, review.token, keep=keep)
         assert target.read_bytes() == b"canonical archive"
         review = await service.preview_changed_copy(session, arc, member)
         before = source.stat()
-        await service.replace_changed_copy(session, arc, member, review.token)
+        await service.resolve_changed_copy(session, arc, member, review.token, keep=False)
         assert target.read_bytes() == source.read_bytes() == b"newer replacement"
         assert source.stat().st_ctime_ns == before.st_ctime_ns
         assert [p.read_bytes() for p in trash.rglob("*.cbz")] == [b"canonical archive"]

@@ -86,11 +86,13 @@ from pullbox.services.story_arc_placement_service import (
     StoryArcPlacementPreparation,
     StoryArcPlacementRemovalResult,
     StoryArcPlacementResult,
+    StoryArcPlacementResultState,
     StoryArcPlacementSafetyError,
     StoryArcPlacementTrash,
     StoryArcRemovalPreflightError,
     execute_story_arc_placement,
     inspect_story_arc_placement,
+    keep_reviewed_arc_copy,
     prepare_story_arc_placement,
     preview_changed_arc_copy,
     recover_prepared_story_arc_placement,
@@ -276,7 +278,7 @@ class ArcCopyReview:
     source_path: str
     target_size: int
     source_size: int
-    trash_root: Path
+    trash_root: Path | None
     copy: ChangedArcCopy
     digest: str
     token: str
@@ -354,6 +356,7 @@ class _PreviewPlacementEvidence:
     source_fingerprint: dict[str, object]
     target_fingerprint: dict[str, object]
     creating_action_id: int | None
+    kept_library_file_id: int | None
 
 
 @dataclass(slots=True)
@@ -662,10 +665,16 @@ class StoryArcPlacementSyncService:
                 StoryArcPlacement.placement_path == str(path),
             )
         )
-        return await _review_arc_copy(session, context, policy, plan, existing)
+        return await _review_arc_copy(session, context, policy, plan, existing, explain=True)
 
-    async def replace_changed_copy(
-        self, session: AsyncSession, story_arc_id: int, membership_id: int, token: str
+    async def resolve_changed_copy(
+        self,
+        session: AsyncSession,
+        story_arc_id: int,
+        membership_id: int,
+        token: str,
+        *,
+        keep: bool,
     ) -> StoryArcPlacementSyncResult:
         try:
             digest = _copy_serializer().loads(token, max_age=900)
@@ -684,6 +693,7 @@ class StoryArcPlacementSyncService:
                 cancellation_requested=None,
                 import_provenance=None,
                 replacement_digest=digest,
+                keep_reviewed=keep,
             )
 
     async def repair_placement(
@@ -1060,6 +1070,7 @@ class StoryArcPlacementSyncService:
         cancellation_requested: Callable[[], bool] | None,
         import_provenance: StoryArcPlacementImportProvenance | None,
         replacement_digest: str | None = None,
+        keep_reviewed: bool = False,
     ) -> StoryArcPlacementSyncResult:
         arc = await session.get(StoryArc, story_arc_id)
         if arc is None:
@@ -1282,6 +1293,11 @@ class StoryArcPlacementSyncService:
             if replacement.digest != replacement_digest:
                 raise StoryArcPlacementIntegrationError(
                     "stale_copy_preview", "The library file or arc copy changed. Preview again."
+                )
+            if not keep_reviewed and replacement.trash_root is None:
+                raise StoryArcPlacementIntegrationError(
+                    "trash_required",
+                    "Configure a utility trash folder before replacing the arc copy.",
                 )
 
         # Close the read transaction before hashing the canonical source or
@@ -1513,23 +1529,27 @@ class StoryArcPlacementSyncService:
 
         caller_cancelled = False
         try:
-            publish = (
-                partial(
-                    replace_reviewed_arc_copy,
-                    plan,
-                    evidence,
-                    replacement.copy,
-                    StoryArcPlacementTrash(replacement.trash_root, UUID(operation_token), False),
-                )
-                if replacement is not None and evidence is not None
-                else partial(
-                    execute_story_arc_placement,
-                    plan,
-                    existing_managed=evidence,
-                    preparation=preparation,
-                    cancellation_requested=cancellation_requested,
-                )
+            publish = partial(
+                execute_story_arc_placement,
+                plan,
+                existing_managed=evidence,
+                preparation=preparation,
+                cancellation_requested=cancellation_requested,
             )
+            if replacement is not None and evidence is not None:
+                if keep_reviewed:
+                    publish = partial(keep_reviewed_arc_copy, plan, evidence, replacement.copy)
+                else:
+                    assert replacement.trash_root is not None
+                    publish = partial(
+                        replace_reviewed_arc_copy,
+                        plan,
+                        evidence,
+                        replacement.copy,
+                        StoryArcPlacementTrash(
+                            replacement.trash_root, UUID(operation_token), False
+                        ),
+                    )
             result, caller_cancelled = await _run_filesystem_call(
                 publish,
                 heartbeat=partial(
@@ -1582,6 +1602,8 @@ async def _review_arc_copy(
     policy: StoryArcPlacementPolicy,
     plan: StoryArcPlacementPlan,
     placement: StoryArcPlacement | None,
+    *,
+    explain: bool = False,
 ) -> ArcCopyReview:
     if (
         policy.mode is not StoryArcPlacementPolicyMode.COPY
@@ -1601,11 +1623,6 @@ async def _review_arc_copy(
         )
     evidence = _managed_evidence(placement)
     root = await resolve_configured_utility_trash_dir(session)
-    if root is None:
-        raise StoryArcPlacementIntegrationError(
-            "trash_required",
-            "Configure a utility trash folder to retain the old arc copy before replacing it.",
-        )
     await _validate_placement_destination(
         session, policy.mode, policy.target_library_root_id, policy.destination_root
     )
@@ -1636,7 +1653,7 @@ async def _review_arc_copy(
     ]
     await session.commit()
     try:
-        copy = await asyncio.to_thread(preview_changed_arc_copy, plan, evidence)
+        copy = await asyncio.to_thread(preview_changed_arc_copy, plan, evidence, explain=explain)
     except StoryArcPlacementError as exc:
         raise _translate_filesystem_error(exc) from exc
     except OSError as exc:
@@ -2258,6 +2275,7 @@ async def _load_matching_preview_evidence(
             source_fingerprint=dict(row.source_fingerprint or {}),
             target_fingerprint=_stored_target_fingerprint(row),
             creating_action_id=row.creating_action_id,
+            kept_library_file_id=_kept_library_file_id(row),
         )
         for row in rows
     }
@@ -2338,6 +2356,7 @@ def _inspection_evidence(
         symlink_style=evidence.symlink_style,
         source_fingerprint=dict(evidence.source_fingerprint),
         target_fingerprint=dict(evidence.target_fingerprint),
+        kept_library_file_id=evidence.kept_library_file_id,
     )
 
 
@@ -2893,6 +2912,20 @@ def _require_published_operation_token(
         )
 
 
+def _kept_library_file_id(placement: StoryArcPlacement) -> int | None:
+    result = placement.last_result or {}
+    if (
+        placement.state == StoryArcPlacementState.CURRENT
+        and placement.operation_token is None
+        and placement.source_import_job_id is None
+        and placement.creating_action_id is None
+        and result.get("status") == "complete"
+        and result.get("outcome") == StoryArcPlacementResultState.KEPT_AFTER_REVIEW.value
+    ):
+        return placement.library_file_id
+    return None
+
+
 def _managed_evidence(
     placement: StoryArcPlacement,
 ) -> ManagedStoryArcPlacementEvidence | None:
@@ -2914,6 +2947,7 @@ def _managed_evidence(
         source_fingerprint=dict(placement.source_fingerprint),
         target_fingerprint=dict(target_fingerprint),
         creating_action_id=ownership_token,
+        kept_library_file_id=_kept_library_file_id(placement),
     )
 
 

@@ -60,7 +60,7 @@ class ArchivePageSource:
                 PageSourceErrorCode.RESOURCE_LIMIT,
                 "This comic contains too many archive entries to open safely.",
             )
-        names = _validate_archive_members(members, limits)
+        names = validate_archive_members(members, limits)
         self._members = {member.name: member for member in members}
         if not names:
             raise PageSourceError(
@@ -210,7 +210,7 @@ def _prepare_image_payload(
     )
 
 
-def _validate_archive_members(
+def validate_archive_members(
     members: list[ArchiveMember],
     limits: ReaderResourceLimits,
 ) -> list[str]:

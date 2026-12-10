@@ -1,15 +1,23 @@
 {% if review %}
   <div class="mt-2 rounded-lg border border-pb-border p-3 space-y-2">
-    <h3 class="text-sm font-semibold">Replace this arc copy?</h3>
+    <h3 class="text-sm font-semibold">Why this copy is flagged</h3>
+    {% set reason = review['copy'].difference %}
+    <p class="text-sm">{{ reason.pages }}</p>
+    {% for detail in reason.details %}<p class="text-sm text-pb-text-sec">{{ detail }}</p>{% endfor %}
+    <p class="text-sm">{{ reason.consequence }}</p>
     <dl class="text-sm break-all">
-      <dt class="font-semibold">Current arc copy</dt><dd>{{ review.target_path }} ({{ review.target_size|filesizeformat(true) }})</dd>
-      <dt class="font-semibold">Library file to copy</dt><dd>{{ review.source_path }} ({{ review.source_size|filesizeformat(true) }})</dd>
+      <dt class="font-semibold">Current arc copy</dt><dd>{{ review.target_path }} ({{ review.target_size|filesizeformat(true) }}, {{ "{:,}".format(review.target_size) }} bytes)</dd>
+      <dt class="font-semibold">Library file to copy</dt><dd>{{ review.source_path }} ({{ review.source_size|filesizeformat(true) }}, {{ "{:,}".format(review.source_size) }} bytes)</dd>
     </dl>
-    <p class="text-sm text-pb-text-sec">The old arc copy will be kept in Trash. The library file will not change.</p>
+    <p class="text-sm text-pb-text-sec">Keeping acknowledges only these versions of the two files. Neither file is changed.{% if review.trash_root %} Replacing keeps the old arc copy in Trash and leaves the library file unchanged.{% else %} Configure a utility trash folder before replacing the arc copy.{% endif %}</p>
     <form hx-post="/story-arcs/{{ arc_id }}/file-sync/{{ work_id }}/replacement"
-          hx-target="#story-arc-file-sync" hx-swap="morph:outerHTML" hx-disabled-elt="find button" hx-indicator="find .htmx-indicator">
+          hx-target="#story-arc-file-sync" hx-swap="morph:outerHTML" hx-disabled-elt="find fieldset" hx-indicator="find .htmx-indicator">
       <input type="hidden" name="preview_token" value="{{ review.token }}">
-      <button type="submit" class="btn-primary btn-sm">Replace arc copy<span class="htmx-indicator ml-2" aria-hidden="true">...</span></button>
+      <fieldset class="flex flex-wrap items-center gap-2" aria-label="Arc copy decision">
+        <button type="submit" name="decision" value="keep" class="btn-ghost btn-sm">Keep current copy</button>
+        {% if review.trash_root %}<button type="submit" name="decision" value="replace" class="btn-primary btn-sm">Replace arc copy</button>{% endif %}
+        <span class="htmx-indicator" role="status">Applying decision...</span>
+      </fieldset>
     </form>
   </div>
 {% else %}

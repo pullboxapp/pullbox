@@ -15,7 +15,7 @@ import os
 import secrets
 import stat
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -24,6 +24,7 @@ from pullbox.models.story_arc import (
     StoryArcPlacementOwnership,
     StoryArcSymlinkStyle,
 )
+from pullbox.services.story_arc_copy_comparison import CopyDifference, compare_arc_contents
 from pullbox.services.story_arc_placement_preview import (
     StoryArcCollisionKind,
     StoryArcPlacementPreview,
@@ -111,6 +112,7 @@ class StoryArcPlacementResultState(enum.StrEnum):
 
     CREATED = "created"
     IDEMPOTENT = "idempotent"
+    KEPT_AFTER_REVIEW = "kept_after_review"
     REFERENCED_EXISTING = "referenced_existing"
     REFERENCE_ONLY = "reference_only"
 
@@ -204,6 +206,7 @@ class StoryArcPlacementInspectionEvidence:
     symlink_style: StoryArcSymlinkStyle | str | None
     source_fingerprint: Fingerprint
     target_fingerprint: Fingerprint
+    kept_library_file_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +237,7 @@ class ManagedStoryArcPlacementEvidence:
     source_fingerprint: Fingerprint
     target_fingerprint: Fingerprint
     creating_action_id: int | None
+    kept_library_file_id: int | None = None
 
     @classmethod
     def from_result(
@@ -831,7 +835,16 @@ def _tracked_drift_code(
             except (ValueError, StoryArcPlacementError):
                 return "representation_changed"
         return "target_fingerprint_mismatch"
-    if not _fingerprint_content_matches(target_fingerprint, source_fingerprint):
+    kept = (
+        evidence.kept_library_file_id is not None
+        and evidence.kept_library_file_id == plan.library_file_id
+        and ownership is StoryArcPlacementOwnership.MANAGED
+        and evidence.mode == plan.mode == StoryArcPlacementMode.COPY
+        and evidence.target_fingerprint == target_fingerprint
+        and evidence.source_fingerprint == source_fingerprint
+        and _entry_lstat_at(parent.parent_fd, target_name).st_nlink == 1
+    )
+    if not kept and not _fingerprint_content_matches(target_fingerprint, source_fingerprint):
         return "content_changed"
     if ownership is StoryArcPlacementOwnership.MANAGED:
         try:
@@ -1816,6 +1829,14 @@ def _resolve_existing_target(
                     "representation_changed", "The arc copy is a link to the library file."
                 )
             if target_fingerprint["sha256"] != source_fingerprint["sha256"]:
+                if (
+                    existing_managed.kept_library_file_id is not None
+                    and existing_managed.kept_library_file_id == plan.library_file_id
+                    and source_fingerprint == existing_managed.source_fingerprint
+                    and target_fingerprint == existing_managed.target_fingerprint
+                    and target_path.lstat().st_nlink == 1
+                ):
+                    return _kept_result(plan, target_path, source_fingerprint, target_fingerprint)
                 raise StoryArcPlacementSafetyError(
                     "managed_copy_review_required",
                     "The library file changed. Preview the arc copy before replacing it.",
@@ -1899,11 +1920,16 @@ def _same_regular_except_device(saved: Fingerprint, actual: Fingerprint) -> bool
 class ChangedArcCopy:
     preparation: StoryArcPlacementPreparation
     target: Fingerprint
+    difference: CopyDifference | None = field(default=None, compare=False)
 
 
 def preview_changed_arc_copy(
-    plan: StoryArcPlacementPlan, evidence: ManagedStoryArcPlacementEvidence
+    plan: StoryArcPlacementPlan,
+    evidence: ManagedStoryArcPlacementEvidence,
+    *,
+    explain: bool = False,
 ) -> ChangedArcCopy:
+    source_before = _validated_regular_source(plan.canonical_path).lstat() if explain else None
     prep, _, source = _inspect_story_arc_placement(plan)
     _validate_managed_evidence(
         evidence,
@@ -1920,6 +1946,9 @@ def preview_changed_arc_copy(
     with _open_secure_parent_directory(
         _validated_root(plan.destination_root), prep.target_path.parent, create=False
     ) as parent:
+        target_before = (
+            _entry_lstat_at(parent.parent_fd, prep.target_path.name) if explain else None
+        )
         target = _fingerprint_regular_at(parent.parent_fd, prep.target_path.name)
         if (
             not _same_regular_except_device(evidence.target_fingerprint, target)
@@ -1931,8 +1960,83 @@ def preview_changed_arc_copy(
                 "copy_review_changed",
                 "The arc copy changed or is no longer eligible. Nothing was replaced.",
             )
+        difference = None
+        if source_before is not None and target_before is not None:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with (
+                os.fdopen(os.open(source, flags), "rb") as lib,
+                os.fdopen(
+                    os.open(prep.target_path.name, flags, dir_fd=parent.parent_fd), "rb"
+                ) as arc,
+            ):
+
+                def check_identity() -> None:
+                    for expected, fp, current, named in (
+                        (
+                            source_before,
+                            prep.source_fingerprint,
+                            os.fstat(lib.fileno()),
+                            source.lstat(),
+                        ),
+                        (
+                            target_before,
+                            target,
+                            os.fstat(arc.fileno()),
+                            _entry_lstat_at(parent.parent_fd, prep.target_path.name),
+                        ),
+                    ):
+                        if (
+                            not _stat_matches_fingerprint(current, fp)
+                            or _publication_stat_identity(current)
+                            != _publication_stat_identity(expected)
+                            or _publication_stat_identity(current)
+                            != _publication_stat_identity(named)
+                        ):
+                            raise StoryArcPlacementSafetyError(
+                                "stale_copy_preview",
+                                "A file changed during comparison. Preview again.",
+                            )
+
+                check_identity()
+                difference = compare_arc_contents(arc, lib)
+                check_identity()
         _assert_parent_path_stable(parent)
-    return ChangedArcCopy(prep, target)
+    return ChangedArcCopy(prep, target, difference)
+
+
+def _kept_result(
+    plan: StoryArcPlacementPlan, target: Path, source_fp: Fingerprint, target_fp: Fingerprint
+) -> StoryArcPlacementResult:
+    return StoryArcPlacementResult(
+        plan.issue_story_arc_id,
+        plan.library_file_id,
+        StoryArcPlacementResultState.KEPT_AFTER_REVIEW,
+        target,
+        StoryArcPlacementMode.COPY,
+        StoryArcPlacementOwnership.MANAGED,
+        None,
+        plan.values.reading_order,
+        source_fp,
+        target_fp,
+    )
+
+
+def keep_reviewed_arc_copy(
+    plan: StoryArcPlacementPlan,
+    evidence: ManagedStoryArcPlacementEvidence,
+    reviewed: ChangedArcCopy,
+) -> StoryArcPlacementResult:
+    current = preview_changed_arc_copy(plan, evidence)
+    if current != reviewed:
+        raise StoryArcPlacementSafetyError(
+            "stale_copy_preview", "The files changed. Preview this copy again."
+        )
+    return _kept_result(
+        plan,
+        current.preparation.target_path,
+        current.preparation.source_fingerprint,
+        current.target,
+    )
 
 
 def replace_reviewed_arc_copy(

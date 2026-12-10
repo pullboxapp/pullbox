@@ -5,7 +5,7 @@
          hx-sync="this:queue last" hx-push-url="false" hx-indicator="none">
   {% if file_sync.enabled and file_sync.total %}
     <div class="rounded-lg border border-pb-border bg-pb-card p-4 space-y-3">
-      <p class="text-sm font-semibold text-pb-text">Story Arc files: {{ file_sync.completed }} of {{ file_sync.total }} synchronized</p>
+      <p class="text-sm font-semibold text-pb-text">Story Arc files: {{ file_sync.completed - (file_sync.kept_count|default(0)) }} of {{ file_sync.total }} synchronized{% if file_sync.kept_count %}; {{ file_sync.kept_count }} kept by choice{% endif %}</p>
       {% if file_sync_message %}<p role="status" class="text-sm text-pb-text-sec">{{ file_sync_message }}</p>{% endif %}
       {% if file_sync.destination_failures %}
         <p class="text-sm text-pb-warning">{{ file_sync.destination_failures }} files could not synchronize because the destination folder was unavailable. Check permissions and the mount for <span class="font-mono break-all">{{ file_sync.destination }}</span>, then recheck and retry.</p>

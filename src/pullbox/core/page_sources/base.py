@@ -8,9 +8,12 @@ import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pullbox.models.library import FileFormat
+
+if TYPE_CHECKING:
+    from pullbox.config import PullboxSettings
 
 _IMAGE_MEDIA_TYPES: dict[str, str] = {
     ".jpg": "image/jpeg",
@@ -63,6 +66,24 @@ class ReaderResourceLimits:
     max_rendition_height: int = 4_096
     pdf_dpi: int = 160
     render_timeout_seconds: int = 30
+
+    @classmethod
+    def from_settings(cls, settings: PullboxSettings) -> ReaderResourceLimits:
+        return cls(
+            max_entries=settings.reader_max_entries,
+            max_page_bytes=settings.reader_max_page_mb * 1024 * 1024,
+            max_total_uncompressed_bytes=settings.reader_max_expanded_mb * 1024 * 1024,
+            max_compression_ratio=settings.reader_max_compression_ratio,
+            compression_ratio_min_bytes=settings.reader_compression_ratio_min_mb * 1024 * 1024,
+            max_image_pixels=settings.reader_max_image_pixels,
+            max_image_entries=settings.reader_max_image_entries,
+            max_member_path_chars=settings.reader_max_member_path_chars,
+            max_member_depth=settings.reader_max_member_depth,
+            max_rendition_width=settings.reader_max_rendition_width,
+            max_rendition_height=settings.reader_max_rendition_height,
+            pdf_dpi=settings.reader_pdf_dpi,
+            render_timeout_seconds=settings.reader_render_timeout_seconds,
+        )
 
 
 @dataclass(frozen=True, slots=True)

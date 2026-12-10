@@ -505,11 +505,14 @@ async def story_arc_copy_replace(
     user: InteractiveOperatorUser,
     session: DbSession,
     preview_token: Annotated[str, Form(min_length=1, max_length=1024)],
+    decision: Annotated[Literal["keep", "replace"], Form()],
 ) -> Response:
     try:
         member = await changed_copy_member(session, story_arc_id, work_id)
-        await _placement_service.replace_changed_copy(session, story_arc_id, member, preview_token)
-        await finish_changed_copy_work(session, story_arc_id, work_id)
+        await _placement_service.resolve_changed_copy(
+            session, story_arc_id, member, preview_token, keep=decision == "keep"
+        )
+        await finish_changed_copy_work(session, story_arc_id, work_id, kept=decision == "keep")
     except (StoryArcPlacementIntegrationError, ValidationError) as exc:
         await session.rollback()
         return await _file_sync_response(request, user, session, story_arc_id, message=str(exc))
@@ -518,7 +521,11 @@ async def story_arc_copy_replace(
         user,
         session,
         story_arc_id,
-        message="Arc copy replaced. The old copy is in Trash; the library original is unchanged.",
+        message=(
+            "Current arc copy kept. Neither file was changed."
+            if decision == "keep"
+            else "Arc copy replaced. The old copy is in Trash; the library original is unchanged."
+        ),
     )
 
 

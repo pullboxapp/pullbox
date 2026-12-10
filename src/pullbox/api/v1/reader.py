@@ -96,21 +96,7 @@ def _content_service(request: Request) -> ReaderContentService:
     settings = get_settings()
     service = ReaderContentService(
         cache_dir=settings.data_dir / "reader-cache",
-        limits=ReaderResourceLimits(
-            max_entries=settings.reader_max_entries,
-            max_page_bytes=settings.reader_max_page_mb * 1024 * 1024,
-            max_total_uncompressed_bytes=settings.reader_max_expanded_mb * 1024 * 1024,
-            max_compression_ratio=settings.reader_max_compression_ratio,
-            compression_ratio_min_bytes=(settings.reader_compression_ratio_min_mb * 1024 * 1024),
-            max_image_pixels=settings.reader_max_image_pixels,
-            max_image_entries=settings.reader_max_image_entries,
-            max_member_path_chars=settings.reader_max_member_path_chars,
-            max_member_depth=settings.reader_max_member_depth,
-            max_rendition_width=settings.reader_max_rendition_width,
-            max_rendition_height=settings.reader_max_rendition_height,
-            pdf_dpi=settings.reader_pdf_dpi,
-            render_timeout_seconds=settings.reader_render_timeout_seconds,
-        ),
+        limits=ReaderResourceLimits.from_settings(settings),
         max_open_sources=settings.reader_open_source_cache_size,
         max_cache_bytes=settings.reader_cache_max_mb * 1024 * 1024,
         max_workers=settings.reader_worker_count,

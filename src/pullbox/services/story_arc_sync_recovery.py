@@ -84,6 +84,7 @@ class StoryArcFileSyncStatus:
     review_count: int
     changed_count: int = 0
     changed_copies: tuple[ChangedCopyItem, ...] = ()
+    kept_count: int = 0
 
     @property
     def percent(self) -> int:
@@ -99,7 +100,14 @@ async def load_story_arc_file_sync_status(
         raise NotFoundError("StoryArc", story_arc_id)
     rows = (
         await session.execute(
-            select(StoryArcSyncWork.state, StoryArcSyncWork.last_error_code, func.count())
+            select(
+                StoryArcSyncWork.state,
+                StoryArcSyncWork.last_error_code,
+                func.count(),
+                func.count().filter(
+                    StoryArcSyncWork.last_result["outcome"].as_string() == "kept_after_review"
+                ),
+            )
             .where(StoryArcSyncWork.id.in_(current_story_arc_sync_work_ids(story_arc_id)))
             .group_by(StoryArcSyncWork.state, StoryArcSyncWork.last_error_code)
         )
@@ -107,8 +115,11 @@ async def load_story_arc_file_sync_status(
     counts: dict[StoryArcSyncWorkState, int] = {}
     destination_failures = 0
     changed_count = 0
-    for state, code, count in rows:
+    kept_count = 0
+    for state, code, count, kept in rows:
         counts[state] = counts.get(state, 0) + count
+        if state == StoryArcSyncWorkState.COMPLETED:
+            kept_count += kept
         if state == StoryArcSyncWorkState.FAILED and code == "managed_copy_review_required":
             changed_count += count
         if state == StoryArcSyncWorkState.FAILED and code in {
@@ -158,6 +169,7 @@ async def load_story_arc_file_sync_status(
         review_count=await _load_review_count(session, story_arc_id),
         changed_count=changed_count,
         changed_copies=changed,
+        kept_count=kept_count,
     )
 
 
@@ -196,7 +208,9 @@ async def changed_copy_member(session: AsyncSession, arc_id: int, work_id: int) 
     return member
 
 
-async def finish_changed_copy_work(session: AsyncSession, arc_id: int, work_id: int) -> None:
+async def finish_changed_copy_work(
+    session: AsyncSession, arc_id: int, work_id: int, *, kept: bool
+) -> None:
     await session.execute(
         update(StoryArcSyncWork)
         .where(StoryArcSyncWork.id == work_id, *_changed_copy_conditions(arc_id))
@@ -205,7 +219,10 @@ async def finish_changed_copy_work(session: AsyncSession, arc_id: int, work_id: 
             last_error_code=None,
             last_error_category=None,
             last_error_detail=None,
-            last_result={"schema_version": 1, "outcome": "replaced_after_review"},
+            last_result={
+                "schema_version": 1,
+                "outcome": "kept_after_review" if kept else "replaced_after_review",
+            },
             updated_at=datetime.now(UTC),
         )
     )
