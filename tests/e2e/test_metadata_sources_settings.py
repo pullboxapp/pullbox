@@ -1,5 +1,7 @@
 """Provider priority uses stable keyed rows and the real authenticated API."""
 
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -125,9 +127,123 @@ def test_account_hold_and_deferred_work_keep_draft_and_allow_paged_review(
     expect(panel.get_by_role("alert")).to_contain_text("Could not load deferred work")
     expect(panel.get_by_text("Waiting series 11", exact=True)).to_be_visible()
     assert panel.evaluate("node => node.keepThisPanel") is True
-    panel.get_by_role("button", name="Close deferred work", exact=True).press("Enter")
+    expect(panel.get_by_role("button", name="Close deferred work", exact=True)).to_have_count(0)
+    button.press("Enter")
     expect(panel).to_be_hidden()
     expect(button).to_be_focused()
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 320)])
+def test_deferred_toggle_matches_settings_footer_button(authed_page, seeded_server, theme, width):
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 900})
+    SettingsPage(page, seeded_server).goto("metadata")
+    page.evaluate("theme => applyTheme(theme)", theme)
+    card = page.get_by_test_id("metadata-source-health")
+    toggle = card.get_by_role("button", name="View all deferred work", exact=True)
+    reference = page.get_by_test_id("metron-access").get_by_role("button", name="Test token")
+    styles = """el => {
+        const s = getComputedStyle(el);
+        return [s.display, s.minHeight, s.paddingInlineStart, s.paddingInlineEnd,
+                s.borderTopWidth, s.borderTopStyle, s.borderRadius, s.fontSize];
+    }"""
+    expect(toggle).to_be_visible()
+    for expanded in ("false", "true"):
+        expect(toggle).to_have_attribute("aria-expanded", expanded)
+        assert toggle.evaluate(styles) == reference.evaluate(styles)
+        expect(toggle).to_have_css("column-gap", "8px")
+        assert toggle.evaluate("el => !!el.closest('.settings-footer .settings-footer-actions')")
+        toggle.press("Enter")
+    expect(toggle).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_all_deferred_work_switches_scope_and_toggles(authed_page, seeded_server):
+    from urllib.parse import parse_qs, urlsplit
+
+    page = authed_page
+    sources = page.request.get(f"{seeded_server}/api/v1/metadata/sources").json()
+    for row in sources:
+        if row["source"] in {"metron_api", "gcd_local"}:
+            row["deferred_work"] = 1
+    page.route("**/api/v1/metadata/sources", lambda route: route.fulfill(json=sources))
+    scopes = []
+    pending = []
+
+    def fetch_page(route):
+        query = parse_qs(urlsplit(route.request.url).query)
+        scopes.append((query.get("source", [None])[0], query["offset"][0]))
+        if len(scopes) == 2:
+            pending.append(route)
+            return
+        route.fulfill(json={"items": [], "total": 0, "limit": 10, "offset": 0, "has_more": False})
+
+    page.route("**/api/v1/metadata/retries?**", fetch_page)
+    SettingsPage(page, seeded_server).goto("metadata")
+    page.evaluate("window.dispatchEvent(new CustomEvent('metadata-credentials-updated'))")
+    panel = page.get_by_test_id("metadata-deferred-work")
+    toggle = page.get_by_role("button", name="View all deferred work", exact=True)
+    expect(panel).to_be_hidden()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    assert toggle.get_attribute("aria-controls") == panel.get_attribute("id")
+    chevron = toggle.locator('svg[aria-hidden="true"]')
+    expect(chevron).to_be_visible()
+    metron = page.get_by_role("button", name="View deferred work for Metron", exact=True)
+    gcd = page.get_by_role("button", name="View deferred work for GCD Local Database", exact=True)
+    metron.click()
+    expect(metron).to_have_attribute("aria-expanded", "true")
+    expect(metron.locator("svg")).to_have_class(re.compile(r"\brotate-180\b"))
+    expect(panel.get_by_role("heading", name="Metron deferred work")).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.press("Enter")
+    expect(panel.get_by_role("heading", name="All deferred metadata work")).to_be_visible()
+    expect(panel.get_by_text("Loading deferred work...")).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(metron).to_have_attribute("aria-expanded", "false")
+    expect(chevron).to_have_class(re.compile(r"\brotate-180\b"))
+    toggle.press("Space")
+    expect(panel).to_be_hidden()
+    expect(toggle).to_be_focused()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(chevron).not_to_have_class(re.compile(r"\brotate-180\b"))
+    assert scopes == [("metron_api", "0"), (None, "0")]
+    toggle.click()
+    expect(panel.get_by_text("0 pending tasks")).to_be_visible()
+    pending[0].fulfill(json={"items": [], "total": 99, "limit": 10, "offset": 0, "has_more": False})
+    expect(panel.get_by_text("0 pending tasks")).to_be_visible()
+    toggle.click()
+    expect(panel).to_be_hidden()
+    assert scopes == [("metron_api", "0"), (None, "0"), (None, "0")]
+    toggle.click()
+    expect(panel.get_by_text("0 pending tasks")).to_be_visible()
+    gcd.press("Enter")
+    expect(panel.get_by_role("heading", name="GCD Local Database deferred work")).to_be_visible()
+    expect(gcd).to_have_attribute("aria-expanded", "true")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    metron.press("Enter")
+    expect(panel.get_by_role("heading", name="Metron deferred work")).to_be_visible()
+    expect(gcd).to_have_attribute("aria-expanded", "false")
+    expect(metron).to_have_attribute("aria-expanded", "true")
+    expect(panel.get_by_text("0 pending tasks")).to_be_visible()
+    before_close = scopes.copy()
+    metron.press("Space")
+    expect(panel).to_be_hidden()
+    expect(metron).to_have_attribute("aria-expanded", "false")
+    expect(metron).to_be_focused()
+    assert scopes == before_close
+    assert scopes[-3:] == [(None, "0"), ("gcd_local", "0"), ("metron_api", "0")]
+
+    gcd.click()
+    expect(panel.get_by_text("0 pending tasks")).to_be_visible()
+    for row in sources:
+        row["deferred_work"] = 0
+    page.get_by_role("button", name="Refresh status", exact=True).click()
+    expect(metron).to_be_hidden()
+    expect(gcd).to_be_visible()
+    gcd.press("Space")
+    expect(panel).to_be_hidden()
+    expect(gcd).to_be_hidden()
+    expect(toggle).to_be_focused()
 
 
 def test_metadata_priorities_save_reload_and_domain_reset(authed_page, seeded_server):

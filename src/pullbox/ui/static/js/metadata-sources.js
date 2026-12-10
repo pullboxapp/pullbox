@@ -322,7 +322,9 @@ function metadataSourceSettings(seed, csrf) {
     metronSaving: false, metronError: '', metronMessage: '', metronConflict: false,
     healthRefreshPending: false,
     retryOpen: false, retrySource: null, retryPage: {items: [], total: 0, offset: 0, limit: 10, has_more: false},
-    retryLoading: false, retryError: '', retryTrigger: null,
+    retryController: null, retryError: '',
+    get retryLoading() { return Boolean(this.retryController); },
+    retriesOpenFor(source) { return this.retryOpen && this.retrySource === source; },
     init() { this.accept(seed); this.acceptMetron(seed.find(item => item.source === 'metron_api')); },
     destroy() {
       this.alive = false; this.metronToken = ''; this.metronVerified = '';
@@ -529,8 +531,7 @@ function metadataSourceSettings(seed, csrf) {
       this.restoreOrder(this.savedSources);
       this.message = ''; this.error = ''; this.conflict = false;
     },
-    async request(url, options = {}) {
-      const controller = new AbortController();
+    async request(url, options = {}, controller = new AbortController()) {
       this.controllers.add(controller);
       const timeout = setTimeout(() => controller.abort(), 20000);
       try {
@@ -621,29 +622,36 @@ function metadataSourceSettings(seed, csrf) {
         source_disabled: 'Enable and configure this source to resume',
       }[row.state] || 'Needs attention';
     },
-    async showRetries(source, trigger) {
-      if (this.retryLoading) return;
-      this.retrySource = source; this.retryTrigger = trigger; this.retryOpen = true;
+    async toggleRetries(source, trigger) {
+      this.retryController?.abort();
+      this.retryController = null;
+      if (this.retriesOpenFor(source)) {
+        this.retryOpen = false;
+        this.$nextTick(() => {
+          if (this.retryOpen) return;
+          const stillHasWork = this.sources.some(item => item.source === source && item.deferred_work > 0);
+          const button = source === null || stillHasWork ? trigger : this.$refs.allRetriesToggle;
+          button?.focus({preventScroll: true});
+        });
+        return;
+      }
+      this.retrySource = source; this.retryOpen = true;
       this.retryPage = {items: [], total: 0, offset: 0, limit: 10, has_more: false};
       await this.loadRetries(0);
     },
-    closeRetries() {
-      if (this.retryLoading) return;
-      this.retryOpen = false;
-      this.$nextTick(() => this.retryTrigger?.focus({preventScroll: true}));
-    },
     async loadRetries(offset) {
-      if (this.retryLoading) return;
-      this.retryLoading = true; this.retryError = '';
+      if (!this.retryOpen || this.retryLoading) return;
+      const controller = new AbortController();
+      this.retryController = controller; this.retryError = '';
       const query = new URLSearchParams({limit: '10', offset: String(offset)});
       if (this.retrySource) query.set('source', this.retrySource);
       try {
-        const response = await this.request('/api/v1/metadata/retries?' + query);
+        const response = await this.request('/api/v1/metadata/retries?' + query, {}, controller);
         if (!response.ok) throw new Error('load');
-        if (this.alive) this.retryPage = response.data;
+        if (this.alive && this.retryController === controller) this.retryPage = response.data;
       } catch (_) {
-        if (this.alive) this.retryError = 'Could not load deferred work. Check the connection and retry.';
-      } finally { this.retryLoading = false; }
+        if (this.alive && this.retryController === controller) this.retryError = 'Could not load deferred work. Check the connection and retry.';
+      } finally { if (this.retryController === controller) this.retryController = null; }
     },
     canTest(item) { return item.enabled && item.capabilities.length > 0 && !item.availability; },
     applyHealth(rows) {

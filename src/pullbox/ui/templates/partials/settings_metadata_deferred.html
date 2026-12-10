@@ -1,8 +1,5 @@
-<section x-show="retryOpen" x-cloak data-testid="metadata-deferred-work" class="space-y-3 border-t border-pb-border p-5" aria-label="Deferred metadata work" :aria-busy="retryLoading">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <h3 class="text-sm font-medium text-pb-text" x-text="retrySource ? labels[retrySource] + ' deferred work' : 'All deferred metadata work'"></h3>
-    <button type="button" class="btn-ghost" :disabled="retryLoading" @click="closeRetries()">Close deferred work</button>
-  </div>
+<section id="metadata-deferred-work" x-show="retryOpen" x-cloak data-testid="metadata-deferred-work" class="space-y-3 border-t border-pb-border p-5" aria-label="Deferred metadata work" :aria-busy="retryLoading">
+  <h3 class="text-sm font-medium text-pb-text" x-text="retrySource ? labels[retrySource] + ' deferred work' : 'All deferred metadata work'"></h3>
   <p class="text-sm text-pb-text-sec">Series can have separate issue checks and metadata refreshes waiting. Files and reading progress are unchanged.</p>
   <p role="status" class="text-sm text-pb-text-sec" x-text="retryLoading ? 'Loading deferred work...' : retryPage.total + ' pending tasks'"></p>
   <p role="alert" x-show="retryError" class="text-sm text-pb-danger" x-text="retryError"></p>
