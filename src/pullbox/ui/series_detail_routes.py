@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError as SchemaValidationError
-from sqlalchemy import func, select
+from sqlalchemy import and_, false, func, select
 from sqlalchemy.orm import joinedload
 from starlette.responses import Response
 
@@ -31,7 +31,13 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.series import Series
-from pullbox.models.story_arc import IssueStoryArc, StoryArc
+from pullbox.models.story_arc import (
+    IssueStoryArc,
+    StoryArc,
+    StoryArcPlacement,
+    StoryArcPlacementMode,
+    StoryArcPlacementState,
+)
 from pullbox.schemas.metadata_snapshot import MetadataValues
 from pullbox.schemas.whats_new import WhatsNewIssueSelection
 from pullbox.services.airdcpp_route_tokens import (
@@ -384,19 +390,41 @@ async def issue_detail(
         return RedirectResponse(url="/series", status_code=302)
 
     story_arc_origin = None
+    arc_chapter = None
+    arc_copy_paths: list[str] = []
     reader_manifest_url = f"/api/v1/reader/issues/{issue_id}/manifest"
     if source == "story-arc" and story_arc_id is not None:
         reader_manifest_url += f"?story_arc_id={story_arc_id}"
         if entry_id is not None:
             reader_manifest_url += f"&entry_id={entry_id}"
-        story_arc_origin = await session.scalar(
-            select(StoryArc)
+        arc_context = (
+            select(StoryArc, IssueStoryArc.sequence_number, StoryArcPlacement.placement_path)
+            .select_from(StoryArc)
             .join(IssueStoryArc, IssueStoryArc.story_arc_id == StoryArc.id)
+            .outerjoin(
+                StoryArcPlacement,
+                and_(
+                    StoryArcPlacement.issue_story_arc_id == IssueStoryArc.id,
+                    StoryArcPlacement.library_file_id == issue.library_file.id
+                    if issue.library_file is not None
+                    else false(),
+                    StoryArcPlacement.mode == StoryArcPlacementMode.COPY,
+                    StoryArcPlacement.state == StoryArcPlacementState.CURRENT,
+                    StoryArcPlacement.operation_token.is_(None),
+                ),
+            )
             .where(
                 StoryArc.id == story_arc_id,
                 IssueStoryArc.issue_id == issue.id,
             )
+            .order_by(StoryArcPlacement.placement_path)
         )
+        if entry_id is not None:
+            arc_context = arc_context.where(IssueStoryArc.id == entry_id)
+        arc_rows = (await session.execute(arc_context)).all()
+        if arc_rows:
+            story_arc_origin, arc_chapter, _ = arc_rows[0]
+            arc_copy_paths = [path for _, _, path in arc_rows if path is not None]
     elif reading_series_id is not None:
         reader_manifest_url += f"?reading_series_id={reading_series_id}"
     issue_detail_back_url = (
@@ -494,6 +522,8 @@ async def issue_detail(
             issue_source_field_labels=_ISSUE_SOURCE_FIELD_LABELS,
             issue_metadata_credits=credits.get(issue.id, ()),
             issue_story_arc_origin=story_arc_origin,
+            issue_arc_chapter=arc_chapter,
+            issue_arc_copy_paths=arc_copy_paths,
             reader_manifest_url=reader_manifest_url,
             issue_detail_back_url=issue_detail_back_url,
             reader_enabled=reader_enabled,

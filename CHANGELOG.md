@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Opening Issue Details from a story arc shows the library file path alongside
+  that chapter's recorded copy path. Opening the issue from its series is unchanged.
+
 - Story Arc copy previews explain whether CBZ pages, reading order, embedded
   metadata, or other archive contents differ. Choose **Keep current copy** to
   acknowledge that exact file pair without replacing it or ignoring later changes.

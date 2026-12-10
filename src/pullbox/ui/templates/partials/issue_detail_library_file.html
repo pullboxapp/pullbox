@@ -1,3 +1,27 @@
+{% macro file_path_panel(path, label, copy_label, test_id) %}
+  <div data-testid="{{ test_id }}-path-panel" class="issue-domain-file-path-box" x-data="{ copied: false }">
+    <div class="min-w-0">
+      <p class="series-domain-info-label">{{ label }}</p>
+      <p class="issue-domain-file-path">{{ path }}</p>
+    </div>
+    <button
+      @click="navigator.clipboard.writeText({{ path|tojson|forceescape }}).then(() => { copied = true; setTimeout(() => copied = false, 2000) })"
+      data-testid="{{ test_id }}-copy"
+      aria-label="{{ copy_label }}"
+      class="issue-domain-copy-btn"
+      data-tip="{{ copy_label }}"
+      data-tip-pos="left"
+      data-tip-size="narrow"
+    >
+      <svg x-show="!copied" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0013.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 01-.75.75H9.75a.75.75 0 01-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 01-2.25 2.25H6.75A2.25 2.25 0 014.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 011.927-.184" />
+      </svg>
+      <svg x-show="copied" x-cloak class="h-3.5 w-3.5 text-pb-success" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+      </svg>
+    </button>
+  </div>
+{% endmacro %}
 {% if issue.library_file %}
 <section data-testid="issue-library-file-section" class="series-domain-section-card">
   <p data-testid="issue-library-file-title" class="series-domain-section-title">Library File</p>
@@ -15,28 +39,21 @@
       <p class="series-domain-info-value mono uppercase">{{ issue.library_file.file_format.value }}</p>
     </div>
   </div>
-  <div data-testid="issue-library-file-path-panel" class="issue-domain-file-path-box" x-data="{ copied: false }">
-    <div class="min-w-0">
-      <p class="series-domain-info-label">Path</p>
-      <p class="issue-domain-file-path">{{ issue.library_file.file_path }}</p>
-    </div>
-    <button
-      @click="navigator.clipboard.writeText({{ issue.library_file.file_path|tojson|forceescape }}).then(() => { copied = true; setTimeout(() => copied = false, 2000) })"
-      data-testid="issue-library-file-copy"
-      aria-label="Copy path"
-      class="issue-domain-copy-btn"
-      data-tip="Copy path"
-      data-tip-pos="left"
-      data-tip-size="narrow"
-    >
-      <svg x-show="!copied" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0013.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 01-.75.75H9.75a.75.75 0 01-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 01-2.25 2.25H6.75A2.25 2.25 0 014.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 011.927-.184" />
-      </svg>
-      <svg x-show="copied" x-cloak class="h-3.5 w-3.5 text-pb-success" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-      </svg>
-    </button>
-  </div>
+  {% if issue_story_arc_origin %}
+    {{ file_path_panel(issue.library_file.file_path, "Library file path", "Copy library file path", "issue-library-file") }}
+    {% for path in issue_arc_copy_paths %}
+      {{ file_path_panel(path, "Story arc copy · Chapter " ~ issue_arc_chapter, "Copy story arc path", "issue-arc-copy") }}
+    {% else %}
+      <div class="issue-domain-file-path-box">
+        <div class="min-w-0">
+          <p class="series-domain-info-label">Story arc copy · Chapter {{ issue_arc_chapter }}</p>
+          <p class="text-sm text-pb-text-sec">No current copy is recorded for this chapter.</p>
+        </div>
+      </div>
+    {% endfor %}
+  {% else %}
+    {{ file_path_panel(issue.library_file.file_path, "Path", "Copy path", "issue-library-file") }}
+  {% endif %}
   {% if issue.library_file.file_format.value == 'cbz' and issue.library_file.storage_mode.value == 'managed' %}
     {% set preserved = (issue.library_file.naming_snapshot or {}).get('download_metadata_preserved') %}
     {% if preserved and preserved.reason == 'paired_xml_review_required' %}

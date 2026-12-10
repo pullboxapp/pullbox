@@ -157,6 +157,72 @@ async def seeded_issue_detail_ui_data(sec_db) -> dict[str, int]:  # type: ignore
 class TestIssueDetailRouteContracts:
     """Verify the server-side issue-detail rendering contract."""
 
+    async def test_arc_origin_shows_only_its_chapter_copy_alongside_library_path(
+        self, authenticated_client, seeded_issue_detail_ui_data, sec_db
+    ) -> None:
+        from html import unescape
+
+        from sqlalchemy import select
+
+        from pullbox.models.library import LibraryFile
+        from pullbox.models.story_arc import (
+            IssueStoryArc,
+            StoryArc,
+            StoryArcPlacement,
+            StoryArcPlacementMode,
+            StoryArcPlacementOwnership,
+            StoryArcPlacementState,
+        )
+
+        issue_id = seeded_issue_detail_ui_data["owned_issue_id"]
+        cases = []
+        async with sec_db.begin() as session:
+            library = await session.scalar(
+                select(LibraryFile).where(LibraryFile.issue_id == issue_id)
+            )
+            original = library.file_path
+            for name, chapter in (("Civil War", 117), ("Another Arc", 5)):
+                arc = StoryArc(name=name)
+                member = IssueStoryArc(
+                    story_arc=arc,
+                    issue_id=issue_id,
+                    sequence_number=chapter,
+                    source_ordinal=chapter,
+                )
+                path = f"/comics/Story Arcs/{name}/{chapter} - Collector's Edition.cbz"
+                placement = StoryArcPlacement(
+                    issue_story_arc=member,
+                    library_file=library,
+                    placement_path=path,
+                    mode=StoryArcPlacementMode.COPY,
+                    ownership=StoryArcPlacementOwnership.MANAGED,
+                )
+                session.add(placement)
+                await session.flush()
+                cases.append((arc.id, member.id, path, placement.id))
+        arc, entry, path, placement_id = cases[0]
+        _, other_entry, other_path, _ = cases[1]
+        url = f"/issues/{issue_id}"
+        origin = f"{url}?source=story-arc&story_arc_id={arc}"
+        for location in (origin, f"{origin}&entry_id={entry}"):
+            response = await authenticated_client.get(location)
+            assert response.status_code == 200
+            html = unescape(_issue_detail_content_html(response.text))
+            assert "Library file path" in html and original in html
+            assert "Story arc copy · Chapter 117" in html and path in html
+            assert 'aria-label="Copy story arc path"' in html and other_path not in html
+        for location in (url, f"{url}?story_arc_id={arc}", f"{origin}&entry_id={other_entry}"):
+            response = await authenticated_client.get(location)
+            html = unescape(_issue_detail_content_html(response.text))
+            assert original in html and ">Path</p>" in html
+            assert "Story arc copy" not in html and path not in html and other_path not in html
+        async with sec_db.begin() as session:
+            placement = await session.get(StoryArcPlacement, placement_id)
+            placement.state = StoryArcPlacementState.MISSING
+        html = unescape((await authenticated_client.get(origin)).text)
+        assert original in html and path not in html
+        assert "No current copy is recorded for this chapter." in html
+
     async def test_full_page_renders_stable_issue_shell(
         self,
         authenticated_client,
