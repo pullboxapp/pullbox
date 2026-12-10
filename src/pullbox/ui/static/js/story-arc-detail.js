@@ -36,6 +36,18 @@ function storyArcDetail() {
     selectedPaths: [], selectedMembers: [], selectedSeries: [], seriesFiles: [], allowShared: false, cleanupReview: null,
     get fileCount() { return this.selectedPaths.length + this.selectedMembers.length + this.seriesFiles.length; },
     get selectionCount() { return this.fileCount + this.selectedSeries.length; },
+    focusChapterReview(button) {
+      const focus = () => {
+        if (button.isConnected && document.activeElement === document.body) button.focus();
+      };
+      if (!document.body.hasAttribute('data-shell-pending')) return focus();
+      // The shell is hidden during startup; a native autofocus at that point is lost.
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        focus();
+      });
+      observer.observe(document.body, { attributes: true, attributeFilter: ['data-shell-pending'] });
+    },
     reviewDelete(arcId) {
       if (this.$refs.deleteDialog.open) return;
       this.deleteUrl = '/story-arcs/' + Number(arcId) + '/delete';

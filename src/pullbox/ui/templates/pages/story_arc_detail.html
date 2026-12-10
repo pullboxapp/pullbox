@@ -59,11 +59,26 @@
   {% endif %}
 
   {% if story_arc.catalog_removed_count or story_arc.catalog_added_review_count %}
-    <p role="status" class="rounded-lg border border-pb-border bg-pb-card px-4 py-3 text-sm text-pb-text-sec">
-      {{ story_arc.catalog_added_review_count }} members need identity or reading-order review;
-      {{ story_arc.catalog_removed_count }} no longer listed by Comic Vine but preserved here.
-      Exact matched members remain eligible for acquisition. Confirm their reading order before arc-file synchronization.
-    </p>
+    {% set chapter = story_arc.next_chapter_review %}
+    <section data-testid="story-arc-chapter-review" aria-label="Chapter review" class="space-y-2 rounded-lg border border-pb-border bg-pb-card px-4 py-3 text-sm text-pb-text-sec">
+      {% if story_arc.catalog_added_review_count > 1 or (story_arc.catalog_added_review_count and not chapter) %}
+        <p>{{ story_arc.catalog_added_review_count }} {{ 'chapter needs' if story_arc.catalog_added_review_count == 1 else 'chapters need' }} review.</p>
+      {% endif %}
+      {% if chapter %}
+        <p><strong>Chapter {{ chapter.position }}: {{ chapter.series_name }} #{{ chapter.exact_issue_number }}</strong>
+          {% if chapter.resolution_state == 'resolved' and chapter.issue_id %}
+            {{ 'is matched and owned.' if chapter.issue_status == 'owned' else 'is matched.' }}
+            Confirm its reading order before syncing its arc copy.
+          {% else %}
+            needs an identity check. Review its issue match.
+          {% endif %}
+        </p>
+        <a class="btn-ghost btn-sm" hx-boost="false" href="/story-arcs/{{ story_arc.id }}?page={{ (chapter.position - 1) // story_arc.per_page + 1 }}&amp;per_page={{ story_arc.per_page }}&amp;review_member={{ chapter.id }}">Review chapter {{ chapter.position }}</a>
+      {% endif %}
+      {% if story_arc.catalog_removed_count %}
+        <p>{{ story_arc.catalog_removed_count }} {{ 'chapter is' if story_arc.catalog_removed_count == 1 else 'chapters are' }} no longer listed by {{ story_arc.catalog_source_label or 'the provider' }} but preserved here.</p>
+      {% endif %}
+    </section>
   {% endif %}
 
   {% if reorder_preview and reorder_preview.recovery_pending %}

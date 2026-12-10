@@ -47,9 +47,10 @@
             </tr>
           </thead>
           {% for membership in story_arc.memberships %}
+            {% set open_review = story_arc.active and membership.can_resolve and review_member == membership.id %}
             <tbody
               id="story-arc-membership-{{ membership.id }}"
-              x-data="{ reviewOpen: false }"
+              x-data="{ reviewOpen: {{ 'true' if open_review else 'false' }} }"
               data-membership-id="{{ membership.id }}"
               data-exact-issue-number="{{ membership.exact_issue_number }}"
               data-resolution-state="{{ membership.resolution_state }}"
@@ -142,8 +143,10 @@
                       <button
                         type="button"
                         data-testid="story-arc-membership-review-toggle-{{ membership.id }}"
+                        {% if open_review %}x-init="focusChapterReview($el)"{% endif %}
                         class="series-domain-issue-action-btn"
                         :aria-expanded="reviewOpen ? 'true' : 'false'"
+                        aria-controls="story-arc-review-panel-{{ membership.id }}"
                         @click="reviewOpen = !reviewOpen"
                         aria-label="Review issue {{ membership.exact_issue_number }} match"
                         data-tip="Review match"
@@ -167,7 +170,7 @@
               </tr>
 
               {% if story_arc.active and membership.can_resolve %}
-                <tr x-show="reviewOpen" x-cloak data-testid="story-arc-membership-review-panel-{{ membership.id }}">
+                <tr x-show="reviewOpen" x-cloak id="story-arc-review-panel-{{ membership.id }}" data-testid="story-arc-membership-review-panel-{{ membership.id }}">
                   <td colspan="5" class="border-t border-pb-border bg-pb-bg/40 px-4 py-4">
                     <div class="grid gap-4{% if membership.can_rematch %} lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.65fr)]{% endif %}">
                       <div class="space-y-3">
@@ -176,8 +179,13 @@
                             <input type="hidden" name="issue_id" value="{{ membership.issue_id }}">
                             <input type="hidden" name="return_page" value="{{ story_arc.page }}">
                             <input type="hidden" name="return_per_page" value="{{ story_arc.per_page }}">
-                            <p class="text-sm text-pb-text-sec">This member is matched to its issue. Acquisition can continue; confirm its position in the reading order before synchronizing its arc file.</p>
-                            <button type="submit" class="btn-secondary">Confirm reading order</button>
+                            {% if membership.resolution_state == 'resolved' %}
+                              <p class="text-sm text-pb-text-sec">This member is matched to its issue. Acquisition can continue; confirm its position in the reading order before synchronizing its arc file.</p>
+                              <button type="submit" class="btn-primary btn-sm">Confirm reading order</button>
+                            {% else %}
+                              <p class="text-sm text-pb-text-sec">Confirm that this chapter matches the linked library issue.</p>
+                              <button type="submit" class="btn-primary btn-sm">Confirm issue match</button>
+                            {% endif %}
                           </form>
                         {% endif %}
                         {% if membership.can_rematch %}

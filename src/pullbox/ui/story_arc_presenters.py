@@ -194,6 +194,7 @@ class StoryArcDetailView:
     cover_src: str | None = None
     catalog_removed_count: int = 0
     catalog_added_review_count: int = 0
+    next_chapter_review: StoryArcMembershipView | None = None
     catalog_refresh_error: str | None = None
     initial_placements: StoryArcInitialPlacementView | None = None
     manual_editable: bool = True
@@ -333,6 +334,13 @@ class StoryArcPlacementContextView:
 _placement_service = StoryArcPlacementSyncService()
 _PLACEMENT_UI_PAGE_SIZE = 10
 _PLACEMENT_ROOT_OPTION_LIMIT = 100
+_CHAPTER_ORDER = (IssueStoryArc.sequence_number, IssueStoryArc.source_ordinal, IssueStoryArc.id)
+
+
+def _pending_review_filter() -> ColumnElement[bool]:
+    return (IssueStoryArc.resolution_state == StoryArcResolutionState.PENDING) | (
+        (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED) & order_review_filter()
+    )
 
 
 def _membership_counts_subquery() -> Subquery:
@@ -360,11 +368,7 @@ def _membership_counts_subquery() -> Subquery:
             func.sum(
                 case(
                     (
-                        (IssueStoryArc.resolution_state == StoryArcResolutionState.PENDING)
-                        | (
-                            (IssueStoryArc.resolution_state == StoryArcResolutionState.RESOLVED)
-                            & order_review_filter()
-                        ),
+                        _pending_review_filter(),
                         1,
                     ),
                     else_=0,
@@ -789,6 +793,36 @@ def _present_membership(
     )
 
 
+async def _first_chapter_review(
+    session: AsyncSession, arc_id: int, membership_total: int
+) -> StoryArcMembershipView | None:
+    # Rank all chapters before filtering, so an off-page review links to its displayed position.
+    ranked = (
+        select(
+            IssueStoryArc.id,
+            func.row_number().over(order_by=_CHAPTER_ORDER).label("position"),
+            _pending_review_filter().label("pending"),
+        )
+        .where(IssueStoryArc.story_arc_id == arc_id)
+        .subquery()
+    )
+    result = (
+        await session.execute(
+            select(IssueStoryArc, ranked.c.position)
+            .join(ranked, ranked.c.id == IssueStoryArc.id)
+            .where(ranked.c.pending)
+            .options(joinedload(IssueStoryArc.issue).joinedload(Issue.series))
+            .order_by(ranked.c.position)
+            .limit(1)
+        )
+    ).one_or_none()
+    if result is None:
+        return None
+    return _present_membership(
+        result[0], position=result[1], membership_total=membership_total, reading=None
+    )
+
+
 async def load_story_arc_detail(
     session: AsyncSession,
     *,
@@ -853,14 +887,7 @@ async def load_story_arc_detail(
                     func.sum(
                         case(
                             (
-                                (IssueStoryArc.resolution_state == StoryArcResolutionState.PENDING)
-                                | (
-                                    (
-                                        IssueStoryArc.resolution_state
-                                        == StoryArcResolutionState.RESOLVED
-                                    )
-                                    & order_review_filter()
-                                ),
+                                _pending_review_filter(),
                                 1,
                             ),
                             else_=0,
@@ -911,11 +938,7 @@ async def load_story_arc_detail(
                     joinedload(IssueStoryArc.issue).joinedload(Issue.series),
                     joinedload(IssueStoryArc.issue).joinedload(Issue.library_file),
                 )
-                .order_by(
-                    IssueStoryArc.sequence_number.asc(),
-                    IssueStoryArc.source_ordinal.asc(),
-                    IssueStoryArc.id.asc(),
-                )
+                .order_by(*_CHAPTER_ORDER)
                 .limit(per_page)
                 .offset(offset)
             )
@@ -1078,6 +1101,11 @@ async def load_story_arc_detail(
         cover_src=cover_src,
         catalog_removed_count=_catalog_diagnostic_count(arc, "removed_issue_provider_ids"),
         catalog_added_review_count=pending_count if source_label else 0,
+        next_chapter_review=(
+            await _first_chapter_review(session, arc.id, membership_total)
+            if source_label and pending_count and arc.lifecycle == StoryArcLifecycle.ACTIVE
+            else None
+        ),
         catalog_refresh_error=_catalog_refresh_error(arc),
         initial_placements=_initial_placement_view(arc),
         manual_editable=can_manually_edit_arc(arc),

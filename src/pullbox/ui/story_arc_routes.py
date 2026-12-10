@@ -349,6 +349,7 @@ async def _render_story_arc_detail(
     notice_message: str = "",
     error_message: str = "",
     placement_proposal: StoryArcPlacementPolicyInput | None = None,
+    review_member: int | None = None,
     placement_message: str = "",
     reorder_preview: StoryArcReorderPreview | None = None,
     reorder_message: str = "",
@@ -388,6 +389,7 @@ async def _render_story_arc_detail(
         request,
         _StoryArcTemplateUser(username=username),
         story_arc=detail,
+        review_member=review_member,
         arc_read_action=(
             await load_arc_read_action(session, user_id=user_id, arc_id=story_arc_id)
             if get_settings().reader_enabled
@@ -753,6 +755,7 @@ async def story_arc_detail(
     page: Annotated[int, Query(ge=1)] = 1,
     per_page: Annotated[int, Query(ge=1, le=100)] = 25,
     placement_page: Annotated[int, Query(ge=1)] = 1,
+    review_member: Annotated[int | None, Query(gt=0)] = None,
     notice: str | None = Query(None),
     error: str | None = Query(None),
 ) -> Response:
@@ -766,6 +769,7 @@ async def story_arc_detail(
         page=page,
         per_page=per_page,
         placement_page=placement_page,
+        review_member=review_member,
         notice_message=_NOTICE_MESSAGES.get(notice or "", ""),
         error_message=_ERROR_MESSAGES.get(error or "", ""),
     )

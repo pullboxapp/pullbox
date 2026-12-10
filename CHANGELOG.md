@@ -348,6 +348,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Story Arc review notices identify the chapter, distinguish issue matching from
+  reading-order confirmation, and open the review on the correct page.
+
 - Comic Vine Story Arc refreshes check multiple parent series in one request per
   100 series. An incomplete or inconsistent response leaves the reading order unchanged.
 

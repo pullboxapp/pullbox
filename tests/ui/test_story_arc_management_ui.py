@@ -496,6 +496,53 @@ async def test_provider_review_confirms_order_without_offering_unrelated_replace
         assert member.evidence["catalog_review_required"] is False
 
 
+@pytest.mark.parametrize("state", ["owned", "wanted", "identity"])
+async def test_provider_banner_finds_chapter_off_page_and_explains_its_next_step(
+    authenticated_client, sec_db, state
+):
+    ids = await _seed_detail_arc(sec_db)
+    mid = ids["million_membership"]
+    async with sec_db.begin() as session:
+        arc = await session.get(StoryArc, ids["arc"])
+        arc.comicvine_id = 31
+        for key in ("annual_membership", "fractional_membership"):
+            (
+                await session.get(IssueStoryArc, ids[key])
+            ).resolution_state = StoryArcResolutionState.SKIPPED
+        member = await session.get(IssueStoryArc, mid)
+        member.sequence_number = 77  # Display position is third, not the stored sequence value.
+        member.evidence = {"catalog_review_required": True}
+        if state == "identity":
+            member.resolution_state = StoryArcResolutionState.PENDING
+        elif state == "wanted":
+            (await session.get(Issue, ids["million_issue"])).status = IssueStatus.WANTED
+    url = f"/story-arcs/{ids['arc']}"
+    page = await authenticated_client.get(url, params={"per_page": 1})
+    banner = re.search(r'data-testid="story-arc-chapter-review".*?</section>', page.text, re.S)
+    assert banner is not None
+    text = banner.group()
+    assert "Chapter 3: DC One Million #1000000" in text
+    assert ("is matched and owned" in text) == (state == "owned")
+    assert ("Confirm its reading order" in text) == (state != "identity")
+    assert ("Review its issue match" in text) == (state == "identity")
+    assert "0 no longer listed" not in text
+    assert f'href="{url}?page=3&amp;per_page=1&amp;review_member={mid}"' in text
+    target = await authenticated_client.get(
+        url, params={"page": 3, "per_page": 1, "review_member": mid}
+    )
+    assert 'x-data="{ reviewOpen: true }"' in target.text
+    if state != "identity":
+        assert re.search(
+            r'<button\b[^>]*class="btn-primary btn-sm"[^>]*>Confirm reading order</button>',
+            target.text,
+        )
+    else:
+        assert ">Confirm issue match</button>" in target.text
+        assert ">Confirm reading order</button>" not in target.text
+    async with sec_db() as session:
+        assert (await session.get(IssueStoryArc, mid)).evidence["catalog_review_required"]
+
+
 def _copy_policy_form(
     ids: dict[str, int | str],
     *,
