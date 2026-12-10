@@ -66,7 +66,7 @@ function catalogSettings() {
       return this.size(this.state.progress_current) + ' of ' + this.size(this.state.progress_total);
     },
     size(n) { return ((n || 0) / 1048576).toFixed(1) + ' MiB'; },
-    date(value) { return value ? new Date(value).toLocaleString() : 'Not yet'; },
+    date(value) { return value ? _pb.formatFull(value) : 'Not yet'; },
     async init() {
       await this.refresh();
       this.timer = setInterval(() => { if (window.pullboxLiveUpdatesEnabled()) this.refresh(); }, 1000);

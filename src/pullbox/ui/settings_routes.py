@@ -494,10 +494,11 @@ async def _load_settings_response_context(
                 extra["gcd_return_url"] = f"/story-arcs/{local_id}/catalog-refresh"
                 extra["gcd_return_label"] = "Return to update check"
                 extra["gcd_rejected_revision"] = revision
-    if tab == "ui":
+    if tab in {"ui", "metadata"}:
         from pullbox.core.display_time import load_display_settings
 
         extra["ui_settings"] = await load_display_settings(session)
+    if tab == "ui":
         extra["tz_env"] = os.environ.get("TZ", "")
     return _ctx(request, user, tab=tab, settings_tabs=SETTINGS_TABS, **extra)
 
