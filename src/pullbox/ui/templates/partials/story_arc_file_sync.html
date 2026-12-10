@@ -16,13 +16,17 @@
         <p class="text-sm text-pb-warning">{{ file_sync.changed_count }} changed {{ 'copy needs' if file_sync.changed_count == 1 else 'copies need' }} review. Rechecking alone will not replace an arc copy.</p>
         <ul class="space-y-2">
           {% for item in file_sync.changed_copies %}
-            <li>
+            <li x-data="{ expanded: false }">
               <span class="text-sm">Chapter {{ item.chapter }}: {{ item.series }} #{{ item.number }}</span>
-              <button type="button" class="btn-secondary btn-sm"
+              <button type="button" class="btn-ghost btn-sm"
+                      aria-controls="arc-copy-review-{{ item.work_id }}" aria-expanded="false" :aria-expanded="expanded.toString()"
+                      @click="expanded = !expanded; if (expanded) { $refs.preview.replaceChildren(); $dispatch('arc-copy-preview') }"
                       hx-get="/story-arcs/{{ file_sync.arc_id }}/file-sync/{{ item.work_id }}/replacement"
-                      hx-target="#arc-copy-review-{{ item.work_id }}" hx-push-url="false"
-                      hx-disabled-elt="this" hx-indicator="find .htmx-indicator">Preview replacement<span class="htmx-indicator ml-2" aria-hidden="true">...</span></button>
-              <div id="arc-copy-review-{{ item.work_id }}" aria-live="polite"></div>
+                      hx-trigger="arc-copy-preview" hx-target="#arc-copy-review-{{ item.work_id }}" hx-swap="innerHTML"
+                      hx-sync="this:drop" hx-push-url="false" hx-indicator="find .htmx-indicator">
+                <span x-text="expanded ? 'Hide preview' : 'Preview replacement'">Preview replacement</span><span class="htmx-indicator ml-2" aria-hidden="true">...</span>
+              </button>
+              <div id="arc-copy-review-{{ item.work_id }}" x-ref="preview" x-cloak x-show="expanded" aria-live="polite"></div>
             </li>
           {% endfor %}
         </ul>

@@ -5,12 +5,78 @@ from __future__ import annotations
 import re
 
 import pytest
-from playwright.sync_api import Page, expect
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+from playwright.sync_api import Page, Route, expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.story_arc_file_helpers import configure_arc_file_defaults
 
 pytestmark = pytest.mark.e2e
+
+
+def test_changed_copy_preview_button_toggles_only_its_chapter(
+    authed_page: Page, seeded_server: str
+) -> None:
+    page = authed_page
+    page.goto(f"{seeded_server}/story-arcs")
+    template = Environment(
+        loader=FileSystemLoader("src/pullbox/ui/templates"), autoescape=select_autoescape()
+    ).get_template("partials/story_arc_file_sync.html")
+    html = template.render(
+        file_sync={
+            "arc_id": 2,
+            "revision": 1,
+            "enabled": True,
+            "total": 2,
+            "completed": 0,
+            "failed": 2,
+            "changed_count": 2,
+            "pending": 0,
+            "changed_copies": [
+                {"work_id": n, "series": "Civil War", "chapter": n, "number": str(n)}
+                for n in (71, 115)
+            ],
+        }
+    )
+    held: list[Route] = []
+    page.route("**/file-sync/*/replacement", lambda route: held.append(route))
+    page.evaluate(
+        """html => {
+        const host = document.getElementById('content');
+        host.insertAdjacentHTML('afterbegin', html);
+        htmx.process(host.firstElementChild);
+    }""",
+        html,
+    )
+    first, other = page.locator("#story-arc-file-sync li").all()
+    toggle = first.get_by_role("button", name="Preview replacement")
+    expect(toggle).to_have_class(re.compile(r"\bbtn-ghost\b"))
+    panel = first.locator("#arc-copy-review-71")
+    expect(toggle).to_have_attribute("aria-controls", "arc-copy-review-71")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    with page.expect_request("**/file-sync/71/replacement"):
+        toggle.press("Enter")
+    hide = first.get_by_role("button", name="Hide preview")
+    expect(hide).to_have_attribute("aria-expanded", "true")
+    hide.press("Space")
+    expect(panel).to_be_hidden()
+    held[0].fulfill(content_type="text/html", body="<p>First preview</p>")
+    expect(panel.get_by_text("First preview")).to_be_attached()
+    expect(panel).to_be_hidden()
+    with page.expect_request("**/file-sync/71/replacement"):
+        toggle.click()
+    expect(panel.get_by_text("First preview")).to_have_count(0)
+    held[1].fulfill(content_type="text/html", body="<p>Fresh preview</p>")
+    expect(panel.get_by_text("Fresh preview")).to_be_visible()
+    hide.click()
+    expect(panel).to_be_hidden()
+    expect(other.get_by_role("button", name="Preview replacement")).to_have_attribute(
+        "aria-expanded", "false"
+    )
+    assert [(r.request.method, r.request.url.rsplit("/", 2)[1]) for r in held] == [
+        ("GET", "71"),
+        ("GET", "71"),
+    ]
 
 
 @pytest.mark.parametrize("delayed_endpoint", ["library-roots", "naming/preview"])
