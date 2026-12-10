@@ -210,6 +210,70 @@ def test_gcd_result_artwork_is_local_and_optional(
     assert 0 < len(paths) < 20 and all(path.startswith(seeded_server) for path in paths)
 
 
+def test_add_from_missing_provider_chapter_returns_only_after_success(
+    authed_page, seeded_server, metron_search
+):
+    from sqlalchemy import delete
+
+    from pullbox.database import get_session_factory
+    from pullbox.models.story_arc import StoryArc, StoryArcSourceKind
+    from pullbox.services.story_arc_service import StoryArcService
+
+    async def seed():
+        async with get_session_factory().begin() as db:
+            service = StoryArcService()
+            arc = await service.create(db, name="Disposable provider chapter")
+            member = await service.add_membership(
+                db,
+                arc.id,
+                issue_id=None,
+                sequence_number=1,
+                source_issue_number_text="1",
+                source_kind=StoryArcSourceKind.PROVIDER,
+            )
+            member.source_issue_id, member.source_series_id = "41318", "1"
+            member.source_series_name = "Search example"
+            member.evidence = {"provider": "metron"}
+            return arc.id, member.id
+
+    async def cleanup(arc_id):
+        async with get_session_factory().begin() as db:
+            await db.execute(delete(StoryArc).where(StoryArc.id == arc_id))
+
+    arc_id, mid = seeded_server.run_on_server(seed())
+    page = authed_page
+    try:
+        page.route(
+            "**/api/v1/metadata/series/preview",
+            lambda route: route.fulfill(json=preview(identifier="1")),
+        )
+        page.route(
+            "**/api/v1/metadata/series/issues",
+            lambda route: route.fulfill(json={"status": "unavailable"}),
+        )
+        page.route(
+            "**/api/v1/series",
+            lambda route: route.fulfill(status=201, json={"id": 202, "title": "Fixture"}),
+        )
+        page.goto(f"{seeded_server}/story-arcs/{arc_id}")
+        page.get_by_test_id(f"story-arc-membership-review-toggle-{mid}").click()
+        page.get_by_role("link", name="Add series and return").click()
+        back = f"{seeded_server}/story-arcs/{arc_id}/memberships/{mid}/exact-matches"
+        expect(page.get_by_role("link", name="Return to chapter")).to_have_attribute(
+            "href", back.removeprefix(seeded_server)
+        )
+        page.get_by_test_id("add-series-result-card").first.get_by_role(
+            "button", name="Add", exact=True
+        ).click()
+        expect(page.get_by_test_id("add-series-dialog")).to_be_visible()
+        page.get_by_role("button", name="Add series", exact=True).click()
+        expect(page).to_have_url(back)
+        expect(page.get_by_role("heading", name="Chapter 1: Search example #1")).to_be_visible()
+        expect(page.get_by_text("No exact library matches yet.", exact=False)).to_be_visible()
+    finally:
+        seeded_server.run_on_server(cleanup(arc_id))
+
+
 @pytest.mark.parametrize("metron_search", [Source.GCD_API_V2], indirect=True)
 def test_scrolling_past_queued_covers_defers_lookup_until_visible_again(
     authed_page, seeded_server, metron_search

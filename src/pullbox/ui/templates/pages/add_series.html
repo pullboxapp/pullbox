@@ -26,6 +26,12 @@
     All Series
   </a>
 
+  {% if chapter_return %}
+    <p class="text-sm text-pb-text-sec">Adding the series returns you to the chapter to preview matches. No chapters are linked automatically.
+      <a class="btn-ghost btn-sm" href="{{ chapter_return }}" hx-boost="false">Return to chapter</a>
+    </p>
+  {% endif %}
+
   <section data-testid="add-series-header" class="series-registry-header add-series-header">
     <div class="series-registry-header-left">
       <div
@@ -54,6 +60,10 @@
     hx-trigger="submit"
   >
     <input type="hidden" value="" data-search-field-submit-mode-input>
+    {% if chapter_return %}
+      <input type="hidden" name="arc_id" value="{{ arc_id }}">
+      <input type="hidden" name="chapter_id" value="{{ chapter_id }}">
+    {% endif %}
     <div class="series-toolbar-frame">
       <div class="series-toolbar-body">
         <div class="series-toolbar-browse">
@@ -135,6 +145,7 @@
 function addSeriesPage() {
   return addSeries({
     retryDefaultRoot: true,
+    chapterReturn: {{ chapter_return | default(none) | tojson }},
     libraryRootId: {{ (roots[0].id if roots else 'null') }},
     rootLabel: {{ (roots[0].path ~ ' - ' ~ roots[0].name if roots else '') | tojson }},
     rootPaths: {

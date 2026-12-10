@@ -535,6 +535,8 @@ async def add_series_page(
     page: int = Query(1, ge=1),
     search_mode: str | None = Query(None),
     source: Annotated[MetadataSource | Literal["all"], Query()] = "all",
+    arc_id: Annotated[int | None, Query(gt=0, lt=2**63)] = None,
+    chapter_id: Annotated[int | None, Query(gt=0, lt=2**63)] = None,
 ) -> Response:
     """Render Add Series with shared, source-aware metadata discovery."""
     roots = await available_add_series_roots(session)
@@ -553,10 +555,22 @@ async def add_series_page(
         # Search releases its read transaction before provider I/O.
         await session.refresh(user)
 
+    chapter_return = None
+    if arc_id and chapter_id:
+        chapter_return = f"/story-arcs/{arc_id}/memberships/{chapter_id}/exact-matches"
+        for key in ("add_series_full_search_url", "search_pagination_base_url"):
+            url = add_series_search_ctx.get(key)
+            if isinstance(url, str) and url:
+                add_series_search_ctx[key] = (
+                    url + "&" + urlencode({"arc_id": arc_id, "chapter_id": chapter_id})
+                )
     template_context = _ctx(
         request,
         user,
         roots=roots,
+        chapter_return=chapter_return,
+        arc_id=arc_id,
+        chapter_id=chapter_id,
         add_series_sort_options=add_series_sort_options,
         **add_series_search_ctx,
     )

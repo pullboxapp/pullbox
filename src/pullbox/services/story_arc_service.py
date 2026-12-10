@@ -22,6 +22,7 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
     StoryArcSourceKind,
 )
+from pullbox.services.story_arc_chapter_matches import exact_issue_owner, preview_chapters
 from pullbox.services.story_arc_membership_policy import (
     order_review_filter,
     provider_issue_identity,
@@ -380,7 +381,7 @@ class StoryArcService:
             raise StoryArcNotFoundError(f"Issue {issue_id} was not found")
 
         provider_id = provider_issue_identity(membership)
-        if provider_id is not None and str(issue.comicvine_id) != provider_id:
+        if provider_id is not None and await exact_issue_owner(session, membership) != issue.id:
             raise StoryArcProviderIdentityError(
                 "The selected issue does not match this member's exact provider identity"
             )
@@ -417,6 +418,37 @@ class StoryArcService:
         arc.revision += 1
         await session.flush()
         return membership
+
+    async def confirm_chapter_matches(
+        self,
+        session: AsyncSession,
+        story_arc_id: int,
+        membership_id: int,
+        *,
+        revision: int,
+        fingerprint: str,
+    ) -> None:
+        """Claim the reviewed revision and re-check evidence before linking anything."""
+        locked = await session.scalar(
+            sa_update(StoryArc)
+            .where(
+                StoryArc.id == story_arc_id,
+                StoryArc.lifecycle == StoryArcLifecycle.ACTIVE,
+                StoryArc.revision == revision,
+            )
+            .values(revision=StoryArc.revision)
+            .returning(StoryArc.id)
+        )
+        if locked is None:
+            raise StoryArcConflictError("Arc changed; preview chapter matches again")
+        anchor = await self._get_membership(session, membership_id)
+        if anchor.story_arc_id != story_arc_id:
+            raise StoryArcNotFoundError("Chapter not found")
+        preview = await preview_chapters(session, anchor, revision)
+        if not preview or not preview.matches or preview.fingerprint != fingerprint:
+            raise StoryArcConflictError("Chapter matches changed; preview again")
+        for match in preview.matches:
+            await self.resolve_membership(session, match.member_id, issue_id=match.issue_id)
 
     async def detach_deleted_issue(
         self,

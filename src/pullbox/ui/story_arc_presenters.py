@@ -32,6 +32,7 @@ from pullbox.services.reading_query_service import (
     load_story_arc_reading_aggregates,
     load_visible_issue_states,
 )
+from pullbox.services.story_arc_chapter_matches import can_preview
 from pullbox.services.story_arc_editing_policy import can_manually_edit_arc
 from pullbox.services.story_arc_membership_policy import (
     order_review_filter,
@@ -139,6 +140,7 @@ class StoryArcMembershipView:
     order_review_required: bool
     local_search_query: str
     metadata_add_url: str
+    can_preview_exact: bool
     is_first: bool
     is_last: bool
     can_rematch: bool = True
@@ -722,7 +724,7 @@ def _resolution_label(state: StoryArcResolutionState) -> str:
     return {
         StoryArcResolutionState.PENDING: "Pending review",
         StoryArcResolutionState.RESOLVED: "Resolved",
-        StoryArcResolutionState.MISSING: "Missing",
+        StoryArcResolutionState.MISSING: "Missing issue match",
         StoryArcResolutionState.AMBIGUOUS: "Ambiguous",
         StoryArcResolutionState.CONFLICT: "Conflict",
         StoryArcResolutionState.SKIPPED: "Skipped",
@@ -751,6 +753,12 @@ def _present_membership(
     if not source_series_query and issue is not None:
         source_series_query = issue.series.title
     metadata_query = source_series_query
+    add_params = {"q": metadata_query} if metadata_query else {}
+    exact_preview = can_preview(membership)
+    if exact_preview:
+        add_params.update(arc_id=str(membership.story_arc_id), chapter_id=str(membership.id))
+        if (membership.evidence or {}).get("provider") == "metron":
+            add_params["source"] = "metron_api"
     return StoryArcMembershipView(
         id=membership.id,
         issue_id=membership.issue_id,
@@ -784,9 +792,8 @@ def _present_membership(
         ),
         order_review_required=requires_order_review(membership),
         local_search_query=source_series_query or exact_issue_number,
-        metadata_add_url=(
-            f"/series/add?{urlencode({'q': metadata_query})}" if metadata_query else "/series/add"
-        ),
+        metadata_add_url="/series/add" + (f"?{urlencode(add_params)}" if add_params else ""),
+        can_preview_exact=exact_preview,
         is_first=position == 1,
         is_last=position == membership_total,
         can_rematch=membership.issue_id is None or provider_issue_identity(membership) is None,

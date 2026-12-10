@@ -400,6 +400,10 @@ function addSeries(config = {}) {
               ? 'Release linked to "' + data.title + '".'
               : '"' + (data.title || this.selectedTitle) + '" is in your library.' + suffix;
             if (typeof showToast === 'function') showToast({ message, level: 'success' });
+            if (config.chapterReturn) {
+              window.location.assign(config.chapterReturn);
+              return;
+            }
             this.refreshAddResults();
           }
         })

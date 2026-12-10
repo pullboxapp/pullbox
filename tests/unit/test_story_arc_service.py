@@ -142,6 +142,47 @@ async def test_one_canonical_issue_can_belong_to_multiple_arcs(db_session) -> No
     assert await db_session.scalar(select(func.count(IssueStoryArc.id))) == 2
 
 
+@pytest.mark.parametrize("provider", ["metron", "gcd"])
+async def test_missing_provider_chapter_uses_verified_namespaced_issue(db_session, provider):
+    from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from pullbox.models.story_arc import StoryArcSourceKind
+    from pullbox.services.story_arc_service import StoryArcProviderIdentityError
+
+    service = StoryArcService()
+    arc = await service.create(db_session, name="Retained chapters")
+    right = await _issue(db_session, series_name="Native series", number=1, exact_number="1")
+    wrong = await _issue(db_session, series_name="Unrelated series", number=1, exact_number="1")
+    wrong.comicvine_id = 41318
+    member = await service.add_membership(
+        db_session,
+        arc.id,
+        issue_id=None,
+        sequence_number=1,
+        source_issue_number_text="1",
+        source_kind=StoryArcSourceKind.PROVIDER,
+    )
+    member.evidence = {"provider": provider}
+    member.source_issue_id = "41318"
+    claim = IssueExternalIdentity(
+        issue_id=right.id,
+        identity_namespace=IdentityNamespace(provider),
+        external_id="41318",
+        verification_state=IdentityVerificationState.STALE,
+        evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
+    )
+    db_session.add(claim)
+    await db_session.flush()
+    for candidate in (wrong, right):
+        with pytest.raises(StoryArcProviderIdentityError):
+            await service.resolve_membership(db_session, member.id, issue_id=candidate.id)
+    claim.verification_state = IdentityVerificationState.VERIFIED
+    await db_session.flush()
+    await service.resolve_membership(db_session, member.id, issue_id=right.id)
+    assert member.issue_id == right.id
+
+
 async def test_arc_monitoring_keeps_canonical_issue_state_independent_from_series_monitoring(
     db_session,
 ) -> None:

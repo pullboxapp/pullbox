@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Chapter {{ position }} matches · {{ arc.name }}{% endblock %}
+{% block page_title %}Review chapter matches{% endblock %}
+{% block content %}
+<section class="space-y-4 rounded-lg border border-pb-border bg-pb-card p-5" hx-history="false">
+  <a class="btn-ghost btn-sm" hx-boost="false" href="/story-arcs/{{ arc.id }}?page={{ (position - 1) // 25 + 1 }}&amp;review_member={{ member.id }}#story-arc-membership-{{ member.id }}">Back to {{ arc.name }}</a>
+  <h2 class="text-lg font-semibold">Chapter {{ position }}: {{ member.source_series_name }} #{{ member.source_issue_number_text }}</h2>
+  {% if changed %}<p role="alert">The matches changed. Nothing was linked by this request. Review the latest preview below.</p>{% endif %}
+  {% if preview %}
+    <p>Matches use verified {{ preview.provider }} series and issue IDs, not titles or issue numbers. Only missing chapters of {{ preview.series }} ({{ preview.provider }} series {{ member.source_series_id }}) in this story arc are considered.</p>
+    {% if preview.matches %}
+      <table class="w-full text-left text-sm">
+        <thead><tr><th>Library issue</th><th>{{ preview.provider }} issue ID</th></tr></thead>
+        <tbody>{% for match in preview.matches %}
+          <tr><td>{{ preview.series }} #{{ match.number }}{% if match.member_id == member.id %} (this chapter){% endif %}</td><td>{{ match.external_id }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      <p>Confirming links these chapters to existing library issues. It does not download a file or change the reading order.</p>
+      <form action="/story-arcs/{{ arc.id }}/memberships/{{ member.id }}/exact-matches" method="post" hx-post="/story-arcs/{{ arc.id }}/memberships/{{ member.id }}/exact-matches" hx-swap="none">
+        <input type="hidden" name="revision" value="{{ arc.revision }}">
+        <input type="hidden" name="fingerprint" value="{{ preview.fingerprint }}">
+        <button type="submit" class="btn-primary btn-sm">Link {{ preview.matches|length }} exact {{ 'match' if preview.matches|length == 1 else 'matches' }}</button>
+      </form>
+    {% else %}
+      <p>No exact library matches yet. Add the matching series, or verify the {{ preview.provider }} links on your existing series and issues, then preview again. You do not need to download the comics.</p>
+      <a class="btn-ghost btn-sm" hx-boost="false" href="/series/add?{{ add_query }}">Add series and return</a>
+    {% endif %}
+  {% else %}
+    <p>This chapter is no longer eligible for exact sibling matching. Return to the story arc to see its current status.</p>
+  {% endif %}
+</section>
+{% endblock %}

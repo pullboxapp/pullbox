@@ -141,6 +141,86 @@ async def test_add_native_series_uses_full_server_catalog_and_is_repeat_safe(
         assert await session.scalar(select(func.count()).select_from(Issue)) == 3
 
 
+async def test_add_then_preview_and_confirm_only_exact_missing_chapters(
+    authenticated_client, source_add_setup, sec_db
+):
+    import re
+
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from pullbox.models.story_arc import IssueStoryArc, StoryArcSourceKind
+    from pullbox.services.story_arc_service import StoryArcService
+
+    service = StoryArcService()
+    async with sec_db.begin() as db:
+        arc = await service.create(db, name="Missing catalog siblings")
+        other = await service.create(db, name="Other reading order")
+        members = []
+        for target, parent, provider, key in (
+            (arc, "8", "metron", "100"),
+            (arc, "8", "metron", "101"),
+            (arc, "8", "gcd", "102"),
+            (arc, "7", "metron", "102"),
+            (other, "8", "metron", "100"),
+            (arc, "8", "metron", "999"),
+        ):
+            chapter = await service.add_membership(
+                db,
+                target.id,
+                issue_id=None,
+                sequence_number=len(members) + 1,
+                source_issue_number_text="13a",
+                source_kind=StoryArcSourceKind.PROVIDER,
+            )
+            chapter.source_issue_id, chapter.source_series_id = key, parent
+            chapter.source_series_name = "Fixture 8"
+            chapter.evidence = {"provider": provider}
+            members.append(chapter.id)
+        url = f"/story-arcs/{arc.id}/memberships/{members[0]}/exact-matches"
+    client = authenticated_client
+    assert "No exact library matches yet" in (await client.get(url)).text
+    response = await client.post(
+        "/api/v1/series", json=source_add_setup["body"], headers=csrf(client)
+    )
+    assert response.status_code == 201, response.text
+    page = await client.get(url)
+    assert "Link 2 exact matches" in page.text
+    assert "fixture 8 #13a" in page.text.lower() and "fixture 8 #13b" in page.text.lower()
+
+    def confirmation(html):
+        return {
+            key: re.search(rf'name="{key}" value="([^"]+)"', html)[1]
+            for key in ("revision", "fingerprint")
+        }
+
+    async with sec_db.begin() as db:
+        assert not any(await db.scalars(select(IssueStoryArc.issue_id)))
+        claim = await db.scalar(
+            select(IssueExternalIdentity).where(IssueExternalIdentity.external_id == "101")
+        )
+        claim.verification_state = IdentityVerificationState.STALE
+    stale = await client.post(
+        url, data=confirmation(page.text), headers=csrf(client), follow_redirects=False
+    )
+    assert stale.status_code == 303 and "changed=1" in stale.headers["location"]
+    current = await client.get(stale.headers["location"])
+    assert "Link 1 exact match" in current.text
+    assert "Nothing was linked" in current.text
+    saved = await client.post(
+        url, data=confirmation(current.text), headers=csrf(client), follow_redirects=False
+    )
+    assert saved.status_code == 303 and "chapters-linked" in saved.headers["location"]
+    async with sec_db() as db:
+        assert (
+            list(
+                await db.scalars(
+                    select(IssueStoryArc.id).where(IssueStoryArc.issue_id.is_not(None))
+                )
+            )
+            == members[:1]
+        )
+
+
 @pytest.mark.parametrize("interruption", ["none", "sidecar", "folder", "import", "identity"])
 async def test_add_writes_only_first_sidecar_in_original_committed_folder(
     authenticated_client, source_add_setup, sec_db, interruption

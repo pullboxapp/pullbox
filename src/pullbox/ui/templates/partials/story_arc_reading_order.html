@@ -174,6 +174,15 @@
                   <td colspan="5" class="border-t border-pb-border bg-pb-bg/40 px-4 py-4">
                     <div class="grid gap-4{% if membership.can_rematch %} lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.65fr)]{% endif %}">
                       <div class="space-y-3">
+                        {% if membership.resolution_state == 'missing' %}
+                          <p class="text-sm text-pb-text-sec">This chapter is in the reading order but has no linked library issue. A missing match does not mean a comic file is missing.</p>
+                        {% endif %}
+                        {% if membership.can_preview_exact %}
+                          <div class="flex flex-wrap gap-2">
+                            <a class="btn-ghost btn-sm" hx-boost="false" href="{{ membership.metadata_add_url }}">Add series and return</a>
+                            <a class="btn-ghost btn-sm" hx-boost="false" href="/story-arcs/{{ story_arc.id }}/memberships/{{ membership.id }}/exact-matches">Preview exact chapter matches</a>
+                          </div>
+                        {% endif %}
                         {% if membership.issue_id and (membership.resolution_state == 'pending' or membership.order_review_required) %}
                           <form action="/story-arcs/{{ story_arc.id }}/memberships/{{ membership.id }}/resolve" method="post" hx-post="/story-arcs/{{ story_arc.id }}/memberships/{{ membership.id }}/resolve" hx-swap="none" class="space-y-2">
                             <input type="hidden" name="issue_id" value="{{ membership.issue_id }}">
@@ -207,7 +216,7 @@
                           <button type="submit" class="btn-secondary">Search local issues</button>
                         </form>
                         <div id="story-arc-local-issue-results-{{ membership.id }}"></div>
-                        <p class="text-xs text-pb-text-sec">Not in this library? <a href="{{ membership.metadata_add_url }}" class="text-pb-interactive hover:underline">Open Add Series with this evidence</a>.</p>
+                        {% if not membership.can_preview_exact %}<p class="text-xs text-pb-text-sec">Not in this library? <a href="{{ membership.metadata_add_url }}" class="text-pb-interactive hover:underline">Open Add Series with this evidence</a>.</p>{% endif %}
                         {% endif %}
                       </div>
                       {% if membership.can_rematch %}

@@ -38,6 +38,7 @@ from pullbox.models.story_arc import (
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
 from pullbox.services.reader_arc_bookmarks import load_arc_read_action
 from pullbox.services.reader_arc_order import reader_arc_exists
+from pullbox.services.story_arc_chapter_matches import preview_chapters
 from pullbox.services.story_arc_cleanup import enqueue_reviewed_cleanup, preview_cleanup
 from pullbox.services.story_arc_deletion import (
     delete_reviewed_arc,
@@ -141,6 +142,7 @@ _NOTICE_MESSAGES = {
     "already-first": "That issue is already first in the reading order.",
     "already-last": "That issue is already last in the reading order.",
     "resolved": "Story arc entry matched to the canonical issue.",
+    "chapters-linked": "Exact chapter matches linked. Reading order and files were left unchanged.",
     "membership-removed": "Issue removed from the story arc. Its canonical record was preserved.",
     "archived": "Story arc archived. Canonical issues and files were preserved.",
     "placement-policy-updated": "Story Arc placement policy saved.",
@@ -1225,6 +1227,106 @@ async def story_arc_resolve_membership(
             per_page=return_per_page,
         ),
     )
+
+
+@router.get(
+    "/story-arcs/{story_arc_id}/memberships/{membership_id}/exact-matches",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def story_arc_exact_matches(
+    story_arc_id: int,
+    membership_id: int,
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    changed: bool = False,
+) -> Response:
+    member = await _bounded_nested_membership(
+        session, story_arc_id=story_arc_id, membership_id=membership_id
+    )
+    arc = await session.get(StoryArc, story_arc_id)
+    if arc is None:
+        raise HTTPException(status_code=404, detail="Story arc not found")
+    ranked = (
+        select(
+            IssueStoryArc.id,
+            func.row_number()
+            .over(
+                order_by=(
+                    IssueStoryArc.sequence_number,
+                    IssueStoryArc.source_ordinal,
+                    IssueStoryArc.id,
+                )
+            )
+            .label("position"),
+        )
+        .where(IssueStoryArc.story_arc_id == story_arc_id)
+        .subquery()
+    )
+    position = int(
+        await session.scalar(select(ranked.c.position).where(ranked.c.id == membership_id)) or 1
+    )
+    preview = (
+        await preview_chapters(session, member, arc.revision)
+        if arc.lifecycle == StoryArcLifecycle.ACTIVE
+        else None
+    )
+    return _templates().TemplateResponse(
+        request,
+        "pages/story_arc_chapter_matches.html",
+        _ctx(
+            request,
+            user,
+            arc=arc,
+            member=member,
+            position=position,
+            preview=preview,
+            changed=changed,
+            add_query=urlencode(
+                {
+                    "q": member.source_series_name or "",
+                    "arc_id": arc.id,
+                    "chapter_id": member.id,
+                    **(
+                        {"source": "metron_api"}
+                        if (member.evidence or {}).get("provider") == "metron"
+                        else {}
+                    ),
+                }
+            ),
+        ),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post(
+    "/story-arcs/{story_arc_id}/memberships/{membership_id}/exact-matches", include_in_schema=False
+)
+async def story_arc_confirm_exact_matches(
+    story_arc_id: int,
+    membership_id: int,
+    request: Request,
+    _user: AuthenticatedUser,
+    session: DbSession,
+    revision: Annotated[int, Form(ge=1)],
+    fingerprint: Annotated[str, Form(pattern=r"^[a-f0-9]{64}$")],
+) -> Response:
+    await _bounded_nested_membership(
+        session, story_arc_id=story_arc_id, membership_id=membership_id
+    )
+    try:
+        await _story_arc_service.confirm_chapter_matches(
+            session, story_arc_id, membership_id, revision=revision, fingerprint=fingerprint
+        )
+        await session.commit()
+    except (StoryArcServiceError, IntegrityError):
+        await session.rollback()
+        return _redirect(
+            request,
+            f"/story-arcs/{story_arc_id}/memberships/{membership_id}/exact-matches?changed=1",
+        )
+    return _redirect(request, _detail_url(story_arc_id, notice="chapters-linked"))
 
 
 @router.get(
