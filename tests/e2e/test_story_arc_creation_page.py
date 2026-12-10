@@ -15,6 +15,56 @@ from tests.e2e.story_arc_file_helpers import configure_arc_file_defaults
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.parametrize(("count", "monitored"), [(12, False), (999, True)])
+def test_grid_review_badge_fits_opposite_monitored_check(
+    page: Page, count: int, monitored: bool
+) -> None:
+    template = Environment(
+        loader=FileSystemLoader("src/pullbox/ui/templates"), autoescape=select_autoescape()
+    ).get_template("partials/story_arc_grid_card.html")
+    summary = f"{count} missing matches"
+    card = template.render(
+        item={
+            "id": 1,
+            "name": "Devil's Reign",
+            "review_count": count,
+            "review_summary": summary,
+            "review_tone": "warning",
+            "monitored": monitored,
+            "completion_pct": 0,
+            "search_eligible_count": 0,
+        },
+    )
+    page.set_content(f'<main style="width:172px">{card}</main>')
+    page.add_style_tag(path="src/pullbox/ui/static/css/tailwind.css")
+    badge = page.get_by_test_id("story-arc-grid-review")
+    expect(badge).to_have_text(str(count))
+    expect(badge).to_have_attribute("data-tip", summary)
+    frame = page.locator(".series-wall-cover-wrap").bounding_box()
+    pill = badge.bounding_box()
+    icon = badge.locator("svg").bounding_box()
+    assert frame and pill and icon
+    right_gap = frame["x"] + frame["width"] - pill["x"] - pill["width"]
+    assert 4 <= right_gap <= 12
+    assert 4 <= pill["y"] - frame["y"] <= 12
+    text = badge.evaluate("""el => {
+        const range = document.createRange();
+        range.selectNodeContents(el.lastChild);
+        return range.getBoundingClientRect().toJSON();
+    }""")
+    assert pill["x"] < icon["x"] < icon["x"] + icon["width"] <= text["left"]
+    assert icon["y"] < (text["top"] + text["bottom"]) / 2 < icon["y"] + icon["height"]
+    assert text["right"] < pill["x"] + pill["width"]
+    check = page.get_by_test_id("story-arc-monitored-indicator")
+    if monitored:
+        mark = check.bounding_box()
+        assert mark and 4 <= mark["x"] - frame["x"] <= 12
+        assert abs(mark["y"] - pill["y"]) <= 1
+        assert mark["x"] + mark["width"] < pill["x"]
+    else:
+        expect(check).to_have_count(0)
+
+
 @pytest.mark.parametrize("decision", ["keep", "replace"])
 def test_changed_copy_preview_button_toggles_only_its_chapter(
     authed_page: Page, seeded_server: str, decision: str

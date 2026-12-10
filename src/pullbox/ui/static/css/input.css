@@ -5470,7 +5470,6 @@
     z-index: 3;
   }
   .story-arc-wall-review {
-    position: absolute;
     top: 9px;
     right: 9px;
     z-index: 4;
@@ -5483,6 +5482,7 @@
     align-items: center;
     justify-content: center;
     gap: 0.2rem;
+    white-space: nowrap;
     background: color-mix(in srgb, var(--pb-surface-card) 92%, transparent);
     box-shadow: var(--pb-shadow-1);
     font-family: "JetBrains Mono", monospace;
@@ -5492,6 +5492,7 @@
   .story-arc-wall-review svg {
     width: 0.8rem;
     height: 0.8rem;
+    flex-shrink: 0;
   }
   .story-arc-wall-review-warning {
     color: var(--pb-warning);
@@ -7935,7 +7936,8 @@ input[type="range"].range-pb::-moz-range-thumb {
     box-shadow 180ms ease;
 }
 
-.app-sidebar-toggle[data-tip] {
+.app-sidebar-toggle[data-tip],
+.story-arc-wall-review[data-tip] {
   position: absolute;
 }
 
