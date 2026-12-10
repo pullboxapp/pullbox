@@ -61,13 +61,6 @@
           </template>
           {% endif %}
         </div>
-        {% if not reader_preview|default(false) %}
-        <template x-if="readerManifest && readerManifest.story_arc">
-          <div>
-            <p data-testid="comic-reader-arc-position" x-text="readerArcProblem ? 'Reading order changed: ' + readerManifest.story_arc.name : 'Reading: ' + readerManifest.story_arc.name + ' · ' + readerManifest.story_arc.position + ' of ' + readerManifest.story_arc.total"></p>
-          </div>
-        </template>
-        {% endif %}
       </div>
       {% if not reader_preview|default(false) %}
       <nav class="comic-reader__issue-navigation" aria-label="Issue navigation">
@@ -119,6 +112,10 @@
         </button>
       </div>
       {% if not reader_preview|default(false) %}
+      <template x-if="readerManifest && readerManifest.story_arc">
+        <p class="comic-reader__arc-position" data-testid="comic-reader-arc-position"
+          x-text="readerArcProblem ? 'Reading order changed: ' + readerManifest.story_arc.name : 'Reading: ' + readerManifest.story_arc.name + ' · ' + readerManifest.story_arc.position + ' of ' + readerManifest.story_arc.total"></p>
+      </template>
       <template x-if="readerArcGapText() || ((readerArcProblem || readerIssueSwitchError) && readerManifest && readerManifest.story_arc)">
         <div class="comic-reader__gap-actions" data-testid="comic-reader-gap-actions">
           <p data-testid="comic-reader-arc-gaps" x-show="readerArcGapText()" x-text="readerArcGapText()"></p>

@@ -33,6 +33,37 @@ def choose_reader_order(page: Page, name: str) -> None:
     page.get_by_role("option", name=name, exact=True).click()
 
 
+@pytest.mark.parametrize("width", [320, 768, 1280])
+def test_reader_order_aligns_with_both_issue_buttons_in_either_order(
+    authed_page: Page,
+    seeded_server: str,
+    seeded_reader_state_guard: None,
+    arc_reader: int,
+    width: int,
+) -> None:
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 844})
+    issue = IssueDetailPage(page, seeded_server)
+    issue.goto(1)
+    issue.open_reader()
+    order = page.get_by_test_id("reader-order-trigger")
+    for label in ("Series order", "Reader crossover"):
+        if label != "Series order":
+            choose_reader_order(page, label)
+            position = page.get_by_test_id("comic-reader-arc-position")
+            expect(position).to_contain_text("1 of 3")
+            assert position.evaluate("el => el.scrollWidth <= el.clientWidth")
+        expect(order).to_have_text(label)
+        picker = order.bounding_box()
+        for direction in ("previous", "next"):
+            button = page.get_by_test_id(f"comic-reader-{direction}-issue").bounding_box()
+            center = button["y"] + button["height"] / 2
+            assert picker["y"] + picker["height"] / 2 == pytest.approx(center, abs=1)
+            assert picker["height"] == pytest.approx(button["height"], abs=1)
+            assert picker["x"] + picker["width"] <= button["x"]
+            assert button["x"] + button["width"] <= width
+
+
 @pytest.mark.browser_context_args(has_touch=True)
 @pytest.mark.parametrize("width", [390, 1280])
 def test_title_and_order_share_a_row_and_only_clipped_names_expand(
