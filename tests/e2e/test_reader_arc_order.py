@@ -28,6 +28,74 @@ from tests.e2e.pages.series_detail import SeriesDetailPage
 pytestmark = pytest.mark.e2e
 
 
+def choose_reader_order(page: Page, name: str) -> None:
+    page.get_by_test_id("reader-order-trigger").click()
+    page.get_by_role("option", name=name, exact=True).click()
+
+
+@pytest.mark.browser_context_args(has_touch=True)
+@pytest.mark.parametrize("width", [390, 1280])
+def test_title_and_order_share_a_row_and_only_clipped_names_expand(
+    authed_page: Page,
+    seeded_server: str,
+    seeded_reader_state_guard: None,
+    arc_reader: int,
+    width: int,
+) -> None:
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 844})
+    issue = IssueDetailPage(page, seeded_server)
+    names = {"title": "Dawn", "issue_label": "Civil War #1"}
+    page.route(
+        "**/reader/issues/1/manifest", lambda r: r.fulfill(json={**r.fetch().json(), **names})
+    )
+    issue.goto(1)
+    issue.open_reader()
+    trigger = page.get_by_test_id("reader-order-trigger")
+    expect(trigger).to_have_text("Series order")
+    expect(trigger).to_have_attribute("aria-haspopup", "listbox")
+    identity = page.get_by_test_id("reader-title-slot")
+    reveal = page.get_by_role("button", name="Show full reader title")
+    bubble = page.get_by_test_id("reader-full-title")
+    expect(reveal).to_be_hidden()
+    identity.hover()
+    expect(bubble).to_be_hidden()
+    short_slot, short_menu = identity.bounding_box(), trigger.bounding_box()
+    assert 0 <= short_menu["x"] - short_slot["x"] - short_slot["width"] <= 16
+    assert short_menu["y"] < short_slot["y"] + short_slot["height"]
+    assert short_slot["y"] < short_menu["y"] + short_menu["height"]
+    issue.close_reader()
+    long_label = "Captain America: The Death of Captain America - The Complete Collection"
+    names["issue_label" if width == 390 else "title"] = long_label
+    issue.open_reader()
+    expect(reveal).to_be_visible()
+    assert identity.bounding_box()["width"] == short_slot["width"]
+    assert trigger.bounding_box()["x"] == short_menu["x"]
+    reveal.hover()
+    expect(bubble).to_contain_text(long_label)
+    trigger.hover()
+    expect(bubble).to_be_hidden()
+    reveal.focus()
+    expect(bubble).to_be_visible()
+    reveal.press("Escape")
+    expect(bubble).to_be_hidden()
+    expect(issue.reader_dialog).to_be_visible()
+    reveal.tap()
+    expect(bubble).to_be_visible()
+    trigger.tap()
+    expect(bubble).to_be_hidden()
+    arc = issue.reader_dialog.get_by_role("option", name="Reader crossover")
+    expect(arc).to_be_visible()
+    if width == 1280:
+        arc.press("Escape")
+        fullscreen = page.get_by_test_id("comic-reader-fullscreen")
+        fullscreen.click()
+        expect(fullscreen).to_have_attribute("aria-pressed", "true")
+        trigger.click()
+        arc.click()
+        expect(trigger).to_have_text("Reader crossover")
+
+
 def test_switch_order_preserves_the_displayed_page_and_validates_before_switching(
     authed_page: Page, seeded_server: str, seeded_reader_state_guard: None, arc_reader: int
 ) -> None:
@@ -38,16 +106,16 @@ def test_switch_order_preserves_the_displayed_page_and_validates_before_switchin
     expect(issue.reader_status).to_have_text("Page 2 of 3")
     issue.reader_page.evaluate("el => window.originalReaderImage = el")
     original_url = issue.reader_page.get_attribute("src")
-    order = page.get_by_role("combobox", name="Reading order", exact=True)
-    expect(order).to_have_value("series")
+    order = page.get_by_test_id("reader-order-trigger")
+    expect(order).to_have_text("Series order")
     next_issue = page.get_by_test_id("comic-reader-next-issue")
     expect(next_issue).to_be_disabled()
     page.get_by_test_id("comic-reader-fit-width").click()
     failed = "**/api/v1/reader/issues/1/manifest?story_arc_id=*"
     page.route(failed, lambda route: route.fulfill(status=409, json={"detail": "Arc changed."}))
-    order.select_option(label="Reader crossover")
+    choose_reader_order(page, "Reader crossover")
     expect(page.get_by_test_id("comic-reader-switch-error")).to_have_text("Arc changed.")
-    expect(order).to_have_value("series")
+    expect(order).to_have_text("Series order")
     expect(next_issue).to_be_disabled()
     page.unroute(failed)
 
@@ -56,26 +124,26 @@ def test_switch_order_preserves_the_displayed_page_and_validates_before_switchin
         route.fulfill(json={**manifest, "revision": "different-archive"})
 
     page.route(failed, changed_archive)
-    order.select_option(label="Reader crossover")
+    choose_reader_order(page, "Reader crossover")
     expect(page.get_by_test_id("comic-reader-switch-error")).to_contain_text("The comic changed.")
-    expect(order).to_have_value("series")
+    expect(order).to_have_text("Series order")
     expect(issue.reader_page).to_have_attribute("src", original_url)
     page.unroute(failed)
-    order.select_option(label="Reader crossover")
+    choose_reader_order(page, "Reader crossover")
     expect(next_issue).to_have_accessible_name("Next issue, Batman Beyond #91")
     expect(issue.reader_status).to_have_text("Page 2 of 3")
     expect(issue.reader_page).to_have_attribute("src", original_url)
     expect(issue.reader_page).to_have_attribute("data-fit-mode", "width")
     assert issue.reader_page.evaluate("el => el === window.originalReaderImage")
-    expect(order).to_have_value(str(arc_reader))
+    expect(order).to_have_text("Reader crossover")
     page.reload()
     expect(page.get_by_test_id("comic-reader-arc-position")).to_have_text(
         "Reading: Reader crossover · 1 of 3"
     )
     page.reload()
-    expect(order).to_have_value(str(arc_reader))
+    expect(order).to_have_text("Reader crossover")
     expect(issue.reader_status).to_have_text("Page 2 of 3")
-    order.select_option(value="series")
+    choose_reader_order(page, "Series order")
     expect(next_issue).to_be_disabled()
     expect(page.get_by_test_id("comic-reader-arc-position")).not_to_be_visible()
     issue.close_reader()
@@ -172,8 +240,8 @@ def test_retry_after_file_replacement_revalidates_the_active_issue_and_order(
         expect(book.reader_status).to_have_text("Page 2 of 8" if in_arc else "Page 1 of 2")
         expect(book.reader_page).not_to_have_attribute("src", old_image)
         expect(page.get_by_test_id("comic-reader-issue-status")).to_contain_text("updated copy")
-        expect(page.get_by_role("combobox", name="Reading order")).to_have_value(
-            str(arc_reader) if in_arc else "series"
+        expect(page.get_by_test_id("reader-order-trigger")).to_have_text(
+            "Reader crossover" if in_arc else "Series order"
         )
     state = page.request.get(f"{seeded_server}/api/v1/reader/issues/{issue_id}/manifest").json()
     assert state["state"]["completed_at"] is None
@@ -196,18 +264,18 @@ def test_switch_saves_displayed_page_or_leaves_order_unchanged(
     issue.goto(1)
     issue.open_reader()
     expect(issue.reader_status).to_have_text("Page 2 of 3")
-    order = page.get_by_role("combobox", name="Reading order", exact=True)
+    order = page.get_by_test_id("reader-order-trigger")
     progress = "**/api/v1/reader/issues/1/progress"
     page.route(progress, lambda route: route.fulfill(status=503, body="Unavailable"))
     page.get_by_test_id("comic-reader-next").click()
     expect(issue.reader_status).to_have_text("Page 3 of 3")
-    order.select_option(label="Reader crossover")
+    choose_reader_order(page, "Reader crossover")
     expect(page.get_by_test_id("comic-reader-switch-error")).to_contain_text("not saved")
-    expect(order).to_have_value("series")
+    expect(order).to_have_text("Series order")
     expect(issue.reader_status).to_have_text("Page 3 of 3")
     page.unroute(progress)
-    order.select_option(label="Reader crossover")
-    expect(order).to_have_value(str(arc_reader))
+    choose_reader_order(page, "Reader crossover")
+    expect(order).to_have_text("Reader crossover")
     expect(issue.reader_status).to_have_text("Page 3 of 3")
     assert (
         page.request.get(f"{seeded_server}/api/v1/reader/issues/1/manifest").json()["state"][
@@ -225,14 +293,15 @@ def test_switched_order_follows_next_issue_and_returns_to_arc_on_mobile(
     issue = IssueDetailPage(page, seeded_server)
     issue.goto(1)
     issue.open_reader()
-    order = page.get_by_role("combobox", name="Reading order", exact=True)
+    order = page.get_by_test_id("reader-order-trigger")
     order.focus()
     expect(order).to_be_focused()
     assert_no_axe_violations(
         page, name="reader-order-mobile", include=[".comic-reader__order-select"]
     )
-    order.press("r")
-    expect(order).to_have_value(str(arc_reader))
+    order.press("ArrowDown")
+    page.get_by_role("option", name="Reader crossover").press("Enter")
+    expect(order).to_have_text("Reader crossover")
     page.get_by_test_id("comic-reader-next-issue").press("Enter")
     expect(page.get_by_test_id("comic-reader-arc-position")).to_contain_text("2 of 3")
     page.reload()

@@ -49,7 +49,9 @@
   local_on_change="",
   options_expression="",
   disabled_expression="",
-  on_change=""
+  on_change="",
+  value_expression="",
+  panel_host="body"
 ) %}
 {%- set normalized_size = namespace(value=size) -%}
 {%- if normalized_size.value == "default" -%}
@@ -93,8 +95,8 @@
     changeExpression: {{ change_handler.value|trim|tojson }}
   })'
   x-init="init()"
-  {% if options_expression or local_model or disabled_expression %}
-  x-effect="{% if options_expression %}syncExternalOptions({{ options_expression }});{% endif %}{% if local_model %} syncExternalValue({{ local_model }});{% endif %}{% if disabled_expression %} syncExternalDisabled({{ disabled_expression }});{% endif %}"
+  {% if options_expression or local_model or value_expression or disabled_expression %}
+  x-effect="{% if options_expression %}syncExternalOptions({{ options_expression }});{% endif %}{% if value_expression or local_model %} syncExternalValue({{ value_expression or local_model }});{% endif %}{% if disabled_expression %} syncExternalDisabled({{ disabled_expression }});{% endif %}"
   {% endif %}
   x-on:keydown.escape.prevent.stop="close()"
   x-on:keydown.tab="close(false)"
@@ -102,7 +104,7 @@
   x-bind:data-dropdown-placement="panelPlacement"
   data-dropdown-select
   data-dropdown-select-contract="v1"
-  data-dropdown-select-mode="{{ 'local' if local_model else ('htmx' if hx_get else 'form') }}"
+  data-dropdown-select-mode="{{ 'local' if local_model or value_expression else ('htmx' if hx_get else 'form') }}"
   data-dropdown-select-size="{{ normalized_size.value }}"
   data-dropdown-value="{{ value|default('', true)|string }}"
   data-dropdown-placement="bottom"
@@ -173,7 +175,7 @@
     </svg>
   </button>
 
-  <template x-teleport="body">
+  <template x-teleport="{{ panel_host }}">
     <div
       x-cloak
       x-show="open"

@@ -18368,6 +18368,27 @@ function importFileReaderData() {
   });
 }
 
+function readerTitleDisclosure() {
+  var observer;
+  return {
+    clipped: false,
+    revealed: false,
+    init: function () {
+      var measure = () => this.measure();
+      observer = new ResizeObserver(measure);
+      observer.observe(this.$el);
+      if (document.fonts) document.fonts.ready.then(measure);
+    },
+    measure: function () {
+      this.clipped = [this.$refs.titleLine, this.$refs.issueLine].some(
+        line => line && line.clientWidth > 0 && line.scrollWidth > line.clientWidth
+      );
+      if (!this.clipped) this.revealed = false;
+    },
+    destroy: function () { observer.disconnect(); },
+  };
+}
+
 function readerMixin(config) {
   var cfg = config || {};
   var zoomSteps = [50, 67, 80, 100, 125, 150, 200, 300];
@@ -18987,11 +19008,16 @@ function readerMixin(config) {
       }
     },
 
-    switchReaderOrder: async function (selected, control) {
+    readerOrderOptions: function () {
+      return [{ value: "series", label: "Series order" }].concat(
+        (this.readerManifest?.reading_arcs || []).map(arc => ({value: String(arc.id), label: arc.name}))
+      );
+    },
+
+    switchReaderOrder: async function (selected, fromPicker = false) {
       var current = this.readerManifest;
       if (!current) return;
       var prior = current.story_arc ? String(current.story_arc.id) : "series";
-      if (control) control.value = prior;
       if (selected === prior || this.readerIssueTransitioning || this.readerCompletionUpdating ||
           this.readerLoading || this.readerPageLoading || this.readerFatalError) return;
       var arc = current.reading_arcs.find(function (item) { return String(item.id) === selected; });
@@ -19027,8 +19053,7 @@ function readerMixin(config) {
         this.readerArcProblem = "";
         this.readerIssueSwitchError = "";
         this.reflectReaderOrder();
-        if (control) control.value = selected;
-        else if (this.$refs.readerViewport) this.$refs.readerViewport.focus({ preventScroll: true });
+        if (!fromPicker && this.$refs.readerViewport) this.$refs.readerViewport.focus({ preventScroll: true });
         this.readerIssueStatusMessage = "Reading order: " + (arc ? fresh.story_arc.name : "Series order");
       } catch (error) {
         if (!this.readerOpen || generation !== this.readerIssueGeneration || error.name === "AbortError") return;
@@ -19513,7 +19538,7 @@ function readerMixin(config) {
         var focusedControl = active && active.closest
           ? active.closest("[data-reader-controls]")
           : null;
-        if (focusedControl) {
+        if (focusedControl || self.$refs.readerDialog?.querySelector("[data-reader-title-open='true']")) {
           self.scheduleReaderControlsHide();
           return;
         }
@@ -19523,6 +19548,7 @@ function readerMixin(config) {
 
     handleReaderKeydown: function (event) {
       if (!this.readerOpen || !event || event.defaultPrevented) return;
+      if (event.target.closest?.("[data-dropdown-select], [data-dropdown-select-panel]")) return;
       if (isTypingTarget(event.target)) {
         if (event.key === "Escape") {
           event.target.blur();

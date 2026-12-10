@@ -1,3 +1,4 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
 <dialog
   x-ref="readerDialog"
   data-testid="comic-reader-dialog"
@@ -26,19 +27,41 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
       </button>
       <div class="comic-reader__identity">
-        <h2 id="comic-reader-title" x-text="readerTitle || 'Comic reader'">Comic reader</h2>
-        <p x-text="readerIssueLabel"></p>
+        <div class="comic-reader__identity-row">
+          <div class="comic-reader__title-slot" data-testid="reader-title-slot"
+            x-data="readerTitleDisclosure()"
+            :data-reader-title-open="clipped && revealed"
+            x-effect="readerTitle; readerIssueLabel; readerOpen; $nextTick(() => measure())"
+            @pointerenter="if ($event.pointerType !== 'touch' && clipped) revealed = true"
+            @pointerleave="if (!$el.contains(document.activeElement)) revealed = false"
+            @keydown.escape.window.capture="if (readerOpen && revealed) { $event.preventDefault(); $event.stopPropagation(); revealed = false }"
+            @click.outside="revealed = false">
+            <h2 id="comic-reader-title" x-ref="titleLine" x-text="readerTitle || 'Comic reader'">Comic reader</h2>
+            <p x-ref="issueLine" x-text="readerIssueLabel"></p>
+            <button type="button" x-cloak x-show="clipped" class="comic-reader__reveal-title"
+              aria-label="Show full reader title" aria-controls="reader-full-title"
+              :aria-expanded="revealed" :aria-describedby="revealed ? 'reader-full-title' : null"
+              @focus="revealed = true" @blur="revealed = false" @click="revealed = true"></button>
+            <div id="reader-full-title" data-testid="reader-full-title" role="tooltip"
+              class="comic-reader__full-title" x-cloak x-show="clipped && revealed">
+              <strong x-text="readerTitle"></strong>
+              <span x-show="readerIssueLabel !== readerTitle" x-text="readerIssueLabel"></span>
+            </div>
+          </div>
+          {% if not reader_preview|default(false) %}
+          <template x-if="readerOpen && !readerArcProblem && readerManifest && readerManifest.reading_arcs && readerManifest.reading_arcs.length">
+            <div class="comic-reader__order-select" role="group" aria-label="Reading order">
+              {{ dropdown_select(name="reading_order", value="series", size="compact",
+                 trigger_testid="reader-order-trigger",
+                 options_expression="readerOrderOptions()",
+                 value_expression="readerManifest?.story_arc?.id ?? 'series'",
+                 on_change="switchReaderOrder($event.detail.value, true)",
+                 panel_host="#reader-order-panel-host", wrap_options=true) }}
+            </div>
+          </template>
+          {% endif %}
+        </div>
         {% if not reader_preview|default(false) %}
-        <template x-if="!readerArcProblem && readerManifest && readerManifest.reading_arcs && readerManifest.reading_arcs.length">
-          <select class="comic-reader__order-select" aria-label="Reading order"
-            :aria-busy="readerIssueTransitioning"
-            @change="switchReaderOrder($event.target.value, $event.target)">
-            <option value="series" :selected="!readerManifest.story_arc">Series order</option>
-            <template x-for="arc in readerManifest.reading_arcs" :key="arc.id">
-              <option :value="arc.id" :selected="readerManifest.story_arc && readerManifest.story_arc.id === arc.id" x-text="arc.name"></option>
-            </template>
-          </select>
-        </template>
         <template x-if="readerManifest && readerManifest.story_arc">
           <div>
             <p data-testid="comic-reader-arc-position" x-text="readerArcProblem ? 'Reading order changed: ' + readerManifest.story_arc.name : 'Reading: ' + readerManifest.story_arc.name + ' · ' + readerManifest.story_arc.position + ' of ' + readerManifest.story_arc.total"></p>
@@ -126,6 +149,9 @@
       {% endif %}
     </header>
 
+    {% if not reader_preview|default(false) %}
+    <div id="reader-order-panel-host" class="contents" data-reader-controls></div>
+    {% endif %}
     <main
       x-ref="readerViewport"
       data-testid="comic-reader-viewport"

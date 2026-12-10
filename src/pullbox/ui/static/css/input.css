@@ -9121,6 +9121,50 @@ input[type="range"].range-pb::-moz-range-thumb {
   min-width: 0;
 }
 
+.comic-reader__identity-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.comic-reader__title-slot {
+  position: relative;
+  flex: 0 1 16rem;
+  min-width: 0;
+}
+
+.comic-reader__reveal-title {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  cursor: help;
+}
+
+.comic-reader__reveal-title:focus-visible {
+  outline: 2px solid var(--pb-reader-interactive);
+  outline-offset: 2px;
+}
+
+.comic-reader__full-title {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  top: 100%;
+  width: max-content;
+  max-width: min(26rem, calc(100vw - 6rem));
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--pb-border-hover);
+  border-radius: 0.5rem;
+  background: var(--pb-surface-raised);
+  color: var(--pb-text-primary);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.comic-reader__full-title span {
+  display: block;
+}
+
 .comic-reader__identity h2,
 .comic-reader__identity p {
   overflow: hidden;
@@ -9192,7 +9236,6 @@ input[type="range"].range-pb::-moz-range-thumb {
 
 .comic-reader__button,
 .comic-reader__zoom-label,
-.comic-reader__order-select,
 .comic-reader__fit-select,
 .comic-reader__page-jump input {
   min-height: 44px;
@@ -9226,7 +9269,6 @@ input[type="range"].range-pb::-moz-range-thumb {
 
 .comic-reader__button:focus-visible,
 .comic-reader__zoom-label:focus-visible,
-.comic-reader__order-select:focus-visible,
 .comic-reader__fit-select:focus-visible,
 .comic-reader__page-jump input:focus-visible,
 .comic-reader__viewport:focus-visible {
@@ -9474,10 +9516,9 @@ input[type="range"].range-pb::-moz-range-thumb {
 }
 
 .comic-reader__order-select {
-  max-width: 100%;
-  padding-inline: 0.5rem;
-  color-scheme: dark;
-  font-size: 0.78rem;
+  flex: 0 0 auto;
+  width: 10rem;
+  max-width: 48%;
 }
 
 .comic-reader__fit-select {
@@ -9614,7 +9655,7 @@ input[type="range"].range-pb::-moz-range-thumb {
   }
 
   .comic-reader__issue-navigation {
-    grid-column: 1 / -1;
+    grid-column: 1 / 3;
     grid-row: 2;
     justify-content: center;
   }
@@ -9622,6 +9663,14 @@ input[type="range"].range-pb::-moz-range-thumb {
   .comic-reader__top-actions {
     grid-column: 3;
     grid-row: 1;
+  }
+
+  .comic-reader__topbar:has(.comic-reader__issue-navigation) .comic-reader__identity {
+    grid-column: 2 / -1;
+  }
+
+  .comic-reader__topbar:has(.comic-reader__issue-navigation) .comic-reader__top-actions {
+    grid-row: 2;
   }
 
   .comic-reader__desktop-action {
