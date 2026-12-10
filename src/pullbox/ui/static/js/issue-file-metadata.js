@@ -160,11 +160,11 @@ function issueEditorDraftState(fieldIdPrefix) {
   };
 }
 
-function issueFileMetadata(issueId, downloadReview = false) {
+function issueFileMetadata(issueId, fromHistory = false) {
   var endpoint = issueId ? "/api/v1/issues/" + issueId + "/file-metadata" : "";
   return {
     ...issueEditorDraftState("editor-"),
-    recovery: !issueId, resolved: false, editor: false, downloadReview,
+    recovery: !issueId, resolved: false, editor: false, downloadReview: false,
     open: false, busy: false, error: "", preview: null, job: null, choices: {}, choicesDirty: false,
     timer: null, disposed: false, trigger: null, generation: 0, jobGeneration: 0,
     editReceipt: null, unconfirmed: false, missingReceipt: false,
@@ -210,11 +210,12 @@ function issueFileMetadata(issueId, downloadReview = false) {
       }
       if (!this.disposed && this.active()) this.timer = setTimeout(() => this.loadJob(), 1000);
     },
-    showRecovery: async function (pendingId) {
+    showRecovery: async function (pendingId, downloadReview = false) {
       if (!this.recovery || this.busy || !Number.isSafeInteger(pendingId) || pendingId <= 0) return;
       clearTimeout(this.timer);
       this.jobGeneration += 1;
       this.generation += 1;
+      this.downloadReview = downloadReview;
       endpoint = (this.downloadReview ? "/api/v1/downloads/" : "/api/v1/intervention/") + pendingId + "/file-metadata";
       this.editor = false; this.editorDrafts = {}; this.allFields = false; this.choicesDirty = false;
       this.preview = null; this.job = null; this.choices = {}; this.error = ""; this.resolved = false;
@@ -237,7 +238,7 @@ function issueFileMetadata(issueId, downloadReview = false) {
       this.open = false;
       this.generation += 1;
       if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
-      if (this.recovery && this.resolved) htmx.trigger(document.body, "intervention:refresh");
+      if (this.recovery && this.resolved) htmx.trigger(document.body, fromHistory ? "post-processing:refresh" : "intervention:refresh");
     },
     choose: function (key, source) {
       this.choices[key] = source;

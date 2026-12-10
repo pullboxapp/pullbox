@@ -177,8 +177,9 @@ class DirectMetadataHandoff:
                 limit = max(limit, prepared.approved_resource_limit or 0)
             if not prepared.preview.ready:
                 raise DirectMetadataReviewError(
-                    "The downloaded file and library metadata disagree. Review file metadata "
-                    "on the issue, then retry this direct acquisition. Both copies were preserved."
+                    "The downloaded file and library metadata disagree. Choose Review metadata "
+                    "in Post-processing History or Intervention to finish recovery. Both copies "
+                    "were preserved; no new download is needed."
                 )
             if not prepared.preview.unchanged:
                 if recovered is PublicationState.FINALIZED or native_recovered is not None:

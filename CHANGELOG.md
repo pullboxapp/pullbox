@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Post-processing History now offers **Review metadata** when a direct download
+  has a library copy and a pending metadata conflict. You can finish the same
+  recovery there or in Intervention without downloading the file again.
+
 - Intervention offers **Review as collected edition** for one unnumbered GetComics
   file when its title and release year match a verified trade paperback or hardcover.
   Link GCD (local catalog first, configured API as fallback) or Metron, review the

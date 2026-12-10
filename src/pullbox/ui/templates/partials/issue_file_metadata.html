@@ -1,7 +1,7 @@
 {% from "components/dropdown_select.html" import dropdown_select %}
 <div x-data="issueFileMetadata({{ 'null' if recovery_mode|default(false) else issue.id }}, {{ 'true' if post_processing_review|default(false) else 'false' }})" class="mt-3 space-y-2" data-testid="issue-file-metadata"
-  {% if post_processing_review|default(false) %}@review-post-processing-metadata.window="showRecovery($event.detail.downloadId)"
-  {% elif recovery_mode|default(false) %}@review-direct-metadata.window="showRecovery($event.detail.pendingId)" :data-metadata-recovery-open="open ? 'true' : 'false'"{% endif %}>
+  {% if post_processing_review|default(false) %}@review-post-processing-metadata.window="showRecovery($event.detail.downloadId, true)"{% endif %}
+  {% if recovery_mode|default(false) %}@review-direct-metadata.window="showRecovery($event.detail.pendingId)" :data-metadata-recovery-open="open ? 'true' : 'false'"{% endif %}>
   {% if not recovery_mode|default(false) %}
   <div class="flex flex-wrap gap-2">
     <button type="button" class="btn-ghost btn-sm" @click="show(true)" :disabled="busy">Edit metadata</button>
@@ -20,8 +20,8 @@
           <p class="text-sm text-pb-text-sec" x-show="!recovery && preview && preview.converts_to_cbz" x-cloak>This managed file will be converted to CBZ with both reconciled XML files. Reading order and your metadata choices are preserved. Its original is saved in your configured library trash directory. Download originals are not changed. After completion, retry the failed download in Post-processing.</p>
           <p class="text-sm text-pb-text-sec" x-show="recovery && !downloadReview && !(preview && preview.replacement_required)">Review the retained file and reconcile its metadata. No new download is requested, and the original download is preserved. The recovery entry clears only after verified completion.</p>
           {% if post_processing_review|default(false) %}
-          <p class="text-sm text-pb-text-sec">Choose the values to keep. Pullbox writes to the existing library copy only. It does not download the file again or change the original.</p>
-          <p class="text-sm text-pb-warning" x-show="preview && preview.expanded_bytes > preview.limit_bytes" x-text="preview && preview.expanded_bytes > preview.limit_bytes ? 'Finishing will allow this archive once (' + preview.expanded_bytes.toLocaleString() + ' expanded bytes; limit ' + preview.limit_bytes.toLocaleString() + ' bytes). The global limit and other safety checks stay in place.' : ''"></p>
+          <p class="text-sm text-pb-text-sec" x-show="downloadReview">Choose the values to keep. Pullbox writes to the existing library copy only. It does not download the file again or change the original.</p>
+          <p class="text-sm text-pb-warning" x-show="downloadReview && preview && preview.expanded_bytes > preview.limit_bytes" x-text="preview && preview.expanded_bytes > preview.limit_bytes ? 'Finishing will allow this archive once (' + preview.expanded_bytes.toLocaleString() + ' expanded bytes; limit ' + preview.limit_bytes.toLocaleString() + ' bytes). The global limit and other safety checks stay in place.' : ''"></p>
           {% endif %}
           <div x-show="preview && preview.replacement_required" x-cloak class="space-y-3" data-testid="incomplete-copy-recovery">
             <h3 class="text-pb-text font-semibold">Incomplete copy: replacement needed</h3>
@@ -61,7 +61,7 @@
                       <input type="radio" class="checkbox-pb !rounded-full shrink-0 mt-1" :name="'metadata-' + conflict.key" :value="option.source" :checked="choices[conflict.key] === option.source" :disabled="busy || !option.selectable" @change="choose(conflict.key, option.source)">
                       <span class="min-w-0 space-y-1"><span class="block text-xs font-semibold" x-text="option.source === 'library' ? 'Library' : option.source"></span><span class="block text-sm whitespace-pre-wrap break-words max-h-40 overflow-y-auto" x-text="option.value"></span>
                         {% if post_processing_review|default(false) %}
-                        <template x-if="!choicesDirty && preview?.ready && conflict.key === 'issue.description' && conflict.selected === option.source">
+                        <template x-if="downloadReview && !choicesDirty && preview?.ready && conflict.key === 'issue.description' && conflict.selected === option.source">
                           <span class="block text-xs font-semibold">This summary will be written to both XML files.</span>
                         </template>
                         {% endif %}
@@ -85,7 +85,7 @@
             <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="job && job.state === 'PAUSED'">Resume in Utilities</a>
           </div>
         </div>
-        {% set direct_recovery = recovery_mode|default(false) and not post_processing_review|default(false) %}
+        {% set direct_recovery = recovery_mode|default(false) %}
         <footer class="modal-footer shrink-0{% if direct_recovery %} flex-wrap gap-y-2{% endif %}">
           {% if direct_recovery %}
           <p id="recovery-footer-hint" class="w-full max-h-32 overflow-y-auto text-sm text-pb-text-sec" role="status" x-cloak x-show="recoveryFooterHint" x-text="recoveryFooterHint"></p>

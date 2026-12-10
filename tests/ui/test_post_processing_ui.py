@@ -544,6 +544,50 @@ class TestPostProcessingPage:
         assert f'data-testid="pp-history-review-metadata-{download_id}"' in response.text
         assert 'aria-label="Review metadata"' in response.text
 
+    async def test_direct_metadata_failure_links_only_its_pending_recovery(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.models.pending_match import PendingMatchStatus
+        from tests.direct_metadata_history_fixture import seed_direct_metadata_history
+
+        issue_id = await _ensure_issue(_db_factory, series_title="Captain America")
+        await _seed_download(
+            _db_factory,
+            issue_id,
+            DownloadState.FAILED,
+            title="Failed transfer.cbz",
+            download_client=DownloadClientType.DIRECT,
+            error_message="Transfer interrupted",
+        )
+        other_id = await _seed_download(
+            _db_factory,
+            issue_id,
+            DownloadState.FAILED,
+            download_client=DownloadClientType.DIRECT,
+            final_path="/comics/older.cbr",
+        )
+        async with _db_factory.begin() as session:
+            history, pending, _ = await seed_direct_metadata_history(session, issue_id)
+        assert history.id != pending.id
+        for url in ("/post-processing?tab=history", "/htmx/post-processing/history?result=failed"):
+            response = await client.get(url)
+            assert f'id="pp-history-item-{history.id}"' in response.text
+            assert f'data-testid="pp-history-review-metadata-{history.id}"' in response.text
+            assert f"pendingId: {pending.id} " in response.text
+            assert f'data-testid="pp-history-retry-{history.id}"' not in response.text
+            assert f'data-testid="pp-history-review-metadata-{other_id}"' not in response.text
+            assert "Choose Review metadata to finish recovery" in response.text
+            assert "then retry this direct acquisition" not in response.text
+            assert "Failed transfer.cbz" not in response.text
+        downloads = await client.get("/htmx/downloads/history")
+        assert "Failed transfer.cbz" in downloads.text
+        assert history.title not in downloads.text
+        async with _db_factory.begin() as session:
+            pending = await session.merge(pending)
+            pending.status = PendingMatchStatus.APPROVED
+        response = await client.get(f"/htmx/post-processing/history?history_id={history.id}")
+        assert f'data-testid="pp-history-review-metadata-{history.id}"' not in response.text
+
     async def test_history_toolbar_uses_processing_failed_label(
         self,
         client: AsyncClient,

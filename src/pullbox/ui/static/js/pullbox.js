@@ -21364,7 +21364,7 @@ function postProcessingHistoryRefreshEnabled() {
     return false;
   }
 
-  if (document.querySelector("[data-post-processing-history-expanded='true']")) {
+  if (document.querySelector("[data-metadata-recovery-open='true'], [data-post-processing-history-expanded='true']")) {
     return false;
   }
 

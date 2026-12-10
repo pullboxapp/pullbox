@@ -123,9 +123,13 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/>
                     </svg>
                   </button>
-                  {% if dl.id in metadata_reviews %}
+                  {% if dl.id in metadata_reviews or dl.id in direct_metadata_reviews %}
                   <button
+                    {% if dl.id in direct_metadata_reviews %}
+                    @click="$dispatch('review-direct-metadata', { pendingId: {{ direct_metadata_reviews[dl.id] }} })"
+                    {% else %}
                     @click="$dispatch('review-post-processing-metadata', { downloadId: {{ dl.id }} })"
+                    {% endif %}
                     data-testid="pp-history-review-metadata-{{ dl.id }}"
                     class="downloads-action-btn is-warn"
                     data-tip="Review metadata"
@@ -157,6 +161,7 @@
                     </svg>
                   </button>
                   {% endif %}
+                  {% if dl.id not in direct_metadata_reviews %}
                   <button
                     @click="retryProcessing({{ dl.id }}, $el)"
                     data-testid="pp-history-retry-{{ dl.id }}"
@@ -170,6 +175,7 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182"/>
                     </svg>
                   </button>
+                  {% endif %}
                   {% if dl.error_message %}
                     <button
                       @click="toggle()"
@@ -213,7 +219,7 @@
                   <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>
                   </svg>
-                  <span>{{ dl.error_message }}</span>
+                  <span>{% if dl.id in direct_metadata_reviews %}{{ dl.error_message|replace("Review file metadata on the issue, then retry this direct acquisition.", "Choose Review metadata to finish recovery. No new download is needed.") }}{% else %}{{ dl.error_message }}{% endif %}</span>
                 </div>
               </td>
             </tr>

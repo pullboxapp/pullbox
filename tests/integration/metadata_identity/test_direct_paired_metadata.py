@@ -23,11 +23,12 @@ from pullbox.models.direct_acquisition import (
 )
 from pullbox.models.download import DownloadHistory
 from pullbox.models.library import LibraryFile
-from pullbox.models.pending_match import PendingMatch
+from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services import direct_acquisition_executor, direct_paired_metadata
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.direct_artifact_post_processing import run_direct_artifact_post_processing
 from pullbox.services.direct_artifact_quarantine import DirectArtifactQuarantine
+from pullbox.services.download_history_classification import pending_direct_metadata_reviews
 from pullbox.services.intervention_service import InterventionService
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
 from tests.integration.metadata_identity.test_download_paired_metadata import (
@@ -187,7 +188,15 @@ async def test_direct_conflict_keeps_copy_for_review_and_retry(
     async with factory() as session:
         history = await session.scalar(select(DownloadHistory))
         assert history.imported_at is None
-        assert "Review file metadata" in history.error_message
+        assert (
+            "Choose Review metadata in Post-processing History or Intervention"
+            in history.error_message
+        )
+        pending_id = await session.scalar(
+            select(PendingMatch.id).where(PendingMatch.status == PendingMatchStatus.PENDING)
+        )
+        assert pending_id is not None
+        assert await pending_direct_metadata_reviews(session, [history]) == {history.id: pending_id}
         path = Path(history.final_path)
         assert path.read_bytes() == original == source.read_bytes()
         prepared = await prepare_file_metadata(

@@ -18,6 +18,7 @@ from pullbox.services.operation_progress_dispatch import (
     drain_operation_progress_updates,
     queue_operation_progress,
 )
+from tests.direct_metadata_history_fixture import seed_direct_metadata_history
 from tests.e2e.conftest import _run_async_blocking
 
 pytestmark = pytest.mark.e2e
@@ -166,6 +167,99 @@ def test_activity_view_opens_history_and_confirms_recovery(
                 await session.execute(delete(Series).where(Series.id == series_id))
 
         _run_async_blocking(cleanup())
+
+
+def test_direct_history_review_uses_intervention_without_retry(
+    authed_page, live_server, seeded_server
+):
+    async def seed():
+        async with get_session_factory().begin() as session:
+            series = Series(title="History recovery", sort_title="History recovery")
+            session.add(series)
+            await session.flush()
+            issue = Issue(series_id=series.id, issue_number=1)
+            session.add(issue)
+            await session.flush()
+            history, pending, _ = await seed_direct_metadata_history(session, issue.id)
+            return series.id, history.id, pending.id
+
+    series_id, history_id, pending_id = live_server.run_on_server(seed())
+    page = authed_page
+    path = f"/api/v1/intervention/{pending_id}/file-metadata"
+    calls = []
+
+    def metadata(route):
+        action = route.request.url.rsplit("/", 1)[1]
+        calls.append(action)
+        if action == "job":
+            route.fulfill(json={"job": None, "resolved": False})
+        elif action == "preview":
+            selected = route.request.post_data_json.get("choices", {}).get("series.title")
+            route.fulfill(
+                json={
+                    "file_name": "collection.cbr",
+                    "review_key": "a" * 64,
+                    "ready": bool(selected),
+                    "unchanged": False,
+                    "changes": [],
+                    "conflicts": [
+                        {
+                            "key": "series.title",
+                            "label": "Series title",
+                            "selected": selected,
+                            "options": [
+                                {
+                                    "source": "library",
+                                    "value": "Captain America",
+                                    "selectable": True,
+                                },
+                                {
+                                    "source": "ComicInfo.xml",
+                                    "value": "The Complete Collection",
+                                    "selectable": True,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            )
+        else:
+            assert action == "write"
+            assert route.request.post_data_json == {
+                "review_key": "a" * 64,
+                "choices": {"series.title": "ComicInfo.xml"},
+            }
+            route.fulfill(status=202, json={"job_id": "test-job", "state": "QUEUED"})
+
+    page.route(f"**{path}/*", metadata)
+    try:
+        page.goto(f"{seeded_server}/post-processing?tab=history&history_id={history_id}")
+        row = page.locator(f"#pp-history-item-{history_id}")
+        expect(row.get_by_role("button", name="Retry processing")).to_have_count(0)
+        review = row.get_by_role("button", name="Review metadata")
+        review.click()
+        dialog = page.get_by_role("dialog", name="Recover downloaded file")
+        finish = dialog.get_by_role("button", name="Finish recovery", exact=True)
+        expect(dialog.get_by_text("Choices needed: Series title.")).to_be_visible()
+        expect(finish).to_be_disabled()
+        assert page.evaluate("postProcessingHistoryRefreshEnabled()") is False
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(review).to_be_focused()
+        assert calls == ["job", "preview"]
+        review.click()
+        dialog.get_by_role("radio", name="ComicInfo.xml", exact=False).check()
+        expect(finish).to_be_disabled()
+        dialog.get_by_role("button", name="Update preview").click()
+        with page.expect_request(lambda req: req.url.endswith(path + "/write")):
+            finish.click()
+        assert calls[:6] == ["job", "preview", "job", "preview", "preview", "write"]
+    finally:
+
+        async def cleanup():
+            async with get_session_factory().begin() as session:
+                await session.execute(delete(Series).where(Series.id == series_id))
+
+        live_server.run_on_server(cleanup())
 
 
 @pytest.fixture

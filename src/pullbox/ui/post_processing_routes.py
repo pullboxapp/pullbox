@@ -23,11 +23,12 @@ from pullbox.models.operation_progress import (
 )
 from pullbox.models.series import Series
 from pullbox.services.download_history_classification import (
-    post_processing_failure_clause as shared_post_processing_failure_clause,
-)
-from pullbox.services.download_history_classification import (
+    pending_direct_metadata_reviews,
     post_processing_history_clause,
     post_processing_success_clause,
+)
+from pullbox.services.download_history_classification import (
+    post_processing_failure_clause as shared_post_processing_failure_clause,
 )
 
 router = APIRouter()
@@ -476,6 +477,7 @@ async def load_post_processing_history_context(
         "history_items": history_items,
         "history_id": history_id,
         "size_approvals": size_approvals,
+        "direct_metadata_reviews": await pending_direct_metadata_reviews(session, history_items),
         "metadata_reviews": {
             item.id for item in history_items if has_download_metadata_review(item)
         },
