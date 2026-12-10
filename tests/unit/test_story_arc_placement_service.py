@@ -5,7 +5,10 @@ from __future__ import annotations
 import errno
 import os
 import stat
+from contextlib import contextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import pytest
 
@@ -135,6 +138,108 @@ def test_cancelled_copy_cleans_destination_local_temporary_file(tmp_path: Path) 
     assert source.exists()
     assert not list(root.rglob(".pullbox-story-arc-*.tmp"))
     assert not list(root.rglob("*.cbz"))
+
+
+@pytest.mark.parametrize("change", ["inode", "hash"])
+def test_remount_does_not_accept_changed_target(tmp_path: Path, change: str) -> None:
+    source = tmp_path / "comic.cbz"
+    source.write_bytes(b"comic")
+    root = tmp_path / "arc"
+    root.mkdir()
+    plan = _plan(source, root)
+    result = execute_story_arc_placement(plan)
+    assert result.target_path
+    evidence = ManagedStoryArcPlacementEvidence.from_result(result, creating_action_id=1)
+    old_stat = result.target_path.stat()
+    evidence = replace(
+        evidence,
+        source_fingerprint={**evidence.source_fingerprint, "device": -1},
+        target_fingerprint={**evidence.target_fingerprint, "device": -1},
+    )
+    if change == "inode":
+        staged = tmp_path / "other"
+        staged.write_bytes(b"comic")
+        staged.replace(result.target_path)
+    else:
+        result.target_path.write_bytes(b"other")
+    os.utime(result.target_path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    with pytest.raises(StoryArcPlacementSafetyError):
+        execute_story_arc_placement(plan, existing_managed=evidence)
+    assert source.read_bytes() == b"comic"
+    assert result.target_path.read_bytes() == (b"other" if change == "hash" else b"comic")
+
+
+def test_replacement_stages_before_removing_old_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "comic.cbz"
+    source.write_bytes(b"old")
+    root = tmp_path / "arc"
+    root.mkdir()
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    plan = _plan(source, root)
+    placed = execute_story_arc_placement(plan)
+    assert placed.target_path
+    evidence = ManagedStoryArcPlacementEvidence.from_result(placed, creating_action_id=1)
+    source.write_bytes(b"new library edition")
+    preview = placement_service.preview_changed_arc_copy(plan, evidence)
+    publish = placement_service._publish_copy_at
+
+    def no_space(path, *args, **kwargs):
+        if path == source:
+            raise OSError(errno.ENOSPC, "no space for new file")
+        return publish(path, *args, **kwargs)
+
+    monkeypatch.setattr(placement_service, "_publish_copy_at", no_space)
+    with pytest.raises((OSError, StoryArcPlacementSafetyError)):
+        placement_service.replace_reviewed_arc_copy(
+            plan, evidence, preview, placement_service.StoryArcPlacementTrash(trash, uuid4(), False)
+        )
+    assert placed.target_path.read_bytes() == b"old"
+    assert source.read_bytes() == b"new library edition"
+
+
+@pytest.mark.parametrize("changed_file", ["arc_after_preview", "library_during_backup"])
+def test_replacement_preserves_files_changed_since_preview(
+    tmp_path: Path, changed_file: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "comic.cbz"
+    source.write_bytes(b"old")
+    root = tmp_path / "arc"
+    root.mkdir()
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    plan = _plan(source, root)
+    placed = execute_story_arc_placement(plan)
+    assert placed.target_path
+    evidence = ManagedStoryArcPlacementEvidence.from_result(placed, creating_action_id=1)
+    source.write_bytes(b"new library edition")
+    preview = placement_service.preview_changed_arc_copy(plan, evidence)
+    if changed_file == "arc_after_preview":
+        placed.target_path.write_bytes(b"user edit")
+    else:
+        backup = placement_service._verified_trash_copy
+
+        @contextmanager
+        def change_source_during_backup(*args, **kwargs):
+            with backup(*args, **kwargs) as verified:
+                source.write_bytes(b"newer library edition")
+                yield verified
+
+        monkeypatch.setattr(placement_service, "_verified_trash_copy", change_source_during_backup)
+
+    with pytest.raises(StoryArcPlacementSafetyError):
+        placement_service.replace_reviewed_arc_copy(
+            plan, evidence, preview, placement_service.StoryArcPlacementTrash(trash, uuid4(), False)
+        )
+    if changed_file == "arc_after_preview":
+        assert placed.target_path.read_bytes() == b"user edit"
+        assert source.read_bytes() == b"new library edition"
+        assert not list(trash.iterdir())
+    else:
+        assert placed.target_path.read_bytes() == b"old"
+        assert source.read_bytes() == b"newer library edition"
 
 
 def test_hardlink_has_no_copy_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

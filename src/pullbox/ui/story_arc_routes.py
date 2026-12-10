@@ -80,6 +80,8 @@ from pullbox.services.story_arc_service import (
 )
 from pullbox.services.story_arc_sync_queue import request_story_arc_sync_now
 from pullbox.services.story_arc_sync_recovery import (
+    changed_copy_member,
+    finish_changed_copy_work,
     load_story_arc_file_sync_status,
     retry_story_arc_files,
 )
@@ -469,6 +471,54 @@ async def story_arc_file_sync_retry(
         session,
         story_arc_id,
         message=f"{count} files queued for recheck. Original library files stay unchanged.",
+    )
+
+
+@router.get("/story-arcs/{story_arc_id}/file-sync/{work_id}/replacement", include_in_schema=False)
+async def story_arc_copy_preview(
+    story_arc_id: int,
+    work_id: int,
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+) -> Response:
+    review = None
+    message = ""
+    try:
+        member = await changed_copy_member(session, story_arc_id, work_id)
+        review = await _placement_service.preview_changed_copy(session, story_arc_id, member)
+    except (StoryArcPlacementIntegrationError, ValidationError) as exc:
+        await session.rollback()
+        message = str(exc)
+    return _templates().TemplateResponse(
+        request,
+        "partials/story_arc_copy_review.html",
+        _ctx(request, user, review=review, message=message, arc_id=story_arc_id, work_id=work_id),
+    )
+
+
+@router.post("/story-arcs/{story_arc_id}/file-sync/{work_id}/replacement", include_in_schema=False)
+async def story_arc_copy_replace(
+    story_arc_id: int,
+    work_id: int,
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: Annotated[str, Form(min_length=1, max_length=1024)],
+) -> Response:
+    try:
+        member = await changed_copy_member(session, story_arc_id, work_id)
+        await _placement_service.replace_changed_copy(session, story_arc_id, member, preview_token)
+        await finish_changed_copy_work(session, story_arc_id, work_id)
+    except (StoryArcPlacementIntegrationError, ValidationError) as exc:
+        await session.rollback()
+        return await _file_sync_response(request, user, session, story_arc_id, message=str(exc))
+    return await _file_sync_response(
+        request,
+        user,
+        session,
+        story_arc_id,
+        message="Arc copy replaced. The old copy is in Trash; the library original is unchanged.",
     )
 
 

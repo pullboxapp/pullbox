@@ -530,6 +530,18 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             "story_arc_file_sync_retry",
             "story_arc_file_sync_retry",
         ),
+        (
+            "/story-arcs/{story_arc_id}/file-sync/{work_id}/replacement",
+            ("GET",),
+            "story_arc_copy_preview",
+            "story_arc_copy_preview",
+        ),
+        (
+            "/story-arcs/{story_arc_id}/file-sync/{work_id}/replacement",
+            ("POST",),
+            "story_arc_copy_replace",
+            "story_arc_copy_replace",
+        ),
         ("/story-arcs", ("GET",), "story_arc_list", "story_arc_list"),
         ("/story-arcs/add", ("GET",), "story_arc_add", "story_arc_add"),
         (
@@ -823,6 +835,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             ("POST",),
             "htmx_intervention_bulk_reject",
             "htmx_intervention_bulk_reject",
+        ),
+        (
+            "/htmx/intervention/{pending_id}/recheck-one-shot",
+            ("POST",),
+            "htmx_recheck_one_shot",
+            "htmx_recheck_one_shot",
         ),
         (
             "/htmx/intervention/{pending_id}/approve",

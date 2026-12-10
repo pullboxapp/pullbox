@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import hashlib
+import json
 import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,10 +21,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 
+from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.story_arc_naming import (
     DEFAULT_STORY_ARC_FILE_TEMPLATE,
@@ -67,6 +71,7 @@ from pullbox.services.story_arc_placement_preview import (
     StoryArcPlacementPreviewState,
 )
 from pullbox.services.story_arc_placement_service import (
+    ChangedArcCopy,
     ManagedStoryArcPlacementEvidence,
     PreparedManagedStoryArcPlacementEvidence,
     StoryArcPlacementCancellationError,
@@ -87,8 +92,10 @@ from pullbox.services.story_arc_placement_service import (
     execute_story_arc_placement,
     inspect_story_arc_placement,
     prepare_story_arc_placement,
+    preview_changed_arc_copy,
     recover_prepared_story_arc_placement,
     remove_managed_story_arc_placement,
+    replace_reviewed_arc_copy,
 )
 
 if TYPE_CHECKING:
@@ -261,6 +268,22 @@ class StoryArcPlacementSyncResult:
     membership_id: int
     outcome: str
     placement: StoryArcPlacementView | None
+
+
+@dataclass(frozen=True, slots=True)
+class ArcCopyReview:
+    target_path: str
+    source_path: str
+    target_size: int
+    source_size: int
+    trash_root: Path
+    copy: ChangedArcCopy
+    digest: str
+    token: str
+
+
+def _copy_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(get_application_secret(), salt="story-arc-copy-replacement-v1")
 
 
 @dataclass(frozen=True, slots=True)
@@ -621,6 +644,47 @@ class StoryArcPlacementSyncService:
             placement.issue_story_arc_id,
             adopt_identical_existing=adopt_identical_existing,
         )
+
+    async def preview_changed_copy(
+        self, session: AsyncSession, story_arc_id: int, membership_id: int
+    ) -> ArcCopyReview:
+        context = await _load_one_context(session, story_arc_id, membership_id)
+        policy = await self.get_policy(session, story_arc_id)
+        if policy.mode is not StoryArcPlacementPolicyMode.COPY or not policy.destination_root:
+            raise StoryArcPlacementIntegrationError(
+                "copy_review_unavailable", "This arc no longer uses managed copies."
+            )
+        plan = _build_plan(context, policy, adopt_identical_existing=False)
+        path = _rendered_target_path(context, policy)
+        existing = await session.scalar(
+            select(StoryArcPlacement).where(
+                StoryArcPlacement.issue_story_arc_id == membership_id,
+                StoryArcPlacement.placement_path == str(path),
+            )
+        )
+        return await _review_arc_copy(session, context, policy, plan, existing)
+
+    async def replace_changed_copy(
+        self, session: AsyncSession, story_arc_id: int, membership_id: int, token: str
+    ) -> StoryArcPlacementSyncResult:
+        try:
+            digest = _copy_serializer().loads(token, max_age=900)
+            if not isinstance(digest, str) or len(digest) != 64:
+                raise BadSignature("invalid scope")
+        except BadSignature as exc:
+            raise StoryArcPlacementIntegrationError(
+                "stale_copy_preview", "The preview expired or changed. Preview this copy again."
+            ) from exc
+        async with _membership_sync_lock((story_arc_id, membership_id)):
+            return await self._sync_membership_locked(
+                session,
+                story_arc_id,
+                membership_id,
+                adopt_identical_existing=False,
+                cancellation_requested=None,
+                import_provenance=None,
+                replacement_digest=digest,
+            )
 
     async def repair_placement(
         self,
@@ -995,6 +1059,7 @@ class StoryArcPlacementSyncService:
         adopt_identical_existing: bool,
         cancellation_requested: Callable[[], bool] | None,
         import_provenance: StoryArcPlacementImportProvenance | None,
+        replacement_digest: str | None = None,
     ) -> StoryArcPlacementSyncResult:
         arc = await session.get(StoryArc, story_arc_id)
         if arc is None:
@@ -1005,6 +1070,10 @@ class StoryArcPlacementSyncService:
                 "Archived story arcs cannot synchronize placements",
             )
         policy = _policy_from_arc(arc)
+        if replacement_digest is not None and policy.mode is not StoryArcPlacementPolicyMode.COPY:
+            raise StoryArcPlacementIntegrationError(
+                "stale_copy_preview", "The arc copy policy changed. Preview again."
+            )
         if not policy.configured:
             raise StoryArcPlacementIntegrationError(
                 "placement_policy_not_configured",
@@ -1127,6 +1196,14 @@ class StoryArcPlacementSyncService:
             .order_by(StoryArcPlacement.id.asc())
             .limit(1)
         )
+        if replacement_digest is not None and (
+            existing is None
+            or other_managed is not None
+            or existing.ownership is not StoryArcPlacementOwnership.MANAGED
+        ):
+            raise StoryArcPlacementIntegrationError(
+                "stale_copy_preview", "The placement or its destination changed. Preview again."
+            )
         if existing is not None and existing.ownership is StoryArcPlacementOwnership.REFERENCED:
             if import_provenance is not None:
                 raise StoryArcPlacementIntegrationError(
@@ -1199,6 +1276,13 @@ class StoryArcPlacementSyncService:
             )
         evidence = _managed_evidence(existing) if existing is not None else None
         prepared_evidence = _prepared_managed_evidence(existing) if existing is not None else None
+        replacement = None
+        if replacement_digest is not None:
+            replacement = await _review_arc_copy(session, context, policy, plan, existing)
+            if replacement.digest != replacement_digest:
+                raise StoryArcPlacementIntegrationError(
+                    "stale_copy_preview", "The library file or arc copy changed. Preview again."
+                )
 
         # Close the read transaction before hashing the canonical source or
         # inspecting the destination root.  Only detached scalar context is
@@ -1229,7 +1313,9 @@ class StoryArcPlacementSyncService:
                 else None
             )
             preparation = (
-                await asyncio.to_thread(
+                replacement.copy.preparation
+                if replacement is not None
+                else await asyncio.to_thread(
                     prepare_story_arc_placement,
                     plan,
                     existing_managed=evidence,
@@ -1339,6 +1425,21 @@ class StoryArcPlacementSyncService:
             )
 
         operation_token = uuid4().hex
+        if replacement is not None and (
+            existing is None
+            or _managed_evidence(existing) != evidence
+            or existing.operation_token is not None
+            or existing.creating_action_id is not None
+            or existing.source_import_job_id is not None
+            or await resolve_configured_utility_trash_dir(session) != replacement.trash_root
+            or await session.scalar(
+                select(LibraryFile.id).where(LibraryFile.file_path == str(target_path)).limit(1)
+            )
+            is not None
+        ):
+            raise StoryArcPlacementIntegrationError(
+                "stale_copy_preview", "Ownership or trash settings changed. Preview again."
+            )
         if existing is None:
             existing = StoryArcPlacement(
                 issue_story_arc_id=membership_id,
@@ -1412,14 +1513,25 @@ class StoryArcPlacementSyncService:
 
         caller_cancelled = False
         try:
-            result, caller_cancelled = await _run_filesystem_call(
+            publish = (
                 partial(
+                    replace_reviewed_arc_copy,
+                    plan,
+                    evidence,
+                    replacement.copy,
+                    StoryArcPlacementTrash(replacement.trash_root, UUID(operation_token), False),
+                )
+                if replacement is not None and evidence is not None
+                else partial(
                     execute_story_arc_placement,
                     plan,
                     existing_managed=evidence,
                     preparation=preparation,
                     cancellation_requested=cancellation_requested,
-                ),
+                )
+            )
+            result, caller_cancelled = await _run_filesystem_call(
+                publish,
                 heartbeat=partial(
                     _refresh_operation_lease,
                     session,
@@ -1462,6 +1574,94 @@ class StoryArcPlacementSyncService:
         if caller_cancelled or reconcile_cancelled:
             raise asyncio.CancelledError
         return synchronized
+
+
+async def _review_arc_copy(
+    session: AsyncSession,
+    context: _PlacementContext,
+    policy: StoryArcPlacementPolicy,
+    plan: StoryArcPlacementPlan,
+    placement: StoryArcPlacement | None,
+) -> ArcCopyReview:
+    if (
+        policy.mode is not StoryArcPlacementPolicyMode.COPY
+        or not policy.synchronize
+        or placement is None
+        or placement.source_import_job_id is not None
+        or placement.creating_action_id is not None
+        or placement.operation_token is not None
+        or placement.library_root_id != policy.target_library_root_id
+        or not context.library_file_id
+        or not context.canonical_path
+        or placement.mode is not StoryArcPlacementMode.COPY
+        or placement.ownership is not StoryArcPlacementOwnership.MANAGED
+    ):
+        raise StoryArcPlacementIntegrationError(
+            "copy_review_unavailable", "This is not an eligible managed arc copy."
+        )
+    evidence = _managed_evidence(placement)
+    root = await resolve_configured_utility_trash_dir(session)
+    if root is None:
+        raise StoryArcPlacementIntegrationError(
+            "trash_required",
+            "Configure a utility trash folder to retain the old arc copy before replacing it.",
+        )
+    await _validate_placement_destination(
+        session, policy.mode, policy.target_library_root_id, policy.destination_root
+    )
+    if (
+        evidence is None
+        or await session.scalar(
+            select(LibraryFile.id).where(LibraryFile.file_path == placement.placement_path).limit(1)
+        )
+        is not None
+        or await session.scalar(
+            select(LibraryRoot.id).where(LibraryRoot.path == str(root)).limit(1)
+        )
+        is not None
+    ):
+        raise StoryArcPlacementIntegrationError(
+            "copy_review_unavailable", "The arc copy cannot be safely replaced."
+        )
+    identity = [
+        context.story_arc_id,
+        context.membership_id,
+        context.issue_id,
+        context.library_file_id,
+        context.canonical_path,
+        placement.id,
+        policy.revision,
+        policy.snapshot,
+        str(root),
+    ]
+    await session.commit()
+    try:
+        copy = await asyncio.to_thread(preview_changed_arc_copy, plan, evidence)
+    except StoryArcPlacementError as exc:
+        raise _translate_filesystem_error(exc) from exc
+    except OSError as exc:
+        raise StoryArcPlacementIntegrationError(
+            "copy_unavailable", "Cannot read both files safely. Check their paths before retrying."
+        ) from exc
+    prep = copy.preparation
+    payload = [
+        identity,
+        str(prep.target_path),
+        prep.destination_root_fingerprint,
+        prep.source_fingerprint,
+        copy.target,
+    ]
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return ArcCopyReview(
+        str(prep.target_path),
+        context.canonical_path,
+        int(str(copy.target["size"])),
+        int(str(prep.source_fingerprint["size"])),
+        root,
+        copy,
+        digest,
+        _copy_serializer().dumps(digest),
+    )
 
 
 async def validate_story_arc_placement_policy_input(

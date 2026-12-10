@@ -43,7 +43,10 @@ from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementView,
 )
 from pullbox.services.story_arc_search_targets import load_story_arc_search_eligible_counts
-from pullbox.services.story_arc_sync_recovery import current_story_arc_sync_work_ids
+from pullbox.services.story_arc_sync_recovery import (
+    current_story_arc_sync_work_ids,
+    separate_placement_review,
+)
 from pullbox.ui.reading_presenters import IssueReadingView, present_issue_reading
 
 if TYPE_CHECKING:
@@ -396,13 +399,14 @@ def _placement_problem_counts_subquery() -> Subquery:
         )
         .join(StoryArcPlacement, StoryArcPlacement.issue_story_arc_id == IssueStoryArc.id)
         .where(
+            separate_placement_review(),
             StoryArcPlacement.state.in_(
                 (
                     StoryArcPlacementState.MISSING,
                     StoryArcPlacementState.DRIFTED,
                     StoryArcPlacementState.FAILED,
                 )
-            )
+            ),
         )
         .group_by(IssueStoryArc.story_arc_id)
         .subquery()
@@ -955,6 +959,7 @@ async def load_story_arc_detail(
             .join(IssueStoryArc, IssueStoryArc.id == StoryArcPlacement.issue_story_arc_id)
             .where(
                 IssueStoryArc.story_arc_id == story_arc_id,
+                separate_placement_review(story_arc_id),
                 StoryArcPlacement.state.in_(
                     (
                         StoryArcPlacementState.MISSING,

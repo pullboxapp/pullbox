@@ -341,6 +341,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Story Arc file rechecks recognize checksum-verified copies after a filesystem
+  device number changes without rewriting them. When the library comic really
+  changed, preview an individual managed copy before replacing it. The previous
+  arc copy goes to Trash and the library original stays untouched.
+
 - Repeat direct-provider searches now reuse an open Intervention review for the
   same release, issue, and requested coverage instead of listing it twice.
   Different releases and download recovery items remain separate.

@@ -1550,6 +1550,55 @@ async def test_referenced_forget_waits_for_in_flight_sync_and_cannot_be_undone(
         assert membership.sync_eligible is False
 
 
+async def test_remounted_copies_recheck_without_writes_then_require_fresh_replacement_preview(
+    db_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    arc, member, root, source, dest = await _seed_membership(db_factory, tmp_path)
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    service = StoryArcPlacementSyncService()
+    async with db_factory() as session:
+        session.add(SystemConfig(key="utility_trash_folder", value=str(trash)))
+        await service.update_policy(
+            session, arc, expected_revision=1, proposal=_copy_policy(root, dest)
+        )
+        synced = await service.sync_membership(session, arc, member)
+        assert synced.placement
+        placement = await session.get(StoryArcPlacement, synced.placement.id)
+        assert placement
+        target = Path(placement.placement_path)
+        old = target.stat()
+        real = dict(placement.source_fingerprint)
+        placement.source_fingerprint = {**real, "device": old.st_dev + 1}
+        target_fp = placement.last_result["target_fingerprint"]
+        placement.last_result = {
+            **placement.last_result,
+            "target_fingerprint": {**target_fp, "device": old.st_dev + 1},
+        }
+        await session.commit()
+        rechecked = await service.sync_membership(session, arc, member)
+        assert rechecked.outcome == "idempotent"
+        assert rechecked.placement and rechecked.placement.source_fingerprint == real
+        assert (target.stat().st_ino, target.stat().st_ctime_ns) == (old.st_ino, old.st_ctime_ns)
+        source.write_bytes(b"complete replacement library issue")
+        with pytest.raises(StoryArcPlacementIntegrationError, match=r"review|preview"):
+            await service.sync_membership(session, arc, member)
+        review = await service.preview_changed_copy(session, arc, member)
+        assert review.source_size > review.target_size
+        assert target.read_bytes() == b"canonical archive"
+        source.write_bytes(b"newer replacement")
+        with pytest.raises(StoryArcPlacementIntegrationError):
+            await service.replace_changed_copy(session, arc, member, review.token)
+        assert target.read_bytes() == b"canonical archive"
+        review = await service.preview_changed_copy(session, arc, member)
+        before = source.stat()
+        await service.replace_changed_copy(session, arc, member, review.token)
+        assert target.read_bytes() == source.read_bytes() == b"newer replacement"
+        assert source.stat().st_ctime_ns == before.st_ctime_ns
+        assert [p.read_bytes() for p in trash.rglob("*.cbz")] == [b"canonical archive"]
+
+
 async def test_changed_managed_placement_is_not_removed(
     db_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,

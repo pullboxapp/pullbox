@@ -15,7 +15,7 @@ import os
 import secrets
 import stat
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -32,7 +32,7 @@ from pullbox.services.story_arc_placement_preview import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from uuid import UUID
 
     from pullbox.core.story_arc_naming import StoryArcNamingValues
@@ -1193,6 +1193,7 @@ def remove_managed_story_arc_placement(
     canonical_path: Path | None,
     journal: StoryArcPlacementJournal | None = None,
     trash: StoryArcPlacementTrash | None = None,
+    before_unlink: Callable[[], None] | None = None,
 ) -> StoryArcPlacementRemovalResult:
     """Remove only an unchanged, action-owned managed placement artifact."""
     mode, _ownership, _symlink_style = _require_managed_ownership(evidence)
@@ -1279,6 +1280,8 @@ def remove_managed_story_arc_placement(
                     raise StoryArcPlacementSafetyError(
                         "trash_unavailable", "The trash copy changed before removal."
                     )
+            if before_unlink is not None:
+                before_unlink()
             os.unlink(target_path.name, dir_fd=secure_parent.parent_fd)
             _fsync_directory(secure_parent.parent_fd)
             _assert_parent_path_stable(secure_parent)
@@ -1790,6 +1793,39 @@ def _resolve_existing_target(
 
     target_fingerprint = _fingerprint_target(target_path)
     if existing_managed is not None:
+        if (
+            mode is StoryArcPlacementMode.COPY
+            and _same_regular_except_device(existing_managed.target_fingerprint, target_fingerprint)
+            and source_fingerprint.get("kind") == "regular"
+        ):
+            # The destination must still be the distinct, recorded managed file.
+            # Never apply mount renumbering to removal, recovery, or link ownership.
+            _validate_managed_evidence(
+                existing_managed,
+                plan=plan,
+                mode=mode,
+                symlink_style=symlink_style,
+                target_path=target_path,
+                source_fingerprint=existing_managed.source_fingerprint,
+            )
+            if (target_fingerprint["device"], target_fingerprint["inode"]) == (
+                source_fingerprint["device"],
+                source_fingerprint["inode"],
+            ):
+                raise StoryArcPlacementSafetyError(
+                    "representation_changed", "The arc copy is a link to the library file."
+                )
+            if target_fingerprint["sha256"] != source_fingerprint["sha256"]:
+                raise StoryArcPlacementSafetyError(
+                    "managed_copy_review_required",
+                    "The library file changed. Preview the arc copy before replacing it.",
+                )
+            if _same_regular_except_device(existing_managed.source_fingerprint, source_fingerprint):
+                existing_managed = replace(
+                    existing_managed,
+                    source_fingerprint=source_fingerprint,
+                    target_fingerprint=target_fingerprint,
+                )
         _validate_managed_evidence(
             existing_managed,
             plan=plan,
@@ -1846,6 +1882,140 @@ def _resolve_existing_target(
     raise StoryArcPlacementCollisionError(
         "different_content",
         "A different artifact already exists at the story-arc destination",
+    )
+
+
+def _same_regular_except_device(saved: Fingerprint, actual: Fingerprint) -> bool:
+    return (
+        actual.get("kind") == "regular"
+        and type(saved.get("device")) is int
+        and isinstance(actual.get("sha256"), str)
+        and len(str(actual["sha256"])) == 64
+        and {**saved, "device": actual["device"]} == actual
+    )
+
+
+@dataclass(frozen=True)
+class ChangedArcCopy:
+    preparation: StoryArcPlacementPreparation
+    target: Fingerprint
+
+
+def preview_changed_arc_copy(
+    plan: StoryArcPlacementPlan, evidence: ManagedStoryArcPlacementEvidence
+) -> ChangedArcCopy:
+    prep, _, source = _inspect_story_arc_placement(plan)
+    _validate_managed_evidence(
+        evidence,
+        plan=plan,
+        mode=prep.mode,
+        symlink_style=prep.symlink_style,
+        target_path=prep.target_path,
+        source_fingerprint=evidence.source_fingerprint,
+    )
+    if prep.mode is not StoryArcPlacementMode.COPY or _case_only_collision(prep.target_path):
+        raise StoryArcPlacementSafetyError(
+            "copy_review_unavailable", "Only a tracked, unambiguous managed copy can be replaced."
+        )
+    with _open_secure_parent_directory(
+        _validated_root(plan.destination_root), prep.target_path.parent, create=False
+    ) as parent:
+        target = _fingerprint_regular_at(parent.parent_fd, prep.target_path.name)
+        if (
+            not _same_regular_except_device(evidence.target_fingerprint, target)
+            or target["sha256"] == prep.source_fingerprint["sha256"]
+            or _entry_lstat_at(parent.parent_fd, prep.target_path.name).st_nlink != 1
+            or source.samefile(prep.target_path)
+        ):
+            raise StoryArcPlacementSafetyError(
+                "copy_review_changed",
+                "The arc copy changed or is no longer eligible. Nothing was replaced.",
+            )
+        _assert_parent_path_stable(parent)
+    return ChangedArcCopy(prep, target)
+
+
+def replace_reviewed_arc_copy(
+    plan: StoryArcPlacementPlan,
+    evidence: ManagedStoryArcPlacementEvidence,
+    reviewed: ChangedArcCopy,
+    trash: StoryArcPlacementTrash,
+) -> StoryArcPlacementResult:
+    if preview_changed_arc_copy(plan, evidence) != reviewed:
+        raise StoryArcPlacementSafetyError(
+            "stale_copy_preview", "The files changed. Preview the copy again."
+        )
+    prep = reviewed.preparation
+    source = _validated_regular_source(plan.canonical_path)
+    root = _validated_root(plan.destination_root)
+    if _root_fingerprint(root) != prep.destination_root_fingerprint:
+        raise StoryArcPlacementSafetyError("stale_copy_preview", "The destination mount changed.")
+    target = prep.target_path
+    # Finish staging before relinquishing the old name (including ENOSPC).
+    # Both the trash backup and final publication refuse an occupied destination.
+    with _open_secure_parent_directory(root, target.parent, create=False) as parent:
+        name = f"{_TEMP_PREFIX}{trash.receipt.hex}{_TEMP_SUFFIX}"
+        staged = _publish_copy_at(source, name, parent, prep.source_fingerprint, None)
+        linked = False
+
+        def ensure_stage_is_current() -> None:
+            _assert_parent_path_stable(parent)
+            if not _stat_matches_fingerprint(source.lstat(), prep.source_fingerprint):
+                raise StoryArcPlacementSafetyError(
+                    "stale_copy_preview", "The library file changed."
+                )
+            if _publication_stat_identity(
+                _entry_lstat_at(parent.parent_fd, name)
+            ) != _publication_stat_identity(staged.stat):
+                raise StoryArcPlacementSafetyError(
+                    "stale_copy_preview", "The staged copy changed before publication."
+                )
+
+        try:
+            ensure_stage_is_current()
+            removed = remove_managed_story_arc_placement(
+                replace(evidence, target_fingerprint=reviewed.target),
+                destination_root=root.path,
+                canonical_path=source,
+                trash=trash,
+                before_unlink=ensure_stage_is_current,
+            )
+            if not removed.removed:
+                raise StoryArcPlacementSafetyError(
+                    "stale_copy_preview", "The reviewed arc copy disappeared."
+                )
+            ensure_stage_is_current()
+            _recheck_free_destination_at(parent, target.name)
+            os.link(
+                name,
+                target.name,
+                src_dir_fd=parent.parent_fd,
+                dst_dir_fd=parent.parent_fd,
+                follow_symlinks=False,
+            )
+            linked = True
+            target_fp = _validate_published_target_at(
+                prep.mode, None, source, prep.source_fingerprint, target.name, parent
+            )
+        finally:
+            if linked:
+                if os.path.samestat(_entry_lstat_at(parent.parent_fd, name), staged.stat):
+                    os.unlink(name, dir_fd=parent.parent_fd)
+            else:
+                _remove_created_target_at(parent, name, expected_identity=staged)
+            _fsync_directory(parent.parent_fd)
+            _assert_parent_path_stable(parent)
+    return StoryArcPlacementResult(
+        plan.issue_story_arc_id,
+        plan.library_file_id,
+        StoryArcPlacementResultState.CREATED,
+        target,
+        prep.mode,
+        StoryArcPlacementOwnership.MANAGED,
+        None,
+        prep.rendered_reading_order,
+        prep.source_fingerprint,
+        target_fp,
     )
 
 

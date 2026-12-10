@@ -271,6 +271,75 @@ async def test_arc_file_retry_is_csrf_protected_idempotent_and_background_only(
     assert list(Path(str(ids["destination"])).iterdir()) == []
 
 
+async def test_changed_copy_review_previews_one_work_item_before_confirmation(
+    authenticated_client: AsyncClient,
+    sec_db: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    import re
+    from html import unescape
+
+    from pullbox.services.story_arc_sync_queue import (
+        enqueue_story_arc_sync_work,
+        process_story_arc_sync_work,
+    )
+
+    ids = await _seed_placement_arc(sec_db, tmp_path)
+    arc, member = int(ids["arc"]), int(ids["membership"])
+    service = StoryArcPlacementSyncService()
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    async with sec_db() as session:
+        session.add(SystemConfig(key="utility_trash_folder", value=str(trash)))
+        await service.update_policy(
+            session,
+            arc,
+            expected_revision=int(ids["revision"]),
+            proposal=StoryArcPlacementPolicyInput(
+                mode="copy",
+                target_library_root_id=int(ids["root"]),
+                destination_root=str(ids["destination"]),
+                synchronize=True,
+            ),
+        )
+        synced = await service.sync_membership(session, arc, member)
+        assert synced.placement
+        target = Path(synced.placement.placement_path)
+        source = Path(str(ids["canonical"]))
+        source.write_bytes(b"the newer library comic")
+        f = await session.scalar(select(LibraryFile))
+        f.file_size = source.stat().st_size
+        await enqueue_story_arc_sync_work(session, f)
+        await session.commit()
+    result = await process_story_arc_sync_work(session_factory=sec_db, discover=False)
+    assert result.failed == 1
+    async with sec_db() as session:
+        work = await session.scalar(
+            select(StoryArcSyncWork).where(StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED)
+        )
+        assert work
+        url = f"/story-arcs/{arc}/file-sync/{work.id}/replacement"
+    status = f"/story-arcs/{arc}/file-sync"
+    listing = await authenticated_client.get(status)
+    assert "1 changed copy needs review" in listing.text
+    assert ">1 review</span>" in listing.text
+    page = await authenticated_client.get(f"/story-arcs/{arc}")
+    assert ">1 review</span>" in page.text
+    assert "DC One Million" in listing.text and url in listing.text
+    assert "Recheck and retry" not in listing.text
+    preview = await authenticated_client.get(url)
+    assert "Replace arc copy" in preview.text
+    assert target.read_bytes() == b"canonical story arc issue"
+    token = unescape(re.search(r'name="preview_token" value="([^"]+)"', preview.text)[1])
+    denied = await authenticated_client.post(url, data={"preview_token": token})
+    assert denied.status_code == 403
+    done = await authenticated_client.post(
+        url, data={"preview_token": token}, headers=_csrf_header_for(authenticated_client)
+    )
+    assert "1 of 1 synchronized" in done.text
+    assert target.read_bytes() == source.read_bytes() == b"the newer library comic"
+
+
 async def test_monitor_help_uses_shared_tooltip_and_screen_reader_description(
     authenticated_client: AsyncClient,
     sec_db: async_sessionmaker[AsyncSession],

@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func, select, true, update
+from sqlalchemy import func, or_, select, true, update
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
+from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
+from pullbox.models.series import Series
 from pullbox.models.story_arc import (
     IssueStoryArc,
     StoryArc,
@@ -33,6 +35,7 @@ from pullbox.services.story_arc_sync_queue import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import Select
+    from sqlalchemy.sql.elements import ColumnElement
 
 RETRY_BATCH_SIZE = 200
 
@@ -60,6 +63,14 @@ def current_story_arc_sync_work_ids(
 
 
 @dataclass(frozen=True)
+class ChangedCopyItem:
+    work_id: int
+    chapter: int
+    series: str
+    number: str
+
+
+@dataclass(frozen=True)
 class StoryArcFileSyncStatus:
     arc_id: int
     revision: int
@@ -71,6 +82,8 @@ class StoryArcFileSyncStatus:
     failed: int
     destination_failures: int
     review_count: int
+    changed_count: int = 0
+    changed_copies: tuple[ChangedCopyItem, ...] = ()
 
     @property
     def percent(self) -> int:
@@ -93,14 +106,38 @@ async def load_story_arc_file_sync_status(
     ).all()
     counts: dict[StoryArcSyncWorkState, int] = {}
     destination_failures = 0
+    changed_count = 0
     for state, code, count in rows:
         counts[state] = counts.get(state, 0) + count
+        if state == StoryArcSyncWorkState.FAILED and code == "managed_copy_review_required":
+            changed_count += count
         if state == StoryArcSyncWorkState.FAILED and code in {
             "root_unavailable",
             "destination_root_unavailable",
             "target_library_root_unavailable",
         }:
             destination_failures += count
+    changed: tuple[ChangedCopyItem, ...] = ()
+    if changed_count:
+        items = await session.execute(
+            select(
+                StoryArcSyncWork.id,
+                IssueStoryArc.sequence_number,
+                Series.title,
+                Issue.issue_number_text,
+                Issue.issue_number,
+            )
+            .join(IssueStoryArc, IssueStoryArc.id == StoryArcSyncWork.issue_story_arc_id)
+            .join(Issue, Issue.id == IssueStoryArc.issue_id)
+            .join(Series, Series.id == Issue.series_id)
+            .where(*_changed_copy_conditions(story_arc_id))
+            .order_by(IssueStoryArc.sequence_number, StoryArcSyncWork.id)
+            .limit(RETRY_BATCH_SIZE)
+        )
+        changed = tuple(
+            ChangedCopyItem(w, n, title, number or f"{numeric:g}")
+            for w, n, title, number, numeric in items
+        )
     return StoryArcFileSyncStatus(
         arc_id=arc.id,
         revision=arc.revision,
@@ -119,7 +156,60 @@ async def load_story_arc_file_sync_status(
         failed=counts.get(StoryArcSyncWorkState.FAILED, 0),
         destination_failures=destination_failures,
         review_count=await _load_review_count(session, story_arc_id),
+        changed_count=changed_count,
+        changed_copies=changed,
     )
+
+
+def _changed_copy_conditions(story_arc_id: int | None) -> tuple[ColumnElement[bool], ...]:
+    return (
+        StoryArcSyncWork.id.in_(current_story_arc_sync_work_ids(story_arc_id)),
+        StoryArcSyncWork.state == StoryArcSyncWorkState.FAILED,
+        StoryArcSyncWork.last_error_code == "managed_copy_review_required",
+    )
+
+
+def separate_placement_review(arc_id: int | None = None) -> ColumnElement[bool]:
+    """A changed copy and its current failed sync describe a single decision."""
+    return or_(
+        StoryArcPlacement.last_result["error_code"]
+        .as_string()
+        .is_distinct_from("managed_copy_review_required"),
+        ~select(StoryArcSyncWork.id)
+        .where(
+            StoryArcSyncWork.issue_story_arc_id == StoryArcPlacement.issue_story_arc_id,
+            *_changed_copy_conditions(arc_id),
+        )
+        .correlate(StoryArcPlacement)
+        .exists(),
+    )
+
+
+async def changed_copy_member(session: AsyncSession, arc_id: int, work_id: int) -> int:
+    member = await session.scalar(
+        select(StoryArcSyncWork.issue_story_arc_id).where(
+            StoryArcSyncWork.id == work_id, *_changed_copy_conditions(arc_id)
+        )
+    )
+    if member is None:
+        raise ValidationError("This file no longer needs this review. Refresh the arc file list.")
+    return member
+
+
+async def finish_changed_copy_work(session: AsyncSession, arc_id: int, work_id: int) -> None:
+    await session.execute(
+        update(StoryArcSyncWork)
+        .where(StoryArcSyncWork.id == work_id, *_changed_copy_conditions(arc_id))
+        .values(
+            state=StoryArcSyncWorkState.COMPLETED,
+            last_error_code=None,
+            last_error_category=None,
+            last_error_detail=None,
+            last_result={"schema_version": 1, "outcome": "replaced_after_review"},
+            updated_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
 
 
 async def _load_review_count(session: AsyncSession, story_arc_id: int) -> int:
@@ -147,6 +237,7 @@ async def _load_review_count(session: AsyncSession, story_arc_id: int) -> int:
         .join(IssueStoryArc, IssueStoryArc.id == StoryArcPlacement.issue_story_arc_id)
         .where(
             IssueStoryArc.story_arc_id == story_arc_id,
+            separate_placement_review(story_arc_id),
             StoryArcPlacement.state.in_(
                 (
                     StoryArcPlacementState.MISSING,

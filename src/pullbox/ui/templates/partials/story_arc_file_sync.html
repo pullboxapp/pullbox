@@ -9,8 +9,24 @@
       {% if file_sync_message %}<p role="status" class="text-sm text-pb-text-sec">{{ file_sync_message }}</p>{% endif %}
       {% if file_sync.destination_failures %}
         <p class="text-sm text-pb-warning">{{ file_sync.destination_failures }} files could not synchronize because the destination folder was unavailable. Check permissions and the mount for <span class="font-mono break-all">{{ file_sync.destination }}</span>, then recheck and retry.</p>
-      {% elif file_sync.failed %}
-        <p class="text-sm text-pb-warning">{{ file_sync.failed }} files could not synchronize. Recheck and retry without changing the originals. Existing files will not be overwritten.</p>
+      {% elif file_sync.failed > file_sync.changed_count %}
+        <p class="text-sm text-pb-warning">{{ file_sync.failed - file_sync.changed_count }} files could not synchronize. Recheck and retry without changing the originals. Existing files will not be overwritten.</p>
+      {% endif %}
+      {% if file_sync.changed_count %}
+        <p class="text-sm text-pb-warning">{{ file_sync.changed_count }} changed {{ 'copy needs' if file_sync.changed_count == 1 else 'copies need' }} review. Rechecking alone will not replace an arc copy.</p>
+        <ul class="space-y-2">
+          {% for item in file_sync.changed_copies %}
+            <li>
+              <span class="text-sm">Chapter {{ item.chapter }}: {{ item.series }} #{{ item.number }}</span>
+              <button type="button" class="btn-secondary btn-sm"
+                      hx-get="/story-arcs/{{ file_sync.arc_id }}/file-sync/{{ item.work_id }}/replacement"
+                      hx-target="#arc-copy-review-{{ item.work_id }}" hx-push-url="false"
+                      hx-disabled-elt="this" hx-indicator="find .htmx-indicator">Preview replacement<span class="htmx-indicator ml-2" aria-hidden="true">...</span></button>
+              <div id="arc-copy-review-{{ item.work_id }}" aria-live="polite"></div>
+            </li>
+          {% endfor %}
+        </ul>
+        {% if file_sync.changed_count > file_sync.changed_copies|length %}<p class="text-xs text-pb-text-sec">Showing the first {{ file_sync.changed_copies|length }} changed copies.</p>{% endif %}
       {% endif %}
       {% if file_sync.pending %}
         <div class="app-progress">
@@ -27,7 +43,7 @@
               hx-target="#story-arc-file-sync" hx-swap="morph:outerHTML"
               hx-disabled-elt="find button" hx-indicator="find .htmx-indicator">
           <input type="hidden" name="expected_revision" value="{{ file_sync.revision }}">
-          <button type="submit" class="btn-secondary btn-sm">Recheck and retry<span class="htmx-indicator ml-2" aria-hidden="true">...</span></button>
+          <button type="submit" class="btn-secondary btn-sm">{{ 'Recheck without replacing' if file_sync.changed_count == file_sync.failed else 'Recheck and retry' }}<span class="htmx-indicator ml-2" aria-hidden="true">...</span></button>
         </form>
       {% endif %}
     </div>
