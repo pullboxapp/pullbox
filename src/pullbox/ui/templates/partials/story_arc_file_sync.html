@@ -43,7 +43,7 @@
               hx-target="#story-arc-file-sync" hx-swap="morph:outerHTML"
               hx-disabled-elt="find button" hx-indicator="find .htmx-indicator">
           <input type="hidden" name="expected_revision" value="{{ file_sync.revision }}">
-          <button type="submit" class="btn-secondary btn-sm">{{ 'Recheck without replacing' if file_sync.changed_count == file_sync.failed else 'Recheck and retry' }}<span class="htmx-indicator ml-2" aria-hidden="true">...</span></button>
+          <button type="submit" class="btn-ghost btn-sm">{{ 'Recheck without replacing' if file_sync.changed_count == file_sync.failed else 'Recheck and retry' }}<span class="htmx-indicator ml-2" aria-hidden="true">...</span></button>
         </form>
       {% endif %}
     </div>

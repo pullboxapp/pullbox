@@ -246,7 +246,7 @@ async def test_arc_file_retry_is_csrf_protected_idempotent_and_background_only(
     assert (
         "1 files could not synchronize because the destination folder was unavailable" in page.text
     )
-    assert "Recheck and retry" in page.text
+    assert '<button type="submit" class="btn-ghost btn-sm">Recheck and retry<' in page.text
     assert page.text.count('id="story-arc-review-badge"') == 1
     assert page.text.count('id="story-arc-review-footer"') == 1
     url = f"/story-arcs/{arc_id}/file-sync/retry"
@@ -327,6 +327,9 @@ async def test_changed_copy_review_previews_one_work_item_before_confirmation(
     assert ">1 review</span>" in page.text
     assert "DC One Million" in listing.text and url in listing.text
     assert "Recheck and retry" not in listing.text
+    assert (
+        '<button type="submit" class="btn-ghost btn-sm">Recheck without replacing<' in listing.text
+    )
     preview = await authenticated_client.get(url)
     assert "Replace arc copy" in preview.text
     assert target.read_bytes() == b"canonical story arc issue"
