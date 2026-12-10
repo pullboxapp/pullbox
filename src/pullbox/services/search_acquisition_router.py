@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, literal, select
 from sqlalchemy.orm import selectinload
 
 from pullbox.core.exceptions import ProviderError
@@ -19,6 +19,8 @@ from pullbox.models.direct_acquisition import (
     DirectProviderState,
 )
 from pullbox.models.download import DownloadState
+from pullbox.models.issue import Issue
+from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.services.direct_acquisition_planner_service import (
     DirectAcquisitionPlanningError,
     DirectAcquisitionPlanningResult,
@@ -287,7 +289,7 @@ async def route_search_acquisition(
             raise RuntimeError("Selected direct result is unavailable.")
         discovery = next(item for item in discoveries if item.result is direct_result)
         if not auto_grab:
-            await _queue_direct_semantic_review(
+            created = await _queue_direct_semantic_review(
                 session,
                 target.issue_id,
                 discovery.attempt_id,
@@ -296,8 +298,8 @@ async def route_search_acquisition(
             )
             return SearchAcquisitionRoutingResult(
                 0,
-                1,
-                "intervention",
+                int(created),
+                "intervention" if created else "pending_exists",
                 confidence,
                 "direct",
                 tuple(notices),
@@ -442,16 +444,69 @@ def _indexer_failure_notice(indexer_name: str) -> str:
     return f"{indexer_name} could not be queued; continuing with other sources."
 
 
+async def _existing_direct_review(
+    session: AsyncSession, attempt: DirectAcquisitionAttempt
+) -> int | None:
+    # SQLite already holds the discovery write lock. On PostgreSQL serialize by
+    # issue without conflicting with the foreign-key locks on the discoveries.
+    await session.execute(
+        select(Issue.id).where(Issue.id == attempt.issue_id).with_for_update(key_share=True)
+    )
+    owner = DirectAcquisitionAttempt
+    rows = await session.execute(
+        select(PendingMatch.id, owner.requested_coverage)
+        .select_from(owner)
+        .join(
+            PendingMatch,
+            PendingMatch.download_url
+            == literal("pullbox-direct://attempt/") + cast(owner.id, String),
+        )
+        .where(
+            PendingMatch.issue_id == attempt.issue_id,
+            PendingMatch.status == PendingMatchStatus.PENDING,
+            PendingMatch.match_details["source_kind"].as_string() == "direct",
+            owner.issue_id == attempt.issue_id,
+            owner.provider_config_id == attempt.provider_config_id,
+            owner.provider_identity == attempt.provider_identity,
+            owner.provider_candidate_id == attempt.provider_candidate_id,
+            owner.state == DirectAcquisitionState.INTERVENTION,
+            owner.failure_class == DirectArtifactFailureClass.USER_ACTION,
+            owner.failure_code == "semantic_review_required",
+            owner.plan_revision == 0,
+            owner.library_file_id.is_(None),
+            owner.started_at.is_(None),
+            owner.replace_existing_file == attempt.replace_existing_file,
+            ~owner.artifact_attempts.any(),
+        )
+        .order_by(PendingMatch.id)
+    )
+    return next((pid for pid, coverage in rows if coverage == attempt.requested_coverage), None)
+
+
 async def _queue_direct_semantic_review(
     session: AsyncSession,
     issue_id: int,
     attempt_id: int,
     result: DirectValidatedCandidate | None,
     intervention_service: InterventionServiceLike,
-) -> None:
+) -> bool:
     attempt = await session.get(DirectAcquisitionAttempt, attempt_id)
     if attempt is None or result is None:
         raise RuntimeError("Selected direct result is unavailable.")
+    if (pending_id := await _existing_direct_review(session, attempt)) is not None:
+        transition_acquisition(attempt, DirectAcquisitionState.CANCELLED)
+        attempt.failure_code = "duplicate_review_superseded"
+        advance_acquisition_progress(
+            attempt,
+            revision=attempt.progress_revision + 1,
+            snapshot={
+                "schema_version": 1,
+                "stage": "cancelled",
+                "failure_code": attempt.failure_code,
+                "superseded_by_pending_id": pending_id,
+            },
+        )
+        return False
     transition_acquisition(attempt, DirectAcquisitionState.INTERVENTION)
     attempt.failure_class = DirectArtifactFailureClass.USER_ACTION
     attempt.failure_code = "semantic_review_required"
@@ -466,6 +521,7 @@ async def _queue_direct_semantic_review(
         },
     )
     await intervention_service.create_direct_pending_match(session, issue_id, attempt_id, result)
+    return True
 
 
 async def _fail_direct_attempt(

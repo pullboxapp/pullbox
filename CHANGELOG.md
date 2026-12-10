@@ -341,6 +341,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Repeat direct-provider searches now reuse an open Intervention review for the
+  same release, issue, and requested coverage instead of listing it twice.
+  Different releases and download recovery items remain separate.
+
 - On series pages, **Rescan folder** and **Rescan results** now match the
   width of the surrounding action buttons.
 

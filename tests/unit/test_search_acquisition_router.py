@@ -27,6 +27,7 @@ from pullbox.models.direct_acquisition import (
 )
 from pullbox.models.download import DownloadState
 from pullbox.models.issue import Issue, IssueStatus, IssueType
+from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.models.series import Series, SeriesStatus, SeriesType
 from pullbox.providers.base import ReleaseResult
@@ -38,6 +39,7 @@ from pullbox.services.direct_search_coordinator import (
     DirectValidatedCandidate,
     search_direct_issue_target,
 )
+from pullbox.services.intervention_service import InterventionService
 from pullbox.services.release_validator import ReleaseValidator
 from pullbox.services.search_acquisition_router import route_search_acquisition
 from pullbox.services.search_targets import IssueSearchOutcome, IssueSearchTarget
@@ -300,6 +302,83 @@ async def test_wrong_year_direct_issue_is_not_queued_grabbed_or_blocklisted(
     assert (result.action_status, result.grabbed, result.queued) == ("no_match", 0, 0)
     intervention.create_direct_pending_match.assert_not_awaited()
     planner.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "difference", ["none", "candidate", "coverage", "provider", "resolved", "recovery"]
+)
+async def test_repeated_direct_search_reuses_only_identical_open_semantic_review(
+    db_factory: async_sessionmaker[AsyncSession], difference: str
+) -> None:
+    target, provider, log_id = await _seed(db_factory)
+    outcome = _outcome(target, provider)
+    runner = SimpleNamespace(dispatch=AsyncMock())
+    async with db_factory() as session:
+        first = await route_search_acquisition(
+            session,
+            outcome=outcome,
+            search_log_id=log_id,
+            eval_kwargs={},
+            type_thresholds={"issue": "never"},
+            download_service=AsyncMock(),
+            intervention_service=InterventionService(),
+            runner=runner,
+        )
+        assert first.queued == 1
+        original = (await session.scalars(select(PendingMatch))).one()
+        owner = (await session.scalars(select(DirectAcquisitionAttempt))).one()
+        if difference == "candidate":
+            owner.provider_candidate_id = "different-edition-same-display-title"
+        elif difference == "coverage":
+            owner.requested_coverage = {"issue_numbers": ["1", "2"]}
+        elif difference == "provider":
+            owner.provider_identity = "another-provider"
+        elif difference == "resolved":
+            original.status = PendingMatchStatus.EXPIRED
+        elif difference == "recovery":
+            owner.failure_code = "metadata_review_required"
+        original_details = dict(original.match_details)
+        other_log = SearchLog(
+            issue_id=target.issue_id,
+            series_title=target.series_title,
+            issue_number=target.issue_number,
+            search_type=SearchType.AUTOMATED,
+        )
+        session.add(other_log)
+        await session.commit()
+    async with db_factory() as session:
+        second = await route_search_acquisition(
+            session,
+            outcome=outcome,
+            search_log_id=other_log.id,
+            eval_kwargs={},
+            type_thresholds={"issue": "never"},
+            download_service=AsyncMock(),
+            intervention_service=InterventionService(),
+            runner=runner,
+        )
+        await session.commit()
+    async with db_factory() as session:
+        rows = (await session.scalars(select(PendingMatch).order_by(PendingMatch.id))).all()
+        attempts = (
+            await session.scalars(
+                select(DirectAcquisitionAttempt).order_by(DirectAcquisitionAttempt.id)
+            )
+        ).all()
+        assert len(attempts) == 2
+        assert rows[0].id == original.id and rows[0].match_details == original_details
+        assert attempts[0].state == DirectAcquisitionState.INTERVENTION
+        if difference == "none":
+            assert (second.queued, second.action_status) == (0, "pending_exists")
+            assert len(rows) == 1 and rows[0].status == PendingMatchStatus.PENDING
+            assert attempts[1].state == DirectAcquisitionState.CANCELLED
+            assert attempts[1].progress_snapshot["superseded_by_pending_id"] == original.id
+        else:
+            assert (second.queued, second.action_status) == (1, "intervention")
+            assert len(rows) == 2 and rows[1].status == PendingMatchStatus.PENDING
+        assert not (await session.scalars(select(BlocklistEntry))).all()
+        assert not (await session.scalars(select(DirectArtifactAttempt))).all()
+        runner.dispatch.assert_not_awaited()
 
 
 async def test_direct_result_below_threshold_becomes_durable_intervention(
