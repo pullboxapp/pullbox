@@ -882,7 +882,9 @@ class ComicVineProvider:
 
         return _series_metadata_from_item(item, fallback_provider_id=provider_id)
 
-    async def get_series_batch(self, provider_ids: Sequence[str]) -> dict[str, SeriesMetadata]:
+    async def get_series_batch(
+        self, provider_ids: Sequence[str], *, strict_response: bool = False
+    ) -> dict[str, SeriesMetadata]:
         """Fetch volume profiles in bounded ID-filter batches."""
         normalized = _normalize_bulk_provider_ids(provider_ids)
         found: dict[str, SeriesMetadata] = {}
@@ -900,8 +902,24 @@ class ComicVineProvider:
                     "offset": 0,
                 },
             )
-            for raw_item in data.get("results", []):
+            rows = data.get("results", [])
+            if strict_response and (
+                not isinstance(rows, list)
+                or len(rows) != len(batch)
+                or data.get("number_of_total_results") != len(batch)
+                or data.get("number_of_page_results", len(batch)) != len(batch)
+                or data.get("offset", 0) != 0
+            ):
+                raise ValueError("Incomplete ComicVine series batch")
+            for raw_item in rows:
                 item = raw_item if isinstance(raw_item, dict) else {}
+                if strict_response and (
+                    str(item.get("id")) not in batch
+                    or str(item["id"]) in found
+                    or not isinstance(item.get("name"), str)
+                    or not item["name"].strip()
+                ):
+                    raise ValueError("Invalid ComicVine series batch")
                 metadata = _series_metadata_from_item(item, fallback_provider_id="")
                 if metadata.provider_id in batch:
                     found[metadata.provider_id] = metadata

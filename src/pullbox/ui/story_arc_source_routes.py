@@ -226,7 +226,10 @@ async def source_refresh_preview(
         current = await current_selection(session, selection.source, selection.external_id)
         revision = current.source_revision
         preview = await fetch_current_arc_catalog(
-            session, current, gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled
+            session,
+            current,
+            gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
+            refresh_existing=True,
         )
         changes = await catalog_writer(preview).preview_refresh(session, arc_id, preview)
         if not error:
@@ -295,7 +298,10 @@ async def source_refresh(
             library_root_id=library_root_id,
         )
         preview = await fetch_current_arc_catalog(
-            session, decision, gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled
+            session,
+            decision,
+            gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
+            refresh_existing=True,
         )
         async with source_arc_refresh_transaction(session, arc_id, preview, decision) as result:
             destination = f"/story-arcs/{arc_id}?notice=catalog-refreshed"

@@ -540,6 +540,28 @@ async def test_get_series_batch_chunks_ids_and_preserves_requested_identity() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rows,total",
+    [
+        ([{"id": 1, "name": "One"}], 1),
+        ([{"id": 1, "name": "One"}, {"id": 1, "name": "Again"}], 2),
+        ([{"id": 1, "name": "One"}, {"id": 3, "name": "Unexpected"}], 2),
+        ([{"id": 1, "name": "One"}, {"id": 2}], 2),
+        ([{"id": 1, "name": "One"}, {"id": 2, "name": "  "}], 2),
+        ([{"id": 1, "name": "One"}, {"id": 2, "name": "Two"}], 3),
+    ],
+)
+async def test_strict_volume_batch_rejects_incomplete_or_ambiguous_response(rows, total):
+    provider = ComicVineProvider("fixture")
+    provider._request = AsyncMock(return_value={"results": rows, "number_of_total_results": total})
+    try:
+        with pytest.raises(ValueError, match="batch"):
+            await provider.get_series_batch(("1", "2"), strict_response=True)
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
 async def test_get_issue_maps_issue_metadata_creators_and_story_arcs() -> None:
     provider = ComicVineProvider(api_key="issue-test-key", rate_limit=999_999)
     provider._request = AsyncMock(  # type: ignore[method-assign]

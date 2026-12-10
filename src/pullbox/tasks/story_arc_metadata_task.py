@@ -181,6 +181,7 @@ async def _refresh_arc(factory: async_sessionmaker[AsyncSession], arc_id: int) -
                     target.external_id,
                     source_revision=target.source_revision,
                     timeout=min(120, remaining),
+                    refresh_existing=True,
                 )
                 break
             except StoryArcSourceError as exc:

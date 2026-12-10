@@ -348,6 +348,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Comic Vine Story Arc refreshes check multiple parent series in one request per
+  100 series. An incomplete or inconsistent response leaves the reading order unchanged.
+
 - A complete Story Arc update check with no membership changes clears an older
   provider-read warning without modifying chapters or files. Failed scheduled
   checks report the source's reason and retry time when known.

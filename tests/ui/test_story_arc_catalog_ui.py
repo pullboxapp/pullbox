@@ -20,7 +20,7 @@ from pullbox.models.config import SystemConfig
 from pullbox.models.library import LibraryRoot
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.story_arc import IssueStoryArc, StoryArc
-from pullbox.providers.metadata.comicvine import ComicVineError
+from pullbox.providers.metadata.comicvine import ComicVineError, ComicVineProvider
 from pullbox.providers.story_arcs import StoryArcSearchResult
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from pullbox.services.story_arc_catalog import StoryArcCatalogService
@@ -710,6 +710,72 @@ async def test_refresh_page_contract_and_read_only_results(
             select(IssueStoryArc).order_by(IssueStoryArc.sequence_number)
         )
         assert [member.source_issue_id for member in members] == ["102", "101"]
+
+
+@pytest.mark.parametrize("partial", [False, True])
+async def test_refresh_checks_civil_war_sized_parent_set_in_one_request(
+    authenticated_client, sec_db, catalog_provider, tmp_path, monkeypatch, partial
+):
+    ids = tuple(str(i) for i in range(101, 224))
+    parents = tuple(str(i) for i in range(501, 540))
+    catalog_provider.metadata = replace(
+        catalog_provider.metadata, issue_provider_ids=ids, declared_issue_count=len(ids)
+    )
+    original_issues = catalog_provider.get_story_arc_issues
+
+    async def cross_series(issue_ids):
+        return [
+            replace(row, series_provider_id=parents[(int(row.provider_id) - 101) % len(parents)])
+            for row in await original_issues(issue_ids)
+        ]
+
+    monkeypatch.setattr(catalog_provider, "get_story_arc_issues", cross_series)
+    service = StoryArcCatalogService(catalog_provider)
+    initial = await service.preview("42")
+    root_id = await _root(sec_db, str(tmp_path))
+    warning = {"code": "source_unavailable", "checked_at": "2026-12-10T01:30:43+00:00"}
+    async with sec_db.begin() as session:
+        arc = await service.add(
+            session,
+            initial,
+            ordered_issue_provider_ids=list(reversed(ids)),
+            library_root_id=root_id,
+        )
+        arc.diagnostics = {**arc.diagnostics, "provider_refresh_error": warning}
+        arc_id, revision = arc.id, arc.revision
+
+    # Keep the actual volume parsing; substitute only the external response.
+    volumes = [{"id": int(k), "name": "Exact Comics"} for k in reversed(parents)]
+    if partial:
+        volumes.pop()
+    batch_provider = ComicVineProvider("fixture")
+    request = AsyncMock(return_value={"results": volumes, "number_of_total_results": len(volumes)})
+    monkeypatch.setattr(batch_provider, "_request", request)
+    monkeypatch.setattr(
+        catalog_provider, "get_series_batch", batch_provider.get_series_batch, raising=False
+    )
+    single = AsyncMock(wraps=catalog_provider.get_series)
+    monkeypatch.setattr(catalog_provider, "get_series", single)
+    try:
+        response = await authenticated_client.get(f"/story-arcs/{arc_id}/catalog-refresh")
+    finally:
+        await batch_provider.close()
+    assert response.status_code == 200
+    request.assert_awaited_once()
+    path, params = request.await_args.args
+    assert path == "/volumes/" and params["filter"] == "id:" + "|".join(parents)
+    single.assert_not_awaited()
+    assert ("This story arc is up to date" in response.text) is not partial
+    async with sec_db() as session:
+        arc = await session.get(StoryArc, arc_id)
+        assert arc.revision == revision
+        assert arc.diagnostics["provider_refresh_error"] == (warning if partial else None)
+        saved = await session.scalars(
+            select(IssueStoryArc.source_issue_id)
+            .where(IssueStoryArc.story_arc_id == arc_id)
+            .order_by(IssueStoryArc.sequence_number)
+        )
+        assert list(saved) == list(reversed(ids))
 
 
 async def test_manual_arc_search_is_authenticated_csrf_protected_and_active_only(

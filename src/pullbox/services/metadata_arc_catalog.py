@@ -20,7 +20,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
-from pullbox.services.metadata_source_reads import source_id
+from pullbox.services.metadata_source_reads import PAGE_SIZE, read_comicvine_parent_batch, source_id
 from pullbox.services.story_arc_catalog_types import (
     SourceArcCatalogEvidence,
     StoryArcCatalogError,
@@ -78,6 +78,7 @@ async def fetch_source_arc_catalog(
     *,
     source_revision: int,
     timeout: float = 120,
+    refresh_existing: bool = False,
 ) -> StoryArcCatalogPreview:
     """Fetch all members and parents without opening a database transaction."""
     identifier = source_id(source, MetadataEntityKind.STORY_ARC, external_id)
@@ -161,10 +162,16 @@ async def fetch_source_arc_catalog(
                 raise StoryArcCatalogError(
                     "catalog_limit_exceeded", "This arc exceeds the supported parent-series limit"
                 )
-            parents = []
-            for parent_id in parent_ids:
-                parent = _required(await registry.series(source, parent_id))
-                parents.append(parent.model_copy(deep=True))
+            parents: list[ProviderSeriesRead] = []
+            if refresh_existing and source is MetadataSource.COMICVINE_API and len(parent_ids) > 1:
+                for start in range(0, len(parent_ids), PAGE_SIZE):
+                    batch = parent_ids[start : start + PAGE_SIZE]
+                    rows = _required(await read_comicvine_parent_batch(registry, batch))
+                    parents.extend(row.model_copy(deep=True) for row in rows)
+            else:
+                for parent_id in parent_ids:
+                    parent = _required(await registry.series(source, parent_id))
+                    parents.append(parent.model_copy(deep=True))
             return project_source_arc_catalog(
                 SourceArcCatalogEvidence(arc.model_copy(deep=True), tuple(members), tuple(parents)),
                 source_revision,

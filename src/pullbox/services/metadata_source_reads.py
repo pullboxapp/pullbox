@@ -43,6 +43,13 @@ class SeriesDetailAdapter(Protocol):
 
 
 @runtime_checkable
+class SeriesBatchAdapter(Protocol):
+    async def series_batch(
+        self, identifiers: tuple[str, ...]
+    ) -> MetadataFetch[list[ProviderSeriesRead]]: ...
+
+
+@runtime_checkable
 class IssueDetailAdapter(Protocol):
     async def issue(
         self, external_id: str, *, validator: str | None = None
@@ -302,6 +309,32 @@ async def read_series(
         cache_identity=(identifier, 1),
         model=MetadataFetch[ProviderSeriesRead],
     )
+
+
+async def read_comicvine_parent_batch(
+    registry: MetadataSourceRegistry, identifiers: tuple[str, ...]
+) -> MetadataFetch[list[ProviderSeriesRead]]:
+    """A fresh volume page under the same admission and deadline as a single detail read."""
+    source = MetadataSource.COMICVINE_API
+    if not 1 <= len(identifiers) <= PAGE_SIZE or len(set(identifiers)) != len(identifiers):
+        raise ValueError("Expected one page of distinct ComicVine series")
+
+    async def operation(
+        adapter: MetadataSourceAdapter, _: str | None
+    ) -> MetadataFetch[list[ProviderSeriesRead]]:
+        if not isinstance(adapter, SeriesBatchAdapter):
+            raise MetadataSourceError(SourceStatus.UNSUPPORTED)
+        return await adapter.series_batch(identifiers)
+
+    def validate(rows: list[ProviderSeriesRead]) -> None:
+        if tuple(row.external_id for row in rows) != identifiers:
+            raise ValueError("Different ComicVine parent series")
+        for row in rows:
+            _identity(row, source, MetadataEntityKind.SERIES)
+            if not row.title.strip() or len(row.title) > 500:
+                raise ValueError("Invalid ComicVine parent series")
+
+    return await _read(registry, source, SourceCapability.SERIES_DETAILS, operation, validate, None)
 
 
 async def read_issue(

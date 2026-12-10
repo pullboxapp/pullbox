@@ -26,17 +26,19 @@ from tests.unit.test_metadata_story_arc_reads import registry as read_registry
 
 
 class CatalogAdapter(ArcAdapter):
-    def __init__(self, count=103):
-        super().__init__()
+    def __init__(self, count=103, source=Source.METRON_API):
+        super().__init__(source)
         self.members = [
             issue_row(
+                source=source,
+                identity_namespace=source.identity_namespace,
                 external_id=str(1000 + i),
                 series_external_id=str(42 + i % 2),
                 issue_number_text="50-x" if i == 0 else str(i + 1),
             )
             for i in range(count)
         ]
-        self.arc = arc_row(declared_issue_count=count)
+        self.arc = arc_row(source, declared_issue_count=count)
         self.failure = None
         self.changed = None
 
@@ -194,3 +196,39 @@ async def test_source_evidence_mutation_changes_snapshot_digest():
     preview.source_evidence.series[0].language = "fr"
     assert snapshot_fingerprint(preview) != old
     assert snapshot_fingerprint(replace(preview, source_revision=2)) != old
+
+
+@pytest.mark.parametrize("limited", [False, True])
+async def test_refresh_admits_each_parent_page_and_never_returns_a_partial_catalog(limited):
+    source = Source.COMICVINE_API
+    adapter = CatalogAdapter(101, source)
+    ids = tuple(str(500 + i) for i in range(101))
+    for issue, parent in zip(adapter.members, ids, strict=True):
+        issue.series_external_id = parent
+
+    async def volume_page(batch):
+        await adapter._call("volume_page", batch)
+        if limited and batch == ids[100:]:
+            raise MetadataSourceError(SourceStatus.RATE_LIMITED, 60)
+        return MetadataFetch(status=SourceStatus.OK, data=[row(source, key) for key in batch])
+
+    adapter.series_batch = volume_page
+    call = fetch_source_arc_catalog(
+        registry(adapter), source, "42", source_revision=1, refresh_existing=True
+    )
+    if limited:
+        with pytest.raises(StoryArcCatalogError) as result:
+            await call
+        assert result.value.source_status is SourceStatus.RATE_LIMITED
+        assert result.value.retry_after_seconds == 60
+    else:
+        preview = await call
+        assert tuple(parent.provider_id for parent in preview.series) == ids
+    assert adapter.calls == [
+        ("arc", "42"),
+        ("members", 1),
+        ("members", 2),
+        ("volume_page", ids[:100]),
+        ("volume_page", ids[100:]),
+    ]
+    assert adapter.closed == len(adapter.calls)

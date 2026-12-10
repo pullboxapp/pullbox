@@ -253,6 +253,18 @@ class ComicVineApiSource:
 
         return await _fetch(read)
 
+    async def series_batch(
+        self, identifiers: tuple[str, ...]
+    ) -> MetadataFetch[list[ProviderSeriesRead]]:
+        source = MetadataSource.COMICVINE_API
+        ids = tuple(_cv_id(value, MetadataEntityKind.SERIES) for value in identifiers)
+
+        async def read() -> list[ProviderSeriesRead]:
+            rows = await self.provider.get_series_batch(ids, strict_response=True)
+            return [normalize.series(source, rows[value], value) for value in ids]
+
+        return await _fetch(read)
+
     async def issue(
         self, external_id: str, *, validator: str | None = None
     ) -> MetadataFetch[ProviderIssueRead]:

@@ -21,6 +21,9 @@ async def _configure_source(session, monkeypatch, provider):
 
     provider.close = AsyncMock()
     provider.get_series = AsyncMock(side_effect=lambda value, **_: _series(value))
+    provider.get_series_batch = AsyncMock(
+        side_effect=lambda ids, **_: {value: _series(value) for value in ids}
+    )
     session.add(MetadataSourceConfig(source="comicvine_api", enabled=True, priority=1, revision=1))
     await session.commit()
     capabilities = sources.comicvine_sources()[MetadataSource.COMICVINE_API].capabilities
@@ -97,7 +100,9 @@ async def test_scheduled_discovery_is_idempotent_and_keeps_paused_arcs_and_paren
     await task.sync_story_arc_metadata()
     await task.sync_story_arc_metadata()
     assert [call.args[0] for call in provider.get_story_arc.await_args_list] == ["31"] * 4
-    assert provider.close.await_count == 8
+    assert provider.close.await_count == 6
+    assert provider.get_series_batch.await_count == 2
+    provider.get_series.assert_not_awaited()
     async with factory() as session:
         members = list(
             await session.scalars(select(IssueStoryArc).order_by(IssueStoryArc.sequence_number))
@@ -177,7 +182,8 @@ async def test_failed_arc_refresh_does_not_stop_later_arcs(db_session, tmp_path,
     monkeypatch.setattr(task, "get_session_factory", lambda: factory)
     await task.sync_story_arc_metadata()
     assert [call.args[0] for call in provider.get_story_arc.await_args_list] == ["31", "32", "32"]
-    assert provider.close.await_count == 5
+    assert provider.close.await_count == 4
+    provider.get_series_batch.assert_awaited_once_with(("21", "22"), strict_response=True)
     async with factory() as session:
         first = await session.scalar(select(StoryArc).where(StoryArc.comicvine_id == 31))
         second = await session.scalar(select(StoryArc).where(StoryArc.comicvine_id == 32))

@@ -60,7 +60,11 @@ def saved_arc_source(arc: StoryArc) -> StoryArcPreviewQuery | None:
 
 
 async def fetch_current_arc_catalog(
-    session: AsyncSession, selection: ArcCatalogSelection, *, gcd_api_enabled: bool
+    session: AsyncSession,
+    selection: ArcCatalogSelection,
+    *,
+    gcd_api_enabled: bool,
+    refresh_existing: bool = False,
 ) -> StoryArcCatalogPreview:
     """Release the request's read snapshot before bounded provider work."""
     runtime = await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled)
@@ -75,6 +79,7 @@ async def fetch_current_arc_catalog(
         selection.source,
         selection.external_id,
         source_revision=selection.source_revision,
+        refresh_existing=refresh_existing,
     )
 
 

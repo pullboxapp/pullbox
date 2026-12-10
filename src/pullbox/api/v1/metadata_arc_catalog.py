@@ -110,7 +110,10 @@ async def preview_catalog_refresh(
 ) -> ArcCatalogPreviewRead:
     try:
         preview = await fetch_current_arc_catalog(
-            session, body, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            body,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            refresh_existing=True,
         )
         return await describe_arc_catalog(session, preview, story_arc_id=story_arc_id)
     except (StoryArcServiceError, StoryArcPlacementIntegrationError) as exc:
@@ -129,7 +132,10 @@ async def refresh_catalog(
 ) -> StoryArcResponse:
     try:
         preview = await fetch_current_arc_catalog(
-            session, body, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            body,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            refresh_existing=True,
         )
         async with source_arc_refresh_transaction(session, story_arc_id, preview, body) as result:
             response = await _load_arc_response(session, result.arc.id)
