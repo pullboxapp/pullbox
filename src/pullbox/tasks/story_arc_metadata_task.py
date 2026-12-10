@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
@@ -114,7 +114,8 @@ async def _record_failure(
     arc_id: int,
     revision: int,
     targets: tuple[ArcCatalogSelection, ...],
-    code: str,
+    exc: StoryArcServiceError | SQLAlchemyError,
+    target: ArcCatalogSelection,
 ) -> None:
     async with factory() as session:
         arc = await session.scalar(
@@ -124,16 +125,25 @@ async def _record_failure(
         )
         if arc is None or await _targets(session, arc, await _registry(session)) != targets:
             return
+        now = datetime.now(UTC)
+        failure = {
+            "code": getattr(exc, "code", "provider_unavailable"),
+            "checked_at": now.isoformat(),
+            "source": target.source.value,
+            "external_id": target.external_id,
+        }
+        if isinstance(exc, StoryArcSourceError):
+            failure["source_status"] = exc.source_status.value
+            delay = exc.retry_after_seconds
+            if delay is not None and 0 < delay <= 7 * 86400:
+                failure["retry_at"] = (now + timedelta(seconds=delay)).isoformat()
         await session.execute(
             update(StoryArc)
             .where(StoryArc.id == arc_id, StoryArc.revision == revision, *_active_monitored())
             .values(
                 diagnostics={
                     **arc.diagnostics,
-                    "provider_refresh_error": {
-                        "code": code,
-                        "checked_at": datetime.now(UTC).isoformat(),
-                    },
+                    "provider_refresh_error": failure,
                 }
             )
         )
@@ -215,9 +225,7 @@ async def _refresh_arc(factory: async_sessionmaker[AsyncSession], arc_id: int) -
             # The wanted sweep rechecks monitoring, skips, dates and duplicates.
             return len(result.added_membership_ids)
     except (StoryArcServiceError, SQLAlchemyError) as exc:
-        await _record_failure(
-            factory, arc_id, revision, targets, getattr(exc, "code", "provider_unavailable")
-        )
+        await _record_failure(factory, arc_id, revision, targets, exc, target)
         raise
 
 
@@ -260,6 +268,12 @@ async def sync_story_arc_metadata() -> None:
                     "story_arc_metadata_refresh_failed",
                     story_arc_id=arc_id,
                     category=getattr(exc, "code", "provider_unavailable"),
+                    source_status=exc.source_status.value
+                    if isinstance(exc, StoryArcSourceError)
+                    else None,
+                    retry_after_seconds=exc.retry_after_seconds
+                    if isinstance(exc, StoryArcSourceError)
+                    else None,
                 )
     logger.info(
         "story_arc_metadata_refresh_done",

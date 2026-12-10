@@ -10,7 +10,11 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.story_arc import IssueStoryArc, StoryArcLifecycle
 from pullbox.providers.metadata import sources
 from pullbox.schemas.metadata_sources import SourceCapability, SourceStatus
-from pullbox.services.metadata_arc_commands import source_arc_add_transaction
+from pullbox.services.metadata_arc_commands import (
+    catalog_writer,
+    clear_verified_member_warning,
+    source_arc_add_transaction,
+)
 from pullbox.services.metadata_discovery import MetadataSourceError
 from pullbox.tasks import story_arc_metadata_task as task
 from tests.integration.metadata_identity.test_source_arc_commands import prepared
@@ -173,6 +177,49 @@ async def test_provider_failure_is_recorded_without_mutation(
         arc = await session.get(StoryArc, arc_id)
         assert arc.diagnostics["provider_refresh_error"]["code"] == "source_unavailable"
         assert len(list(await session.scalars(select(IssueStoryArc)))) == 1
+
+
+@pytest.mark.parametrize(
+    "scenario", ["same", "new_warning", "new_revision", "other_source", "root"]
+)
+async def test_no_change_preview_clears_only_its_observed_source_failure(
+    identity_probe_db, tmp_path, scenario
+):
+    _, factory, _ = identity_probe_db
+    preview, decision = await prepared(factory, tmp_path)
+    async with factory() as session, source_arc_add_transaction(session, preview, decision) as r:
+        arc_id, revision = r.arc.id, r.arc.revision
+    observed = {
+        "source": "comicvine_api" if scenario == "other_source" else preview.source.value,
+        "external_id": preview.metadata.provider_id,
+        "code": "canonical_root_required" if scenario == "root" else "source_unavailable",
+        "checked_at": "2026-12-10T01:30:00+00:00",
+    }
+    latest = (
+        {**observed, "checked_at": "2026-12-10T02:30:00+00:00"}
+        if scenario == "new_warning"
+        else observed
+    )
+    async with factory.begin() as session:
+        arc = await session.get(StoryArc, arc_id)
+        arc.diagnostics = {**arc.diagnostics, "provider_refresh_error": observed}
+    async with factory() as session:
+        changes = await catalog_writer(preview).preview_refresh(session, arc_id, preview)
+        await session.rollback()
+    async with factory.begin() as peer:
+        arc = await peer.get(StoryArc, arc_id)
+        if scenario == "new_revision":
+            arc.revision += 1
+        arc.diagnostics = {**arc.diagnostics, "provider_refresh_error": latest, "peer_note": 1}
+    async with factory() as session:
+        await clear_verified_member_warning(
+            session, warning=observed, initial_revision=revision, preview=preview, changes=changes
+        )
+    async with factory() as session:
+        arc = await session.get(StoryArc, arc_id)
+        assert arc.diagnostics["provider_refresh_error"] == (None if scenario == "same" else latest)
+        assert arc.diagnostics["peer_note"] == 1
+        assert arc.revision == revision + (scenario == "new_revision")
 
 
 async def test_scheduled_arc_enrichment_fills_gaps_without_replacing_managed_values(

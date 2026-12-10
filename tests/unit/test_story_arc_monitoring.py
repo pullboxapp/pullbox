@@ -182,5 +182,59 @@ async def test_failed_arc_refresh_does_not_stop_later_arcs(db_session, tmp_path,
         first = await session.scalar(select(StoryArc).where(StoryArc.comicvine_id == 31))
         second = await session.scalar(select(StoryArc).where(StoryArc.comicvine_id == 32))
         assert first.diagnostics["provider_refresh_error"]["code"] == "source_unavailable"
+        assert first.diagnostics["provider_refresh_error"]["source_status"] == "unavailable"
         assert second.diagnostics["provider_refresh_error"] is None
         assert list(await session.scalars(select(IssueStoryArc.story_arc_id))) == [second.id] * 2
+
+
+async def test_monitoring_records_real_comicvine_throttle_and_retry_time(db_session, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from pullbox.models.story_arc import StoryArc
+    from pullbox.providers.metadata.comicvine import ComicVineError
+    from pullbox.tasks import story_arc_metadata_task as task
+    from pullbox.ui.story_arc_presenters import _catalog_refresh_error
+    from tests.unit.test_story_arc_catalog import _provider
+
+    arc = StoryArc(name="Civil War", monitored=True, comicvine_id=40615)
+    db_session.add(arc)
+    provider = _provider()
+    provider.get_story_arc.side_effect = ComicVineError(
+        420, "private upstream text", retryable=True, retry_after_seconds=900
+    )
+    await _configure_source(db_session, monkeypatch, provider)
+    factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    monkeypatch.setattr(task, "get_session_factory", lambda: factory)
+    await task.sync_story_arc_metadata()
+    await db_session.refresh(arc)
+    error = arc.diagnostics["provider_refresh_error"]
+    assert error["source_status"] == "rate_limited"
+    assert error["source"] == "comicvine_api"
+    assert error["external_id"] == "40615"
+    retry_at = datetime.fromisoformat(error["retry_at"])
+    assert retry_at - datetime.fromisoformat(error["checked_at"]) == timedelta(seconds=900)
+    message = _catalog_refresh_error(arc)
+    assert "rate limit" in message.lower() and retry_at.strftime("%H:%M") in message
+    assert "private upstream text" not in str(error) + message
+
+
+def test_member_refresh_guidance_does_not_invent_a_cause_or_extend_a_cooldown():
+    from pullbox.models.story_arc import StoryArc
+    from pullbox.ui.story_arc_presenters import _catalog_refresh_error
+
+    arc = StoryArc(name="Civil War", comicvine_id=40615)
+    legacy = {"code": "source_unavailable", "checked_at": "2026-12-08T01:30:28+00:00"}
+    arc.diagnostics = {"provider_refresh_error": legacy}
+    assert "rate limit" not in _catalog_refresh_error(arc).lower()
+    assert "Retry after" not in _catalog_refresh_error(arc)
+    arc.diagnostics = {
+        "provider_refresh_error": {
+            **legacy,
+            "source": "metron_api",
+            "source_status": "timeout",
+            "retry_at": "2020-01-01T00:00:00+00:00",
+        }
+    }
+    message = _catalog_refresh_error(arc)
+    assert "Metron member refresh timed out" in message
+    assert "Check for updates to retry" in message and "Retry after" not in message

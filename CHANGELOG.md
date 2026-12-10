@@ -348,6 +348,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A complete Story Arc update check with no membership changes clears an older
+  provider-read warning without modifying chapters or files. Failed scheduled
+  checks report the source's reason and retry time when known.
+
 - Story Arc file rechecks recognize checksum-verified copies after a filesystem
   device number changes without rewriting them. When the library comic really
   changed, preview an individual managed copy before replacing it. The previous

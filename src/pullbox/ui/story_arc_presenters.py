@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
@@ -10,6 +11,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import joinedload
 
 from pullbox.core.db_utils import escape_like
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.publisher import Publisher
 from pullbox.models.story_arc import (
@@ -21,8 +23,10 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
 )
 from pullbox.models.story_arc_sync import StoryArcSyncWork, StoryArcSyncWorkState
+from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 from pullbox.services.cover_url_service import build_story_arc_cover_url
 from pullbox.services.library_root_management import list_library_roots
+from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.reading_query_service import (
     ReadingStateProjection,
     load_story_arc_reading_aggregates,
@@ -1082,6 +1086,8 @@ async def load_story_arc_detail(
 
 
 def _catalog_refresh_error(arc: StoryArc) -> str | None:
+    from pullbox.ui.metadata_series_search import SOURCE_LABELS
+
     error = (arc.diagnostics or {}).get("provider_refresh_error")
     if not isinstance(error, dict):
         return None
@@ -1090,10 +1096,38 @@ def _catalog_refresh_error(arc: StoryArc) -> str | None:
             "New member discovery needs an available managed library root. "
             "Check for updates to choose a root, or restore the saved root in Settings."
         )
-    return (
-        "Comic Vine member refresh didn't finish. Existing members are unchanged; "
-        "check for updates to retry."
-    )
+    try:
+        source = MetadataSource(error.get("source", ""))
+        label = SOURCE_LABELS[source]
+    except ValueError:
+        label = "Comic Vine" if arc.comicvine_id else "The metadata source"
+        source = None
+    reason = "member refresh didn't finish"
+    try:
+        status = SourceStatus(error.get("source_status", ""))
+    except ValueError:
+        status = None
+    if error.get("code") == "source_timeout" or status is SourceStatus.TIMEOUT:
+        reason = "member refresh timed out"
+    elif status is SourceStatus.RATE_LIMITED:
+        reason = "rate limited the member refresh"
+    elif status is SourceStatus.NOT_FOUND:
+        reason = "could not find a required catalog record"
+    elif source and status:
+        detail = source_access_detail(SourceOutcome(source=source, status=status))
+        if detail:
+            reason = f"member refresh didn't finish: {detail}"
+    action = "Check for updates to retry."
+    retry_at = error.get("retry_at")
+    if isinstance(retry_at, str):
+        try:
+            retry = datetime.fromisoformat(retry_at)
+        except ValueError:
+            pass
+        else:
+            if retry.tzinfo is not None and retry > datetime.now(UTC):
+                action = f"Retry after {retry.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC."
+    return f"{label} {reason}. Existing members are unchanged. {action}"
 
 
 def _catalog_diagnostic_count(arc: StoryArc, key: str) -> int:

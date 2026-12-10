@@ -657,6 +657,9 @@ async def test_refresh_page_contract_and_read_only_results(
         arc = await service.add(
             session, preview, ordered_issue_provider_ids=["102", "101"], library_root_id=root_id
         )
+        warning = {"code": "source_unavailable", "checked_at": "2026-12-08T01:30:28+00:00"}
+        arc.diagnostics = {**arc.diagnostics, "provider_refresh_error": warning}
+        before = dict(arc.diagnostics)
         await session.commit()
         arc_id, revision = arc.id, arc.revision
     if state == "changes":
@@ -699,6 +702,10 @@ async def test_refresh_page_contract_and_read_only_results(
     async with sec_db() as session:
         arc = await session.get(StoryArc, arc_id)
         assert arc is not None and arc.revision == revision
+        assert arc.diagnostics == {
+            **before,
+            "provider_refresh_error": None if state == "current" else warning,
+        }
         members = await session.scalars(
             select(IssueStoryArc).order_by(IssueStoryArc.sequence_number)
         )

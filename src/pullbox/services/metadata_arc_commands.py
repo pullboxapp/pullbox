@@ -4,6 +4,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from sqlalchemy import cast, func, literal, update
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.library_policy import load_search_on_add_default
@@ -23,7 +25,11 @@ from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.story_arc_catalog import StoryArcCatalogService
 from pullbox.services.story_arc_catalog_identity import require_catalog_source_revision
-from pullbox.services.story_arc_catalog_types import StoryArcCatalogError, StoryArcCatalogPreview
+from pullbox.services.story_arc_catalog_types import (
+    StoryArcCatalogError,
+    StoryArcCatalogPreview,
+    StoryArcCatalogRefreshPreview,
+)
 from pullbox.services.story_arc_file_defaults import load_story_arc_file_defaults
 
 
@@ -74,6 +80,52 @@ async def fetch_current_arc_catalog(
 
 def catalog_writer(preview: StoryArcCatalogPreview) -> StoryArcCatalogService:
     return StoryArcCatalogService(source=preview.source, source_revision=preview.source_revision)
+
+
+async def clear_verified_member_warning(
+    session: AsyncSession,
+    *,
+    warning: object,
+    initial_revision: int,
+    preview: StoryArcCatalogPreview,
+    changes: StoryArcCatalogRefreshPreview,
+) -> None:
+    """A verified no-change check supersedes only the failure seen before the fetch."""
+    if (
+        not isinstance(warning, dict)
+        or warning.get("code") not in {"source_unavailable", "source_timeout"}
+        or not isinstance(warning.get("checked_at"), str)
+        or warning.get("source", preview.source.value) != preview.source.value
+        or warning.get("external_id", preview.metadata.provider_id) != preview.metadata.provider_id
+        or not preview.membership_complete
+        or changes.revision != initial_revision
+        or changes.added_issue_provider_ids
+        or changes.removed_issues
+    ):
+        return
+    await require_catalog_source_revision(session, preview)
+    # Update only this JSON key: independent placement diagnostics can change
+    # without a new arc revision. The timestamp guards a newer failure on the same arc.
+    column = StoryArc.diagnostics
+    cleared = (
+        func.jsonb_set(
+            cast(column, JSONB), array(["provider_refresh_error"]), cast(literal("null"), JSONB)
+        )
+        if session.get_bind().dialect.name == "postgresql"
+        else func.json_set(column, "$.provider_refresh_error", None)
+    )
+    await session.execute(
+        update(StoryArc)
+        .where(
+            StoryArc.id == changes.story_arc_id,
+            StoryArc.revision == initial_revision,
+            column["provider_refresh_error"]["checked_at"].as_string() == warning["checked_at"],
+            column["provider_refresh_error"]["code"].as_string() == warning["code"],
+        )
+        .values(diagnostics=cleared)
+        .execution_options(synchronize_session=False)
+    )
+    await session.commit()
 
 
 async def describe_arc_catalog(

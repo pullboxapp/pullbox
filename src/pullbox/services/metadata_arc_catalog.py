@@ -43,9 +43,15 @@ class StoryArcSourceError(StoryArcCatalogError):
     ) -> None:
         self.source_status = status
         self.retry_after_seconds = retry_after_seconds
+        reason = status.value.replace("_", " ")
+        retry = (
+            f"Retry in {retry_after_seconds} seconds."
+            if retry_after_seconds is not None and retry_after_seconds > 0
+            else "Retry the preview."
+        )
         super().__init__(
             "source_unavailable",
-            message or f"Could not finish the story arc: {status.value}. Retry the preview.",
+            message or f"Could not finish the story arc: {reason}. {retry}",
         )
 
 

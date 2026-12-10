@@ -23,6 +23,7 @@ from pullbox.services.metadata_arc_catalog import GcdArcMemberListMissingError, 
 from pullbox.services.metadata_arc_commands import (
     ArcCommandResult,
     catalog_writer,
+    clear_verified_member_warning,
     describe_arc_catalog,
     fetch_current_arc_catalog,
     source_arc_add_transaction,
@@ -207,6 +208,8 @@ async def source_refresh_preview(
     error: str,
 ) -> Response:
     arc_id, name = arc.id, arc.name
+    initial_revision = arc.revision
+    warning = arc.diagnostics.get("provider_refresh_error")
     cover_src = build_story_arc_cover_url(arc)
     resource_url = (
         f"https://comicvine.gamespot.com/story-arc/4045-{selection.external_id}/"
@@ -226,6 +229,14 @@ async def source_refresh_preview(
             session, current, gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled
         )
         changes = await catalog_writer(preview).preview_refresh(session, arc_id, preview)
+        if not error:
+            await clear_verified_member_warning(
+                session,
+                warning=warning,
+                initial_revision=initial_revision,
+                preview=preview,
+                changes=changes,
+            )
     except (StoryArcServiceError, ValidationError) as exc:
         await session.rollback()
         preview, changes, message = None, None, command_message(exc)
