@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Metron access now lets you test a new or saved API token, identify the stored
+  token by its last five characters, and remove it and disable Metron in one confirmation.
+
 - Opening Issue Details from a story arc shows the library file path alongside
   that chapter's recorded copy path. Opening the issue from its series is unchanged.
 

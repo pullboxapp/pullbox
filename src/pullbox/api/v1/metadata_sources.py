@@ -22,6 +22,8 @@ from pullbox.schemas.metadata_sources import (
     GcdSignInRequest,
     MetadataFetch,
     MetadataPage,
+    MetronTokenCheck,
+    MetronTokenHint,
     ProviderIssueRead,
     SeriesAddPreviewQuery,
     SeriesDiscoveryQuery,
@@ -31,6 +33,7 @@ from pullbox.schemas.metadata_sources import (
     SeriesSearchResponse,
     SourceAccessRead,
     SourceDescriptor,
+    SourceOutcome,
     SourcePolicyRead,
     SourcePolicyWrite,
     SourcePriorityWrite,
@@ -67,7 +70,10 @@ from pullbox.services.metadata_source_reads import read_gcd_cover
 from pullbox.services.metadata_source_status import deferred_work, source_status
 from pullbox.services.metadata_sources import (
     SourceConfigurationConflictError,
+    SourceRuntime,
+    default_policy,
     load_source_runtime,
+    metron_settings_token,
     read_source_policies,
     record_source_health,
     save_source_policy,
@@ -527,6 +533,54 @@ async def search(
             if (detail := source_access_detail(outcome))
         },
     )
+
+
+@router.get("/sources/metron_api/token-hint")
+async def metron_token_hint(
+    session: DbSession, _user: InteractiveOperatorUser, response: Response
+) -> MetronTokenHint:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        revision, credential = await metron_settings_token(session, read_secret=True)
+    except ValueError:
+        raise HTTPException(409, "Cannot read the stored Metron token.") from None
+    raw = credential.get_secret_value() if credential else ""
+    return MetronTokenHint(revision=revision, suffix=raw[-5:] if len(raw) > 5 else None)
+
+
+@router.post("/sources/metron_api/test-token")
+async def check_metron_token(
+    request: Request, session: DbSession, _user: InteractiveOperatorUser
+) -> SourceOutcome:
+    # Parse privately: ordinary validation errors can include the submitted credential.
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "Use JSON to test a token.")
+    raw = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 32768:
+                raise HTTPException(413, "Token input is too large.")
+            raw.extend(chunk)
+        body = MetronTokenCheck.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(422, "Enter a valid token and settings revision.") from None
+    finally:
+        raw.clear()
+    source = MetadataSource.METRON_API
+    try:
+        revision, saved = await metron_settings_token(session, read_secret=body.credential is None)
+    except ValueError:
+        return SourceOutcome(source=source, status=SourceStatus.INVALID_CONFIG)
+    if revision != body.revision:
+        raise HTTPException(409, "Metron settings changed. Load saved settings before testing.")
+    await session.rollback()
+    # Probe only the chosen token. Do not activate the source or publish draft health.
+    policy = default_policy(source)
+    policy.enabled = True
+    credential = body.credential if body.credential is not None else saved
+    if credential is None:
+        return SourceOutcome(source=source, status=SourceStatus.UNCONFIGURED)
+    return await MetadataSourceRegistry([SourceRuntime(policy, credential)]).check(source)
 
 
 @router.post("/sources/{source}/test", response_model=SourceTestRead)

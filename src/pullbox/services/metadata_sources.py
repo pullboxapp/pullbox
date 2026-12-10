@@ -128,6 +128,24 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
     return sorted(result, key=lambda item: (item.priority, item.source.value))
 
 
+async def metron_settings_token(
+    session: AsyncSession, *, read_secret: bool
+) -> tuple[int, SecretStr | None]:
+    """Explicit operator credential actions may inspect a saved, disabled token."""
+    row = await session.scalar(
+        select(MetadataSourceConfig).where(
+            MetadataSourceConfig.source == MetadataSource.METRON_API.value
+        )
+    )
+    if row is None:
+        return 0, None
+    if not read_secret or not row.credential_secret:
+        return row.revision, None
+    if not is_encrypted(row.credential_secret):
+        raise ValueError("Invalid stored Metron credential")
+    return row.revision, SecretStr(decrypt_secret(row.credential_secret))
+
+
 def _validate(source: MetadataSource, body: SourcePolicyWrite, *, gcd_api_enabled: bool) -> None:
     if source is MetadataSource.GCD_API_V2 and body.enabled and not gcd_api_enabled:
         raise ValueError("GCD API v2 is disabled by the release feature flag")

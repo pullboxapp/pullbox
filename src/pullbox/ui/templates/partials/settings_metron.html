@@ -1,22 +1,27 @@
 <div class="mt-6" data-testid="metron-access">
-{% call section_card(title="Metron access", title_style="plain", body_class="p-0") %}
+{% call section_card(title="Metron access", eyebrow="API credentials", title_style="plain", body_class="p-0") %}
   <form @submit.prevent="saveMetron()">
     <div class="settings-rows settings-rows-align-end">
       {% call settings_row(label="Enable Metron", label_for="metron-enabled", help="Use Metron in your metadata source order. Disabling it keeps the saved token.") %}
-        <input id="metron-enabled" type="checkbox" class="checkbox-pb" x-model="metronEnabled" :disabled="busy">
+        <label class="relative inline-flex items-center">
+          <input id="metron-enabled" type="checkbox" role="switch" aria-label="Enable Metron" class="peer toggle-input toggle-input-overlay" x-model="metronEnabled" :disabled="busy">
+          <span class="toggle-switch"></span>
+        </label>
       {% endcall %}
-      {% call settings_row(label="Metron API token", label_for="metron-token", help="Create an API token in your Metron account under API Tokens. Leave this field blank to keep the saved token.") %}
+      {% call settings_row(label="Metron API token", label_for="metron-token", help='Get one at <a href="https://metron.cloud/accounts/tokens/" target="_blank" rel="noopener" class="text-pb-interactive underline underline-offset-4 transition-colors hover:text-pb-text">metron.cloud/accounts/tokens</a>') %}
         <div class="w-full max-w-xl space-y-3">
           <input id="metron-token" type="password" class="input-pb w-full font-mono" x-model="metronToken"
                  autocomplete="new-password" maxlength="4096" spellcheck="false" autocapitalize="none"
-                 :disabled="busy || metronClear" aria-describedby="metron-token-status">
-          <p id="metron-token-status" class="text-sm text-pb-text-sec"
-             x-text="metronBase?.credential_configured ? 'A token is saved.' : 'No token is saved.'"></p>
-          <label class="flex items-center gap-3 text-sm text-pb-text" x-show="metronBase?.credential_configured" x-cloak>
-            <input type="checkbox" class="checkbox-pb" x-model="metronClear" :disabled="busy"
-                   @change="if (metronClear) metronToken = ''">
-            Remove saved token
-          </label>
+                 :placeholder="metronBase?.credential_configured ? '(set — leave blank to keep)' : 'Enter your Metron API token'"
+                 @input="resetMetronCheck()" :disabled="busy" aria-describedby="metron-token-status">
+          <div id="metron-token-status">
+            {% call field_note(tone="info", icon="check", attrs='x-show="metronBase?.credential_configured" x-cloak') %}
+              Current stored token: <code class="font-mono text-[11px]" x-text="'•••••' + metronSuffix"></code>
+            {% endcall %}
+            {% call inline_alert(tone="warning", attrs='x-show="!metronBase?.credential_configured" x-cloak') %}
+              No token is saved.
+            {% endcall %}
+          </div>
         </div>
       {% endcall %}
     </div>
@@ -27,8 +32,12 @@
     {% call settings_footer(align="end") %}
       <div class="settings-footer-actions ml-auto justify-end">
         <button type="button" class="btn-ghost" x-show="metronConflict" x-cloak :disabled="busy" @click="reloadMetron()">Load saved Metron settings</button>
-        <button type="submit" class="btn-primary" :disabled="busy || metronConflict || !metronDirty" :aria-busy="metronSaving"
-                x-text="metronSaving ? 'Saving Metron...' : 'Save Metron settings'">Save Metron settings</button>
+        <button type="button" class="btn-ghost" x-show="metronBase?.credential_configured" x-cloak
+                :disabled="busy || metronConflict" @click="removeMetron()">Remove token</button>
+        <button type="button" class="btn-ghost" :disabled="busy || metronConflict || (!metronToken && !metronBase?.credential_configured)"
+                @click="testMetronToken()" :aria-busy="metronTesting" x-text="metronTesting ? 'Testing...' : 'Test token'">Test token</button>
+        <button type="submit" class="btn-primary" :disabled="busy || metronConflict || !metronDirty || (Boolean(metronToken) && metronVerified !== metronToken)" :aria-busy="metronSaving"
+                x-text="metronSaving ? 'Saving token...' : 'Save token'">Save token</button>
       </div>
     {% endcall %}
   </form>

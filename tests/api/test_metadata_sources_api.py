@@ -50,6 +50,70 @@ async def test_source_policy_roundtrip_masks_secret_and_rejects_stale_revision(
         assert stored.credential_secret.startswith("enc:") and stored.priority == 5
 
 
+async def test_metron_token_checks_verify_the_selected_secret_without_saving(
+    authenticated_client, unauthenticated_client, monkeypatch
+):
+    import httpx
+
+    from pullbox.providers.metadata import sources
+    from tests.unit.test_metron_source import envelope, series_row
+
+    url = "/api/v1/metadata/sources/metron_api"
+    saved, draft = "example-stored-end01", "example-draft-end02"
+    seen = []
+
+    def transport(request):
+        seen.append(request.headers["Authorization"])
+        if seen[-1] == f"Bearer {draft}":
+            return httpx.Response(401, text=draft)
+        return httpx.Response(200, json=envelope([series_row()]))
+
+    adapter = sources.MetronSource
+    monkeypatch.setattr(
+        sources,
+        "MetronSource",
+        lambda credential: adapter(
+            credential, transport=httpx.MockTransport(transport), minimum_interval=0
+        ),
+    )
+    headers = csrf(authenticated_client)
+    assert (
+        await authenticated_client.put(
+            url, json=policy(enabled=False, credential=saved), headers=headers
+        )
+    ).is_success
+    before = (await authenticated_client.get("/api/v1/metadata/sources")).json()
+    hint = await authenticated_client.get(url + "/token-hint")
+    assert hint.json() == {"revision": 1, "suffix": "end01"}
+    assert "no-store" in {value.strip() for value in hint.headers["cache-control"].split(",")}
+    assert (await unauthenticated_client.get(url + "/token-hint")).status_code in {401, 403}
+    for body, status in [({"credential": draft}, "authentication_failed"), ({}, "ok")]:
+        res = await authenticated_client.post(
+            url + "/test-token", json={"revision": 1, **body}, headers=headers
+        )
+        assert res.status_code == 200 and res.json()["status"] == status
+        assert saved not in res.text and draft not in res.text
+    assert seen == [f"Bearer {draft}", f"Bearer {saved}"]
+    bad = await authenticated_client.post(
+        url + "/test-token", json={"credential": {"secret": draft}}, headers=headers
+    )
+    assert bad.status_code == 422 and draft not in bad.text
+    stale = await authenticated_client.post(
+        url + "/test-token", json={"revision": 0, "credential": draft}, headers=headers
+    )
+    assert stale.status_code == 409 and len(seen) == 2
+    assert (
+        await authenticated_client.post(url + "/test-token", json={"revision": 1})
+    ).status_code == 403
+    assert (await authenticated_client.get("/api/v1/metadata/sources")).json() == before
+    assert (
+        await authenticated_client.put(
+            url, json=policy(revision=1, credential="short"), headers=headers
+        )
+    ).is_success
+    assert (await authenticated_client.get(url + "/token-hint")).json()["suffix"] is None
+
+
 async def test_source_settings_require_operator_and_csrf(
     authenticated_client, unauthenticated_client, sec_api_key
 ):

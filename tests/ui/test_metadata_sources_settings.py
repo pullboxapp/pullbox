@@ -44,8 +44,13 @@ async def test_metadata_settings_has_seeded_shared_order_and_preserves_existing_
     assert 'href="https://www.comics.org/"' in response.text
     assert "licensed separately from Pullbox" in response.text
     assert 'for="metron-token"' in response.text
-    assert "Save Metron settings" in response.text
-    assert "Remove saved token" in response.text
+    assert "Save token" in response.text and "Test token" in response.text
+    assert (
+        "Remove token" in response.text
+        and 'href="https://metron.cloud/accounts/tokens/"' in response.text
+    )
+    assert 'id="metron-enabled" type="checkbox" role="switch"' in response.text
+    assert "Leave this field blank to keep the saved token." not in response.text
     assert "Save metadata priority" in response.text
     assert "Advanced domain priorities" in response.text
     assert "ComicVine access" in response.text and "Local Comic Vine catalog" in response.text

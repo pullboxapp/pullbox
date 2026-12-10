@@ -272,52 +272,91 @@ function metadataSourceSettings(seed, csrf) {
     domains: {core: 'Core metadata', issues: 'Issue catalogs', artwork: 'Artwork', story_arcs: 'Story arcs'},
     labels, saving: false, testing: null, message: '', error: '', conflict: false,
     healthMessage: '', controllers: new Set(), alive: true, savedOrder: '', refreshing: false,
-    metronBase: null, metronEnabled: false, metronToken: '', metronClear: false,
+    metronBase: null, metronEnabled: false, metronToken: '', metronSuffix: '', metronVerified: '', metronTesting: false,
     metronSaving: false, metronError: '', metronMessage: '', metronConflict: false,
     healthRefreshPending: false,
     retryOpen: false, retrySource: null, retryPage: {items: [], total: 0, offset: 0, limit: 10, has_more: false},
     retryLoading: false, retryError: '', retryTrigger: null,
     init() { this.accept(seed); this.acceptMetron(seed.find(item => item.source === 'metron_api')); },
     destroy() {
-      this.alive = false; this.metronToken = '';
+      this.alive = false; this.metronToken = ''; this.metronVerified = '';
       this.controllers.forEach(controller => controller.abort());
     },
-    get busy() { return this.saving || this.testing || this.refreshing || this.metronSaving; },
+    get busy() { return this.saving || this.testing || this.refreshing || this.metronSaving || this.metronTesting; },
     get metronDirty() {
       return Boolean(this.metronBase && (this.metronEnabled !== this.metronBase.enabled ||
-        this.metronToken || this.metronClear));
+        this.metronToken));
     },
     acceptMetron(item) {
       this.metronBase = item ? clone(item) : null;
       this.metronEnabled = Boolean(item?.enabled);
-      this.metronToken = ''; this.metronClear = false;
+      this.metronToken = ''; this.metronVerified = ''; this.metronSuffix = '';
+      if (item?.credential_configured) this.loadMetronHint(item.revision);
       this.metronError = ''; this.metronMessage = ''; this.metronConflict = false;
     },
-    async saveMetron() {
-      if (this.busy || this.metronConflict || !this.metronDirty) return;
-      this.metronError = ''; this.metronMessage = '';
-      if (this.metronEnabled && this.metronClear) {
-        this.metronError = 'Disable Metron before removing its saved token.';
-        return;
-      }
-      if (this.metronEnabled && !this.metronToken && !this.metronBase.credential_configured) {
-        this.metronError = 'Enter a token before enabling Metron.';
-        return;
-      }
-      if (this.metronToken && (!/^[\x21-\x7e]+$/.test(this.metronToken) ||
-          this.metronToken.length > 4096 || this.metronToken.startsWith('enc:'))) {
+    async loadMetronHint(revision) {
+      try {
+        const response = await this.request('/api/v1/metadata/sources/metron_api/token-hint');
+        if (this.alive && response.ok && this.metronBase?.revision === revision && response.data.revision === revision)
+          this.metronSuffix = response.data.suffix || '';
+      } catch (_) { /* Keep the token masked when the hint is unavailable. */ }
+    },
+    resetMetronCheck() {
+      this.metronVerified = ''; this.metronMessage = ''; this.metronError = '';
+    },
+    async testMetronToken() {
+      if (this.busy || this.metronConflict || !this.metronBase) return;
+      this.resetMetronCheck();
+      const draft = this.metronToken, revision = this.metronBase.revision;
+      if (draft && (!/^[\x21-\x7e]+$/.test(draft) || draft.length > 4096 || draft.startsWith('enc:'))) {
         this.metronError = 'Enter the API token from your Metron account, without spaces or line breaks.';
         return;
       }
+      if (!draft && !this.metronBase.credential_configured) return;
+      this.metronTesting = true;
+      try {
+        const response = await this.request('/api/v1/metadata/sources/metron_api/test-token', {
+          method: 'POST', body: JSON.stringify({revision, ...(draft && {credential: draft})}),
+        });
+        if (!this.alive || draft !== this.metronToken || revision !== this.metronBase?.revision) return;
+        if (response.status === 409) {
+          this.metronConflict = true;
+          this.metronError = 'Metron settings changed. Load saved Metron settings before retrying.';
+        } else if (response.ok && response.data.status === 'ok') {
+          this.metronVerified = draft;
+          this.metronMessage = draft ? 'Token verified. Select Save token to keep it.' : 'Saved token verified.';
+        } else if (response.ok) {
+          this.metronError = 'Token check: ' + this.statusLabel(response.data.status) + '.';
+          const wait = metadataRetryDuration(response.data.retry_after_seconds);
+          if (wait) this.metronError += ' Wait at least ' + wait + ' before retrying.';
+        } else throw new Error('test');
+      } catch (_) {
+        if (this.alive) this.metronError = 'Could not test the token. The saved settings are unchanged.';
+      } finally { this.metronTesting = false; this.flushHealthRefresh(); }
+    },
+    async removeMetron() {
+      if (this.busy || this.metronConflict || !this.metronBase?.credential_configured) return;
+      const revision = this.metronBase.revision;
+      if (await pbConfirm({title: 'Remove the saved token and disable Metron?', message: 'Your metadata source order will stay the same.', confirmText: 'Remove token', destructive: true})
+          && this.alive && this.metronBase?.revision === revision) await this.saveMetron(true);
+    },
+    async saveMetron(remove = false) {
+      if (this.busy || this.metronConflict || (remove ? !this.metronBase?.credential_configured : !this.metronDirty)) return;
+      this.metronError = ''; this.metronMessage = '';
+      if (!remove && this.metronEnabled && !this.metronToken && !this.metronBase.credential_configured) {
+        this.metronError = 'Enter a token before enabling Metron.';
+        return;
+      }
+      if (!remove && this.metronToken && this.metronVerified !== this.metronToken) return;
       this.metronSaving = true;
       const base = clone(this.metronBase);
       try {
         const response = await this.request('/api/v1/metadata/sources/metron_api', {
           method: 'PUT', body: JSON.stringify({
-            revision: base.revision, enabled: this.metronEnabled,
+            revision: base.revision, enabled: !remove && this.metronEnabled,
             priority: base.priority, domain_priorities: base.domain_priorities, settings: base.settings,
-            ...(this.metronToken && !this.metronClear ? {credential: this.metronToken} : {}),
-            clear_credential: this.metronClear,
+            ...(this.metronToken && !remove ? {credential: this.metronToken} : {}),
+            clear_credential: remove,
           }),
         });
         if (!this.alive) return;
@@ -342,7 +381,7 @@ function metadataSourceSettings(seed, csrf) {
         this.acceptMetron(policy);
         this.healthRefreshPending = true;
         this.healthMessage = '';
-        this.metronMessage = 'Metron settings saved. Connection checks use this saved configuration.';
+        this.metronMessage = remove ? 'Token removed. Metron is disabled.' : 'Metron settings saved.';
       } catch (_) {
         if (this.alive) {
           this.metronConflict = true;
