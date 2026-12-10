@@ -1,6 +1,7 @@
 """Catalog settings and controls exercise the real authentication middleware."""
 
 import os
+import re
 import sys
 from unittest.mock import Mock
 
@@ -74,14 +75,30 @@ async def test_metadata_settings_explains_local_storage_and_progress(authenticat
 
 
 @pytest.mark.parametrize("url", ["/settings?tab=metadata", "/htmx/settings/metadata"])
-async def test_metadata_settings_places_access_before_local_catalog(authenticated_client, url):
+@pytest.mark.parametrize("gcd_api_enabled", [True, False])
+async def test_metadata_settings_provider_card_order(
+    authenticated_client, monkeypatch, url, gcd_api_enabled
+):
+    from pullbox.ui import settings_routes
+
+    settings = settings_routes.get_settings().model_copy(
+        update={"metadata_gcd_api_v2_enabled": gcd_api_enabled}
+    )
+    monkeypatch.setattr(settings_routes, "get_settings", lambda: settings)
     response = await authenticated_client.get(url)
     assert response.status_code == 200
-    assert (
-        response.text.index("ComicVine access")
-        < response.text.index("Local Comic Vine catalog")
-        < response.text.index("Refresh policy")
-    )
+    headings = re.findall(r"<h2\b[^>]*>([^<]+)</h2>", response.text)
+    start = headings.index("Metadata priority")
+    end = headings.index("Refresh policy")
+    assert headings[start:end] == [
+        "Metadata priority",
+        "Metadata sources",
+        "ComicVine access",
+        "Local Comic Vine catalog",
+        "Metron access",
+        *(["GCD API access"] if gcd_api_enabled else []),
+        "GCD local database",
+    ]
 
 
 async def test_add_series_labels_local_search_without_api_key(

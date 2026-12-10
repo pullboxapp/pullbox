@@ -17,8 +17,6 @@
 </ol>
 {% endmacro %}
 
-<div x-data="metadataPriorityEditor()" @metadata-credentials-updated.window="sourceUpdated($event.detail)"
-     @metadata-source-health-loaded.window="applyHealth($event.detail)" data-testid="metadata-source-priority">
 {% call section_card(title="Metadata priority", title_style="plain", body_class="p-0") %}
   <div class="space-y-4 p-5">
     <p class="text-sm text-pb-text-sec">Put preferred sources first. Only enabled sources that support the requested information are used. Changing priority never changes a comic's identity.</p>
@@ -84,10 +82,6 @@
   {% include "partials/settings_metadata_deferred.html" %}
 {% endcall %}
 </div>
-{% include "partials/settings_metron.html" %}
-</div>
-{% include "partials/settings_gcd_local.html" %}
-{% include "partials/settings_gcd_api.html" %}
 
 <script>
 function metadataPriorityEditor() {
