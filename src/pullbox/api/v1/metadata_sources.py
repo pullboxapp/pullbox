@@ -22,9 +22,9 @@ from pullbox.schemas.metadata_sources import (
     GcdSignInRequest,
     MetadataFetch,
     MetadataPage,
-    MetronTokenCheck,
-    MetronTokenHint,
     ProviderIssueRead,
+    ProviderTokenCheck,
+    ProviderTokenHint,
     SeriesAddPreviewQuery,
     SeriesDiscoveryQuery,
     SeriesIssuePageQuery,
@@ -73,11 +73,11 @@ from pullbox.services.metadata_sources import (
     SourceRuntime,
     default_policy,
     load_source_runtime,
-    metron_settings_token,
     read_source_policies,
     record_source_health,
     save_source_policy,
     save_source_priorities,
+    settings_token,
 )
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
@@ -367,7 +367,7 @@ async def gcd_sign_in(
 ) -> SourceAccessRead:
     user_id = user.id
     if not settings.metadata_gcd_api_v2_enabled:
-        raise HTTPException(400, "GCD API v2 is disabled by the release feature flag.")
+        raise HTTPException(400, "GCD API is disabled by the release feature flag.")
     _require_gcd_production_origin(request)
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Use JSON for GCD sign-in.")
@@ -538,19 +538,57 @@ async def search(
 @router.get("/sources/metron_api/token-hint")
 async def metron_token_hint(
     session: DbSession, _user: InteractiveOperatorUser, response: Response
-) -> MetronTokenHint:
+) -> ProviderTokenHint:
+    return await _token_hint(MetadataSource.METRON_API, session, response)
+
+
+def _require_gcd_token_controls(request: Request, settings: Settings) -> None:
+    if not settings.metadata_gcd_api_v2_enabled:
+        raise HTTPException(400, "GCD API is disabled by the release feature flag.")
+    _require_gcd_production_origin(request)
+
+
+@router.get("/sources/gcd_api_v2/production/token-hint")
+async def gcd_token_hint(
+    request: Request,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    response: Response,
+    settings: Settings,
+) -> ProviderTokenHint:
+    _require_gcd_token_controls(request, settings)
+    return await _token_hint(MetadataSource.GCD_API_V2, session, response)
+
+
+async def _token_hint(
+    source: MetadataSource, session: DbSession, response: Response
+) -> ProviderTokenHint:
     response.headers["Cache-Control"] = "no-store"
     try:
-        revision, credential = await metron_settings_token(session, read_secret=True)
+        revision, credential = await settings_token(session, source, read_secret=True)
     except ValueError:
-        raise HTTPException(409, "Cannot read the stored Metron token.") from None
+        raise HTTPException(409, "Cannot read the stored token.") from None
     raw = credential.get_secret_value() if credential else ""
-    return MetronTokenHint(revision=revision, suffix=raw[-5:] if len(raw) > 5 else None)
+    return ProviderTokenHint(revision=revision, suffix=raw[-5:] if len(raw) > 5 else None)
 
 
 @router.post("/sources/metron_api/test-token")
 async def check_metron_token(
     request: Request, session: DbSession, _user: InteractiveOperatorUser
+) -> SourceOutcome:
+    return await _check_token(MetadataSource.METRON_API, request, session)
+
+
+@router.post("/sources/gcd_api_v2/production/test-token")
+async def check_gcd_token(
+    request: Request, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+) -> SourceOutcome:
+    _require_gcd_token_controls(request, settings)
+    return await _check_token(MetadataSource.GCD_API_V2, request, session)
+
+
+async def _check_token(
+    source: MetadataSource, request: Request, session: DbSession
 ) -> SourceOutcome:
     # Parse privately: ordinary validation errors can include the submitted credential.
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
@@ -561,18 +599,17 @@ async def check_metron_token(
             if len(raw) + len(chunk) > 32768:
                 raise HTTPException(413, "Token input is too large.")
             raw.extend(chunk)
-        body = MetronTokenCheck.model_validate_json(raw)
+        body = ProviderTokenCheck.model_validate_json(raw)
     except ValidationError:
         raise HTTPException(422, "Enter a valid token and settings revision.") from None
     finally:
         raw.clear()
-    source = MetadataSource.METRON_API
     try:
-        revision, saved = await metron_settings_token(session, read_secret=body.credential is None)
+        revision, saved = await settings_token(session, source, read_secret=body.credential is None)
     except ValueError:
         return SourceOutcome(source=source, status=SourceStatus.INVALID_CONFIG)
     if revision != body.revision:
-        raise HTTPException(409, "Metron settings changed. Load saved settings before testing.")
+        raise HTTPException(409, "Source settings changed. Load saved settings before testing.")
     await session.rollback()
     # Probe only the chosen token. Do not activate the source or publish draft health.
     policy = default_policy(source)
@@ -580,7 +617,9 @@ async def check_metron_token(
     credential = body.credential if body.credential is not None else saved
     if credential is None:
         return SourceOutcome(source=source, status=SourceStatus.UNCONFIGURED)
-    return await MetadataSourceRegistry([SourceRuntime(policy, credential)]).check(source)
+    return await MetadataSourceRegistry(
+        [SourceRuntime(policy, credential)], gcd_api_enabled=source is MetadataSource.GCD_API_V2
+    ).check(source)
 
 
 @router.post("/sources/{source}/test", response_model=SourceTestRead)

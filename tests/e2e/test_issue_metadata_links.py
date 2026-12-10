@@ -19,7 +19,7 @@ def test_issue_field_sources_distinguish_passive_release_context(
         ("description", "Summary", "comicvine_api", "ComicVine API"),
         ("cover_date", "Cover Date", "metron_api", "Metron"),
         ("page_count", "Catalog Page Count", "gcd_local", "GCD Local"),
-        ("language", "Language", "gcd_api_v2", "GCD API v2"),
+        ("language", "Language", "gcd_api_v2", "GCD API"),
         ("gtin", "ComicInfo Barcode (GTIN)", "gcd_local", "GCD Local"),
     ]
     origins = [

@@ -183,7 +183,7 @@ function addSeries(config = {}) {
     sourceLabel() {
       return {
         comicvine_local: 'ComicVine Local Catalog', comicvine_api: 'ComicVine API',
-        metron_api: 'Metron', gcd_local: 'GCD Local Database', gcd_api_v2: 'GCD API v2',
+        metron_api: 'Metron', gcd_local: 'GCD Local Database', gcd_api_v2: 'GCD API',
       }[this.selectedSource] || 'Metadata source';
     },
 

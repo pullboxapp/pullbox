@@ -233,7 +233,7 @@ read-only or runtime-managed inside Pullbox.
 ## Features
 
 - Comic series and issue management.
-- ComicVine, Metron, GCD Local, and opt-in GCD API v2 metadata sources.
+- ComicVine, Metron, GCD Local, and opt-in GCD API metadata sources.
 - Newznab, Torznab, Prowlarr, and Jackett indexer support.
 - SABnzbd, NZBGet, qBittorrent, Transmission, and Deluge download clients.
 - Manual and automated wanted-issue search.
@@ -319,14 +319,15 @@ list without changing an open preview. If Metron times out, you can still add
 the GCD Local edition, or search again after the wait shown next to Metron.
 A matching title alone doesn't link the two editions.
 
-On stable v2, open **Settings > Metadata > GCD API v2 access**. The API
+On stable v2, open **Settings > Metadata > GCD API access**. The API
 doesn't require a local dump. It starts disabled, and opening Settings does
 not contact GCD. On edge, first set `PULLBOX_METADATA_GCD_API_V2_ENABLED=true`
 and recreate the Pullbox container. Choose **Sign in with GCD
-instead**, or select **Enable GCD API v2**, enter your production token, and
-choose **Save GCD API settings**. With a manually entered token, use **Test
-connection** in the **Metadata sources** list. Signing in already tests the
-token; Pullbox does not save your GCD password. Visible GCD API results in
+instead**, or select **Enable GCD API**, enter your token, choose **Test token**,
+then **Save token**. Leave the field blank to test a saved token. Turning off
+the toggle and saving keeps the token; confirming **Remove token** deletes it
+and disables the API. Signing in verifies the token without storing your GCD
+password. Visible GCD API results in
 **Add Series** show a representative issue cover when available. No extra flag
 is needed. GCD Local remains offline and does not request these thumbnails.
 

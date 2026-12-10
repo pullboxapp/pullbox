@@ -54,7 +54,7 @@ SOURCE_LABELS = {
     MetadataSource.COMICVINE_API: "ComicVine API",
     MetadataSource.METRON_API: "Metron",
     MetadataSource.GCD_LOCAL: "GCD Local",
-    MetadataSource.GCD_API_V2: "GCD API v2",
+    MetadataSource.GCD_API_V2: "GCD API",
 }
 
 

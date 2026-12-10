@@ -97,13 +97,13 @@ class SourcePolicyWrite(BaseModel):
     clear_credential: bool = False
 
 
-class MetronTokenCheck(BaseModel):
+class ProviderTokenCheck(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0, lt=2**63, strict=True)
     credential: SecretStr | None = Field(default=None, max_length=4096, exclude=True)
 
 
-class MetronTokenHint(BaseModel):
+class ProviderTokenHint(BaseModel):
     revision: int
     suffix: str | None = Field(max_length=5)
 

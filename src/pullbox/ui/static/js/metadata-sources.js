@@ -117,21 +117,36 @@ function metadataRetryDuration(seconds) {
 
 function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
   const clone = value => JSON.parse(JSON.stringify(value));
-  const upgradeMessage = 'This server does not have the production GCD connection. Update or restart Pullbox, then reload Metadata settings.';
+  const upgradeMessage = 'This server does not support these GCD credential controls. Update or restart Pullbox, then reload Metadata settings.';
   return {
-    base: clone(seed), enabled: Boolean(seed?.enabled), token: '', clearToken: false,
-    busy: false, error: '', message: '', conflict: false, alive: true, controller: null,
+    base: clone(seed), enabled: Boolean(seed?.enabled), token: '', verified: '', suffix: '', testingToken: false, confirmingRemoval: false,
+    busy: false, error: '', message: '', conflict: false, alive: true, controllers: new Set(), signInOpen: false,
     username: '', password: '',
     clearSignIn() { this.username = ''; this.password = ''; },
-    destroy() { this.alive = false; this.token = ''; this.clearSignIn(); this.controller?.abort(); },
+    init() { this.loadHint(); },
+    destroy() { this.alive = false; this.token = this.verified = ''; this.clearSignIn(); this.controllers.forEach(c => c.abort()); },
+    toggleSignIn(open = !this.signInOpen) {
+      this.signInOpen = open;
+      if (!open) this.clearSignIn();
+    },
+    async loadHint() {
+      const revision = this.base.revision;
+      this.suffix = '';
+      if (!this.base.credential_configured) return;
+      try {
+        const result = await this.request('/api/v1/metadata/sources/gcd_api_v2/production/token-hint');
+        if (this.alive && result.ok && result.data.revision === revision && this.base.revision === revision)
+          this.suffix = result.data.suffix || '';
+      } catch (_) { /* Keep the saved credential masked if the hint is unavailable. */ }
+    },
     get dirty() {
-      return this.enabled !== this.base.enabled || Boolean(this.token) || this.clearToken;
+      return this.enabled !== this.base.enabled || Boolean(this.token);
     },
     get signInBlocked() {
-      return this.conflict || Boolean(this.token) || this.clearToken || (this.base.enabled && !this.enabled);
+      return this.conflict || Boolean(this.token) || this.confirmingRemoval || (this.base.enabled && !this.enabled);
     },
     get needsCredential() {
-      return this.enabled && !this.base.credential_configured && !this.token && !this.clearToken;
+      return this.enabled && !this.base.credential_configured && !this.token;
     },
     prioritiesUpdated(detail) {
       const policy = detail?.policies?.find(item => item.source === 'gcd_api_v2');
@@ -141,7 +156,7 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
     },
     async request(url, options = {}) {
       const controller = new AbortController();
-      this.controller = controller;
+      this.controllers.add(controller);
       const timeout = setTimeout(() => controller.abort(), 20000);
       try {
         const response = await fetch(url, {...options, signal: controller.signal,
@@ -151,7 +166,7 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
           ok: response.ok, status: response.status, data: response.ok ? await response.json() : null,
           retryDuration: metadataRetryDuration(response.headers.get('Retry-After')),
         };
-      } finally { clearTimeout(timeout); this.controller = null; }
+      } finally { clearTimeout(timeout); this.controllers.delete(controller); }
     },
     async reload() {
       if (this.busy) return;
@@ -162,32 +177,65 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
         if (!response.ok) throw new Error('load');
         this.base = clone(response.data.find(item => item.source === 'gcd_api_v2'));
         this.enabled = this.base.enabled;
-        this.token = ''; this.clearToken = false; this.clearSignIn(); this.conflict = false;
+        this.token = ''; this.verified = ''; this.loadHint(); this.clearSignIn(); this.conflict = false;
         this.error = ''; this.message = 'Saved GCD API settings loaded.';
         window.dispatchEvent(new CustomEvent('metadata-source-health-loaded', {detail: response.data}));
       } catch (_) {
         if (this.alive) this.error = 'Could not load GCD API settings. Your draft is kept; retry.';
       } finally { this.busy = false; }
     },
-    async save() {
-      if (this.busy || !this.dirty) return;
-      this.error = ''; this.message = '';
-      if (this.enabled && this.clearToken) {
-        this.error = 'Disable GCD API v2 before removing its saved token.'; return;
-      }
-      if (this.needsCredential) {
-        this.error = 'Enter a token before enabling GCD API v2, or select Sign in with GCD instead.'; return;
-      }
-      if (this.token && (!/^[\x21-\x7e]+$/.test(this.token) || this.token.length > 4096 || this.token.startsWith('enc:'))) {
+    resetCheck() { this.verified = ''; this.error = ''; this.message = ''; },
+    async testToken() {
+      if (this.busy || this.conflict || (!this.token && !this.base.credential_configured)) return;
+      this.resetCheck();
+      const draft = this.token, revision = this.base.revision;
+      if (draft && (!/^[\x21-\x7e]+$/.test(draft) || draft.length > 4096 || draft.startsWith('enc:'))) {
         this.error = 'Enter your GCD API token without spaces or line breaks.'; return;
       }
+      this.busy = this.testingToken = true;
+      try {
+        const result = await this.request('/api/v1/metadata/sources/gcd_api_v2/production/test-token', {
+          method: 'POST', body: JSON.stringify({revision, ...(draft && {credential: draft})}),
+        });
+        if (!this.alive || this.base.revision !== revision || this.token !== draft) return;
+        if (result.status === 409) {
+          this.conflict = true; this.error = 'GCD API settings changed. Load saved GCD API settings before retrying.';
+        } else if (result.status === 404 || result.status === 405) this.error = upgradeMessage;
+        else if (result.ok && result.data.status === 'ok') {
+          this.verified = draft;
+          this.message = draft ? 'Token verified. Select Save token to keep it.' : 'Saved token verified.';
+        } else {
+          const messages = {authentication_failed: 'GCD rejected the token.', rate_limited: 'GCD is rate-limited.', timeout: 'The GCD token check timed out.'};
+          const wait = metadataRetryDuration(result.data?.retry_after_seconds);
+          this.error = (messages[result.data?.status] || 'Could not verify the GCD token.') + (wait ? ' Wait at least ' + wait + ' before retrying.' : '') + ' Saved settings are unchanged.';
+        }
+      } catch (_) {
+        if (this.alive) this.error = 'Could not test the token. Saved settings are unchanged.';
+      } finally { this.busy = this.testingToken = false; }
+    },
+    async removeToken() {
+      if (this.busy || this.confirmingRemoval || this.conflict || !this.base.credential_configured) return;
+      const revision = this.base.revision;
+      this.confirmingRemoval = true;
+      try {
+        if (await pbConfirm({title: 'Remove the saved token and disable GCD API?', message: 'GCD Local and your metadata source order will stay unchanged.', confirmText: 'Remove token', destructive: true})
+            && this.alive && this.base.revision === revision) await this.save(true);
+      } finally { this.confirmingRemoval = false; }
+    },
+    async save(remove = false) {
+      if (this.busy || this.conflict || (remove ? !this.base.credential_configured : !this.dirty)) return;
+      this.error = ''; this.message = '';
+      if (!remove && this.needsCredential) {
+        this.error = 'Enter a token before enabling GCD API, or select Sign in with GCD instead.'; return;
+      }
+      if (!remove && this.token && this.token !== this.verified) return;
       const base = clone(this.base);
       this.busy = true;
       try {
         const response = await this.request('/api/v1/metadata/sources/gcd_api_v2/production', {
-          method: 'PUT', body: JSON.stringify({revision: base.revision, enabled: this.enabled,
+          method: 'PUT', body: JSON.stringify({revision: base.revision, enabled: !remove && this.enabled,
             priority: base.priority, domain_priorities: base.domain_priorities, settings: base.settings,
-            ...(this.token && !this.clearToken ? {credential: this.token} : {}), clear_credential: this.clearToken}),
+            ...(this.token && !remove ? {credential: this.token} : {}), clear_credential: remove}),
         });
         if (!this.alive) return;
         if (response.status === 409) {
@@ -200,10 +248,8 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
         }
         if (!response.ok) throw new Error('save');
         this.base = clone(response.data); this.enabled = this.base.enabled;
-        this.token = ''; this.clearToken = false; this.conflict = false;
-        this.message = this.enabled
-          ? 'GCD API settings saved. In Metadata sources, select Test connection for GCD API v2.'
-          : 'GCD API settings saved. GCD is disabled.';
+        this.token = ''; this.verified = ''; this.loadHint(); this.conflict = false;
+        this.message = remove ? 'Token removed. GCD API is disabled.' : 'GCD API settings saved.';
         window.dispatchEvent(new CustomEvent('metadata-credentials-updated', {
           detail: {source: 'gcd_api_v2', previousRevision: base.revision, policy: response.data},
         }));
@@ -215,7 +261,7 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
       } finally { this.busy = false; }
     },
     async signIn() {
-      if (this.busy || this.signInBlocked || !this.username || !this.password) return;
+      if (!this.signInOpen || this.busy || this.signInBlocked || !this.username || !this.password) return;
       const base = clone(this.base);
       const input = {revision: base.revision, username: this.username, password: this.password};
       this.busy = true; this.error = ''; this.message = ''; this.clearSignIn();
@@ -246,7 +292,7 @@ function gcdProductionApiSettings(seed, csrf, credentialOrigin) {
           return;
         }
         this.base = clone(response.data); this.enabled = this.base.enabled;
-        this.token = ''; this.clearToken = false; this.conflict = false;
+        this.token = ''; this.verified = ''; this.loadHint(); this.conflict = false;
         this.message = 'GCD connected. A verified token is saved; your username and password were not saved.';
         window.dispatchEvent(new CustomEvent('metadata-credentials-updated', {
           detail: {source: 'gcd_api_v2', previousRevision: base.revision, policy: response.data},
@@ -265,7 +311,7 @@ function metadataSourceSettings(seed, csrf) {
   const clone = value => JSON.parse(JSON.stringify(value));
   const labels = {
     comicvine_local: 'ComicVine Local Catalog', comicvine_api: 'ComicVine API',
-    metron_api: 'Metron', gcd_local: 'GCD Local Database', gcd_api_v2: 'GCD API v2',
+    metron_api: 'Metron', gcd_local: 'GCD Local Database', gcd_api_v2: 'GCD API',
   };
   return {
     sources: clone(seed), savedSources: clone(seed), order: [], domainOrders: {},

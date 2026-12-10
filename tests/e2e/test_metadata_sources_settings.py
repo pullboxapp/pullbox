@@ -285,7 +285,7 @@ def test_metadata_health_is_scoped_and_keeps_priority_draft(authed_page, seeded_
     expect(health.get_by_role("status")).to_contain_text("Rate limited")
     expect(health.get_by_role("status")).to_contain_text("30")
     expect(card.get_by_role("button", name="Save metadata priority", exact=True)).to_be_enabled()
-    disabled = health.get_by_role("button", name="Test GCD API v2", exact=True)
+    disabled = health.get_by_role("button", name="Test GCD API", exact=True)
     expect(disabled).to_be_disabled()
     assert "feature_disabled" not in disabled.inner_text()
 

@@ -81,6 +81,56 @@ def wire(sec_app, monkeypatch):
     return {"calls": calls, "responses": responses, "settings": settings}
 
 
+async def test_gcd_token_card_checks_only_the_chosen_production_credential(
+    authenticated_client, sec_db, sec_app, wire
+):
+    client = authenticated_client
+    headers = production_headers(client)
+    base = BASE + "/production"
+    async with sec_db.begin() as session:
+        session.add(
+            MetadataSourceConfig(
+                source="gcd_api_v2",
+                enabled=False,
+                priority=17,
+                revision=8,
+                credential_secret=encrypt_secret("retired-token"),
+            )
+        )
+    hint = await client.get(base + "/token-hint", headers=headers)
+    assert hint.status_code == 200 and hint.json() == {"revision": 8, "suffix": None}
+
+    async def probe(**payload):
+        return await client.post(
+            base + "/test-token", json={"revision": 8, **payload}, headers=headers
+        )
+
+    assert (await probe()).json()["status"] == "unconfigured" and not wire["calls"]
+    assert (
+        await client.post(base + "/test-token", json={"revision": 8}, headers=csrf(client))
+    ).status_code == 400
+    assert (await probe(credential=TOKEN)).json()["status"] == "ok"
+    assert (await client.get(base + "/token-hint", headers=headers)).json()["suffix"] is None
+    assert (
+        await client.put(
+            base, json=policy(revision=8, enabled=False, credential=TOKEN), headers=headers
+        )
+    ).is_success
+    hint = await client.get(base + "/token-hint", headers=headers)
+    assert hint.json() == {"revision": 9, "suffix": TOKEN[-5:]} and TOKEN not in hint.text
+    wire["responses"]["check"] = 401
+    assert (await probe(revision=9)).json()["status"] == "authentication_failed"
+    assert (await probe()).status_code == 409 and len(wire["calls"]) == 2
+    from pullbox.api.deps import get_settings_dep
+
+    sec_app.dependency_overrides[get_settings_dep] = lambda: wire["settings"].model_copy(
+        update={"metadata_gcd_api_v2_enabled": False}
+    )
+    assert not (await probe(revision=9)).is_success
+    assert not (await client.get(base + "/token-hint", headers=headers)).is_success
+    assert len(wire["calls"]) == 2
+
+
 async def test_upgrade_requires_explicit_production_token(authenticated_client, sec_db, wire):
     url = BASE
     headers = csrf(authenticated_client)

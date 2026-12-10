@@ -170,7 +170,7 @@ class TestInterventionPage:
                             {"source": "comicvine_api", "label": "ComicVine"},
                             {"source": "gcd_local", "label": "GCD Local"},
                             *(
-                                [{"source": "gcd_api_v2", "label": "GCD API v2"}]
+                                [{"source": "gcd_api_v2", "label": "GCD API"}]
                                 if gcd_case != "api_off"
                                 else []
                             ),

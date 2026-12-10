@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.sql.elements import ColumnElement
 
     from pullbox.providers.metadata.gcd_local_database import GcdSnapshot
     from pullbox.services.metadata_account_admission import MetadataAccountAdmission
@@ -128,27 +129,39 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
     return sorted(result, key=lambda item: (item.priority, item.source.value))
 
 
-async def metron_settings_token(
-    session: AsyncSession, *, read_secret: bool
+async def settings_token(
+    session: AsyncSession, source: MetadataSource, *, read_secret: bool
 ) -> tuple[int, SecretStr | None]:
-    """Explicit operator credential actions may inspect a saved, disabled token."""
-    row = await session.scalar(
-        select(MetadataSourceConfig).where(
-            MetadataSourceConfig.source == MetadataSource.METRON_API.value
+    """Read the operator-selected credential with its revision, including disabled sources."""
+    secret: ColumnElement[str | None]
+    if source is MetadataSource.GCD_API_V2:
+        # Never substitute the retired origin's credential from the source row.
+        secret = (
+            select(SystemConfig.value)
+            .where(SystemConfig.key == _GCD_PRODUCTION_SETTING)
+            .scalar_subquery()
         )
+    elif source is MetadataSource.METRON_API:
+        secret = MetadataSourceConfig.credential_secret.__clause_element__()
+    else:
+        raise ValueError("This source does not have token controls")
+    query = select(MetadataSourceConfig.revision, secret).where(
+        MetadataSourceConfig.source == source.value
     )
-    if row is None:
+    result = (await session.execute(query)).one_or_none()
+    if not result:
         return 0, None
-    if not read_secret or not row.credential_secret:
-        return row.revision, None
-    if not is_encrypted(row.credential_secret):
-        raise ValueError("Invalid stored Metron credential")
-    return row.revision, SecretStr(decrypt_secret(row.credential_secret))
+    revision, encrypted = result
+    if not read_secret or not encrypted:
+        return revision, None
+    if not is_encrypted(encrypted):
+        raise ValueError("Invalid stored credential")
+    return revision, SecretStr(decrypt_secret(encrypted))
 
 
 def _validate(source: MetadataSource, body: SourcePolicyWrite, *, gcd_api_enabled: bool) -> None:
     if source is MetadataSource.GCD_API_V2 and body.enabled and not gcd_api_enabled:
-        raise ValueError("GCD API v2 is disabled by the release feature flag")
+        raise ValueError("GCD API is disabled by the release feature flag")
     if any(
         type(value) is not int or not 0 <= value <= 1000
         for value in body.domain_priorities.values()

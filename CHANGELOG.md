@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- GCD API access now offers token testing before saving, a masked token hint,
+  and an expandable sign-in option alongside the token controls.
+
 - Metron access now lets you test a new or saved API token, identify the stored
   token by its last five characters, and remove it and disable Metron in one confirmation.
 

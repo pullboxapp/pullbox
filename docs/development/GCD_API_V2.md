@@ -44,10 +44,14 @@ Beta builds cannot read it as their provider token. Saving does not make a remot
 connection check. The form marks unsaved edits; a successful save updates
 the source row from the confirmed policy revision. Choose **Test connection**
 under **Metadata sources** to check the saved token. Enabling without a test is
-**Not checked yet**, not **Ready**. Disabling keeps the token but disables Test.
+**Not checked yet**, not **Ready**. Disabling keeps the token but disables the
+source-list connection check. The credential card's **Test token** works even
+when the provider is disabled: it tests the draft (or saved token if blank)
+without saving or recording health, and a new or edited token must pass before
+the card allows saving.
 The optional **Sign in with GCD instead** disclosure exchanges a username and
 password once, tests the returned token, and enables the source only after that
-check succeeds. You can select **Enable GCD API v2** before signing in; you
+check succeeds. You can select **Enable GCD API** before signing in; you
 do not need to save the empty token form. A pending token replacement, token
 removal, or disable still needs to be saved or undone first. If a sign-in
 response is lost, load the saved settings before entering credentials again.
@@ -252,7 +256,8 @@ created; the 8585 library database was opened read-only for this check.
 
 For an explicitly feature-enabled development instance:
 
-1. Open Settings > Metadata, enable GCD API v2, enter a real token, and save.
+1. Open Settings > Metadata, enable GCD API, enter a real token, then choose
+   **Test token** and **Save token**.
    Use Test connection after saving; never put the token in chat or diagnostics.
    Alternatively, expand **Sign in with GCD instead** and submit your GCD
    credentials. The fields clear immediately; a successful check enables GCD

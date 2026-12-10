@@ -65,10 +65,10 @@ def test_add_from_other_source_during_gcd_hold_then_recognize_saved_series(
     local.get_by_role("button", name="Validate and enable GCD").click()
     expect(local.get_by_role("status")).to_contain_text("GCD is enabled")
     api = page.get_by_test_id("gcd-api-access")
-    api.get_by_label("Enable GCD API v2", exact=True).check()
+    api.get_by_label("Enable GCD API", exact=True).check()
     api.get_by_label("GCD API token", exact=True).fill(TOKEN)
     save(page)
-    page.get_by_role("button", name="Test GCD API v2", exact=True).click()
+    page.get_by_role("button", name="Test GCD API", exact=True).click()
     expect(page.get_by_test_id("metadata-source-health").get_by_role("status")).to_contain_text(
         "Rate limited"
     )

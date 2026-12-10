@@ -48,7 +48,7 @@ def gcd_arc_wire(monkeypatch):
 
 def enable(page):
     card = page.get_by_test_id("gcd-api-access")
-    card.get_by_label("Enable GCD API v2", exact=True).check()
+    card.get_by_label("Enable GCD API", exact=True).check()
     card.get_by_label("GCD API token", exact=True).fill(TOKEN)
     save(page)
 

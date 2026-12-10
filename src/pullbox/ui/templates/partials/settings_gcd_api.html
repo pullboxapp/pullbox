@@ -2,23 +2,29 @@
 {% if gcd_api and gcd_api.availability != 'feature_disabled' %}
 <div class="mt-6" data-testid="gcd-api-access" x-data="gcdApiEditor()"
      @metadata-priorities-updated.window="prioritiesUpdated($event.detail)">
-{% call section_card(title="GCD API v2 access", title_style="plain", body_class="p-0") %}
+{% call section_card(title="GCD API access", eyebrow="API credentials", title_style="plain", body_class="p-0") %}
   <form @submit.prevent="save()">
     <div class="settings-rows settings-rows-align-end">
-      {% call settings_row(label="Enable GCD API v2", label_for="gcd-api-enabled", help="Use www.comics.org in your metadata source order. Disabling it keeps your production token.") %}
-        <input id="gcd-api-enabled" type="checkbox" class="checkbox-pb" x-model="enabled" :disabled="busy">
+      {% call settings_row(label="Enable GCD API", label_for="gcd-api-enabled", help="Use www.comics.org in your metadata source order. Disabling it keeps your saved token.") %}
+        <label class="relative inline-flex items-center">
+          <input id="gcd-api-enabled" type="checkbox" role="switch" aria-label="Enable GCD API" class="peer toggle-input toggle-input-overlay" x-model="enabled" :disabled="busy">
+          <span class="toggle-switch"></span>
+        </label>
       {% endcall %}
-      {% call settings_row(label="GCD API token", label_for="gcd-api-token", help="Enter a token for www.comics.org. If you used the beta, enter a production token or sign in below. Beta tokens are not reused.") %}
+      {% call settings_row(label="GCD API token", label_for="gcd-api-token", help='Enter your GCD token or <a href="#gcd-sign-in-controls" class="text-pb-interactive underline underline-offset-4" @click.prevent="toggleSignIn(true); $nextTick(() => $refs.signInToggle.focus())">sign in below to get one</a>.') %}
         <div class="w-full max-w-xl space-y-3">
           <input id="gcd-api-token" type="password" class="input-pb w-full font-mono" x-model="token"
                  autocomplete="new-password" maxlength="4096" spellcheck="false" autocapitalize="none"
-                 :disabled="busy || clearToken" aria-describedby="gcd-api-token-status">
-          <p id="gcd-api-token-status" class="text-sm text-pb-text-sec"
-             x-text="base.credential_configured ? 'A token is saved.' : 'No token is saved.'"></p>
-          <label class="flex items-center gap-3 text-sm text-pb-text" x-show="base.credential_configured" x-cloak>
-            <input type="checkbox" class="checkbox-pb" x-model="clearToken" :disabled="busy"
-                   @change="if (clearToken) token = ''">Remove saved token
-          </label>
+                 :placeholder="base.credential_configured ? '(set — leave blank to keep)' : 'Enter your GCD API token'"
+                 @input="resetCheck()" :disabled="busy" aria-describedby="gcd-api-token-status">
+          <div id="gcd-api-token-status">
+            {% call field_note(tone="info", icon="check", attrs='x-show="base.credential_configured" x-cloak') %}
+              Current stored token: <code class="font-mono text-[11px]" x-text="'•••••' + suffix"></code>
+            {% endcall %}
+            {% call inline_alert(tone="warning", attrs='x-show="!base.credential_configured" x-cloak') %}
+              No token is saved.
+            {% endcall %}
+          </div>
         </div>
       {% endcall %}
     </div>
@@ -28,18 +34,26 @@
       <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error" x-cloak></p>
       <p role="status" class="text-sm" :class="dirty ? 'text-pb-text-sec' : 'text-pb-success'"
          x-show="!busy && !error && (dirty || message)" x-cloak
-         x-text="needsCredential ? 'Enter a production token or choose Sign in with GCD instead.' : dirty ? 'Unsaved changes. Select Save GCD API settings to apply them.' : message"></p>
+         x-text="message || (needsCredential ? 'Enter a token or choose Sign in with GCD instead.' : token ? 'Unsaved changes. Test this token before saving.' : 'Unsaved changes. Select Save token to apply them.')"></p>
     </div>
-    {% call settings_footer(align="end") %}
+    {% call settings_footer() %}
+      <div class="settings-footer-actions">
+        <button id="gcd-sign-in-controls" type="button" class="btn-ghost" x-ref="signInToggle"
+                aria-controls="gcd-sign-in-panel" :aria-expanded="signInOpen.toString()" @click="toggleSignIn()">
+          Sign in with GCD instead
+        </button>
+      </div>
       <div class="settings-footer-actions ml-auto justify-end">
         <button type="button" class="btn-ghost" x-show="conflict" x-cloak :disabled="busy" @click="reload()">Load saved GCD API settings</button>
-        <button type="submit" class="btn-primary" :disabled="busy || !dirty" :aria-busy="busy">Save GCD API settings</button>
+        <button type="button" class="btn-ghost" x-show="base.credential_configured" x-cloak
+                :disabled="busy || conflict" @click="removeToken()">Remove token</button>
+        <button type="button" class="btn-ghost" :disabled="busy || conflict || (!token && !base.credential_configured)"
+                @click="testToken()" :aria-busy="testingToken" x-text="testingToken ? 'Testing...' : 'Test token'">Test token</button>
+        <button type="submit" class="btn-primary" :disabled="busy || conflict || !dirty || (Boolean(token) && token !== verified)">Save token</button>
       </div>
     {% endcall %}
   </form>
-  <details class="m-5 rounded-xl border border-pb-border p-4"
-           @toggle="if (!$el.open) clearSignIn()">
-    <summary class="flex items-center gap-2 text-sm font-medium text-pb-text">{{ ui_icon('chevron-down') }} Sign in with GCD instead</summary>
+  <section id="gcd-sign-in-panel" aria-labelledby="gcd-sign-in-controls" class="m-5 rounded-xl border border-pb-border p-4" x-show="signInOpen" x-cloak>
     <form class="mt-4" @submit.prevent="signIn()" autocomplete="off">
       <p class="mb-3 text-sm text-pb-text-sec">Your username and password go to www.comics.org over HTTPS. Pullbox saves only the verified token and enables GCD without changing your source order.</p>
       <div class="settings-rows settings-rows-align-end">
@@ -59,7 +73,7 @@
                 :aria-busy="busy">Sign in and enable GCD</button>
       </div>
     </form>
-  </details>
+  </section>
 {% endcall %}
 </div>
 <script>
