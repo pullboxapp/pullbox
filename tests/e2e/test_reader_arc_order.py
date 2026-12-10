@@ -344,6 +344,26 @@ def test_switched_order_follows_next_issue_and_returns_to_arc_on_mobile(
     expect(page).to_have_url(re.compile(rf"/story-arcs/{arc_reader}(?:\?|$)"))
 
 
+def test_story_arc_grid_keeps_acquisition_ring_inside_cover(
+    authed_page: Page, seeded_server: str, arc_reader: int
+) -> None:
+    authed_page.goto(f"{seeded_server}/story-arcs?view_mode=grid")
+    card = authed_page.locator(f"[data-story-arc-id='{arc_reader}']")
+    ring = card.locator(".series-wall-ring")
+    expect(ring).to_be_visible()
+    assert 0 < int(ring.inner_text()) < 100
+    for width in (1280, 390):
+        authed_page.set_viewport_size({"width": width, "height": 844})
+        insets = ring.evaluate(
+            """ring => {
+                const cover = ring.closest('.series-wall-cover-wrap').getBoundingClientRect();
+                const rect = ring.getBoundingClientRect();
+                return [cover.right - rect.right, cover.bottom - rect.bottom];
+            }"""
+        )
+        assert min(insets) >= 4, (width, insets)
+
+
 @pytest.fixture
 def arc_reader(seeded_server: str, tmp_path: Path) -> Iterator[int]:
     path = tmp_path / "Batman Beyond 091.cbz"
