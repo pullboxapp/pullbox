@@ -506,9 +506,19 @@ def comicvine_sources() -> dict[MetadataSource, SourceRegistration]:
 
 
 def _metron(runtime: SourceRuntime) -> MetronSource:
+    from pullbox.services.metadata_account_admission import account_key
+    from pullbox.services.metron_quota import MetronQuotaStore
+
     if runtime.credential is None:
         raise MetadataSourceError(SourceStatus.UNCONFIGURED)
-    return MetronSource(runtime.credential)
+    adapter = MetronSource(runtime.credential)
+    if runtime.explicit_token_test:
+        adapter.authorize_token_test()
+    if runtime.account_admission is not None:
+        adapter.quota_store = MetronQuotaStore(
+            runtime.account_admission.factory, account_key(runtime)
+        )
+    return adapter
 
 
 def _gcd_api(runtime: SourceRuntime) -> GcdApiV2Source:

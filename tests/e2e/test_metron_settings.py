@@ -344,6 +344,46 @@ def test_metron_check_uses_saved_settings_not_token_draft(metron_page):
     expect(card.get_by_label("Metron API token", exact=True)).to_have_value("unsaved-token")
 
 
+def test_metron_saved_auth_failure_explains_pause_and_success_clears_it(metron_page, monkeypatch):
+    import httpx
+
+    from pullbox.providers.metadata import sources
+    from tests.unit.test_metron_source import envelope
+
+    responses = iter([401, 200])
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        return httpx.Response(next(responses), json=envelope([]))
+
+    client = sources.MetronSource
+    monkeypatch.setattr(
+        sources,
+        "MetronSource",
+        lambda token: client(token, transport=httpx.MockTransport(respond), minimum_interval=0),
+    )
+    page = metron_page
+    card = page.get_by_test_id("metron-access")
+    card.get_by_label("Enable Metron").check()
+    card.get_by_label("Metron API token", exact=True).fill("offline-rejected-token")
+    save_metron(page)
+    test = card.get_by_role("button", name="Test token")
+    test.click()
+    warning = card.get_by_text("Metron rejected the saved token.", exact=False)
+    expect(warning).to_be_visible()
+    page.reload()
+    expect(warning).to_be_visible()
+    expect(warning).to_contain_text("Automatic requests are paused")
+    expect(warning).to_contain_text("Test token")
+    expect(warning).to_contain_text("Save token")
+    assert calls == ["/api/series/"]
+    test.click()
+    expect(card).to_contain_text("Saved token verified.")
+    expect(warning).to_have_count(0)
+    assert calls == ["/api/series/"] * 2
+
+
 def test_metron_requires_token_before_enabling(metron_page):
     page = metron_page
     card = page.get_by_test_id("metron-access")

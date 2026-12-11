@@ -408,6 +408,100 @@ async def test_invalid_success_envelope_is_not_an_empty_success(payload):
         await client.close()
 
 
+@pytest.mark.parametrize(("burst", "spacing"), [("20", 4), ("10", 6), ("bad", 4)])
+async def test_metron_budget_caps_every_client_at_fifteen(monkeypatch, burst, spacing):
+    from types import SimpleNamespace
+
+    import pullbox.providers.metadata.metron as module
+
+    now = 1000.0
+    starts = []
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def respond(request):
+        starts.append(now)
+        return httpx.Response(200, json=envelope([]), headers={"X-RateLimit-Burst-Limit": burst})
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    for _ in range(17):
+        adapter = MetronSource(SecretStr(TOKEN), transport=httpx.MockTransport(respond))
+        try:
+            await adapter.check()
+        finally:
+            await adapter.close()
+    assert all(b - a == spacing for a, b in pairwise(starts))
+    assert starts[15] - starts[0] >= 60
+
+
+@pytest.fixture
+def metron_logs(monkeypatch):
+    import structlog
+
+    # The API suite can already have bound this logger to the production processors.
+    with structlog.testing.capture_logs() as logs:
+        monkeypatch.setattr("pullbox.providers.metadata.metron.logger", structlog.get_logger())
+        yield logs
+
+
+@pytest.mark.parametrize(
+    ("error", "phase"), [(httpx.ConnectTimeout, "connect"), (httpx.ReadTimeout, "read")]
+)
+async def test_metron_timeout_diagnostics_redact_request_and_token(error, phase, metron_logs):
+    def fail(request):
+        raise error(TOKEN)
+
+    adapter = source(fail)
+    try:
+        with pytest.raises(MetadataSourceError) as exc:
+            await adapter.search(SeriesDiscoveryQuery(query="Private title"), 0)
+        assert exc.value.status is SourceStatus.TIMEOUT
+        events = [o for o in metron_logs if o["event"] == "metron_request_finished"]
+        assert len(events) == 1
+        assert events[0]["outcome"] == phase + "_timeout"
+        assert events[0]["duration_ms"] >= 0
+        assert TOKEN not in str(metron_logs) and "Private title" not in str(metron_logs)
+        assert exc.value.timeout_phase == phase
+    finally:
+        await adapter.close()
+
+
+async def test_metron_diagnostics_separate_requests_from_local_waits(metron_logs):
+    def respond(request):
+        if request.url.path.endswith("series/"):
+            return httpx.Response(
+                200,
+                json=envelope([]),
+                headers={
+                    "X-RateLimit-Burst-Limit": "20",
+                    "X-RateLimit-Burst-Remaining": "17",
+                    "X-RateLimit-Burst-Reset": str(time.time() + 60),
+                },
+            )
+        raise httpx.ConnectTimeout(TOKEN)
+
+    cooldown = ProviderCooldown()
+    client = source(respond, cooldown=cooldown)
+    try:
+        await client.check()
+        with pytest.raises(MetadataSourceError):
+            await client.issue("7")
+        cooldown.defer(60)
+        with pytest.raises(MetadataSourceError):
+            await client.check()
+        sent = [event for event in metron_logs if event["event"] == "metron_request_finished"]
+        assert [event["burst_remaining"] for event in sent] == [17, None]
+        assert [event["http_status"] for event in sent] == [200, None]
+        held = [event for event in metron_logs if event["event"] == "metron_request_deferred"]
+        assert len(held) == 1 and held[0]["reason"] == "cooldown"
+        assert TOKEN not in str(metron_logs) and "/issue/7" not in str(metron_logs)
+    finally:
+        await client.close()
+
+
 async def test_shared_cooldown_honors_retry_after_and_sustained_headers():
     cooldown = ProviderCooldown()
     count = 0
@@ -742,6 +836,35 @@ async def test_pacing_does_not_consume_the_network_timeout(monkeypatch):
         assert (await client.issue("7")).status is SourceStatus.OK
     finally:
         await client.close()
+
+
+async def test_401_stops_queued_and_new_clients_before_the_next_send():
+    cooldown = ProviderCooldown()
+    entered, release = asyncio.Event(), asyncio.Event()
+    paths = []
+
+    async def reject(request):
+        paths.append(request.url.path)
+        entered.set()
+        await release.wait()
+        return httpx.Response(401)
+
+    clients = [source(reject, cooldown=cooldown) for _ in range(3)]
+    first = asyncio.create_task(clients[0].story_arc("101"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        queued = asyncio.create_task(clients[1].story_arc("102"))
+        await asyncio.sleep(0)
+        assert not queued.done()
+        release.set()
+        for task in (first, queued, clients[2].check()):
+            with pytest.raises(MetadataSourceError) as error:
+                await task
+            assert error.value.status is SourceStatus.AUTHENTICATION_FAILED
+        assert paths == ["/api/arc/101/"]
+    finally:
+        release.set()
+        await asyncio.gather(*(client.close() for client in clients))
 
 
 async def test_busy_request_queue_is_not_a_provider_failure(monkeypatch):

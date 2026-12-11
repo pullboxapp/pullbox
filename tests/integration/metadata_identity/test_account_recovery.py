@@ -201,9 +201,7 @@ async def test_abandoned_auth_probe_expires_but_automatic_reads_stay_held(accoun
 @pytest.mark.parametrize(
     "status", [SourceStatus.RATE_LIMITED, SourceStatus.TIMEOUT, SourceStatus.UNAVAILABLE]
 )
-async def test_transient_probe_failure_schedules_held_work_without_immediate_retry(
-    accounts, status
-):
+async def test_transient_metron_probe_failure_keeps_auth_hold_until_success(accounts, status):
     _, factory = accounts
     adapter, _ = await held(factory)
     adapter.error = MetadataSourceError(status, 720)
@@ -213,8 +211,27 @@ async def test_transient_probe_failure_schedules_held_work_without_immediate_ret
     async with factory() as session:
         account = await session.scalar(select(Account))
         row = await session.scalar(select(MetadataSeriesRetry))
-        assert row.status == status.value and row.retry_at == account.retry_at
-        assert datetime.now(UTC) < row.retry_at <= datetime.now(UTC) + timedelta(seconds=720)
+        assert account.status == row.status == SourceStatus.AUTHENTICATION_FAILED.value
+        assert row.retry_at is account.retry_at is None
+        assert datetime.now(UTC) < account.lease_until <= datetime.now(UTC) + timedelta(seconds=720)
+    blocked = await (await reader(factory, adapter)).check(
+        adapter.source, retry_authentication=True
+    )
+    assert blocked.status is SourceStatus.AUTHENTICATION_FAILED
+    assert 0 < blocked.retry_after_seconds <= 720
+    async with factory.begin() as session:
+        await session.execute(
+            update(Account).values(lease_until=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    adapter.error = None
+    registry = await reader(factory, adapter)
+    assert (
+        await registry.series(adapter.source, "42")
+    ).status is SourceStatus.AUTHENTICATION_FAILED
+    assert (
+        await registry.check(adapter.source, retry_authentication=True)
+    ).status is SourceStatus.OK
+    assert (await registry.series(adapter.source, "42")).status is SourceStatus.OK
 
 
 async def test_stale_manual_probe_cannot_wake_work_after_newer_failure(accounts):

@@ -320,13 +320,48 @@ function metadataSourceSettings(seed, csrf) {
     healthMessage: '', controllers: new Set(), alive: true, savedOrder: '', refreshing: false,
     metronBase: null, metronEnabled: false, metronToken: '', metronSuffix: '', metronVerified: '', metronTesting: false,
     metronSaving: false, metronError: '', metronMessage: '', metronConflict: false,
+    quotaNow: Date.now(), quotaTimer: null,
     healthRefreshPending: false,
     retryOpen: false, retrySource: null, retryPage: {items: [], total: 0, offset: 0, limit: 10, has_more: false},
     retryController: null, retryError: '',
     get retryLoading() { return Boolean(this.retryController); },
     retriesOpenFor(source) { return this.retryOpen && this.retrySource === source; },
-    init() { this.accept(seed); this.acceptMetron(seed.find(item => item.source === 'metron_api')); },
+    init() {
+      this.accept(seed);
+      this.acceptMetron(seed.find(item => item.source === 'metron_api'));
+      this.$watch('sources', () => this.scheduleQuotaExpiry());
+      this.scheduleQuotaExpiry();
+    },
+    get metronQuota() {
+      return this.sources.find(item => item.source === 'metron_api')?.quota;
+    },
+    get metronAuthNotice() {
+      const item = this.sources.find(row => row.source === 'metron_api');
+      if (!item?.enabled || item.account?.status !== 'authentication_failed') return '';
+      return this.holdMessage(item);
+    },
+    scheduleQuotaExpiry() {
+      clearTimeout(this.quotaTimer);
+      this.quotaNow = Date.now();
+      const deadlines = Object.values(this.metronQuota || {}).map(row => Date.parse(row?.reset_at))
+        .filter(at => at > this.quotaNow);
+      if (deadlines.length) this.quotaTimer = setTimeout(
+        () => this.scheduleQuotaExpiry(), Math.min(2147483647, Math.min(...deadlines) - this.quotaNow + 1)
+      );
+    },
+    metronWindows() {
+      const rows = [];
+      for (const [key, label] of [['burst', 'Minute:'], ['daily', 'Daily:']]) {
+        const row = this.metronQuota?.[key];
+        if (row && Date.parse(row.reset_at) > this.quotaNow) rows.push({
+          label, detail: row.remaining.toLocaleString() + ' of ' + row.limit.toLocaleString() +
+            ' remaining. Resets ' + this.dateLabel(row.reset_at) + '.',
+        });
+      }
+      return rows;
+    },
     destroy() {
+      clearTimeout(this.quotaTimer);
       this.alive = false; this.metronToken = ''; this.metronVerified = '';
       this.controllers.forEach(controller => controller.abort());
     },
@@ -374,13 +409,20 @@ function metadataSourceSettings(seed, csrf) {
           this.metronVerified = draft;
           this.metronMessage = draft ? 'Token verified. Select Save token to keep it.' : 'Saved token verified.';
         } else if (response.ok) {
-          this.metronError = 'Token check: ' + this.statusLabel(response.data.status) + '.';
+          this.metronError = response.data.status === 'authentication_failed'
+            ? (draft ? 'Authentication failed. Check the token you entered. Your saved settings have not changed.'
+                     : 'Authentication required. Check your token in Metron before testing again.')
+            : 'Token check: ' + this.testOutcome(response.data) + '.';
           const wait = metadataRetryDuration(response.data.retry_after_seconds);
           if (wait) this.metronError += ' Wait at least ' + wait + ' before retrying.';
         } else throw new Error('test');
       } catch (_) {
         if (this.alive) this.metronError = 'Could not test the token. The saved settings are unchanged.';
-      } finally { this.metronTesting = false; this.flushHealthRefresh(); }
+      } finally {
+        this.metronTesting = false;
+        if (this.metronBase.enabled) this.healthRefreshPending = true;
+        this.flushHealthRefresh();
+      }
     },
     async removeMetron() {
       if (this.busy || this.metronConflict || !this.metronBase?.credential_configured) return;
@@ -420,7 +462,7 @@ function metadataSourceSettings(seed, csrf) {
         if (!response.ok) throw new Error('save');
         const policy = response.data;
         const current = this.sources.find(item => item.source === 'metron_api');
-        const descriptor = {...current, ...policy, availability: policy.configuration_status ||
+        const descriptor = {...current, ...policy, quota: null, account: null, availability: policy.configuration_status ||
           (!policy.enabled ? 'disabled' : !policy.credential_configured ? 'unconfigured' : null)};
         this.sources = this.sources.map(item => item.source === 'metron_api' ? descriptor : item);
         // Only advance the priority revision when that draft saw the same policy.
@@ -595,6 +637,14 @@ function metadataSourceSettings(seed, csrf) {
       if (!item.capabilities.length && item.availability !== 'feature_disabled') return 'Not available in this build';
       return this.statusLabel(item.availability || item.account?.status || item.last_status || 'not_checked');
     },
+    testOutcome(outcome) {
+      if (outcome.status === 'timeout') {
+        if (outcome.timeout_phase === 'connect') return 'Could not connect to Metron before the timeout';
+        if (outcome.timeout_phase === 'read') return 'Connected to Metron, but the response timed out';
+        if (outcome.timeout_phase === 'local') return 'The check ran out of time in Pullbox';
+      }
+      return this.statusLabel(outcome.status);
+    },
     statusLabel(state) {
       return {
         ok: 'Ready', empty: 'Ready', disabled: 'Disabled', feature_disabled: 'Disabled by a deployment setting',
@@ -609,6 +659,12 @@ function metadataSourceSettings(seed, csrf) {
     holdMessage(item) {
       if (item.availability) return '';
       const account = item.account;
+      if (item.source === 'metron_api' && account?.status === 'authentication_failed') {
+        const pause = 'Metron rejected the saved token. Automatic requests are paused.';
+        const wait = account.probe_until && new Date(account.probe_until) > new Date()
+          ? ' If the check fails, wait until ' + this.dateLabel(account.probe_until) + ' before testing again.' : '';
+        return pause + ' Check the token in Metron, then select Test token. If you enter a replacement, select Save token after it passes.' + wait;
+      }
       if (account?.probe_until && new Date(account.probe_until) > new Date()) return 'A connection check is in progress.';
       if (account?.status === 'authentication_failed') return 'Automatic requests are paused. Check saved access, then test the connection to resume waiting work.';
       if (account?.retry_at && new Date(account.retry_at) > new Date()) return 'Requests can resume after ' + this.dateLabel(account.retry_at) + '. Other sources can still run.';
@@ -685,7 +741,7 @@ function metadataSourceSettings(seed, csrf) {
           return;
         }
         item.last_status = data.outcome.status;
-        this.healthMessage = this.labels[item.source] + ': ' + this.statusLabel(data.outcome.status) + '.';
+        this.healthMessage = this.labels[item.source] + ': ' + this.testOutcome(data.outcome) + '.';
         const wait = metadataRetryDuration(data.outcome.retry_after_seconds);
         if (wait) this.healthMessage += ' Wait at least ' + wait + ' before retrying.';
       } catch (_) {

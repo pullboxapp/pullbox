@@ -4,7 +4,7 @@ import enum
 from datetime import date, datetime
 from typing import Annotated, ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries
 from pullbox.core.metadata_identity import (
@@ -380,6 +380,9 @@ class StoryArcPreviewRead(BaseModel):
 class SourceOutcome(BaseModel):
     source: MetadataSource
     status: SourceStatus
+    timeout_phase: Literal["connect", "read", "local"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     total: int | None = None
     next_offset: int | None = None
     retry_after_seconds: int | None = None
@@ -426,7 +429,19 @@ class SourceAccessRead(SourcePolicyRead):
     availability: SourceStatus | None = None
 
 
+class QuotaWindow(BaseModel):
+    limit: int = Field(gt=0, le=1_000_000)
+    remaining: int = Field(ge=0, le=1_000_000)
+    reset_at: AwareDatetime
+
+
+class MetronQuota(BaseModel):
+    burst: QuotaWindow | None = None
+    daily: QuotaWindow | None = None
+
+
 class SourceDescriptor(SourceAccessRead):
+    quota: MetronQuota | None = Field(default=None, exclude_if=lambda value: value is None)
     account: SourceAccountRead | None = None
     deferred_series: int = 0
     deferred_work: int = 0

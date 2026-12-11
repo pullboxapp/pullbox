@@ -42,11 +42,11 @@ def review_arc(seeded_server, monkeypatch, request):
     adapter = CatalogAdapter(120, cv)
     release = Event()
     adapter.arc.external_id = key
+    native_adapter = CatalogAdapter(2)
+    native_adapter.arc.external_id = key
 
     async def seed():
         metron = MetadataSource.METRON_API
-        native_adapter = CatalogAdapter(2)
-        native_adapter.arc.external_id = key
         native = await fetch_source_arc_catalog(
             registry(native_adapter), metron, key, source_revision=1
         )
@@ -109,14 +109,20 @@ def review_arc(seeded_server, monkeypatch, request):
             return arc.id
 
     async def read(session, option, **kwargs):
-        assert option.source is cv and option.external_id == key
+        assert option.external_id == key
         await session.rollback()
+        if option.source is MetadataSource.METRON_API:
+            return await fetch_source_arc_catalog(
+                registry(native_adapter), option.source, key, source_revision=option.source_revision
+            )
+        assert option.source is cv
         assert await asyncio.to_thread(release.wait, 15)
         return await fetch_source_arc_catalog(
             registry(adapter), cv, key, source_revision=option.source_revision
         )
 
     monkeypatch.setattr("pullbox.services.story_arc_linked_sources.fetch_current_arc_catalog", read)
+    monkeypatch.setattr("pullbox.ui.story_arc_source_routes.fetch_current_arc_catalog", read)
     return seeded_server.run_on_server(seed()), release, key
 
 

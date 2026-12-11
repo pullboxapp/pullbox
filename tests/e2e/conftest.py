@@ -32,6 +32,8 @@ import uvicorn
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from tests.metadata_network import PROVIDER_URL, ProviderGuard
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Generator
     from typing import Any
@@ -75,9 +77,10 @@ def browser(launch_browser):  # type: ignore[no-untyped-def]
 
 @pytest.fixture(autouse=True)
 def capture_playwright_artifacts(
-    request: pytest.FixtureRequest, page: Page
+    request: pytest.FixtureRequest, page: Page, metadata_network_guard: ProviderGuard
 ) -> Generator[None, None, None]:
     """Capture trace + screenshot on E2E failure for easier visual debugging."""
+    page.context.route(PROVIDER_URL, metadata_network_guard.abort_browser)
     artifacts_dir = Path(__file__).resolve().parents[2] / "test-results" / "playwright"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 

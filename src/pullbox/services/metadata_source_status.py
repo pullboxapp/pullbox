@@ -19,6 +19,7 @@ from pullbox.services.metadata_account_admission import account_key
 from pullbox.services.metadata_discovery import describe_source_policies
 from pullbox.services.metadata_series_retry import config_key
 from pullbox.services.metadata_sources import SourceRuntime, load_source_runtime
+from pullbox.services.metron_quota import read_budget
 
 
 async def _accounts(
@@ -59,6 +60,11 @@ async def source_status(session: AsyncSession, *, gcd_api_enabled: bool) -> list
     )
     for item in result:
         item.account = accounts.get(item.source.value)
+        if item.source is MetadataSource.METRON_API and item.account is not None:
+            metron = next(r for r in runtime if r.policy.source is item.source)
+            quota = (await read_budget(session, account_key(metron))).current(datetime.now(UTC))
+            if quota.burst or quota.daily:
+                item.quota = quota
         item.deferred_series, item.deferred_work = counts.get(item.source.value, (0, 0))
     return result
 

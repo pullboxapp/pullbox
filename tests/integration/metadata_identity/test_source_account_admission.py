@@ -81,6 +81,135 @@ async def test_search_failure_is_shared_with_exact_reads_but_local_source_still_
     assert remote.calls == [0], "Search and catalog reads must share the same account guard"
 
 
+async def test_metron_quota_survives_client_restart_and_hides_replaced_account(
+    accounts, monkeypatch
+):
+    import time
+
+    import httpx
+
+    from pullbox.core.provider_cooldown import ProviderCooldown
+    from pullbox.providers.metadata import sources
+    from pullbox.services.metadata_source_status import source_status
+    from tests.unit.test_metron_source import envelope
+
+    engine, factory = accounts
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        return httpx.Response(
+            200,
+            json=envelope([]),
+            headers={
+                "X-RateLimit-Burst-Limit": "20",
+                "X-RateLimit-Burst-Remaining": "12",
+                "X-RateLimit-Burst-Reset": str(int(time.time()) + 60),
+                "X-RateLimit-Sustained-Limit": "8000",
+                "X-RateLimit-Sustained-Remaining": "0",
+                "X-RateLimit-Sustained-Reset": str(int(time.time()) + 3600),
+            },
+        )
+
+    client = sources.MetronSource
+    monkeypatch.setattr(
+        sources,
+        "MetronSource",
+        lambda token: client(
+            token, transport=httpx.MockTransport(respond), cooldown=ProviderCooldown()
+        ),
+    )
+
+    async def check():
+        async with factory() as session:
+            runtime = await load_source_runtime(session, gcd_api_enabled=False)
+        return await MetadataSourceRegistry(runtime).check(Source.METRON_API)
+
+    async def status():
+        async with factory() as session:
+            rows = await source_status(session, gcd_api_enabled=False)
+        return next(r for r in rows if r.source is Source.METRON_API).model_dump(mode="json")
+
+    assert (await check()).status is SourceStatus.OK
+    await engine.dispose()
+    held = await check()
+    assert held.status is SourceStatus.RATE_LIMITED and held.retry_after_seconds > 3500
+    assert calls == ["/api/series/"]
+    row = await status()
+    assert row["quota"]["burst"]["remaining"] == 12
+    assert row["quota"]["daily"]["limit"] == 8000
+    assert row["quota"]["daily"]["remaining"] == 0
+    assert "account-test-token" not in str(row)
+    async with factory.begin() as session:
+        await session.execute(
+            update(MetadataSourceConfig)
+            .where(MetadataSourceConfig.source == "metron_api")
+            .values(credential_secret=encrypt_secret("different-token"), revision=2)
+        )
+    assert (await status()).get("quota") is None
+    assert (await check()).status is SourceStatus.OK
+    assert len(calls) == 2
+
+
+async def test_metron_401_is_durable_and_only_an_explicit_valid_probe_resumes_reads(
+    accounts, monkeypatch
+):
+    import httpx
+
+    from pullbox.providers.metadata import sources
+    from tests.unit.test_metron_source import envelope
+
+    engine, factory = accounts
+    calls = []
+    responses = iter([401, 401, 200, 200])
+
+    def respond(request):
+        calls.append(request.url.path)
+        return httpx.Response(next(responses), json=envelope([]))
+
+    client = sources.MetronSource
+    monkeypatch.setattr(
+        sources,
+        "MetronSource",
+        lambda token: client(token, transport=httpx.MockTransport(respond), minimum_interval=0),
+    )
+    async with factory() as session:
+        runtime = await load_source_runtime(session, gcd_api_enabled=False)
+    registry = MetadataSourceRegistry(runtime)
+    metron = Source.METRON_API
+    rejected = SourceStatus.AUTHENTICATION_FAILED
+    assert (await registry.story_arc(metron, "101")).status is rejected
+    await engine.dispose()
+    assert (await registry.story_arc(metron, "102")).status is rejected
+    assert (await registry.check(metron)).status is rejected
+    assert calls == ["/api/arc/101/"]
+    assert (await registry.check(metron, retry_authentication=True)).status is rejected
+    assert (await registry.check(metron)).status is rejected
+    assert (await registry.check(metron, retry_authentication=True)).status is SourceStatus.OK
+    assert (await registry.check(metron)).status is SourceStatus.OK
+    assert calls == ["/api/arc/101/"] + ["/api/series/"] * 3
+
+
+async def test_metron_repeated_outages_back_off_until_a_success(accounts):
+    engine, factory = accounts
+    adapter = ReadAdapter(error=MetadataSourceError(SourceStatus.TIMEOUT))
+    for delay in (300, 600, 1200, 2400, 3600, 3600):
+        outcome = await (await reader(factory, adapter)).check(adapter.source)
+        assert delay - 2 <= outcome.retry_after_seconds <= delay + 2
+        async with factory.begin() as session:
+            expired = datetime.now(UTC) - timedelta(seconds=2)
+            await session.execute(
+                update(Account).values(
+                    retry_at=expired, updated_at=expired - timedelta(seconds=delay)
+                )
+            )
+        await engine.dispose()
+    adapter.error = None
+    assert (await (await reader(factory, adapter)).check(adapter.source)).status is SourceStatus.OK
+    adapter.error = MetadataSourceError(SourceStatus.TIMEOUT)
+    assert (await (await reader(factory, adapter)).check(adapter.source)).retry_after_seconds <= 300
+
+
 async def test_first_search_timeout_reports_the_committed_account_wait(accounts):
     _, factory = accounts
     remote = ReadAdapter(error=MetadataSourceError(SourceStatus.TIMEOUT))

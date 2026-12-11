@@ -174,6 +174,9 @@ async def _run_metadata_sweep(task_id: str) -> TaskExecutionResult:
                 gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
                 retry_only=retry_only,
             )
+            if retry_only and not admission.registry.runtime:
+                await session.rollback()
+                continue
             refreshed: ScheduledSeriesRefresh | None = None
             committing = False
             try:

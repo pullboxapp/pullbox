@@ -344,6 +344,40 @@ async def seed_failure(isolated):
     return factory, adapter, series_id
 
 
+async def test_metron_outage_suspends_due_retries_without_hiding_other_work(isolated):
+    from pullbox.services.metadata_series_retry import retry_deadline, retry_runtime
+
+    factory, _, first = await seed_failure(isolated)
+    task = "refresh_metadata"
+    async with factory.begin() as session:
+        runtime = await retry_runtime(session, gcd_api_enabled=False)
+        row = await session.scalar(select(MetadataSeriesRetry))
+        assert row.source == "metron_api"
+        row.retry_at = datetime.now(UTC) - timedelta(minutes=1)
+        await session.flush()
+        due = await session.scalar(
+            select(MetadataSourceAccount.retry_at).where(MetadataSourceAccount.source == row.source)
+        )
+        assert due is not None
+        assert await retry_candidates(session, task, runtime, limit=1) == []
+        assert await retry_deadline(session, task, runtime) == due
+        queued = await admit_retry(session, task, first, gcd_api_enabled=False, retry_only=True)
+        assert "metron_api" in queued.held
+        session.add(
+            MetadataSeriesRetry(
+                task_id=task,
+                series_id=first,
+                source="*",
+                config_key="",
+                status="timeout",
+                retry_at=row.retry_at,
+            )
+        )
+        await session.flush()
+        assert await retry_candidates(session, task, runtime, limit=1) == [first]
+        assert await retry_deadline(session, task, runtime) < datetime.now(UTC)
+
+
 async def test_stale_attempt_cannot_restore_a_deleted_retry(isolated):
     factory, _, series_id = await seed_failure(isolated)
     await expire_retry(factory, "refresh_metadata")

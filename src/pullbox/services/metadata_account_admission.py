@@ -52,6 +52,7 @@ class AccountAttempt:
     outcome: SourceOutcome | None = None
     authentication_probe: bool = False
     config_key: str = ""
+    outage_delay: int = 300
 
 
 def source_account_admission(
@@ -207,6 +208,15 @@ class MetadataAccountAdmission:
                         )
                     )
                 probe = row.status is not None
+                outage_delay = 300
+                if (
+                    source is MetadataSource.METRON_API
+                    and row.status in {SourceStatus.TIMEOUT.value, SourceStatus.UNAVAILABLE.value}
+                    and row.retry_at is not None
+                ):
+                    # Read the previous hold before acquiring the probe updates updated_at.
+                    previous = round((row.retry_at - row.updated_at).total_seconds())
+                    outage_delay = min(3600, max(300, 2 * previous))
                 if probe:
                     row.lease_until = now + timedelta(seconds=45)
                     row.revision += 1
@@ -216,6 +226,7 @@ class MetadataAccountAdmission:
                     probe=probe,
                     authentication_probe=authentication_probe,
                     config_key=config_key(current),
+                    outage_delay=outage_delay,
                 )
         except SQLAlchemyError as exc:
             logger.warning(
@@ -235,6 +246,11 @@ class MetadataAccountAdmission:
 
         outcome = attempt.outcome if attempt.started else None
         failed = outcome is not None and outcome.status in _FAILURES
+        keep_auth_hold = (
+            runtime.policy.source is MetadataSource.METRON_API
+            and attempt.authentication_probe
+            and (outcome is None or outcome.status is not SourceStatus.OK)
+        )
         if not failed and not attempt.probe:
             return
         wake_tasks: list[str] = []
@@ -252,17 +268,25 @@ class MetadataAccountAdmission:
                 )
                 if failed and outcome is not None:
                     delay = outcome.retry_after_seconds or (
-                        3600 if outcome.status is SourceStatus.RATE_LIMITED else 300
+                        3600
+                        if outcome.status is SourceStatus.RATE_LIMITED
+                        else attempt.outage_delay
                     )
                     floor = 1 if runtime.policy.source is MetadataSource.METRON_API else 60
+                    now = datetime.now(UTC)
                     due = (
                         None
                         if outcome.status is SourceStatus.AUTHENTICATION_FAILED
-                        else (
-                            datetime.now(UTC) + timedelta(seconds=max(floor, min(delay, 7 * 86400)))
-                        )
+                        else (now + timedelta(seconds=max(floor, min(delay, 7 * 86400))))
                     )
-                    statement = statement.values(status=outcome.status.value, retry_at=due)
+                    # A failed manual retest can delay the next retest, but it is
+                    # not proof that the rejected Metron token works again.
+                    if keep_auth_hold:
+                        statement = statement.values(lease_until=due, updated_at=now)
+                    else:
+                        statement = statement.values(
+                            status=outcome.status.value, retry_at=due, updated_at=now
+                        )
                 elif outcome is not None and (
                     not attempt.authentication_probe or outcome.status is SourceStatus.OK
                 ):
@@ -272,6 +296,7 @@ class MetadataAccountAdmission:
                 if (
                     changed is not None
                     and attempt.authentication_probe
+                    and not keep_auth_hold
                     and outcome is not None
                     and (outcome.status is SourceStatus.OK or due is not None)
                 ):
