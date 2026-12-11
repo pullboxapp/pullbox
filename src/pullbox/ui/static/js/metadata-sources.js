@@ -605,7 +605,7 @@ function metadataSourceSettings(seed, csrf) {
         not_checked: 'Not checked yet',
       }[state] || 'Needs attention';
     },
-    dateLabel(value) { return value ? new Date(value).toLocaleString() : ''; },
+    dateLabel(value) { return value ? window._pb.formatFull(value) : ''; },
     holdMessage(item) {
       if (item.availability) return '';
       const account = item.account;
