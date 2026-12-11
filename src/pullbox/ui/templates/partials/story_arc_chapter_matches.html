@@ -1,0 +1,30 @@
+<section class="space-y-3" aria-label="Exact chapter matches">
+  {% if preview and preview.matches %}
+    {% set count = preview.matches|length %}
+    <p class="text-sm text-pb-text-sec">These library issues match both the {{ preview.provider }} series ID and issue ID. Only the listed chapters will be linked; files and reading order stay unchanged.</p>
+    <ul class="max-h-64 overflow-auto divide-y divide-pb-border rounded-md border border-pb-border">
+      {% for match in preview.matches %}
+        <li class="px-3 py-2 text-sm"><strong>Chapter {{ positions[match.member_id] }}</strong>{% if match.member_id == member.id %} (this chapter){% endif %}: {{ preview.series }} #{{ match.number }}</li>
+      {% endfor %}
+    </ul>
+    <form method="post" action="/story-arcs/{{ arc.id }}/memberships/{{ member.id }}/exact-matches"
+          hx-post="/story-arcs/{{ arc.id }}/memberships/{{ member.id }}/exact-matches"
+          hx-target="#story-arc-detail-page" hx-select="#story-arc-detail-page" hx-select-oob="#page-footer-dock"
+          hx-swap="outerHTML" hx-sync="closest form:drop" hx-disabled-elt="find button"
+          x-data="{ failed: false }" @htmx:after-request="failed = !$event.detail.successful">
+      <input type="hidden" name="revision" value="{{ arc.revision }}">
+      <input type="hidden" name="fingerprint" value="{{ preview.fingerprint }}">
+      <input type="hidden" name="per_page" value="{{ per_page }}">
+      <button type="submit" class="btn-primary btn-sm">{% if count == 1 and preview.matches[0].member_id == member.id %}Link this issue{% else %}Link {{ count }} exact {{ 'match' if count == 1 else 'matches' }}{% endif %}</button>
+      <p x-show="failed" x-cloak role="alert">Could not confirm the result. Close and reopen this review to check the current matches.</p>
+    </form>
+  {% elif preview and preview.library_series_id %}
+    <p class="text-sm text-pb-text-sec">The {{ preview.provider }} series is linked, but no missing chapter has an exact issue match. Check the provider issue links on the series, then reopen this review.</p>
+    <a class="btn-ghost btn-sm" href="/series/{{ preview.library_series_id }}">Review linked series</a>
+  {% elif preview %}
+    <p class="text-sm text-pb-text-sec">No library series has a verified link to {{ preview.series }} ({{ preview.provider }} series {{ member.source_series_id }}). Add the series to check this chapter and its siblings. No comic download is required.</p>
+    <a class="btn-primary btn-sm" hx-boost="false" href="/series/add?{{ add_query }}">Add series and return</a>
+  {% else %}
+    <p class="text-sm text-pb-text-sec">This chapter is no longer eligible for exact matching. Refresh the arc to see its current status.</p>
+  {% endif %}
+</section>

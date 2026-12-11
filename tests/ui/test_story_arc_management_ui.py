@@ -415,7 +415,7 @@ async def test_provider_authoring_controls_and_direct_posts_are_gated(
     assert 'data-testid="story-arc-remove-membership-' not in page.text
     assert 'data-testid="story-arc-action-monitor-control"' in page.text
     assert 'aria-label="Move issue 1000000 down"' in page.text
-    assert 'data-testid="story-arc-resolve-membership-' in page.text
+    assert 'data-testid="story-arc-local-issue-search-' in page.text
     for action, data in [
         ("memberships", {"sequence_number": "99", "source_issue_number_text": "99"}),
         (f"memberships/{ids['million_membership']}/remove", {}),
@@ -473,9 +473,9 @@ async def test_provider_review_confirms_order_without_offering_unrelated_replace
     page = await authenticated_client.get(url)
     assert "Confirm reading order" in page.text
     assert (
-        f'data-testid="story-arc-resolve-membership-{ids["million_membership"]}"' not in page.text
+        f'data-testid="story-arc-local-issue-search-{ids["million_membership"]}"' not in page.text
     )
-    assert f'data-testid="story-arc-resolve-membership-{ids["annual_membership"]}"' in page.text
+    assert f'data-testid="story-arc-local-issue-search-{ids["annual_membership"]}"' in page.text
     rejected = await authenticated_client.post(
         f"{url}/memberships/{ids['million_membership']}/resolve",
         data={"issue_id": ids["annual_issue"]},
@@ -1331,7 +1331,7 @@ class TestStoryArcManagementUI:
         assert 'data-tip="Open issue"' in response.text
         assert "Open issue / manual search" not in response.text
         assert 'data-testid="story-arc-membership-review-toggle-' in response.text
-        assert "Find an issue in this library" in response.text
+        assert "Find an existing library issue" in response.text
         assert 'data-testid="story-arc-detail-footer-dock"' in response.text
         assert "acquisition" in response.text
         assert "33%" in response.text
@@ -1620,8 +1620,8 @@ class TestStoryArcManagementUI:
         assert 'data-testid="story-arc-add-membership-form"' in response.text
         assert '<label for="story-arc-add-issue-id"' in response.text
         assert '<label for="story-arc-add-exact-number"' in response.text
-        assert 'data-testid="story-arc-resolve-membership-' in response.text
-        assert '<label for="story-arc-resolve-issue-' in response.text
+        assert 'data-testid="story-arc-local-issue-search-' in response.text
+        assert '<label for="story-arc-resolve-issue-' not in response.text
         assert 'data-testid="story-arc-remove-membership-' in response.text
         assert "Canonical issues stay in your library." in response.text
         assert "Canonical files stay in their current folders." in response.text

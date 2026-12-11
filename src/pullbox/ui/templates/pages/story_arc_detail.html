@@ -11,6 +11,7 @@
 <div x-data="storyArcDetail()"
      @htmx:before-request="beginReorder($event)"
      @htmx:after-request="reorderRequestFinished($event)"
+     @chapter-links-checked.window="document.getElementById('story-arc-membership-' + $event.detail.membershipId)?.querySelector('[data-testid^=story-arc-membership-review-toggle], [data-testid^=story-arc-open-issue]')?.focus({preventScroll: true})"
      @story-arc-reordered.window="finishReorder($event.detail)">
 <div
   id="story-arc-detail-page"

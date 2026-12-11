@@ -116,6 +116,7 @@ class ChapterMatch:
 class ChapterPreview:
     provider: str
     series: str
+    library_series_id: int | None
     matches: tuple[ChapterMatch, ...]
     fingerprint: str
 
@@ -195,6 +196,7 @@ async def preview_chapters(
     return ChapterPreview(
         {"comicvine": "Comic Vine", "metron": "Metron", "gcd": "GCD"}[ns.value],
         anchor.source_series_name or "this series",
+        series_id,
         tuple(matches),
         sha256(repr(evidence).encode()).hexdigest(),
     )

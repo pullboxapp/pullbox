@@ -620,7 +620,7 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     expect(review_toggle).to_be_focused()
     expect(review_toggle).to_have_attribute("aria-expanded", "true")
     expect(page.get_by_role("button", name="Confirm reading order")).to_be_visible()
-    expect(page.get_by_role("button", name="Search local issues")).to_have_count(0)
+    expect(page.get_by_role("button", name="Search library")).to_have_count(0)
     page.get_by_role("button", name="Confirm reading order").click()
     page.wait_for_url(re.compile(r"/story-arcs/\d+\?.*notice=resolved.*$"))
     expect(page.get_by_role("button", name="Review issue 2 match")).to_have_count(0)

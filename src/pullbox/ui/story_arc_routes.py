@@ -159,6 +159,9 @@ _NOTICE_MESSAGES = {
     ),
 }
 _ERROR_MESSAGES = {
+    "chapter-matches-changed": (
+        "The matches changed. Nothing was linked by this request. Review the latest preview."
+    ),
     "provider-managed": (
         "This story arc is managed by its metadata provider. Manual membership edits "
         "are not enabled."
@@ -1230,25 +1233,9 @@ async def story_arc_resolve_membership(
     )
 
 
-@router.get(
-    "/story-arcs/{story_arc_id}/memberships/{membership_id}/exact-matches",
-    response_class=HTMLResponse,
-    include_in_schema=False,
-)
-async def story_arc_exact_matches(
-    story_arc_id: int,
-    membership_id: int,
-    request: Request,
-    user: AuthenticatedUser,
-    session: DbSession,
-    changed: bool = False,
-) -> Response:
-    member = await _bounded_nested_membership(
-        session, story_arc_id=story_arc_id, membership_id=membership_id
-    )
-    arc = await session.get(StoryArc, story_arc_id)
-    if arc is None:
-        raise HTTPException(status_code=404, detail="Story arc not found")
+async def _chapter_positions(
+    session: DbSession, story_arc_id: int, ids: set[int]
+) -> dict[int, int]:
     ranked = (
         select(
             IssueStoryArc.id,
@@ -1265,9 +1252,46 @@ async def story_arc_exact_matches(
         .where(IssueStoryArc.story_arc_id == story_arc_id)
         .subquery()
     )
-    position = int(
-        await session.scalar(select(ranked.c.position).where(ranked.c.id == membership_id)) or 1
+    return {
+        mid: position
+        for mid, position in await session.execute(
+            select(ranked.c.id, ranked.c.position).where(ranked.c.id.in_(ids))
+        )
+    }
+
+
+@router.get(
+    "/story-arcs/{story_arc_id}/memberships/{membership_id}/exact-matches",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def story_arc_exact_matches(
+    story_arc_id: int,
+    membership_id: int,
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    changed: bool = False,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> Response:
+    member = await _bounded_nested_membership(
+        session, story_arc_id=story_arc_id, membership_id=membership_id
     )
+    if request.headers.get("HX-Request") != "true" or request.headers.get("HX-Boosted") == "true":
+        positions = await _chapter_positions(session, story_arc_id, {membership_id})
+        page = (positions.get(membership_id, 1) - 1) // per_page + 1
+        url = _detail_url(
+            story_arc_id,
+            page=page,
+            per_page=per_page,
+            error="chapter-matches-changed" if changed else None,
+        )
+        return _redirect(
+            request, f"{url}&review_member={membership_id}#story-arc-membership-{membership_id}"
+        )
+    arc = await session.get(StoryArc, story_arc_id)
+    if arc is None:
+        raise HTTPException(status_code=404, detail="Story arc not found")
     preview = (
         await preview_chapters(session, member, arc.revision)
         if arc.lifecycle == StoryArcLifecycle.ACTIVE
@@ -1275,15 +1299,19 @@ async def story_arc_exact_matches(
     )
     return _templates().TemplateResponse(
         request,
-        "pages/story_arc_chapter_matches.html",
+        "partials/story_arc_chapter_matches.html",
         _ctx(
             request,
             user,
             arc=arc,
             member=member,
-            position=position,
+            per_page=per_page,
+            positions=await _chapter_positions(
+                session, story_arc_id, {m.member_id for m in preview.matches}
+            )
+            if preview and preview.matches
+            else {},
             preview=preview,
-            changed=changed,
             add_query=urlencode(
                 {
                     "q": member.source_series_name or "",
@@ -1308,11 +1336,14 @@ async def story_arc_confirm_exact_matches(
     story_arc_id: int,
     membership_id: int,
     request: Request,
-    _user: AuthenticatedUser,
+    user: AuthenticatedUser,
     session: DbSession,
     revision: Annotated[int, Form(ge=1)],
     fingerprint: Annotated[str, Form(pattern=r"^[a-f0-9]{64}$")],
+    per_page: Annotated[int, Form(ge=1, le=100)] = 25,
 ) -> Response:
+    username, user_id = user.username, user.id
+    changed = False
     await _bounded_nested_membership(
         session, story_arc_id=story_arc_id, membership_id=membership_id
     )
@@ -1323,11 +1354,35 @@ async def story_arc_confirm_exact_matches(
         await session.commit()
     except (StoryArcServiceError, IntegrityError):
         await session.rollback()
+        changed = True
+    positions = await _chapter_positions(session, story_arc_id, {membership_id})
+    page = (positions.get(membership_id, 1) - 1) // per_page + 1
+    if request.headers.get("HX-Request") == "true":
+        response = await _render_story_arc_detail(
+            story_arc_id=story_arc_id,
+            request=request,
+            username=username,
+            user_id=user_id,
+            session=session,
+            page=page,
+            per_page=per_page,
+            placement_page=1,
+            review_member=membership_id,
+            notice_message="" if changed else _NOTICE_MESSAGES["chapters-linked"],
+            error_message=_ERROR_MESSAGES["chapter-matches-changed"] if changed else "",
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["HX-Trigger-After-Settle"] = json.dumps(
+            {"chapter-links-checked": {"membershipId": membership_id}}
+        )
+        return response
+    if changed:
         return _redirect(
             request,
-            f"/story-arcs/{story_arc_id}/memberships/{membership_id}/exact-matches?changed=1",
+            f"/story-arcs/{story_arc_id}/memberships/{membership_id}/exact-matches?changed=1&per_page={per_page}",
         )
-    return _redirect(request, _detail_url(story_arc_id, notice="chapters-linked"))
+    url = _detail_url(story_arc_id, notice="chapters-linked", page=page, per_page=per_page)
+    return _redirect(request, f"{url}#story-arc-membership-{membership_id}")
 
 
 @router.get(

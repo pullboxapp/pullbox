@@ -1,6 +1,7 @@
 """Real Add Series controls retain selection, focus and exact provider identity."""
 
 import io
+import re
 from unittest.mock import AsyncMock
 
 import pytest
@@ -215,7 +216,12 @@ def test_add_from_missing_provider_chapter_returns_only_after_success(
 ):
     from sqlalchemy import delete
 
+    from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
     from pullbox.database import get_session_factory
+    from pullbox.models.issue import Issue
+    from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+    from pullbox.models.series import Series
     from pullbox.models.story_arc import StoryArc, StoryArcSourceKind
     from pullbox.services.story_arc_service import StoryArcService
 
@@ -234,13 +240,46 @@ def test_add_from_missing_provider_chapter_returns_only_after_success(
             member.source_issue_id, member.source_series_id = "41318", "1"
             member.source_series_name = "Search example"
             member.evidence = {"provider": "metron"}
-            return arc.id, member.id
+            sibling = await service.add_membership(
+                db,
+                arc.id,
+                issue_id=None,
+                sequence_number=2,
+                source_issue_number_text="2",
+                source_kind=StoryArcSourceKind.PROVIDER,
+            )
+            sibling.source_issue_id, sibling.source_series_id = "41319", "1"
+            sibling.source_series_name = member.source_series_name
+            sibling.evidence = {"provider": "metron"}
+            return arc.id, member.id, sibling.id
+
+    async def install_verified_series():
+        async with get_session_factory().begin() as db:
+            series = Series(title="Disposable chapter matches", sort_title="disposable")
+            db.add(series)
+            await db.flush()
+            claim = dict(
+                identity_namespace=IdentityNamespace.METRON,
+                verification_state=IdentityVerificationState.VERIFIED,
+                evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
+            )
+            db.add(SeriesExternalIdentity(series_id=series.id, external_id="1", **claim))
+            for number, key in enumerate(("41318", "41319"), 1):
+                issue = Issue(series_id=series.id, issue_number=number)
+                db.add(issue)
+                await db.flush()
+                db.add(IssueExternalIdentity(issue_id=issue.id, external_id=key, **claim))
+            return series.id
+
+    series_id = None
 
     async def cleanup(arc_id):
         async with get_session_factory().begin() as db:
             await db.execute(delete(StoryArc).where(StoryArc.id == arc_id))
+            if series_id:
+                await db.execute(delete(Series).where(Series.id == series_id))
 
-    arc_id, mid = seeded_server.run_on_server(seed())
+    arc_id, mid, other = seeded_server.run_on_server(seed())
     page = authed_page
     try:
         page.route(
@@ -266,10 +305,30 @@ def test_add_from_missing_provider_chapter_returns_only_after_success(
             "button", name="Add", exact=True
         ).click()
         expect(page.get_by_test_id("add-series-dialog")).to_be_visible()
+        series_id = seeded_server.run_on_server(install_verified_series())
         page.get_by_role("button", name="Add series", exact=True).click()
-        expect(page).to_have_url(back)
-        expect(page.get_by_role("heading", name="Chapter 1: Search example #1")).to_be_visible()
-        expect(page.get_by_text("No exact library matches yet.", exact=False)).to_be_visible()
+        panel = page.get_by_test_id(f"story-arc-membership-review-panel-{mid}")
+        expect(page).to_have_url(re.compile(rf"/story-arcs/{arc_id}\?.*review_member={mid}#"))
+        link = panel.get_by_role("button", name="Link 2 exact matches")
+        expect(link).to_be_visible()
+        expect(panel.get_by_text("Chapter 2", exact=True)).to_be_visible()
+        toggle = page.get_by_test_id(f"story-arc-membership-review-toggle-{mid}")
+        toggle.click()
+        expect(panel).not_to_be_visible()
+        for chapter in (mid, other):
+            expect(page.locator(f"#story-arc-membership-{chapter}")).to_have_attribute(
+                "data-resolution-state", "missing"
+            )
+        toggle.click()
+        expect(panel.get_by_role("searchbox")).to_have_count(0)
+        expect(panel.get_by_text("Resolve by known issue ID")).to_have_count(0)
+        page.evaluate("window.inlineReviewMarker = true")
+        link.click()
+        for chapter in (mid, other):
+            expect(page.locator(f"#story-arc-membership-{chapter}")).to_have_attribute(
+                "data-resolution-state", "resolved"
+            )
+        assert page.evaluate("window.inlineReviewMarker === true")
     finally:
         seeded_server.run_on_server(cleanup(arc_id))
 

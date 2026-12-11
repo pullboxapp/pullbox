@@ -178,13 +178,18 @@ async def test_add_then_preview_and_confirm_only_exact_missing_chapters(
             members.append(chapter.id)
         url = f"/story-arcs/{arc.id}/memberships/{members[0]}/exact-matches"
     client = authenticated_client
-    assert "No exact library matches yet" in (await client.get(url)).text
+    direct = await client.get(url, follow_redirects=False)
+    assert direct.status_code == 303 and f"review_member={members[0]}" in direct.headers["location"]
+    inline = {"HX-Request": "true"}
+    empty = await client.get(url, headers=inline)
+    assert "Add series and return" in empty.text and "<html" not in empty.text
     response = await client.post(
         "/api/v1/series", json=source_add_setup["body"], headers=csrf(client)
     )
     assert response.status_code == 201, response.text
-    page = await client.get(url)
+    page = await client.get(url, headers=inline)
     assert "Link 2 exact matches" in page.text
+    assert "Chapter 1" in page.text and "Chapter 2" in page.text
     assert "fixture 8 #13a" in page.text.lower() and "fixture 8 #13b" in page.text.lower()
 
     def confirmation(html):
@@ -203,13 +208,24 @@ async def test_add_then_preview_and_confirm_only_exact_missing_chapters(
         url, data=confirmation(page.text), headers=csrf(client), follow_redirects=False
     )
     assert stale.status_code == 303 and "changed=1" in stale.headers["location"]
-    current = await client.get(stale.headers["location"])
-    assert "Link 1 exact match" in current.text
-    assert "Nothing was linked" in current.text
+    stale_inline = await client.post(
+        url, data=confirmation(page.text), headers={**csrf(client), **inline}
+    )
+    assert stale_inline.status_code == 200 and "Nothing was linked" in stale_inline.text
+    async with sec_db() as db:
+        assert not any(await db.scalars(select(IssueStoryArc.issue_id)))
+    current = await client.get(url, headers=inline)
+    assert "Link this issue" in current.text
     saved = await client.post(
         url, data=confirmation(current.text), headers=csrf(client), follow_redirects=False
     )
     assert saved.status_code == 303 and "chapters-linked" in saved.headers["location"]
+    unmatched = await client.get(
+        url.replace(f"/{members[0]}/exact", f"/{members[1]}/exact"), headers=inline
+    )
+    assert (
+        "Review linked series" in unmatched.text and "Add series and return" not in unmatched.text
+    )
     async with sec_db() as db:
         assert (
             list(
