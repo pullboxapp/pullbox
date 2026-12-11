@@ -33,6 +33,8 @@ class ProviderCooldown:
         self.until = 0.0
         self.request_lock = asyncio.Lock()
         self.last_request_time = 0.0
+        self.provider_interval = 0.0
+        self.auth_rejection: object | None = None
 
     @property
     def remaining_seconds(self) -> int:

@@ -307,10 +307,23 @@ choose **Validate and enable GCD**. Set the source priority, then use **Add
 Series** to search the enabled sources and preview a result. Searching and
 previewing do not add a series or rewrite files. No writer flags are required.
 
-After **Save Metron settings**, use **Test connection** on the Metron row in
-**Metadata sources**. It checks the saved token, not one still in the form.
-If Pullbox cannot confirm a save, choose **Load saved Metron settings** to
-check what was saved before entering the token again.
+In **Metron access**, choose **Test token**, then **Save token**. Leave the
+field blank to test the saved token. If Pullbox cannot confirm a save, choose
+**Load saved Metron settings** before entering the token again.
+
+**API usage** shows the remaining minute and daily requests and reset times
+when Metron reports them. Opening Settings does not use a request. Pullbox
+spaces requests for the same token at least four seconds apart (15 per
+minute), and honors lower limits and longer waits from Metron. Other apps
+or Pullbox installations using the same account can also use its quota.
+Repeated connection failures normally delay retries by 5, 10, 20, 40, then
+60 minutes. A successful check resets that delay. Other providers can keep
+working while Metron waits.
+
+If Metron rejects the saved token, Pullbox stops queued and automatic
+requests for that token, even after a restart. Check the token in Metron
+before using **Test token**. If you need a replacement, enter it, test it,
+then choose **Save token**. A failed retest does not restart background work.
 
 With **All enabled sources** selected, you can open a local match while online
 sources are still searching, whether you type for a quick preview, press Enter,

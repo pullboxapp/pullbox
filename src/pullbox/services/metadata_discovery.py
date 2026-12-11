@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import structlog
 
@@ -125,10 +125,12 @@ class MetadataSourceError(Exception):
         retry_after_seconds: int | None = None,
         *,
         account_failure: bool = True,
+        timeout_phase: Literal["connect", "read", "local"] | None = None,
     ) -> None:
         self.status = status
         self.retry_after_seconds = retry_after_seconds
         self.account_failure = account_failure
+        self.timeout_phase = timeout_phase
         super().__init__(status.value)
 
 
@@ -218,7 +220,9 @@ class MetadataSourceRegistry:
             ) as attempt:
                 if attempt.blocked is not None:
                     return SourcePage([]), attempt.blocked
-                page, outcome = await self._run_admitted(source, query, deadline, handle, attempt)
+                page, outcome = await self._run_admitted(
+                    source, query, deadline, handle, attempt, retry_authentication
+                )
                 # Keep an explicit provider hint on a connection check; searches and
                 # checks without a hint advertise the wait committed by account_request.
                 has_check_hint = query is None and outcome.retry_after_seconds is not None
@@ -234,6 +238,7 @@ class MetadataSourceRegistry:
         deadline: float,
         handle: _SourceHandle | None,
         attempt: AccountAttempt,
+        retry_authentication: bool,
     ) -> tuple[SourcePage, SourceOutcome]:
         owns_handle = handle is None
         handle = handle or _SourceHandle()
@@ -242,7 +247,14 @@ class MetadataSourceRegistry:
             async with asyncio.timeout_at(deadline):
                 async with asyncio.timeout(self.per_source_timeout):
                     if handle.adapter is None:
-                        handle.adapter = self.factories[source].factory(self.runtime[source])
+                        runtime = self.runtime[source]
+                        if (
+                            query is None
+                            and retry_authentication
+                            and source is MetadataSource.METRON_API
+                        ):
+                            runtime = replace(runtime, explicit_token_test=True)
+                        handle.adapter = self.factories[source].factory(runtime)
                     adapter = handle.adapter
                     attempt.started = True
                     if query is None:
@@ -281,13 +293,17 @@ class MetadataSourceRegistry:
                 source=source,
                 status=SourceStatus.TIMEOUT,
                 retry_after_seconds=3 if source is MetadataSource.METRON_API else None,
+                timeout_phase="local" if source is MetadataSource.METRON_API else None,
             )
             page = SourcePage([])
         except MetadataSourceError as exc:
             if not exc.account_failure:
                 attempt.started = False
             outcome = SourceOutcome(
-                source=source, status=exc.status, retry_after_seconds=exc.retry_after_seconds
+                source=source,
+                status=exc.status,
+                retry_after_seconds=exc.retry_after_seconds,
+                timeout_phase=exc.timeout_phase,
             )
             page = SourcePage([])
         except Exception:

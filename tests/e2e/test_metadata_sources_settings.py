@@ -12,6 +12,42 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 320)])
+def test_metron_quotas_show_reported_limits_and_reset_times(
+    authed_page, seeded_server, theme, width
+):
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 1000})
+    SettingsPage(page, seeded_server).goto("metadata")
+    page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+    sources = page.request.get(seeded_server + "/api/v1/metadata/sources").json()
+    item = next(row for row in sources if row["source"] == "metron_api")
+    reset = "2099-01-01T07:00:00Z"
+    item.update(
+        enabled=True,
+        availability=None,
+        credential_configured=True,
+        quota={
+            "burst": {"remaining": 8, "limit": 20, "reset_at": reset},
+            "daily": {"remaining": 0, "limit": 8000, "reset_at": reset},
+        },
+    )
+    page.route("**/api/v1/metadata/sources", lambda route: route.fulfill(json=sources))
+    page.evaluate("window.dispatchEvent(new CustomEvent('metadata-credentials-updated'))")
+    card = page.get_by_test_id("metron-access")
+    expect(card).to_contain_text("15 requests per minute")
+    expect(card).to_contain_text("8 of 20")
+    expect(card).to_contain_text("0 of 8,000")
+    expect(card).to_contain_text(page.evaluate("date => window._pb.formatFull(date)", reset))
+    assert card.evaluate("node => node.scrollWidth <= node.clientWidth + 1")
+    assert_no_axe_violations(
+        page, name=f"metron-quota-{theme}", include=["[data-testid='metron-access']"]
+    )
+    item["quota"] = None
+    page.evaluate("window.dispatchEvent(new CustomEvent('metadata-credentials-updated'))")
+    expect(card).not_to_contain_text("8 of 20")
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 320)])
 def test_gcd_settings_validate_real_dump_and_preserve_invalid_draft(
     authed_page, seeded_server, tmp_path, theme, width
 ):

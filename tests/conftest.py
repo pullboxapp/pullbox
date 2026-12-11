@@ -16,6 +16,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from pullbox.providers.base import ReleaseResult
+from tests.metadata_network import (  # noqa: F401
+    check_metadata_requests,
+    metadata_network_guard,
+)
 from tests.sqlite_schema import create_test_schema
 
 if TYPE_CHECKING:

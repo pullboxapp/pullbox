@@ -53,6 +53,7 @@ class SourceRuntime:
         default=None, repr=False, compare=False
     )
     gcd_snapshot: GcdSnapshot | None = field(default=None, repr=False)
+    explicit_token_test: bool = False
 
 
 def default_policy(source: MetadataSource) -> SourcePolicyRead:

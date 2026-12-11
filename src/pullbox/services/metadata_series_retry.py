@@ -5,11 +5,13 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, literal, or_, select, true, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import MetadataSeriesRetry, Series
+from pullbox.models.base import UTCDateTime
 from pullbox.models.metadata_source_account import MetadataSourceAccount
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
@@ -58,9 +60,28 @@ def _changed(runtime: list[SourceRuntime]) -> ColumnElement[bool]:
     )
 
 
+async def _metron_hold(session: AsyncSession, runtime: list[SourceRuntime]) -> datetime | None:
+    metron = next(
+        (item for item in runtime if item.policy.source is MetadataSource.METRON_API), None
+    )
+    if not metron or not metron.credential or metron.unavailable:
+        return None
+    row = (
+        await session.execute(
+            select(MetadataSourceAccount.retry_at, MetadataSourceAccount.lease_until).where(
+                MetadataSourceAccount.source == metron.policy.source.value,
+                MetadataSourceAccount.account_key == account_key(metron),
+            )
+        )
+    ).one_or_none()
+    now = datetime.now(UTC)
+    return max((date for date in row if date and date > now), default=None) if row else None
+
+
 async def retry_candidates(
     session: AsyncSession, task_id: str, runtime: list[SourceRuntime], *, limit: int
 ) -> list[int]:
+    hold = await _metron_hold(session, runtime)
     return list(
         await session.scalars(
             select(MetadataSeriesRetry.series_id)
@@ -68,6 +89,7 @@ async def retry_candidates(
             .where(
                 MetadataSeriesRetry.task_id == task_id,
                 Series.issue_catalog_state != IssueCatalogState.HYDRATING,
+                MetadataSeriesRetry.source != MetadataSource.METRON_API.value if hold else true(),
                 or_(MetadataSeriesRetry.retry_at <= datetime.now(UTC), _changed(runtime)),
             )
             .group_by(MetadataSeriesRetry.series_id)
@@ -80,14 +102,23 @@ async def retry_candidates(
 async def retry_deadline(
     session: AsyncSession, task_id: str, runtime: list[SourceRuntime]
 ) -> datetime | None:
-    if await session.scalar(
-        select(MetadataSeriesRetry.id)
-        .where(MetadataSeriesRetry.task_id == task_id, _changed(runtime))
-        .limit(1)
-    ):
-        return datetime.now(UTC)
+    hold = await _metron_hold(session, runtime)
+    metron = MetadataSeriesRetry.source == MetadataSource.METRON_API.value
+    due = MetadataSeriesRetry.retry_at
+    changed = _changed(runtime)
+    now = literal(datetime.now(UTC), type_=UTCDateTime())
+    deadline = case((changed, now), else_=due)
+    if hold:
+        # Revisit only after both the series deadline and account deadline, without
+        # rewriting every deferred series or delaying a different provider.
+        deadline = case(
+            (metron & ((due < hold) | changed), literal(hold, type_=UTCDateTime())),
+            else_=deadline,
+        )
     return await session.scalar(
-        select(func.min(MetadataSeriesRetry.retry_at)).where(MetadataSeriesRetry.task_id == task_id)
+        select(type_coerce(func.min(deadline), UTCDateTime())).where(
+            MetadataSeriesRetry.task_id == task_id
+        )
     )
 
 
@@ -118,12 +149,21 @@ async def admit_retry(
         )
     )
     now = datetime.now(UTC)
+    # A previous series in the same batch may have just failed the recovery probe.
+    hold = (
+        await _metron_hold(session, runtime)
+        if any(row.source == MetadataSource.METRON_API.value for row in rows)
+        else None
+    )
     held = frozenset(
         row.source
         for row in rows
-        if row.source != "*"
-        and row.config_key == keys.get(row.source)
-        and (row.retry_at is None or row.retry_at > now)
+        if (hold and row.source == MetadataSource.METRON_API.value)
+        or (
+            row.source != "*"
+            and row.config_key == keys.get(row.source)
+            and (row.retry_at is None or row.retry_at > now)
+        )
     )
     due = {row.source for row in rows if row.source not in held}
     selected = [

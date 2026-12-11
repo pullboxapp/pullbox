@@ -610,6 +610,28 @@ async def _check_token(
         return SourceOutcome(source=source, status=SourceStatus.INVALID_CONFIG)
     if revision != body.revision:
         raise HTTPException(409, "Source settings changed. Load saved settings before testing.")
+    if source is MetadataSource.METRON_API:
+        # Retyping the same token is still a test of the saved account.
+        runtime = await load_source_runtime(session, gcd_api_enabled=False)
+        current = next(item for item in runtime if item.policy.source is source)
+        if current.policy.revision != revision:
+            raise HTTPException(409, "Source settings changed. Load saved settings before testing.")
+        if current.policy.enabled and (
+            body.credential is None or body.credential == current.credential
+        ):
+            await session.rollback()
+            checked_at = datetime.now(UTC)
+            outcome = await MetadataSourceRegistry([current]).check(
+                source, retry_authentication=True
+            )
+            recorded = await record_source_health(session, source, revision, outcome, checked_at)
+            if not recorded:
+                raise HTTPException(
+                    409, "Source settings changed. Load saved settings before testing."
+                )
+            # Settings immediately reads the account and health label together.
+            await session.commit()
+            return outcome
     await session.rollback()
     # Probe only the chosen token. Do not activate the source or publish draft health.
     policy = default_policy(source)
@@ -619,7 +641,7 @@ async def _check_token(
         return SourceOutcome(source=source, status=SourceStatus.UNCONFIGURED)
     return await MetadataSourceRegistry(
         [SourceRuntime(policy, credential)], gcd_api_enabled=source is MetadataSource.GCD_API_V2
-    ).check(source)
+    ).check(source, retry_authentication=source is MetadataSource.METRON_API)
 
 
 @router.post("/sources/{source}/test", response_model=SourceTestRead)

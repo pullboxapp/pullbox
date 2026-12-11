@@ -24,7 +24,22 @@
           </div>
         </div>
       {% endcall %}
+      {% call settings_row(label="API usage", help="Pullbox sends at most 15 requests per minute. Lower Metron limits take precedence.") %}
+        <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec" data-testid="metron-quota" x-cloak>
+          <template x-for="row in metronWindows()" :key="row.label">
+            <p><span class="font-medium text-pb-text" x-text="row.label"></span> <span x-text="row.detail"></span></p>
+          </template>
+          <p x-show="!metronWindows().length" x-text="metronBase?.enabled ? 'No current quota reported by Metron.' : 'Enable Metron to see reported usage.'"></p>
+        </div>
+      {% endcall %}
     </div>
+    <template x-if="metronAuthNotice">
+      <div class="px-5 pb-4">
+        {% call inline_alert(tone="warning") %}
+          <span x-text="metronAuthNotice"></span>
+        {% endcall %}
+      </div>
+    </template>
     <div class="px-5" x-show="metronError || metronMessage" x-cloak>
       <p role="alert" class="pb-4 text-sm text-pb-danger" x-show="metronError" x-text="metronError"></p>
       <p role="status" class="pb-4 text-sm text-pb-success" x-show="metronMessage" x-text="metronMessage"></p>

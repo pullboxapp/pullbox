@@ -7,11 +7,14 @@ import json
 import math
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import parse_qsl, urlsplit
 
 import httpx
+import structlog
+from sqlalchemy.exc import SQLAlchemyError
 
 from pullbox import __version__
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
@@ -20,18 +23,20 @@ from pullbox.providers.metadata import metron_normalization as normalize
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
     MetadataPage,
+    MetronQuota,
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
+    QuotaWindow,
     RecentIssueWindow,
     SourceStatus,
 )
 from pullbox.services.metadata_discovery import MetadataSourceError, SourcePage
 from pullbox.services.metadata_source_reads import issue_checkpoint, validate_recent_issue_window
+from pullbox.services.metron_quota import MetronBudget, MetronQuotaStore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from datetime import datetime
 
     from pydantic import SecretStr
 
@@ -41,6 +46,16 @@ _MAX_BYTES = 2 * 1024 * 1024
 _PAGE_SIZE = 100
 _REQUEST_TIMEOUT = 8.0
 _QUEUE_TIMEOUT = 3.0
+_MIN_INTERVAL = 60 / 15
+_MAX_PACING_WAIT = 6.0
+logger = structlog.get_logger(__name__)
+
+
+def _deferred(reason: Literal["queue", "pacing", "cooldown"], wait: int) -> MetadataSourceError:
+    logger.info("metron_request_deferred", reason=reason, retry_seconds=wait)
+    return MetadataSourceError(
+        SourceStatus.RATE_LIMITED, wait, account_failure=reason == "cooldown"
+    )
 
 
 @dataclass(frozen=True)
@@ -127,7 +142,7 @@ class MetronSource:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         cooldown: ProviderCooldown | None = None,
-        minimum_interval: float = 3.0,
+        minimum_interval: float = _MIN_INTERVAL,
     ) -> None:
         credential = token.get_secret_value()
         if not credential:
@@ -139,10 +154,14 @@ class MetronSource:
             or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in credential)
         ):
             raise MetadataSourceError(SourceStatus.INVALID_CONFIG)
-        if not math.isfinite(minimum_interval) or not 0 <= minimum_interval <= 3:
+        if not math.isfinite(minimum_interval) or not 0 <= minimum_interval <= _MIN_INTERVAL:
             raise ValueError("Invalid request spacing")
         self.cooldown = cooldown or provider_cooldown("metron", credential)
         self.minimum_interval = minimum_interval
+        self.quota_store: MetronQuotaStore | None = None
+        self._budget = MetronBudget()
+        self._http_status: int | None = None
+        self._token_test: object | None = None
         self.client = httpx.AsyncClient(
             base_url="https://metron.cloud/api/",
             headers={
@@ -156,24 +175,124 @@ class MetronSource:
             transport=transport,
         )
 
+    def authorize_token_test(self) -> None:
+        # A queued test cannot bypass a rejection received after it was authorized.
+        self._token_test = self.cooldown.auth_rejection
+
+    def _check_auth_hold(self) -> None:
+        rejection = self.cooldown.auth_rejection
+        if rejection is not None and rejection is not self._token_test:
+            logger.info("metron_request_deferred", reason="authentication")
+            raise MetadataSourceError(SourceStatus.AUTHENTICATION_FAILED)
+
     def _rate_headers(self, headers: httpx.Headers) -> None:
-        for scope in ("Burst", "Sustained"):
+        def window(scope: str) -> QuotaWindow | None:
+            prefix = f"X-RateLimit-{scope}-"
+            raw = headers.get(prefix + "Limit", "")
+            limit = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 7 else 0
+            if scope == "Burst" and 0 < limit <= 1_000_000:
+                self.cooldown.provider_interval = 60 / limit
             try:
-                if headers.get(f"X-RateLimit-{scope}-Remaining") == "0":
-                    reset = float(headers[f"X-RateLimit-{scope}-Reset"]) - time.time()
-                    if math.isfinite(reset) and reset > 0:
-                        self.cooldown.defer(min(reset, 7 * 86400))
+                remaining = int(headers[prefix + "Remaining"])
+                reset = float(headers[prefix + "Reset"])
             except (ValueError, KeyError):
-                pass
+                return None
+            delay = reset - time.time()
+            if not math.isfinite(delay) or delay <= 0:
+                return None
+            if remaining == 0:
+                self.cooldown.defer(min(delay, 7 * 86400))
+            if not 0 <= remaining <= limit or not 0 < limit <= 1_000_000 or delay > 7 * 86400:
+                return None
+            return QuotaWindow(
+                limit=limit, remaining=remaining, reset_at=datetime.fromtimestamp(reset, UTC)
+            )
+
+        self._budget.quota = MetronQuota(burst=window("Burst"), daily=window("Sustained"))
+
+    async def _pace(self) -> None:
+        if self.quota_store is not None:
+            try:
+                self._budget = await self.quota_store.load()
+            except (SQLAlchemyError, TimeoutError):
+                logger.warning("metron_quota_read_failed")
+                raise MetadataSourceError(
+                    SourceStatus.UNAVAILABLE, 5, account_failure=False
+                ) from None
+        now = datetime.now(UTC)
+        if self._budget.blocked_until:
+            self.cooldown.defer((self._budget.blocked_until - now).total_seconds())
+        if wait := self.cooldown.remaining_seconds:
+            raise _deferred("cooldown", wait)
+        interval = max(self.minimum_interval, self.cooldown.provider_interval)
+        delay = interval - (time.monotonic() - self.cooldown.last_request_time)
+        if self._budget.next_send:
+            delay = max(delay, (self._budget.next_send - now).total_seconds())
+        if delay > _MAX_PACING_WAIT:
+            raise _deferred("pacing", math.ceil(delay))
+        if delay > 0:
+            await asyncio.sleep(delay)
+        self.cooldown.last_request_time = time.monotonic()
+
+    async def _send(self, path: str, params: dict[str, str], validator: str | None) -> _Response:
+        started = datetime.now(UTC)
+        self._http_status = None
+        outcome = "cancelled"
+        try:
+            async with asyncio.timeout(_REQUEST_TIMEOUT):
+                result = await self._exchange(path, params, validator)
+            outcome = result.status.value
+            return result
+        except MetadataSourceError as exc:
+            outcome = exc.status.value
+            raise
+        except httpx.ConnectTimeout:
+            outcome = "connect_timeout"
+            raise MetadataSourceError(SourceStatus.TIMEOUT, timeout_phase="connect") from None
+        except httpx.ReadTimeout:
+            outcome = "read_timeout"
+            raise MetadataSourceError(SourceStatus.TIMEOUT, timeout_phase="read") from None
+        except (httpx.TimeoutException, TimeoutError):
+            outcome = "request_timeout"
+            raise MetadataSourceError(SourceStatus.TIMEOUT) from None
+        except httpx.HTTPError:
+            outcome = "connection_error"
+            raise
+        finally:
+            elapsed = time.monotonic() - self.cooldown.last_request_time
+            quota = self._budget.quota if self._http_status is not None else MetronQuota()
+            logger.info(
+                "metron_request_finished",
+                resource=path.split("/", 1)[0],
+                outcome=outcome,
+                http_status=self._http_status,
+                duration_ms=round(elapsed * 1000, 2),
+                burst_remaining=quota.burst.remaining if quota.burst else None,
+                daily_remaining=quota.daily.remaining if quota.daily else None,
+                retry_seconds=self.cooldown.remaining_seconds,
+            )
+            if self.quota_store is not None and self._http_status is not None:
+                self._budget.next_send = started + timedelta(
+                    seconds=max(self.minimum_interval, self.cooldown.provider_interval)
+                )
+                wait = self.cooldown.remaining_seconds
+                self._budget.blocked_until = (
+                    datetime.now(UTC) + timedelta(seconds=wait) if wait else None
+                )
+                await self.quota_store.save(self._budget)
 
     async def _exchange(
         self, path: str, params: dict[str, str], validator: str | None
     ) -> _Response:
         headers = {"If-Modified-Since": validator} if validator else {}
         async with self.client.stream("GET", path, params=params, headers=headers) as response:
+            self._http_status = response.status_code
             self._rate_headers(response.headers)
             status = response.status_code
             if status in {401, 403}:
+                # Stop already admitted clients before the lock is released. The
+                # account transaction persists the same hold after the call returns.
+                self.cooldown.auth_rejection = object()
                 raise MetadataSourceError(SourceStatus.AUTHENTICATION_FAILED)
             if status == 429:
                 self.cooldown.defer(
@@ -220,43 +339,30 @@ class MetronSource:
         try:
             for attempt in range(2):
                 try:
-                    if self.cooldown.remaining_seconds:
-                        raise MetadataSourceError(
-                            SourceStatus.RATE_LIMITED, self.cooldown.remaining_seconds
-                        )
+                    self._check_auth_hold()
+                    if wait := self.cooldown.remaining_seconds:
+                        raise _deferred("cooldown", wait)
                     try:
                         async with asyncio.timeout(_QUEUE_TIMEOUT):
                             await self.cooldown.request_lock.acquire()
                     except TimeoutError:
-                        raise MetadataSourceError(
-                            SourceStatus.RATE_LIMITED, 3, account_failure=False
-                        ) from None
+                        raise _deferred("queue", 3) from None
                     try:
-                        if self.cooldown.remaining_seconds:
-                            raise MetadataSourceError(
-                                SourceStatus.RATE_LIMITED, self.cooldown.remaining_seconds
-                            )
-                        delay = self.minimum_interval - (
-                            time.monotonic() - self.cooldown.last_request_time
-                        )
-                        if delay > 0:
-                            await asyncio.sleep(delay)
-                        self.cooldown.last_request_time = time.monotonic()
-                        async with asyncio.timeout(_REQUEST_TIMEOUT):
-                            return await self._exchange(path, params or {}, validator)
+                        self._check_auth_hold()
+                        await self._pace()
+                        return await self._send(path, params or {}, validator)
                     finally:
                         self.cooldown.request_lock.release()
                 except MetadataSourceError as exc:
                     if (
                         exc.status is not SourceStatus.UNAVAILABLE
                         or exc.retry_after_seconds
+                        or self._token_test is not None
                         or attempt
                     ):
                         raise
-                except httpx.TimeoutException:
-                    raise MetadataSourceError(SourceStatus.TIMEOUT) from None
                 except (httpx.NetworkError, httpx.RemoteProtocolError):
-                    if attempt:
+                    if attempt or self._token_test is not None:
                         raise MetadataSourceError(SourceStatus.UNAVAILABLE) from None
                 await asyncio.sleep(0.1)
         except TimeoutError:
@@ -313,6 +419,8 @@ class MetronSource:
         page = await self.search(SeriesDiscoveryQuery(query="test", limit_per_source=1), 0)
         if page.rejected_results:
             raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE)
+        if self._token_test is not None and self._token_test is self.cooldown.auth_rejection:
+            self.cooldown.auth_rejection = None
 
     async def close(self) -> None:
         await self.client.aclose()

@@ -50,6 +50,81 @@ async def test_source_policy_roundtrip_masks_secret_and_rejects_stale_revision(
         assert stored.credential_secret.startswith("enc:") and stored.priority == 5
 
 
+async def test_saved_metron_token_check_observes_account_hold_and_reports_phase(
+    authenticated_client, monkeypatch
+):
+    import httpx
+
+    from pullbox.providers.metadata import sources
+
+    url = "/api/v1/metadata/sources/metron_api"
+    calls = []
+
+    def transport(request):
+        calls.append(request.url.path)
+        raise httpx.ConnectTimeout("sensitive details")
+
+    adapter = sources.MetronSource
+    monkeypatch.setattr(
+        sources,
+        "MetronSource",
+        lambda credential: adapter(
+            credential, transport=httpx.MockTransport(transport), minimum_interval=0
+        ),
+    )
+    headers = csrf(authenticated_client)
+    assert (
+        await authenticated_client.put(
+            url, json=policy(credential="saved-test-account"), headers=headers
+        )
+    ).is_success
+    first = await authenticated_client.post(
+        url + "/test-token", json={"revision": 1}, headers=headers
+    )
+    assert first.json()["timeout_phase"] == "connect"
+    assert "sensitive" not in first.text
+    assert 0 < first.json()["retry_after_seconds"] <= 300
+    held = await authenticated_client.post(url + "/test", headers=headers)
+    assert held.json()["outcome"]["status"] == "timeout"
+    assert calls == ["/api/series/"]
+
+
+@pytest.mark.parametrize("retype_saved", [False, True])
+async def test_successful_metron_retest_clears_the_rejected_health_label(
+    authenticated_client, monkeypatch, retype_saved
+):
+    import httpx
+
+    from pullbox.providers.metadata import sources
+    from tests.unit.test_metron_source import envelope
+
+    client = sources.MetronSource
+    responses = iter([401, 200])
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(next(responses), json=envelope([]))
+    )
+    monkeypatch.setattr(
+        sources,
+        "MetronSource",
+        lambda token: client(token, transport=transport, minimum_interval=0),
+    )
+    url = "/api/v1/metadata/sources/metron_api"
+    headers = csrf(authenticated_client)
+    token = "saved-test-credential"
+    assert (
+        await authenticated_client.put(url, json=policy(credential=token), headers=headers)
+    ).is_success
+    rejected = await authenticated_client.post(url + "/test", headers=headers)
+    assert rejected.json()["outcome"]["status"] == "authentication_failed"
+    body = {"revision": 1, **({"credential": token} if retype_saved else {})}
+    verified = await authenticated_client.post(url + "/test-token", json=body, headers=headers)
+    assert verified.json()["status"] == "ok"
+    rows = (await authenticated_client.get("/api/v1/metadata/sources")).json()
+    metron = next(row for row in rows if row["source"] == "metron_api")
+    assert metron["account"]["status"] is None
+    assert metron["last_status"] == "ok"
+
+
 async def test_metron_token_checks_verify_the_selected_secret_without_saving(
     authenticated_client, unauthenticated_client, monkeypatch
 ):
