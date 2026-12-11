@@ -2,11 +2,11 @@
 {% from "components/search_field.html" import search_field %}
 
 {# The owning controller handles showing, closing and confirming the dialog. #}
-{% macro dialog_panel(title_id, title, close, close_disabled, panel_attrs={}, title_attrs={}) %}
+{% macro dialog_panel(title_id, title, close, close_disabled, panel_attrs={}, title_attrs={}, close_label="Close review") %}
   <section class="modal-panel library-browser-modal" style="height: min(38rem, 80dvh)"{{ panel_attrs|xmlattr }}>
     <header class="modal-header shrink-0">
       <h2 id="{{ title_id }}" class="library-browser-modal__title" tabindex="-1"{{ title_attrs|xmlattr }}>{{ title }}</h2>
-      <button type="button" class="library-browser-modal__close" aria-label="Close review"
+      <button type="button" class="library-browser-modal__close" aria-label="{{ close_label }}"
               :disabled="{{ close_disabled }}" @click="{{ close }}">
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg>
       </button>

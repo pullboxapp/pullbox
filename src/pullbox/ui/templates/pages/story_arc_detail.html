@@ -52,21 +52,30 @@
         {% with order_review=true %}{% include "partials/story_arc_review_dialog.html" %}{% endwith %}
       </div>
     {% endif %}
+  {% endif %}
+  {% if story_arc.catalog_source_label or story_arc.active %}
     <section id="linked-providers" class="{{ card_class }}" aria-labelledby="arc-metadata-heading"
              x-data="storyArcReviewDialog()" @htmx:before-request="start($event)"
              @htmx:after-request="finish($event)" @arc-provider-linked.window="linked()">
       {% call(slot) metadata_sources_card("arc-metadata-heading") %}
         {% if slot == "providers" %}
+          {% if story_arc.catalog_source_label %}
           <div hx-get="/story-arcs/{{ story_arc.id }}/provider-links" hx-trigger="load, arc-provider-linked from:body" hx-swap="innerHTML">
             <a href="/story-arcs/{{ story_arc.id }}/provider-links" class="btn-ghost btn-sm">View provider links</a>
           </div>
+          {% else %}
+          <p class="text-sm text-pb-text-sec">No chapter catalog configured.</p>
+          {% endif %}
         {% elif story_arc.active %}
+          {% include "partials/story_arc_metadata_editor.html" %}
+          {% if story_arc.catalog_source_label %}
           <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="arc-provider-review"
                   data-arc-link-picker hx-get="/story-arcs/{{ story_arc.id }}/link-provider" hx-target="#arc-provider-review-content" hx-indicator="#arc-link-picker-loading" hx-push-url="false">Link provider</button>
+          {% endif %}
         {% endif %}
       {% endcall %}
       <p role="status" x-show="notice" x-cloak x-text="notice"></p>
-      {% include "partials/story_arc_review_dialog.html" %}
+      {% if story_arc.catalog_source_label %}{% include "partials/story_arc_review_dialog.html" %}{% endif %}
     </section>
   {% endif %}
   {% include "partials/story_arc_file_sync.html" %}

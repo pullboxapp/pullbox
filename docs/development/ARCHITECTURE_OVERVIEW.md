@@ -386,8 +386,11 @@ status rows. Each page supplies its own actions. Arc provider search and chapter
 preview are read-only with respect to the library. Confirmation rechecks the
 selected catalog and ownership before recording the exact provider link; it
 does not adopt a catalog, update chapter membership, reorder, or write files.
-The next arc editor milestone covers local Title, Description, and Publisher
-overrides that survive provider refresh, separately from chapter and file actions.
+The operator-only Story Arc editor saves changes to Title, Description and
+Publisher as per-field overrides in the arc's existing metadata baseline. A
+cleared value stays cleared on refresh. Saving claims the active arc revision,
+rechecks the managed-placement title guard, and never updates provider claims,
+chapters or files. This narrow editor does not enable general membership editing.
 
 Story Arc member preview reads allow 150 seconds in the browser: the catalog
 can use 120 seconds, and rendering and response delivery need time too.

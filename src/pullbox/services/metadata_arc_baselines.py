@@ -33,6 +33,26 @@ from pullbox.services.story_arc_catalog_types import StoryArcCatalogPreview
 from pullbox.services.story_arc_service import StoryArcService
 
 
+async def verified_arc_identities(
+    session: AsyncSession, arc_id: int
+) -> tuple[ExternalIdentityRef, ...]:
+    return tuple(
+        ExternalIdentityRef(
+            IdentityNamespace(row.source), MetadataEntityKind.STORY_ARC, row.external_id
+        )
+        for row in await session.scalars(
+            select(StoryArcExternalIdentity)
+            .where(
+                StoryArcExternalIdentity.story_arc_id == arc_id,
+                StoryArcExternalIdentity.namespace == "story_arc",
+                StoryArcExternalIdentity.source.in_([item.value for item in IdentityNamespace]),
+                StoryArcExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+            )
+            .order_by(StoryArcExternalIdentity.source)
+        )
+    )
+
+
 async def persist_arc_metadata(
     session: AsyncSession,
     arc: StoryArc,
@@ -48,17 +68,7 @@ async def persist_arc_metadata(
         return
     kind = MetadataEntityKind.STORY_ARC
     saved = await load_metadata_baseline(session, kind, arc.id)
-    identities = tuple(
-        ExternalIdentityRef(IdentityNamespace(row.source), kind, row.external_id)
-        for row in await session.scalars(
-            select(StoryArcExternalIdentity).where(
-                StoryArcExternalIdentity.story_arc_id == arc.id,
-                StoryArcExternalIdentity.namespace == "story_arc",
-                StoryArcExternalIdentity.source.in_([item.value for item in IdentityNamespace]),
-                StoryArcExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
-            )
-        )
-    )
+    identities = await verified_arc_identities(session, arc.id)
     current = None
     if not created:
         # The caller has claimed the arc revision. Discard a stale identity-map

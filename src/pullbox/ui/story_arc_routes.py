@@ -88,6 +88,7 @@ from pullbox.services.story_arc_sync_recovery import (
 )
 from pullbox.ui import (
     story_arc_catalog_routes,
+    story_arc_editor_routes,
     story_arc_link_routes,
     story_arc_provider_picker,
     story_arc_source_routes,
@@ -106,6 +107,7 @@ router.include_router(story_arc_catalog_routes.router)
 router.include_router(story_arc_source_routes.router)
 router.include_router(story_arc_link_routes.router)
 router.include_router(story_arc_provider_picker.router)
+router.include_router(story_arc_editor_routes.router)
 
 _GetTemplates = Callable[[], Jinja2Templates]
 _BuildContext = Callable[..., dict[str, object]]
@@ -126,6 +128,7 @@ class _StoryArcTemplateUser:
 
 
 _NOTICE_MESSAGES = {
+    "metadata-saved": "Story Arc metadata saved.",
     "publication-order": "Metron publication order applied. Matches and files are unchanged.",
     "catalog-added": (
         "Story arc added with your reviewed reading order. "

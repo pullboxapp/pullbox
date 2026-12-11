@@ -168,6 +168,35 @@ def test_search_then_review_and_link_without_a_suggestion(
     assert page.url == url
 
 
+def test_edit_arc_metadata_cancels_draft_and_saves_only_changed_fields(
+    authed_page, seeded_server, review_arc
+):
+    page = authed_page
+    arc_id, _, _ = review_arc
+    page.goto(f"{seeded_server}/story-arcs/{arc_id}")
+    opener = page.get_by_role("region", name="Metadata Sources").get_by_role(
+        "button", name="Edit metadata"
+    )
+    opener.click()
+    dialog = page.get_by_role("dialog", name="Edit Story Arc metadata")
+    title = dialog.get_by_label("Title", exact=True)
+    save = dialog.get_by_role("button", name="Save changes")
+    expect(title).to_have_value("Long provider review")
+    expect(save).to_be_disabled()
+    title.fill("Unsaved change")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(opener).to_be_focused()
+    opener.click()
+    expect(title).to_have_value("Long provider review")
+    dialog.get_by_label("Publisher", exact=True).fill("Lab imprint")
+    save.click()
+    expect(page.get_by_text("Story Arc metadata saved.", exact=True)).to_be_visible()
+    opener.click()
+    expect(dialog.get_by_label("Publisher", exact=True)).to_have_value("Lab imprint")
+    expect(dialog.get_by_text("Protected from refresh", exact=True)).to_have_count(1)
+    expect(save).to_be_disabled()
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_native_arc_modals_match_standard_backdrop(authed_page, seeded_server, review_arc, theme):
     page = authed_page

@@ -1,0 +1,37 @@
+{% from "components/provider_link_dialog.html" import dialog_panel %}
+<div x-data="storyArcMetadataEditor({{ story_arc.id }})">
+  <button type="button" class="btn-ghost btn-sm" x-ref="opener" aria-haspopup="dialog" @click="show()">Edit metadata</button>
+  <dialog x-ref="editor" class="m-auto bg-transparent p-0 text-pb-text" aria-labelledby="arc-editor-title"
+          @cancel.prevent="close()" @click.self="close()">
+    {% call dialog_panel("arc-editor-title", "Edit Story Arc metadata", "close()", "saving", close_label="Close editor") %}
+      <div class="modal-body min-h-0 space-y-4 p-5">
+        <p class="text-sm text-pb-text-sec">Fields you change stay protected when providers refresh, even if you clear a value. Chapters, reading order and files stay unchanged.</p>
+        <p role="status" class="text-sm text-pb-text-sec" x-show="loading">Loading saved metadata...</p>
+        <p role="alert" class="text-sm text-pb-error" x-show="error" x-text="error"></p>
+        <form id="arc-editor-form" hx-boost="false" @submit.prevent="save()" x-show="original" class="space-y-4">
+          {% for key, label in [('title','Title'), ('description','Description'), ('publisher','Publisher')] %}
+            <div>
+              <label for="arc-edit-{{ key }}" class="mb-2 block text-sm font-medium text-pb-text-sec">{{ label }}</label>
+              {% if key == 'description' %}
+                <textarea class="input-pb w-full" rows="5" maxlength="200000" id="arc-edit-description"
+                          x-model="draft.description" :disabled="saving"></textarea>
+              {% else %}
+                <input type="text" class="input-pb w-full" id="arc-edit-{{ key }}" x-model="draft.{{ key }}"
+                  maxlength="{{ 500 if key=='title' else 255 }}" :disabled="saving"
+                  {% if key=='title' %}required :readonly="original?.title_locked" :aria-describedby="original?.title_locked ? 'arc-title-lock' : null"{% endif %}>
+              {% endif %}
+              {% if key=='title' %}
+                <p class="text-xs text-pb-text-sec" id="arc-title-lock" x-show="original?.title_locked">The title is used by managed arc copies or links and cannot be renamed here.</p>
+              {% endif %}
+              <template x-if="original?.protected_fields.includes('{{ key }}')"><p class="text-xs text-pb-text-sec">Protected from refresh</p></template>
+            </div>
+          {% endfor %}
+        </form>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn-ghost btn-sm" @click="close()" :disabled="saving">Cancel</button>
+        <button type="submit" form="arc-editor-form" class="btn-primary btn-sm" :disabled="!canSave" x-text="saving ? 'Saving...' : 'Save changes'">Save changes</button>
+      </footer>
+    {% endcall %}
+  </dialog>
+</div>

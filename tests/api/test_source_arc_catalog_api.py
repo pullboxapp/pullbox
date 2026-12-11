@@ -726,6 +726,130 @@ async def test_native_refresh_preserves_decisions_and_reports_membership_delta(
     assert fixture["searches"] == [arc_id, arc_id]
 
 
+async def test_editor_overrides_survive_provider_refresh_without_locking_chapters(
+    authenticated_client, unauthenticated_client, arc_command_setup
+):
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    fixture["arc_links"] = {"desc": "Original description"}
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    assert added.status_code == 201, added.text
+    arc_id = added.json()["id"]
+    url = f"/story-arcs/{arc_id}/metadata-editor"
+    state = await client.get(url)
+    assert state.status_code == 200, state.text
+    rev = state.json()["revision"]
+    assert not state.json()["protected_fields"]
+    body = {
+        "expected_revision": rev,
+        "title": "My arc",
+        "description": "",
+        "publisher": "My imprint",
+    }
+    assert (await unauthenticated_client.patch(url, json=body)).status_code in (401, 403)
+    assert (await client.patch(url, json=body)).status_code == 403
+    for invalid in ({"title": " "}, {"publisher": "x" * 256}, {"memberships": []}):
+        assert (
+            await client.patch(url, json={**body, **invalid}, headers=headers)
+        ).status_code == 422
+    calls = len(fixture["calls"])
+    saved = await client.patch(url, json=body, headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert set(saved.json()["protected_fields"]) == {"title", "description", "publisher"}
+    assert (await client.patch(url, json=body, headers=headers)).status_code == 409
+    assert len(fixture["calls"]) == calls
+    fixture["arc_links"] = {"name": "Changed by provider", "desc": "Provider replacement"}
+    fixture["issues"].append(issue_row(102, "50-o"))
+    reviewed = await client.post(
+        f"{BASE}/{arc_id}/preview", json=fixture["selection"], headers=headers
+    )
+    snapshot = reviewed.json()
+    refreshed = await client.post(
+        f"{BASE}/{arc_id}",
+        headers=headers,
+        json={
+            **fixture["selection"],
+            "fingerprint": snapshot["fingerprint"],
+            "expected_revision": snapshot["changes"]["revision"],
+        },
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["membership_count"] == 3
+    after = (await client.get(url)).json()
+    assert (after["title"], after["description"], after["publisher"]) == (
+        "My arc",
+        None,
+        "My imprint",
+    )
+    assert after["protected_fields"] == saved.json()["protected_fields"]
+    assert (
+        await client.patch(
+            f"/api/v1/story-arcs/{arc_id}",
+            json={"expected_revision": after["revision"], "name": "Legacy edit"},
+            headers=headers,
+        )
+    ).status_code == 403
+
+
+async def test_arc_editor_rechecks_managed_title_and_leaves_untouched_fields_refreshable(
+    authenticated_client, arc_command_setup, sec_db
+):
+    from pullbox.models.story_arc import (
+        StoryArcPlacement,
+        StoryArcPlacementMode,
+        StoryArcPlacementOwnership,
+    )
+
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    arc_id = added.json()["id"]
+    url = f"/story-arcs/{arc_id}/metadata-editor"
+    before = (await client.get(url)).json()
+    assert not before["title_locked"]
+    revision = {"expected_revision": before["revision"]}
+    async with sec_db.begin() as db:
+        member_id = await db.scalar(
+            select(IssueStoryArc.id).where(IssueStoryArc.story_arc_id == arc_id).limit(1)
+        )
+        db.add(
+            StoryArcPlacement(
+                issue_story_arc_id=member_id,
+                mode=StoryArcPlacementMode.COPY,
+                ownership=StoryArcPlacementOwnership.MANAGED,
+                placement_path="/synthetic/unchanged.cbz",
+            )
+        )
+    blocked = await client.patch(
+        url, json={**revision, "title": "Unsafe rename", "publisher": "Not saved"}, headers=headers
+    )
+    assert blocked.status_code == 409
+    state = (await client.get(url)).json()
+    assert state == {**before, "title_locked": True}
+    edited = await client.patch(url, json={**revision, "publisher": "My imprint"}, headers=headers)
+    assert edited.status_code == 200 and edited.json()["protected_fields"] == ["publisher"]
+    fixture["arc_links"] = {"desc": "New from provider"}
+    review = (
+        await client.post(f"{BASE}/{arc_id}/preview", json=fixture["selection"], headers=headers)
+    ).json()
+    refreshed = await client.post(
+        f"{BASE}/{arc_id}",
+        headers=headers,
+        json={
+            **fixture["selection"],
+            "fingerprint": review["fingerprint"],
+            "expected_revision": review["changes"]["revision"],
+        },
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    latest = (await client.get(url)).json()
+    assert "New from provider" in latest["description"] and latest["publisher"] == "My imprint"
+
+
 @pytest.mark.parametrize("operation", ["preview", "add"])
 async def test_policy_change_during_real_http_has_no_open_transaction_or_writes(
     authenticated_client, arc_command_setup, sec_db, monkeypatch, operation

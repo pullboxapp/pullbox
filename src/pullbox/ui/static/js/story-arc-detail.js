@@ -70,6 +70,65 @@ function storyArcReviewDialog() {
   };
 }
 
+function storyArcMetadataEditor(id) {
+  const url = '/story-arcs/' + id + '/metadata-editor';
+  return {
+    original: null, draft: {}, loading: false, saving: false, stale: false, error: '', generation: 0,
+    get changes() {
+      if (!this.original) return {};
+      return Object.fromEntries(['title', 'description', 'publisher']
+        .filter(key => this.draft[key] !== (this.original[key] ?? ''))
+        .map(key => [key, this.draft[key]]));
+    },
+    get canSave() {
+      return !this.saving && !this.stale && this.draft.title?.trim() && Object.keys(this.changes).length > 0;
+    },
+    async show() {
+      const generation = ++this.generation;
+      this.original = null; this.error = ''; this.stale = false; this.loading = true;
+      this.$refs.editor.showModal();
+      try {
+        const response = await fetch(url, {cache: 'no-store'});
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (generation !== this.generation) return;
+        this.draft = {title: data.title, description: data.description ?? '', publisher: data.publisher ?? ''};
+        this.original = data;
+      } catch {
+        if (generation === this.generation) this.error = 'Could not load saved metadata. Close the editor and try again.';
+      } finally { if (generation === this.generation) this.loading = false; }
+    },
+    close() {
+      if (this.saving) return;
+      ++this.generation;
+      this.$refs.editor.close();
+      this.$refs.opener.focus({preventScroll: true});
+    },
+    async save() {
+      if (!this.canSave) return;
+      this.saving = true; this.error = '';
+      try {
+        const response = await fetch(url, {method: 'PATCH',
+          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody()},
+          body: JSON.stringify({expected_revision: this.original.revision, ...this.changes})});
+        if (!response.ok) {
+          const message = (await response.json()).detail;
+          this.stale = response.status === 409;
+          this.error = typeof message === 'string' ? message : 'Check the field values before saving.';
+          return;
+        }
+        const target = new URL(window.location.href);
+        target.searchParams.set('notice', 'metadata-saved');
+        window.history.replaceState(window.history.state, '', target);
+        window.location.reload();
+      } catch {
+        this.stale = true;
+        this.error = 'Could not confirm the save. Reopen the editor to check the saved values.';
+      } finally { this.saving = false; }
+    },
+  };
+}
+
 function storyArcDetail() {
   return {
     coverModalOpen: false, coverModalUrl: '', reordering: false, reorderError: '',
