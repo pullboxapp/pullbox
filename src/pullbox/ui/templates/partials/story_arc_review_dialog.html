@@ -2,7 +2,7 @@
 {% if order_review %}
   {% set dialog_id, title, loading, failure = 'arc-order-review', 'Preview order changes', 'Comparing chapter order', 'Close this dialog and preview the order again.' %}
 {% elif chapter_review %}
-  {% set dialog_id, title, loading, failure = 'arc-chapter-review', 'Review chapter changes', 'Checking for chapter changes…', 'Check again to see the current chapter list.' %}
+  {% set dialog_id, title, loading, failure = 'arc-chapter-review', 'Review chapter changes', 'Checking for chapter changes', 'Check again to see the current chapter list.' %}
 {% else %}
   {% set dialog_id, title, loading, failure = 'arc-provider-review', 'Review provider link', 'Loading provider chapters…', 'Close this dialog and check the link again.' %}
 {% endif %}
@@ -19,6 +19,8 @@
     <div x-show="phase === 'loading' || phase === 'failed'" class="modal-body relative p-5">
       {% if order_review %}
       {{ comicvine_search_loading("arc-order-comparison-loading", "arc-order-comparison-loading", label=loading, detail="Checking the provider's chapter order against your saved reading order.") }}
+      {% elif chapter_review %}
+      {{ comicvine_search_loading("arc-chapter-review-loading", "arc-chapter-review-loading", label=loading, detail="Comparing the provider's chapter list with the chapters saved in this Story Arc.") }}
       {% else %}
       <p x-show="phase === 'loading'" role="status">{{ loading }}</p>
       {% endif %}
@@ -28,7 +30,7 @@
       <button type="button" class="btn-ghost btn-sm" @click="close()">Cancel</button>
       {% if chapter_review %}
         <button type="button" class="btn-ghost btn-sm" x-show="phase === 'failed'"
-                hx-get="/story-arcs/{{ story_arc.id }}/catalog-refresh" hx-target="#arc-chapter-review-content" hx-push-url="false">Check again</button>
+                hx-get="/story-arcs/{{ story_arc.id }}/catalog-refresh" hx-target="#arc-chapter-review-content" hx-indicator="#arc-chapter-review-loading" hx-push-url="false">Check again</button>
       {% endif %}
     </footer>
     <div id="{{ dialog_id }}-content" class="flex min-h-0 flex-1 flex-col" x-ref="content"

@@ -5,7 +5,7 @@
   </div>
   <footer class="modal-footer flex-wrap gap-2">
     <button type="button" class="btn-ghost btn-sm" @click="close()" :disabled="phase === 'saving'">Close</button>
-    <button type="button" class="btn-ghost btn-sm" hx-get="{{ check_url }}" :disabled="phase === 'saving'">Check again</button>
+    <button type="button" class="btn-ghost btn-sm" hx-get="{{ check_url }}" hx-indicator="#arc-chapter-review-loading" :disabled="phase === 'saving'">Check again</button>
     {% if revalidate_gcd %}
       <a class="btn-ghost btn-sm" hx-boost="false" href="/settings?tab=metadata&amp;gcd_arc_check={{ story_arc_id }}.{{ source_revision }}#gcd-local-path">Review GCD Local settings</a>
     {% endif %}

@@ -542,19 +542,25 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     expect(check).to_have_attribute("aria-busy", "true")
     expect(check).to_contain_text("Checking…")
     expect(check.locator("svg")).to_have_class(re.compile("animate-spin"))
-    expect(dialog.get_by_text("Checking for chapter changes…")).to_be_visible()
+    indicator = dialog.get_by_test_id("arc-chapter-review-loading")
+    spinner = indicator.locator("svg.animate-spin")
+    expect(indicator).to_have_attribute("data-comicvine-search-loading-contract", "v1")
+    expect(indicator.get_by_text("Checking for chapter changes", exact=True)).to_be_visible()
+    expect(spinner).to_be_in_viewport()
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_in_viewport()
     assert len(held) == 1
     held[0].abort("failed")
     expect(check).to_have_attribute("aria-busy", "false")
     expect(dialog.get_by_role("alert")).to_contain_text("Could not confirm")
+    expect(indicator).to_be_hidden()
     expect(check).to_have_accessible_name("Review chapter changes")
     with page.expect_request("**/story-arcs/*/catalog-refresh"):
         dialog.get_by_role("button", name="Check again").click()
-    expect(dialog.get_by_text("Checking for chapter changes…")).to_be_visible()
+    expect(spinner).to_be_in_viewport()
     assert len(held) == 2
     held[1].continue_()
-    page.unroute("**/story-arcs/*/catalog-refresh")
     expect(page.get_by_text("This story arc is up to date", exact=True)).to_be_visible()
+    expect(indicator).to_be_hidden()
     expect(page.get_by_label("I reviewed these provider changes")).to_have_count(0)
     expect(dialog.locator("footer").get_by_role("button", name="Close", exact=True)).to_be_visible()
     assert page.url == detail_url
@@ -568,7 +574,12 @@ def test_keyboard_catalog_add_and_refresh_preserve_reviewed_order(
     arc_reads = AsyncMock(wraps=catalog_provider.get_story_arc)
     monkeypatch.setattr(catalog_provider, "get_story_arc", arc_reads)
     catalog_provider.fail = True
-    dialog.get_by_role("button", name="Check again", exact=True).click()
+    with page.expect_request("**/story-arcs/*/catalog-refresh"):
+        dialog.get_by_role("button", name="Check again", exact=True).click()
+    expect(spinner).to_be_in_viewport()
+    assert len(held) == 3
+    held[2].continue_()
+    page.unroute("**/story-arcs/*/catalog-refresh")
     expect(dialog.get_by_role("alert")).to_contain_text("Could not finish the story arc")
     expect(page.get_by_text("This story arc is up to date", exact=True)).to_have_count(0)
     expect(page.get_by_test_id("story-arc-update-results")).to_have_count(0)
