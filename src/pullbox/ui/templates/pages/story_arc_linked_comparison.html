@@ -1,4 +1,4 @@
-{% extends "partials/story_arc_chapter_review_layout.html" if chapter_modal and mode == 'updates' else "base.html" %}
+{% extends "partials/story_arc_chapter_review_layout.html" if chapter_modal and mode == 'updates' else "partials/story_arc_order_review_layout.html" if order_modal and mode == 'order' else "base.html" %}
 {% set check_url = '/story-arcs/' ~ arc_id ~ '/catalog-refresh' %}
 {% block title %}{{ 'Preview order changes' if mode == 'order' else 'Review chapter changes' }} · {{ name }}{% endblock %}
 {% block page_title %}{{ 'Preview order changes' if mode == 'order' else 'Review chapter changes' }}{% endblock %}
@@ -31,15 +31,21 @@
         <thead><tr><th>Chapter</th><th>Current</th><th>Proposed</th></tr></thead>
         <tbody>{% for label, old, new in rows %}<tr><th scope="row">{{ label }}</th><td>{{ old }}</td><td>{{ new }}</td></tr>{% endfor %}</tbody>
       </table>
-      {% if blocked %}<p role="status">{{ blocked }}</p>{% else %}
-        <form method="post" action="/story-arcs/{{ arc_id }}/linked-order/{{ selected_source }}" hx-post="/story-arcs/{{ arc_id }}/linked-order/{{ selected_source }}" hx-target="closest section" hx-select="section.series-domain-section-card" hx-swap="outerHTML" hx-disabled-elt="find button">
-          <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
-          <button class="btn-primary btn-sm" type="submit">Apply {{ source_label }} order</button>
-        </form>
-      {% endif %}
+      {% if blocked %}<p role="status">{{ blocked }}</p>{% endif %}
     {% elif delta.order %}<p role="status">All {{ delta.order|length }} chapters are already in this order.</p>
     {% else %}<p role="status">Order cannot be applied without a complete, one-to-one chapter match.</p>{% endif %}
   {% endif %}
   {% endblock %}
+  {{ self.order_actions() }}
 </section>
+{% endblock %}
+
+{% block order_actions %}
+  {% if mode == 'order' and not error and delta and rows and not blocked %}
+    <form method="post" action="/story-arcs/{{ arc_id }}/linked-order/{{ selected_source }}" hx-post="/story-arcs/{{ arc_id }}/linked-order/{{ selected_source }}"
+          {% if not order_modal %}hx-target="closest section" hx-select="section.series-domain-section-card" hx-swap="outerHTML"{% endif %} hx-disabled-elt="find button">
+      <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+      <button class="btn-primary btn-sm" type="submit">Apply {{ source_label }} order</button>
+    </form>
+  {% endif %}
 {% endblock %}

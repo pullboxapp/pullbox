@@ -2,7 +2,8 @@
 <nav class="flex flex-wrap items-center gap-2" aria-label="Compare order from">
   <span class="text-sm text-pb-text-sec">Compare order from</span>
   {% for option in options %}
-    <a class="btn-ghost btn-sm" href="/story-arcs/{{ arc_id|default(arc.id if arc else 0) }}/publication-order?source={{ option.source.value }}"
+    {% set href = '/story-arcs/' ~ (arc_id|default(arc.id if arc else 0)) ~ '/publication-order?source=' ~ option.source.value %}
+    <a class="btn-ghost btn-sm" href="{{ href }}" {% if order_modal %}hx-get="{{ href }}" hx-indicator="#arc-order-comparison-loading" hx-push-url="false"{% endif %}
        {% if option.source.value == selected_source|default('metron_api') %}aria-current="page"{% endif %}>
       {{ source_labels[option.source] }} {{ 'publication order' if option.source.value == 'metron_api' else 'listed order' }}
     </a>

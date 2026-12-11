@@ -121,7 +121,9 @@
 
         {% if story_arc.catalog_source_label %}
           {% if story_arc.active %}
-            <a class="btn-ghost" hx-boost="false" href="/story-arcs/{{ story_arc.id }}/publication-order">Preview order changes</a>
+            <button type="button" class="btn-ghost" aria-haspopup="dialog" aria-controls="arc-order-review"
+                    hx-get="/story-arcs/{{ story_arc.id }}/publication-order" hx-target="#arc-order-review-content"
+                    hx-indicator="#arc-order-comparison-loading" hx-sync="this:drop" hx-push-url="false">Preview order changes</button>
           {% endif %}
           {{ provider_update_link("/story-arcs/" ~ story_arc.id ~ "/catalog-refresh", testid="story-arc-action-provider-review", source_label=story_arc.catalog_source_label) }}
         {% endif %}

@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import expect
 from sqlalchemy import select
 
+from pullbox.core.encryption import encrypt_secret
 from pullbox.core.metadata_identity import (
     ExactIdentityEvidence,
     ExternalIdentityRef,
@@ -17,15 +18,18 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.core.metadata_identity_events import IdentityEventEvidence, IdentityEventRequest
-from pullbox.core.metadata_identity_state import IdentityVerificationAction
+from pullbox.core.metadata_identity_state import (
+    IdentityVerificationAction,
+    IdentityVerificationState,
+)
 from pullbox.database import get_session_factory
-from pullbox.models import StoryArc
+from pullbox.models import StoryArc, StoryArcExternalIdentity
 from pullbox.models.config import SystemConfig
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.services.metadata_arc_catalog import fetch_source_arc_catalog
 from pullbox.services.metadata_identity_review import record_identity_observation
 from pullbox.services.story_arc_catalog_types import catalog_snapshot
-from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, fetch, registry
+from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, registry
 
 pytestmark = pytest.mark.e2e
 
@@ -39,7 +43,12 @@ def review_arc(seeded_server, monkeypatch):
     adapter.arc.external_id = key
 
     async def seed():
-        native = await fetch(CatalogAdapter(2))
+        metron = MetadataSource.METRON_API
+        native_adapter = CatalogAdapter(2)
+        native_adapter.arc.external_id = key
+        native = await fetch_source_arc_catalog(
+            registry(native_adapter), metron, key, source_revision=1
+        )
         async with get_session_factory().begin() as session:
             config = await session.scalar(
                 select(MetadataSourceConfig).where(MetadataSourceConfig.source == cv.value)
@@ -50,12 +59,33 @@ def review_arc(seeded_server, monkeypatch):
                 )
             if not await session.get(SystemConfig, "comicvine_api_key"):
                 session.add(SystemConfig(key="comicvine_api_key", value="synthetic"))
+            metron_config = (
+                await session.scalars(
+                    select(MetadataSourceConfig).where(MetadataSourceConfig.source == metron.value)
+                )
+            ).one()
+            metron_config.enabled = True
+            metron_config.credential_secret = encrypt_secret("test-only")
             arc = StoryArc(
                 name="Long provider review",
-                diagnostics={"provider_catalog": {"snapshot": catalog_snapshot(native)}},
+                diagnostics={
+                    "provider_catalog": {
+                        "snapshot": catalog_snapshot(native),
+                        "snapshot_fingerprint": native.fingerprint,
+                    }
+                },
             )
             session.add(arc)
             await session.flush()
+            session.add(
+                StoryArcExternalIdentity(
+                    story_arc_id=arc.id,
+                    source="metron",
+                    namespace="story_arc",
+                    external_id=key,
+                    verification_state=IdentityVerificationState.VERIFIED,
+                )
+            )
             evidence = IdentityEventEvidence(
                 ExactIdentityEvidence(
                     ExternalIdentityRef(
@@ -66,7 +96,7 @@ def review_arc(seeded_server, monkeypatch):
                 ),
                 native.fingerprint,
                 source_identity=ExternalIdentityRef(
-                    IdentityNamespace.METRON, MetadataEntityKind.STORY_ARC, "42"
+                    IdentityNamespace.METRON, MetadataEntityKind.STORY_ARC, key
                 ),
             )
             await record_identity_observation(
@@ -136,4 +166,36 @@ def test_link_review_stays_on_arc_and_only_body_scrolls(
     assert close.bounding_box() == before
     close.click()
     expect(check).to_be_focused()
+    assert page.url == url
+
+    order_opener = page.get_by_role("button", name="Preview order changes")
+    held = []
+    page.route("**/publication-order*", lambda route: held.append(route))
+    order_opener.click()
+    order = page.get_by_role("dialog", name="Preview order changes")
+    spinner = order.get_by_role("status").filter(has_text="Comparing chapter order")
+    expect(spinner).to_have_attribute("data-comicvine-search-loading-contract", "v1")
+    expect(spinner.locator("svg.animate-spin")).to_be_in_viewport()
+    expect(spinner).to_contain_text(
+        "Checking the provider's chapter order against your saved reading order."
+    )
+    expect(order.get_by_role("button", name="Cancel")).to_be_in_viewport()
+    held.pop().continue_()
+    order.get_by_role("link", name="ComicVine API listed order").click()
+    expect(spinner.locator("svg.animate-spin")).to_be_in_viewport()
+    held.pop().continue_()
+    page.unroute("**/publication-order*")
+    order_body = order.get_by_role("region", name="Order comparison")
+    expect(order_body.get_by_role("listitem")).to_have_count(120)
+    expect(spinner).to_be_hidden()
+    close_order = order.locator("footer").get_by_role("button", name="Close", exact=True)
+    before = close_order.bounding_box()
+    assert order_body.evaluate("el => {el.scrollTop=el.scrollHeight; return el.scrollTop>0}")
+    assert close_order.bounding_box() == before and page.url == url
+    order.get_by_role("link", name="Metron publication order").click()
+    expect(
+        order_body.get_by_role("heading", name="Metron publication order: Long provider review")
+    ).to_be_visible()
+    close_order.click()
+    expect(order_opener).to_be_focused()
     assert page.url == url

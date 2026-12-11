@@ -45,7 +45,13 @@ from pullbox.services.story_arc_publication_review import (
 from pullbox.services.story_arc_service import StoryArcServiceError
 from pullbox.ui.metadata_series_search import SOURCE_LABELS
 from pullbox.ui.story_arc_catalog_forms import StoryArcCatalogAddForm
-from pullbox.ui.story_arc_catalog_routes import _chapter_review_modal, _members, _redirect, _render
+from pullbox.ui.story_arc_catalog_routes import (
+    _chapter_review_modal,
+    _members,
+    _order_review_modal,
+    _redirect,
+    _render,
+)
 from pullbox.ui.story_arc_presenters import load_story_arc_placement_roots
 
 router = APIRouter()
@@ -118,7 +124,10 @@ async def confirm_publication_order(
         await session.commit()
     except (StoryArcServiceError, IntegrityError):
         await session.rollback()
-        return _redirect(request, f"/story-arcs/{arc_id}/publication-order?changed=1")
+        preview_url = f"/story-arcs/{arc_id}/publication-order?changed=1"
+        if _order_review_modal(request):
+            return RedirectResponse(preview_url, status_code=303)
+        return _redirect(request, preview_url)
     return _redirect(request, f"/story-arcs/{arc_id}?notice=publication-order")
 
 

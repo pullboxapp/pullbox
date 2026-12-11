@@ -49,11 +49,19 @@ def _chapter_review_modal(request: Request) -> bool:
     return request.headers.get("HX-Target") == "arc-chapter-review-content"
 
 
+def _order_review_modal(request: Request) -> bool:
+    return request.headers.get("HX-Target") == "arc-order-review-content"
+
+
 def _render(request: Request, username: str, template: str, **values: object) -> Response:
     if _get_templates is None or _build_context is None:
         raise RuntimeError("Story Arc catalog routes are not configured")
     context = _build_context(
-        request, _TemplateUser(username), chapter_modal=_chapter_review_modal(request), **values
+        request,
+        _TemplateUser(username),
+        chapter_modal=_chapter_review_modal(request),
+        order_modal=_order_review_modal(request),
+        **values,
     )
     return _get_templates().TemplateResponse(request, template, context)
 

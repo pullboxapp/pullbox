@@ -335,13 +335,20 @@ async def test_review_link_then_compare_and_apply_only_verified_order(
     assert 'name="confirm_refresh"' not in checked.text
     assert "Save reviewed changes" not in checked.text
     assert "All 2 chapters match" in checked.text and calls == [MetadataSource.COMICVINE_API]
-    order = await client.get(base + "/publication-order?source=comicvine_api")
+    standalone = await client.get(base + "/publication-order?source=comicvine_api")
+    assert "<html" in standalone.text and "Apply ComicVine API order" in standalone.text
+    order_modal = {**modal, "HX-Target": "arc-order-review-content"}
+    order = await client.get(base + "/publication-order?source=comicvine_api", headers=order_modal)
     assert "Compare order from" in order.text and "Proposed" in order.text
+    assert "<html" not in order.text
+    assert f'hx-get="{base}/publication-order?source=metron_api"' in order.text
+    assert "Apply ComicVine API order" in order.text.split("<footer", 1)[1]
     proof = re.search(r'name="fingerprint" value="([^"]+)"', order.text)[1]
     denied = await client.post(
-        base + "/linked-order/comicvine_api", data={"fingerprint": "0" * 64}, headers=headers
+        base + "/linked-order/comicvine_api", data={"fingerprint": "0" * 64}, headers=order_modal
     )
     assert "comparison changed" in denied.text and await positions() == ["101", "100"]
+    assert "<html" not in denied.text and "Apply ComicVine API order" not in denied.text
     done = await client.post(
         base + "/linked-order/comicvine_api",
         data={"fingerprint": proof},

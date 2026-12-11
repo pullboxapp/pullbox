@@ -1,4 +1,4 @@
-{% macro comicvine_search_loading(element_id, testid, local_catalog=false, label=none) -%}
+{% macro comicvine_search_loading(element_id, testid, local_catalog=false, label=none, detail="Large catalogs can take a moment.") -%}
   <div
     id="{{ element_id }}"
     data-testid="{{ testid }}"
@@ -14,7 +14,7 @@
       </svg>
       <div>
         <p class="add-series-results-loading-title">{{ label or ('Searching local catalog' if local_catalog else 'Searching ComicVine') }}</p>
-        <p class="add-series-results-loading-copy">Large catalogs can take a moment.</p>
+        <p class="add-series-results-loading-copy">{{ detail }}</p>
       </div>
     </div>
   </div>

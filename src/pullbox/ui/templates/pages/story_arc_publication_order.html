@@ -1,9 +1,10 @@
-{% extends "base.html" %}
+{% extends "partials/story_arc_order_review_layout.html" if order_modal else "base.html" %}
 {% block title %}Preview order changes · {{ arc.name }}{% endblock %}
 {% block page_title %}Preview order changes{% endblock %}
 {% block content %}
 <section class="series-domain-section-card space-y-4" hx-history="false">
   <a class="btn-ghost btn-sm" hx-boost="false" href="/story-arcs/{{ arc.id }}">Back to {{ arc.name }}</a>
+  {% block chapter_results %}
   {% include "partials/story_arc_order_options.html" %}
   <h2 class="series-domain-section-title">Metron publication order: {{ arc.name }}</h2>
   <p>Compare your saved reading order with publication order from the last saved Metron catalog. Nothing changes until you apply.</p>
@@ -22,18 +23,25 @@
           {% endfor %}</tbody>
         </table>
       </div>
-      {% if review.blocked %}<p role="status">{{ review.blocked }}</p>{% else %}
-        <form method="post" action="/story-arcs/{{ arc.id }}/publication-order" hx-post="/story-arcs/{{ arc.id }}/publication-order" hx-swap="none">
-          <input type="hidden" name="revision" value="{{ review.revision }}">
-          <input type="hidden" name="fingerprint" value="{{ review.fingerprint }}">
-          <button type="submit" class="btn-primary">Apply publication order</button>
-        </form>
-      {% endif %}
+      {% if review.blocked %}<p role="status">{{ review.blocked }}</p>{% endif %}
     {% elif review.moves|length > review.fixed %}
       <p role="status">The matched chapters are already in Metron publication order.</p>
     {% else %}
       <p role="status">No chapters can be compared with the saved Metron catalog.</p>
     {% endif %}
   {% endif %}
+  {% endblock %}
+  {{ self.order_actions() }}
 </section>
+{% endblock %}
+
+{% block order_actions %}
+  {% if review and review.changes and not review.blocked %}
+    <form method="post" action="/story-arcs/{{ arc.id }}/publication-order" hx-post="/story-arcs/{{ arc.id }}/publication-order"
+          {% if order_modal %}hx-disabled-elt="find button"{% else %}hx-swap="none"{% endif %}>
+      <input type="hidden" name="revision" value="{{ review.revision }}">
+      <input type="hidden" name="fingerprint" value="{{ review.fingerprint }}">
+      <button type="submit" class="btn-primary btn-sm">Apply publication order</button>
+    </form>
+  {% endif %}
 {% endblock %}

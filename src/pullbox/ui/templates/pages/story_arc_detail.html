@@ -45,6 +45,12 @@
     </div>
   {% endif %}
   {% if story_arc.catalog_source_label %}
+    {% if story_arc.active %}
+      <div x-data="storyArcReviewDialog()" @htmx:before-request.window="start($event)"
+           @htmx:after-request.window="finish($event)">
+        {% with order_review=true %}{% include "partials/story_arc_review_dialog.html" %}{% endwith %}
+      </div>
+    {% endif %}
     <section id="linked-providers" class="series-domain-section-card space-y-3"
              x-data="storyArcReviewDialog()" @htmx:before-request="start($event)"
              @htmx:after-request="finish($event)" @arc-provider-linked.window="linked()">
