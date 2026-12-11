@@ -1133,7 +1133,7 @@ def _catalog_refresh_error(arc: StoryArc) -> str | None:
     if error.get("code") in {"canonical_root_required", "canonical_root_unavailable"}:
         return (
             "New member discovery needs an available managed library root. "
-            "Check for updates to choose a root, or restore the saved root in Settings."
+            "Review chapter changes to choose a root, or restore the saved root in Settings."
         )
     try:
         source = MetadataSource(error.get("source", ""))
@@ -1156,7 +1156,7 @@ def _catalog_refresh_error(arc: StoryArc) -> str | None:
         detail = source_access_detail(SourceOutcome(source=source, status=status))
         if detail:
             reason = f"member refresh didn't finish: {detail}"
-    action = "Check for updates to retry."
+    action = "Review chapter changes to retry."
     retry_at = error.get("retry_at")
     if isinstance(retry_at, str):
         try:

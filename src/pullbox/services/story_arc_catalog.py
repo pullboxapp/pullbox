@@ -291,7 +291,7 @@ class StoryArcCatalogService:
         if origin and origin.source.identity_namespace != preview.source.identity_namespace:
             raise StoryArcCatalogError(
                 "linked_catalog_review",
-                "Use Check for updates on the Story Arc to compare this linked provider. "
+                "Use Review chapter changes on the Story Arc to compare this linked provider. "
                 "The original chapter catalog has not been replaced.",
             )
         rows = list(

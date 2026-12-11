@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "partials/story_arc_chapter_review_layout.html" if chapter_modal else "base.html" %}
 {% from "components/provider_update_link.html" import provider_update_link %}
 {% from "components/dropdown_select.html" import dropdown_select %}
 {% from "components/page_dock.html" import page_dock %}
@@ -12,8 +12,8 @@
 {% set up_to_date = changes and not has_changes and not error_message %}
 {% set check_state = "Check failed" if error_message else "Incomplete response" if not changes else "Changes to review" if has_changes else "Up to date" %}
 
-{% block title %}Check for updates — {{ arc_name }} — {{ instance_name() }}{% endblock %}
-{% block page_title %}Check for updates{% endblock %}
+{% block title %}Review chapter changes — {{ arc_name }} — {{ instance_name() }}{% endblock %}
+{% block page_title %}Review chapter changes{% endblock %}
 {% block content_container_classes %}px-4 sm:px-6 pt-5 sm:pt-7{% endblock %}
 
 {% block content %}
@@ -30,7 +30,7 @@
       <span class="series-domain-breadcrumb-sep" aria-hidden="true">›</span>
       <a href="{{ arc_url }}">{{ arc_name }}</a>
       <span class="series-domain-breadcrumb-sep" aria-hidden="true">›</span>
-      <span class="current" aria-current="page">Check for updates</span>
+      <span class="current" aria-current="page">Review chapter changes</span>
     </nav>
   </div>
 
@@ -50,7 +50,7 @@
         </a>
       </div>
       <div class="detail-summary-panel">
-        <p class="series-domain-info-label mb-2">Check for updates</p>
+        <p class="series-domain-info-label mb-2">Review chapter changes</p>
         {% set title_parts = arc_name.split(" ", 1) %}
         <h1 class="series-domain-hero-title">
           {% if arc_comicvine_url %}<a href="{{ arc_comicvine_url }}" class="series-domain-hero-title-link" target="_blank" rel="noopener" aria-label="Open {{ arc_name }} on {{ source_label }}">{% endif %}
@@ -66,22 +66,17 @@
       <aside class="series-domain-actions-panel" aria-labelledby="story-arc-update-actions-title">
         <p id="story-arc-update-actions-title" class="series-domain-actions-title">Review <span>updates</span></p>
         <div class="series-domain-actions-buttons">
-          {{ provider_update_link(check_url, label="Check again", testid="story-arc-update-retry", source_label=source_label) }}
+          {{ provider_update_link(check_url, label="Check again", testid="story-arc-update-retry", source_label=source_label, modal=false) }}
           <a href="{{ arc_url }}" class="btn-ghost">Back to story arc</a>
         </div>
       </aside>
     </div>
   </section>
 
+  {% block chapter_results %}
   {% if skipped_labels %}<p role="status">Could not get a complete chapter list from {{ skipped_labels|join(', ') }}. Checked {{ source_label }} instead.</p>{% endif %}
   {% if error_message %}
-    <div role="alert" class="rounded-lg border border-pb-error/40 bg-pb-error/10 px-4 py-3 text-sm text-pb-text">
-      <p class="font-semibold">Couldn't finish the update check</p>
-      <p class="mt-1">{{ error_message }}</p>
-      {% if revalidate_gcd %}
-        <a class="btn-ghost mt-3" href="/settings?tab=metadata&amp;gcd_arc_check={{ story_arc_id }}.{{ source_revision }}#gcd-local-path">Review GCD Local settings</a>
-      {% endif %}
-    </div>
+    {% include "partials/story_arc_chapter_review_error.html" %}
   {% elif preview and not preview.membership_complete %}
     <div role="alert" class="rounded-lg border border-pb-warning/40 bg-pb-warning/10 px-4 py-3 text-sm text-pb-text">
       <p class="font-semibold">Incomplete member list</p>
@@ -97,7 +92,9 @@
   {% if changes %}
     {% include "partials/story_arc_catalog_refresh_results.html" %}
     {% if has_changes %}
-      <form action="{{ check_url }}" method="post" class="series-domain-section-card space-y-4" aria-labelledby="story-arc-update-confirm-title" x-data="{ rootId: '', saving: false }" @htmx:before-request="saving = true" @htmx:after-request="saving = false" :aria-busy="saving.toString()" hx-disabled-elt="find button[type='submit']">
+      <form id="chapter-changes-form" action="{{ check_url }}" method="post" class="series-domain-section-card space-y-4" aria-labelledby="story-arc-update-confirm-title"
+            {% if chapter_modal %}hx-post="{{ check_url }}" :aria-busy="(phase === 'saving').toString()"
+            {% else %}x-data="{ rootId: '', saving: false }" @htmx:before-request="saving = true" @htmx:after-request="saving = false" :aria-busy="saving.toString()" hx-disabled-elt="find button[type='submit']"{% endif %}>
         <h2 id="story-arc-update-confirm-title" class="series-domain-section-title">Save reviewed changes</h2>
         <p class="text-sm text-pb-text-sec">New issues are appended and become eligible for acquisition. Confirm their reading order before files are synchronized to an arc folder. Existing names, memberships, reading order, and files stay unchanged.</p>
         <input type="hidden" name="expected_revision" value="{{ changes.revision }}">
@@ -115,6 +112,7 @@
           </div>
         {% endif %}
         <label class="flex items-start gap-2 text-sm text-pb-text"><input type="checkbox" name="confirm_refresh" value="true" required class="checkbox-pb mt-0.5 shrink-0">I reviewed these provider changes</label>
+        {% if not chapter_modal %}
         <div class="flex flex-wrap gap-2">
           <button type="submit" class="btn-primary" :disabled="saving{% if needs_library_root %} || !rootId{% endif %}"{% if needs_library_root %} disabled{% endif %}>
             <span x-show="!saving">Save reviewed changes</span>
@@ -122,9 +120,11 @@
           </button>
           <a href="{{ arc_url }}" class="btn-ghost">Cancel</a>
         </div>
+        {% endif %}
       </form>
     {% endif %}
   {% endif %}
+  {% endblock %}
 </div>
 {% endblock %}
 

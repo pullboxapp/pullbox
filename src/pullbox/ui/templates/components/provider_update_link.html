@@ -1,7 +1,9 @@
 {# Shared navigation action for a read-only provider update check. #}
-{% macro provider_update_link(url, label="Check for updates", testid="", source_label="Comic Vine") %}
-<a
-  href="{{ url }}"
+{% macro provider_update_link(url, label="Review chapter changes", testid="", source_label="Comic Vine", modal=true) %}
+<{{ 'button' if modal else 'a' }}
+  {% if modal %}type="button" aria-haspopup="dialog" aria-controls="arc-chapter-review"
+  hx-get="{{ url }}" hx-target="#arc-chapter-review-content" hx-push-url="false"
+  {% else %}href="{{ url }}"{% endif %}
   class="btn-ghost"
   {% if testid %}data-testid="{{ testid }}"{% endif %}
   x-data="{ checking: false }"
@@ -17,5 +19,5 @@
   <span x-show="!checking">{{ label }}</span>
   <span x-show="checking" x-cloak>Checking…</span>
   <span class="sr-only" role="status" x-text="checking ? {{ ('Checking ' ~ source_label ~ ' for updates')|tojson|forceescape }} : ''"></span>
-</a>
+</{{ 'button' if modal else 'a' }}>
 {% endmacro %}

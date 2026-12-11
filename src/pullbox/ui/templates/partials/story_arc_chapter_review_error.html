@@ -1,0 +1,7 @@
+<div role="alert" class="rounded-lg border border-pb-error/40 bg-pb-error/10 px-4 py-3 text-sm text-pb-text">
+  <p class="font-semibold">Couldn't finish the update check</p>
+  <p class="mt-1">{{ error_message }}</p>
+  {% if revalidate_gcd and not chapter_modal %}
+    <a class="btn-ghost mt-3" href="/settings?tab=metadata&amp;gcd_arc_check={{ story_arc_id }}.{{ source_revision }}#gcd-local-path">Review GCD Local settings</a>
+  {% endif %}
+</div>

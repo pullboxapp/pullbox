@@ -1,17 +1,21 @@
-{% extends "base.html" %}
-{% block title %}{{ 'Preview order changes' if mode == 'order' else 'Check for updates' }} · {{ name }}{% endblock %}
-{% block page_title %}{{ 'Preview order changes' if mode == 'order' else 'Check for updates' }}{% endblock %}
+{% extends "partials/story_arc_chapter_review_layout.html" if chapter_modal and mode == 'updates' else "base.html" %}
+{% set check_url = '/story-arcs/' ~ arc_id ~ '/catalog-refresh' %}
+{% block title %}{{ 'Preview order changes' if mode == 'order' else 'Review chapter changes' }} · {{ name }}{% endblock %}
+{% block page_title %}{{ 'Preview order changes' if mode == 'order' else 'Review chapter changes' }}{% endblock %}
 {% block content %}
 <section class="series-domain-section-card space-y-4" hx-history="false">
   <a class="btn-ghost btn-sm" href="/story-arcs/{{ arc_id }}">Back to {{ name }}</a>
+  {% block chapter_results %}
   {% if mode == 'order' %}
     {% include "partials/story_arc_order_options.html" %}
     <h2 class="series-domain-section-title">{{ source_label }} {{ 'publication order' if selected_source == 'metron_api' else 'listed order' }}</h2>
   {% else %}
-    <h2 class="series-domain-section-title">{{ 'Checked ' ~ source_label if source_label else 'Check for updates' }}</h2>
+    <h2 class="series-domain-section-title">{{ 'Checked ' ~ source_label if source_label else 'Review chapter changes' }}</h2>
     {% if skipped %}<p>Could not get a complete chapter list from {{ skipped|join(', ') }}. Used {{ source_label }} instead.</p>{% endif %}
   {% endif %}
-  {% if error %}<p role="alert">{{ error }}</p>
+  {% if error and mode == 'updates' %}
+    {% with error_message=error %}{% include "partials/story_arc_chapter_review_error.html" %}{% endwith %}
+  {% elif error %}<p role="alert">{{ error }}</p>
   {% elif delta %}
     {% if delta.uncertain %}
       <p role="status">Some chapter identities could not be verified. They have not been counted as new or removed. Review their issue and series provider links, then check again.</p>
@@ -36,5 +40,6 @@
     {% elif delta.order %}<p role="status">All {{ delta.order|length }} chapters are already in this order.</p>
     {% else %}<p role="status">Order cannot be applied without a complete, one-to-one chapter match.</p>{% endif %}
   {% endif %}
+  {% endblock %}
 </section>
 {% endblock %}

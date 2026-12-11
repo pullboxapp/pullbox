@@ -139,10 +139,18 @@ def test_local_fallback_add_and_refresh_preserve_review(
     page.goto(arc_url)
     page.get_by_test_id("story-arc-action-provider-review").click()
     alert = page.get_by_role("alert").filter(has_text="Couldn't finish the update check")
+    expect(alert).to_contain_text("could not verify the GCD Local database")
     expect(alert).to_contain_text("Validate and enable GCD")
+    expect(alert).to_contain_text("Your chapters, reading order, and files were not changed.")
     expect(page.get_by_role("button", name="Save reviewed changes")).to_have_count(0)
     assert _run_async_blocking(saved_arc(arc_id)) == (source, initial)
-    alert.get_by_role("link", name="Review GCD Local settings").click()
+    page.get_by_role("dialog", name="Review chapter changes").locator("footer").get_by_role(
+        "link", name="Review GCD Local settings"
+    ).click()
+    expect(page).to_have_url(
+        re.compile(rf"/settings\?tab=metadata&gcd_arc_check={arc_id}\.\d+#gcd-local-path$")
+    )
+    expect(page.get_by_label("GCD SQLite database")).to_be_in_viewport()
     resume = page.get_by_role("link", name="Return to update check")
     expect(resume).to_be_hidden()
     validate_dump(page, second)

@@ -327,7 +327,13 @@ async def test_review_link_then_compare_and_apply_only_verified_order(
 
     assert await positions() == ["101", "100"]
     calls.clear()
-    checked = await client.get(base + "/catalog-refresh")
+    checked = await client.get(
+        base + "/catalog-refresh",
+        headers={**headers, "HX-Request": "true", "HX-Target": "arc-chapter-review-content"},
+    )
+    assert "<html" not in checked.text and 'class="modal-footer' in checked.text
+    assert 'name="confirm_refresh"' not in checked.text
+    assert "Save reviewed changes" not in checked.text
     assert "All 2 chapters match" in checked.text and calls == [MetadataSource.COMICVINE_API]
     order = await client.get(base + "/publication-order?source=comicvine_api")
     assert "Compare order from" in order.text and "Proposed" in order.text

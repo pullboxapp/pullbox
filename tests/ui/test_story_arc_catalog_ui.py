@@ -173,8 +173,9 @@ async def test_provider_arc_detail_offers_review_before_refresh(
     response = await authenticated_client.get(f"/story-arcs/{arc_id}")
 
     assert response.status_code == 200
-    assert f'href="/story-arcs/{arc_id}/catalog-refresh"' in response.text
-    assert "Check for updates" in response.text
+    assert f'hx-get="/story-arcs/{arc_id}/catalog-refresh"' in response.text
+    assert 'aria-controls="arc-chapter-review"' in response.text
+    assert "Review chapter changes" in response.text
     assert 'data-testid="story-arc-action-provider-review"' in response.text
     assert '@htmx:before-request="checking = true"' in response.text
     assert ':aria-busy="checking.toString()"' in response.text
@@ -679,7 +680,7 @@ async def test_refresh_page_contract_and_read_only_results(
     assert 'class="series-domain-breadcrumb-row"' in html
     assert 'class="series-domain-breadcrumbs"' in html
     assert f'href="/story-arcs/{arc_id}">Numbering Event</a>' in html
-    assert 'aria-current="page">Check for updates</span>' in html
+    assert 'aria-current="page">Review chapter changes</span>' in html
     assert 'data-testid="story-arc-update-hero" class="detail-hero-shell"' in html
     assert 'data-testid="story-arc-update-footer-dock"' in html
     assert 'class="btn-secondary"' not in html
@@ -984,6 +985,19 @@ async def test_imported_arc_refresh_requires_explicit_root_for_new_series_only(
         follow_redirects=False,
     )
     assert missing.status_code == 303
+    modal_headers = {
+        **_csrf(authenticated_client),
+        "HX-Request": "true",
+        "HX-Target": "arc-chapter-review-content",
+    }
+    modal_error = await authenticated_client.post(
+        f"/story-arcs/{arc_id}/catalog-refresh",
+        data=form,
+        headers=modal_headers,
+        follow_redirects=True,
+    )
+    assert modal_error.status_code == 200 and "<html" not in modal_error.text
+    assert "Choose a library root" in modal_error.text and 'class="modal-footer' in modal_error.text
     async with sec_db() as session:
         assert list(await session.scalars(select(IssueStoryArc))) == []
     response = await authenticated_client.post(

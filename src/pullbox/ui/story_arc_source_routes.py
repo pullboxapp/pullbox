@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Path, Request
 from pydantic import Field, ValidationError
 from sqlalchemy.exc import IntegrityError
-from starlette.responses import Response
+from starlette.responses import RedirectResponse, Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, get_request_session_factory
 from pullbox.config import get_settings
@@ -17,9 +17,12 @@ from pullbox.schemas.metadata_arc_catalog import (
     ArcCatalogRefresh,
     ArcCatalogSelection,
 )
-from pullbox.schemas.metadata_sources import SourceStatus, StoryArcPreviewQuery
+from pullbox.schemas.metadata_sources import StoryArcPreviewQuery
 from pullbox.services.cover_url_service import build_story_arc_cover_url
-from pullbox.services.metadata_arc_catalog import GcdArcMemberListMissingError, StoryArcSourceError
+from pullbox.services.metadata_arc_catalog import (
+    GcdArcMemberListMissingError,
+    GcdLocalRevalidationError,
+)
 from pullbox.services.metadata_arc_commands import (
     ArcCommandResult,
     catalog_writer,
@@ -42,7 +45,7 @@ from pullbox.services.story_arc_publication_review import (
 from pullbox.services.story_arc_service import StoryArcServiceError
 from pullbox.ui.metadata_series_search import SOURCE_LABELS
 from pullbox.ui.story_arc_catalog_forms import StoryArcCatalogAddForm
-from pullbox.ui.story_arc_catalog_routes import _members, _redirect, _render
+from pullbox.ui.story_arc_catalog_routes import _chapter_review_modal, _members, _redirect, _render
 from pullbox.ui.story_arc_presenters import load_story_arc_placement_roots
 
 router = APIRouter()
@@ -324,16 +327,7 @@ async def source_refresh_preview(
     except (StoryArcServiceError, ValidationError) as exc:
         await session.rollback()
         preview, changes, message = None, None, command_message(exc)
-        revalidate_gcd = (
-            selection.source is MetadataSource.GCD_LOCAL
-            and isinstance(exc, StoryArcSourceError)
-            and exc.source_status is SourceStatus.INVALID_CONFIG
-        )
-        if revalidate_gcd:
-            message = (
-                "Check the mounted GCD database path in Metadata settings, then choose "
-                "Validate and enable GCD. Your reading order and files haven't changed."
-            )
+        revalidate_gcd = isinstance(exc, GcdLocalRevalidationError)
     roots, truncated = await load_story_arc_placement_roots(session, selected_root_id=None)
     return _render(
         request,
@@ -395,8 +389,10 @@ async def source_refresh(
     ) as exc:
         await session.rollback()
         code = exc.code if isinstance(exc, StoryArcCatalogError) else "review"
-        return _redirect(
-            request, f"/story-arcs/{arc_id}/catalog-refresh?{urlencode({'error': code})}"
-        )
+        review_url = f"/story-arcs/{arc_id}/catalog-refresh?{urlencode({'error': code})}"
+        if _chapter_review_modal(request):
+            # Follow the same GET within the dialog, rather than redirecting the browser.
+            return RedirectResponse(review_url, status_code=303)
+        return _redirect(request, review_url)
     schedule_work(result, request, BackgroundTasks())
     return _redirect(request, destination)

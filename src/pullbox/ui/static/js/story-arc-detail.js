@@ -28,7 +28,7 @@ function storyArcReviewPage(url) {
   };
 }
 
-function storyArcLinkReview() {
+function storyArcReviewDialog() {
   return {
     phase: '', notice: '', xhr: null, opener: null,
     start(event) {

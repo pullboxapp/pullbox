@@ -55,6 +55,18 @@ class StoryArcSourceError(StoryArcCatalogError):
         )
 
 
+class GcdLocalRevalidationError(StoryArcSourceError):
+    def __init__(self, source_revision: int) -> None:
+        self.source_revision = source_revision
+        super().__init__(
+            SourceStatus.INVALID_CONFIG,
+            message="Pullbox could not verify the GCD Local database against its saved "
+            "validation. The file may have changed or been replaced. Check the database path "
+            "in Metadata settings, then choose Validate and enable GCD and return to this "
+            "review. Your chapters, reading order, and files were not changed.",
+        )
+
+
 class GcdArcMemberListMissingError(StoryArcSourceError):
     def __init__(self, *, local_configured: bool) -> None:
         self.local_configured = local_configured
@@ -176,6 +188,14 @@ async def fetch_source_arc_catalog(
                 SourceArcCatalogEvidence(arc.model_copy(deep=True), tuple(members), tuple(parents)),
                 source_revision,
             )
+    except StoryArcSourceError as exc:
+        if (
+            refresh_existing
+            and source is MetadataSource.GCD_LOCAL
+            and exc.source_status is SourceStatus.INVALID_CONFIG
+        ):
+            raise GcdLocalRevalidationError(source_revision) from exc
+        raise
     except TimeoutError as exc:
         raise StoryArcCatalogError(
             "source_timeout", "Story arc preview timed out; retry the preview"

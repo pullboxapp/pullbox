@@ -15,7 +15,7 @@ from pullbox.core.metadata_identity_state import IdentityVerificationAction
 from pullbox.models.story_arc import StoryArc, StoryArcLifecycle
 from pullbox.schemas.metadata_arc_catalog import ArcCatalogSelection
 from pullbox.schemas.metadata_sources import SourceStatus, StoryArcPreviewQuery
-from pullbox.services.metadata_arc_catalog import StoryArcSourceError
+from pullbox.services.metadata_arc_catalog import GcdLocalRevalidationError, StoryArcSourceError
 from pullbox.services.metadata_identity_review import apply_identity_review
 from pullbox.services.story_arc_catalog_identity import require_catalog_source_revision
 from pullbox.services.story_arc_catalog_types import StoryArcCatalogError, StoryArcCatalogPreview
@@ -191,9 +191,10 @@ async def priority_refresh(
     skipped: list[MetadataSource] = []
     delta = None
     message = ""
+    rejected_revision = None
     try:
         proof = await _local_proof(session, arc)
-        preview, skipped = await fetch_first(session, options)
+        preview, skipped = await fetch_first(session, options, origin=origin.source)
         current = await _arc(session, arc_id)
         if (
             proof != await _local_proof(session, current)
@@ -215,6 +216,9 @@ async def priority_refresh(
         delta = await compare_catalog(session, arc_id, preview)
         if proof != await _local_proof(session, await _arc(session, arc_id)):
             raise ValueError("The chapter links changed. Check again.")
+    except GcdLocalRevalidationError as exc:
+        rejected_revision = exc.source_revision
+        message = str(exc)
     except (StoryArcCatalogError, ValueError) as exc:
         message = str(exc)
     return _render(
@@ -224,6 +228,9 @@ async def priority_refresh(
         arc_id=arc_id,
         name=name,
         mode="updates",
+        story_arc_id=arc_id,
+        source_revision=rejected_revision,
+        revalidate_gcd=rejected_revision is not None,
         source_label=SOURCE_LABELS[preview.source] if preview else "",
         skipped=[SOURCE_LABELS[s] for s in skipped],
         delta=delta,

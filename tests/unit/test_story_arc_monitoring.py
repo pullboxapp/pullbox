@@ -243,4 +243,4 @@ def test_member_refresh_guidance_does_not_invent_a_cause_or_extend_a_cooldown():
     }
     message = _catalog_refresh_error(arc)
     assert "Metron member refresh timed out" in message
-    assert "Check for updates to retry" in message and "Retry after" not in message
+    assert "Review chapter changes to retry" in message and "Retry after" not in message

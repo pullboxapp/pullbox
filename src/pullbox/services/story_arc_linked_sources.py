@@ -15,6 +15,7 @@ from pullbox.models.story_arc import StoryArcExternalIdentity
 from pullbox.schemas.metadata_arc_catalog import ArcCatalogSelection
 from pullbox.schemas.metadata_identity_review import IdentityClaimRead, IdentityReviewRead
 from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability
+from pullbox.services.metadata_arc_catalog import GcdLocalRevalidationError
 from pullbox.services.metadata_arc_commands import fetch_current_arc_catalog
 from pullbox.services.metadata_discovery import describe_source_policies
 from pullbox.services.metadata_identity_review import list_identity_claims, preview_identity_review
@@ -102,10 +103,22 @@ async def choices(session: AsyncSession, ids: dict[str, str]) -> list[ArcCatalog
 
 
 async def fetch_first(
-    session: AsyncSession, options: list[ArcCatalogSelection]
+    session: AsyncSession,
+    options: list[ArcCatalogSelection],
+    *,
+    origin: MetadataSource | None = None,
 ) -> tuple[StoryArcCatalogPreview, list[MetadataSource]]:
     skipped: list[MetadataSource] = []
+    revalidation: GcdLocalRevalidationError | None = None
+    last_failure: StoryArcCatalogError | None = None
     for option in options:
+        # A rejected offline catalog must not silently switch its own identity to the API.
+        if (
+            revalidation
+            and origin is MetadataSource.GCD_LOCAL
+            and option.source is MetadataSource.GCD_API_V2
+        ):
+            continue
         try:
             preview = await fetch_current_arc_catalog(
                 session,
@@ -127,12 +140,16 @@ async def fetch_first(
                 )
             return preview, skipped
         except StoryArcCatalogError as exc:
-            if (
-                exc.code not in {"incomplete_membership", "source_timeout", "source_unavailable"}
-                or option is options[-1]
-            ):
+            if isinstance(exc, GcdLocalRevalidationError):
+                revalidation = exc
+            if exc.code not in {"incomplete_membership", "source_timeout", "source_unavailable"}:
                 raise
+            last_failure = exc
             skipped.append(option.source)
+    if revalidation:
+        raise revalidation
+    if last_failure:
+        raise last_failure
     raise StoryArcCatalogError(
         "unavailable", "No enabled source can read the linked arc. Check Metadata settings."
     )

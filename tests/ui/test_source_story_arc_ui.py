@@ -68,7 +68,7 @@ async def test_native_search_add_refresh_uses_existing_review_and_saver(
     location = created.headers["location"]
     arc_id = int(location.split("/")[-1].split("?")[0])
     detail = await client.get(location)
-    assert f'href="/story-arcs/{arc_id}/catalog-refresh"' in detail.text
+    assert f'hx-get="/story-arcs/{arc_id}/catalog-refresh"' in detail.text
     assert "Checking Metron for updates" in detail.text
     search = await client.get("/story-arcs/add?q=Native&source=metron_api")
     assert f'href="/story-arcs/{arc_id}"' in search.text

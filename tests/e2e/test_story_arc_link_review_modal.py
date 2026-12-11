@@ -122,3 +122,18 @@ def test_link_review_stays_on_arc_and_only_body_scrolls(
     expect(page.get_by_text("Provider linked.", exact=True)).to_be_visible()
     expect(opener).to_have_count(0)
     assert page.url == url
+
+    check = page.get_by_role("button", name="Review chapter changes", exact=True)
+    check.click()
+    comparison = page.get_by_role("dialog", name="Review chapter changes")
+    results = comparison.get_by_role("region", name="Chapter changes")
+    expect(results.get_by_role("listitem")).to_have_count(120)
+    expect(comparison.get_by_role("button", name="Save reviewed changes")).to_have_count(0)
+    close = comparison.locator("footer").get_by_role("button", name="Close", exact=True)
+    expect(close).to_be_in_viewport()
+    before = close.bounding_box()
+    assert results.evaluate("el => {el.scrollTop=el.scrollHeight; return el.scrollTop>0}")
+    assert close.bounding_box() == before
+    close.click()
+    expect(check).to_be_focused()
+    assert page.url == url
