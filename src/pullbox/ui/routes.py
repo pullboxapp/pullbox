@@ -29,6 +29,7 @@ from pullbox.models.config import SystemConfig
 from pullbox.models.download import DownloadHistory
 from pullbox.models.health import HealthStatus
 from pullbox.services.cover_url_service import build_series_cover_url
+from pullbox.services.provider_artwork import browser_cover
 from pullbox.ui import (
     blocklist_routes,
     dashboard_routes,
@@ -111,6 +112,7 @@ def get_instance_name() -> str:
 
 
 templates.env.globals["instance_name"] = get_instance_name
+templates.env.globals["browser_cover"] = browser_cover
 templates.env.filters["sanitize_rich_html"] = _sanitize_rich_html_filter
 
 # ── Cached base URL (populated at startup, updated on settings save) ──

@@ -66,6 +66,8 @@
     </div>
   {% endcall %}
 
+  {% include 'partials/settings_metadata_proxy.html' %}
+
   {% set https_any_editable = https_settings.https_enabled.editable or https_settings.https_cert_path.editable or https_settings.https_key_path.editable %}
   {% call section_card(
     title="Native HTTPS",

@@ -12,6 +12,7 @@ import httpx
 from pydantic import SecretStr
 
 from pullbox import __version__
+from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
 from pullbox.providers.metadata import gcd_api_normalization as normalize
 from pullbox.providers.metadata.gcd_thumbnail import cover_ticket
@@ -57,7 +58,7 @@ async def exchange_gcd_token(
                     headers={"User-Agent": f"Pullbox/{__version__}", "Accept": "application/json"},
                     timeout=httpx.Timeout(8, connect=4),
                     follow_redirects=False,
-                    transport=transport,
+                    transport=transport or MetadataTransport(),
                 ) as client,
                 client.stream("POST", "auth/token/", json=credentials) as response,
             ):
@@ -194,9 +195,11 @@ class GcdApiV2Source:
                 "Accept": "application/json",
             },
             timeout=httpx.Timeout(8, connect=4),
-            limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
             follow_redirects=False,
-            transport=transport,
+            transport=transport
+            or MetadataTransport(
+                limits=httpx.Limits(max_connections=1, max_keepalive_connections=1)
+            ),
         )
 
     async def search(self, query: SeriesDiscoveryQuery, offset: int) -> SourcePage:

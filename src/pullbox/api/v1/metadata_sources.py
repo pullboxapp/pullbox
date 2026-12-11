@@ -79,10 +79,24 @@ from pullbox.services.metadata_sources import (
     save_source_priorities,
     settings_token,
 )
+from pullbox.services.provider_artwork import browser_cover, ticket_artwork
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 router = APIRouter(prefix="/metadata", tags=["metadata"])
 logger = structlog.get_logger(__name__)
+
+
+@router.get("/artwork/{ticket}", response_class=Response, include_in_schema=False)
+async def search_artwork(ticket: str, request: Request, _user: InteractiveOperatorUser) -> Response:
+    if not hasattr(request.app.state, "artwork_slots"):
+        request.app.state.artwork_slots = asyncio.Semaphore(4)
+    async with request.app.state.artwork_slots:
+        pixels = await ticket_artwork(ticket)
+    if pixels is None:
+        raise HTTPException(404, "Cover unavailable.")
+    return Response(
+        content=pixels, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=180"}
+    )
 
 
 async def _preview_root(session: DbSession, root_id: int) -> LibraryRoot:
@@ -197,6 +211,14 @@ async def preview_series(
                 raise HTTPException(
                     409, "Check this library root's naming settings, then retry the preview."
                 ) from exc
+    series = result.series.data
+    if series and series.image_url:
+        cover = browser_cover(series.image_url)
+        if cover != series.image_url:
+            # Never replace a cached provider URL with a short-lived browser ticket.
+            result.series = result.series.model_copy(
+                update={"data": series.model_copy(update={"image_url": cover})}
+            )
     return result
 
 
@@ -270,13 +292,11 @@ async def series_issues(
         read_cache=source_read_cache(session),
     ).issues(body.source, body.external_id, page=body.page)
     await _require_source_revision(session, body.source, body.source_revision)
+    cover = None
+    if body.page == 1 and result.status is SourceStatus.OK and result.data is not None:
+        cover = representative_series_cover(body.source, body.external_id, result.data.results)
     return SeriesIssuePageRead(
-        **result.model_dump(),
-        series_cover_url=representative_series_cover(
-            body.source, body.external_id, result.data.results
-        )
-        if body.page == 1 and result.status is SourceStatus.OK and result.data is not None
-        else None,
+        **result.model_dump(), series_cover_url=browser_cover(cover) if cover else None
     )
 
 

@@ -27,7 +27,7 @@
       </div>
     {% elif cover_url %}
       <img
-        src="{{ cover_url }}"
+        src="{{ browser_cover(cover_url) }}"
         alt="{{ title }}"
         class="h-full w-full object-cover"
         loading="lazy"

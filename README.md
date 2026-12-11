@@ -299,6 +299,24 @@ approved, even if you have changed the Trash setting since. You can cancel
 the dialog without doing either. After submitting, check the job in
 **Utilities**; deleting the arc still requires a new review.
 
+### Optional metadata proxy
+
+In **Settings > General > Metadata proxy**, enable the proxy, choose HTTP,
+HTTPS or SOCKS5, and enter its host and port. Select Comic Vine, Metron,
+GCD API, or any combination. **Test connection** checks the draft against
+`https://pullbox.app/` without provider tokens. Choose **Save proxy** to
+apply it. Test provider credentials separately in **Settings > Metadata**.
+
+The proxy is off by default. Selected providers use it for API requests
+and artwork, including search thumbnails. A failed connection does not
+fall back to direct access. Local catalogs, cached files and download
+clients are unaffected. Provider rate limits and authentication holds still
+apply. Only use HTTP or SOCKS5 on a trusted network. Use HTTPS to encrypt
+the connection to the proxy.
+
+Leave both credentials blank to keep the stored pair. Enter both again
+or remove them before changing the proxy address, port or type.
+
 ### Try v2 metadata without rewriting comics
 
 On a v2 build, open **Settings > Metadata**. Enable Metron with your token, or

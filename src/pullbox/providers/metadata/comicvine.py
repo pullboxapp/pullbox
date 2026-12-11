@@ -27,6 +27,7 @@ from pullbox.core.issue_numbers import (
     normalize_issue_number_text,
     parse_issue_number_text,
 )
+from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.naming import detect_issue_type
 from pullbox.core.provider_cooldown import provider_cooldown, retry_after_seconds
 from pullbox.providers.base import (
@@ -447,6 +448,7 @@ class ComicVineProvider:
         self._api_key = api_key
         self._client = httpx.AsyncClient(
             base_url=_BASE_URL,
+            transport=MetadataTransport(),
             timeout=_REQUEST_TIMEOUT,
             headers={"User-Agent": "Pullbox/1.0"},
         )

@@ -4,9 +4,11 @@ import asyncio
 import hashlib
 import io
 import tempfile
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import monotonic
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -15,10 +17,48 @@ import structlog
 from PIL import Image
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.metadata_proxy import MetadataTransport, requires_proxy
 
 logger = structlog.get_logger(__name__)
 MAX_ARTWORK_BYTES = 16 * 1024 * 1024
 MAX_ARTWORK_PIXELS = 20_000_000
+
+# Only URLs issued by the server can be fetched. Never accept a target URL from the browser.
+_tickets: OrderedDict[str, tuple[float, str]] = OrderedDict()
+
+
+def browser_cover(url: str) -> str:
+    if not url:
+        return url
+    if url.lstrip().startswith("//") or "\\" in url:
+        return ""
+    if url.startswith("/"):
+        return url
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+    if not requires_proxy(host):
+        return url
+    if not allowed_artwork_url(url):
+        return ""
+    ticket = uuid4().hex
+    _tickets[ticket] = (monotonic() + 900, url)
+    if len(_tickets) > 1024:
+        _tickets.popitem(last=False)
+    return f"/api/v1/metadata/artwork/{ticket}"
+
+
+async def ticket_artwork(ticket: str) -> bytes | None:
+    entry = _tickets.get(ticket)
+    if (
+        not entry
+        or entry[0] <= monotonic()
+        or not requires_proxy(urlsplit(entry[1]).hostname or "")
+    ):
+        return None
+    async with ProviderArtworkClient() as client:
+        return await client.fetch_cover(entry[1], require_proxy=True)
 
 
 def allowed_artwork_url(url: str) -> bool:
@@ -117,7 +157,7 @@ class ProviderArtworkClient:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._client = httpx.AsyncClient(
             timeout=10.0,
-            transport=transport,
+            transport=transport or MetadataTransport(),
             follow_redirects=False,
             headers={"User-Agent": "Pullbox", "Accept-Encoding": "identity"},
         )
@@ -128,15 +168,16 @@ class ProviderArtworkClient:
     async def __aexit__(self, *exc_info: object) -> None:
         await self._client.aclose()
 
-    async def download_cover(self, url: str, destination: Path) -> bool:
-        """Publish a verified JPEG atomically, leaving any old cover on failure."""
+    async def fetch_cover(self, url: str, *, require_proxy: bool = False) -> bytes | None:
         if not allowed_artwork_url(url):
             logger.warning("provider_artwork_url_rejected")
-            return False
+            return None
         try:
             self._client.cookies.clear()
             async with asyncio.timeout(20):
-                async with self._client.stream("GET", url) as response:
+                async with self._client.stream(
+                    "GET", url, extensions={"require_metadata_proxy": require_proxy}
+                ) as response:
                     response.raise_for_status()
                     # Refuse HTTP decompression before a decoded chunk can exceed our cap.
                     if (
@@ -161,8 +202,7 @@ class ProviderArtworkClient:
                         if len(content) + len(chunk) > MAX_ARTWORK_BYTES:
                             raise ValueError("Artwork exceeds download size limit")
                         content.extend(chunk)
-            payload = await asyncio.to_thread(_jpeg_payload, bytes(content))
-            await _publish_cover(destination, payload)
+            return await asyncio.to_thread(_jpeg_payload, bytes(content))
         except (
             httpx.HTTPError,
             OSError,
@@ -170,6 +210,17 @@ class ProviderArtworkClient:
             TimeoutError,
             Image.DecompressionBombError,
         ) as exc:
+            logger.warning("provider_artwork_download_failed", error_type=type(exc).__name__)
+            return None
+
+    async def download_cover(self, url: str, destination: Path) -> bool:
+        """Publish a verified JPEG atomically, leaving any old cover on failure."""
+        payload = await self.fetch_cover(url)
+        if payload is None:
+            return False
+        try:
+            await _publish_cover(destination, payload)
+        except (OSError, ValueError) as exc:
             logger.warning("provider_artwork_download_failed", error_type=type(exc).__name__)
             return False
         return True

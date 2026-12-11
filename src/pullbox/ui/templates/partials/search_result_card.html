@@ -115,7 +115,7 @@
             data-series-publisher="{{ result_publisher or '' }}"
             data-series-year="{{ result_year or '' }}"
             data-series-issue-count="{{ result_issue_count if result_issue_count is not none else '' }}"
-            data-series-cover-url="{{ r.cover_url or '' }}"
+            data-series-cover-url="{{ browser_cover(r.cover_url or '') }}"
             data-series-description="{{ (r.description|striptags|truncate(260)) if r.description else '' }}"
             data-series-folder-preview="{{ r.folder_preview or '' }}"
             onclick="selectResult(this.dataset.seriesExternalId, this)"

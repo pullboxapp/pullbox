@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from pullbox import __version__
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
 from pullbox.providers.metadata import metron_normalization as normalize
 from pullbox.schemas.metadata_sources import (
@@ -170,9 +171,11 @@ class MetronSource:
                 "Accept": "application/json",
             },
             timeout=httpx.Timeout(_REQUEST_TIMEOUT, connect=4),
-            limits=httpx.Limits(max_connections=2, max_keepalive_connections=1),
             follow_redirects=False,
-            transport=transport,
+            transport=transport
+            or MetadataTransport(
+                limits=httpx.Limits(max_connections=2, max_keepalive_connections=1)
+            ),
         )
 
     def authorize_token_test(self) -> None:

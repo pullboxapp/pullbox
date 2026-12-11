@@ -1,6 +1,7 @@
 """Configuration API routes — get/update system config and naming preview."""
 
 from pathlib import Path
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -47,6 +48,7 @@ from pullbox.schemas.config import (
     NamingSettingsState,
     NamingSettingsUpdate,
 )
+from pullbox.services import metadata_proxy
 from pullbox.services.library_root_management import (
     create_library_root,
     list_library_roots,
@@ -72,6 +74,40 @@ from pullbox.services.naming_settings import (
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/config", tags=["config"], include_in_schema=False)
+
+
+@router.get("/metadata-proxy")
+async def proxy_status(_user: InteractiveOperatorUser, session: DbSession) -> dict[str, Any]:
+    row = await session.get(SystemConfig, metadata_proxy.KEY)
+    return metadata_proxy.public_settings(metadata_proxy.read_settings(row))
+
+
+@router.put("/metadata-proxy")
+@router.post("/metadata-proxy/test")
+async def configure_proxy(
+    request: Request, _user: InteractiveOperatorUser, session: DbSession
+) -> dict[str, Any]:
+    # Parse locally so FastAPI never echoes a bad secret in a validation response.
+    raw = await request.body()
+    if (
+        len(raw) > 8192
+        or request.headers.get("content-type", "").split(";")[0] != "application/json"
+    ):
+        raise HTTPException(422, "Invalid proxy settings.")
+    row = await session.get(SystemConfig, metadata_proxy.KEY)
+    try:
+        draft = metadata_proxy.resolve_draft(raw, metadata_proxy.read_settings(row))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if request.method == "POST":
+        if not draft.host:
+            raise HTTPException(422, "Enter the proxy host to test the connection.")
+        await session.rollback()
+        if problem := await metadata_proxy.test_proxy_connection(draft):
+            raise HTTPException(502, problem)
+        return {"message": "Proxy connection succeeded. Provider tokens were not tested."}
+    await metadata_proxy.save_proxy(session, row, draft)
+    return metadata_proxy.public_settings(draft)
 
 
 @router.get("/naming", response_model=NamingSettingsState)

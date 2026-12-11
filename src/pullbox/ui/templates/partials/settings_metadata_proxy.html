@@ -1,0 +1,128 @@
+{% macro proxy_toggle(key, label) %}
+  <label class="relative inline-flex items-center">
+    <input type="checkbox" role="switch" aria-label="{{ label }}" id="metadata-proxy-{{ key }}"
+           class="peer toggle-input toggle-input-overlay" x-model="draft.{{ key }}" :disabled="busy">
+    <span class="toggle-switch"></span>
+  </label>
+{% endmacro %}
+<div x-data='metadataProxySettings({{ metadata_proxy|default({})|tojson }})' data-testid="metadata-proxy">
+  {% call section_card(title="Metadata proxy", eyebrow="Network", title_style="plain", body_class="p-0") %}
+    <form @submit.prevent="submitProxy(false)" autocomplete="off">
+      <div class="settings-rows settings-rows-align-end">
+        {% call settings_row(label="Enable proxy", label_for="metadata-proxy-enabled",
+            help="Route API requests and cover downloads for selected providers through one proxy. Local files and download clients are unaffected.") %}
+          {{ proxy_toggle("enabled", "Enable proxy") }}
+        {% endcall %}
+      </div>
+      <div x-show="draft.enabled" x-cloak>
+        <div class="settings-rows settings-rows-align-end">
+          {% call settings_row(label="Proxy type", label_for="metadata-proxy-type",
+              help="Use HTTPS for an encrypted connection to the proxy. Only use HTTP or SOCKS5 on trusted networks.") %}
+            {{ dropdown_select(
+              name="metadata_proxy_scheme", options=[("http", "HTTP"), ("https", "HTTPS"), ("socks5", "SOCKS5")],
+              value=metadata_proxy.scheme, trigger_id="metadata-proxy-type", trigger_testid="metadata-proxy-scheme",
+              local_model="draft.scheme", disabled_expression="busy", class_name="w-48"
+            ) }}
+          {% endcall %}
+          {% call settings_row(label="Proxy host", label_for="metadata-proxy-host",
+              help="Enter a hostname or IP address without a scheme, port or path.") %}
+            <input id="metadata-proxy-host" class="input-pb w-full max-w-sm" type="text" maxlength="253"
+                   placeholder="proxy.example.com" x-model="draft.host" :disabled="busy" spellcheck="false">
+          {% endcall %}
+          {% call settings_row(label="Proxy port", label_for="metadata-proxy-port") %}
+            <input id="metadata-proxy-port" class="input-pb w-32" type="number" min="1" max="65535"
+                   x-model.number="draft.port" :disabled="busy">
+          {% endcall %}
+          {% for field in ("username", "password") %}
+            {% call settings_row(label="Proxy " ~ field, label_for="metadata-proxy-" ~ field) %}
+              <input id="metadata-proxy-{{ field }}" class="input-pb w-full max-w-sm" type="{{ 'password' if field == 'password' else 'text' }}"
+                     autocomplete="{{ 'new-password' if field == 'password' else 'off' }}" spellcheck="false" autocapitalize="none"
+                     :placeholder="saved.credentials_saved && !draft.clear_credentials ? '(set — leave blank to keep)' : 'Optional'"
+                     x-model="draft.{{ field }}" :disabled="busy || draft.clear_credentials" maxlength="255">
+            {% endcall %}
+          {% endfor %}
+          {% call settings_row(label="Remove saved credentials", label_for="metadata-proxy-clear_credentials",
+              attrs='x-show="saved.credentials_saved" x-cloak') %}
+            {{ proxy_toggle("clear_credentials", "Remove saved credentials") }}
+          {% endcall %}
+          {% for key, label in [("comicvine", "Comic Vine"), ("metron", "Metron"), ("gcd", "GCD API")] %}
+            {% call settings_row(label=label, label_for="metadata-proxy-" ~ key) %}
+              {{ proxy_toggle(key, label) }}
+            {% endcall %}
+          {% endfor %}
+        </div>
+        <div class="px-5 pb-4">
+          {% call field_note() %}
+            Test connection checks pullbox.app without provider tokens. If the proxy fails, selected providers won't switch to a direct connection.
+          {% endcall %}
+        </div>
+      </div>
+      <div class="px-5 pb-4" x-show="message || problem || saved.warning" x-cloak>
+        <p class="text-sm text-pb-warning" x-show="saved.warning" x-text="saved.warning"></p>
+        <p class="text-sm text-pb-danger" role="alert" x-show="problem" x-text="problem"></p>
+        <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message"></p>
+      </div>
+      {% call settings_footer(align="end") %}
+        <div class="settings-footer-actions ml-auto justify-end">
+          <button type="button" class="btn-ghost" x-show="dirty" x-cloak @click="resetProxy()" :disabled="busy">Reset</button>
+          <button type="button" class="btn-ghost" x-show="draft.enabled" x-cloak @click="submitProxy(true)"
+                  :disabled="busy || !ready" x-text="busy === 'test' ? 'Testing...' : 'Test connection'">Test connection</button>
+          <button type="submit" class="btn-primary" :disabled="busy || !dirty || !ready"
+                  x-text="busy === 'save' ? 'Saving...' : saved.unreadable ? 'Reset proxy' : 'Save proxy'">Save proxy</button>
+        </div>
+      {% endcall %}
+    </form>
+  {% endcall %}
+</div>
+<script>
+function metadataProxySettings(saved) {
+  function fields({credentials_saved, warning, unreadable, ...base}) {
+    return {...base, username: '', password: '', clear_credentials: Boolean(unreadable)};
+  }
+  return {
+    saved, draft: fields(saved), busy: false, message: '', problem: '',
+    init() {
+      this.$watch('draft', () => {
+        if (this.dirty) { this.message = ''; this.problem = ''; }
+      });
+    },
+    get dirty() {
+      return this.saved.unreadable || JSON.stringify(this.draft) !== JSON.stringify(fields(this.saved));
+    },
+    get ready() {
+      const d = this.draft;
+      return !d.enabled || (d.host.trim() && d.port && (d.comicvine || d.metron || d.gcd));
+    },
+    resetProxy() {
+      this.draft = fields(this.saved);
+      this.message = this.problem = '';
+    },
+    async submitProxy(test) {
+      if (this.busy || !this.ready) return;
+      this.busy = test ? 'test' : 'save';
+      this.message = this.problem = '';
+      try {
+        const body = {...this.draft};
+        if (body.clear_credentials) body.username = body.password = '';
+        const response = await fetch('/api/v1/config/metadata-proxy' + (test ? '/test' : ''), {
+          method: test ? 'POST' : 'PUT',
+          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody()},
+          body: JSON.stringify(body),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          this.problem = result.error?.message || result.detail || 'Check the proxy settings and try again.';
+        } else if (test) {
+          this.message = result.message;
+        } else {
+          this.saved = result;
+          this.resetProxy();
+          this.message = 'Proxy settings saved.';
+        }
+      } catch {
+        this.problem = 'Could not reach Pullbox. Check the connection and try again.';
+      } finally { this.busy = false; }
+    },
+  };
+}
+</script>

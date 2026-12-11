@@ -11,6 +11,7 @@ from PIL import Image
 from pydantic import SecretStr
 
 from pullbox import __version__
+from pullbox.core.metadata_proxy import MetadataTransport
 
 _TICKET = re.compile(
     r"https://files1\.comics\.org/img/gcd/covers_by_id/[0-9]{1,12}/w400/[0-9]{1,12}\.jpg"
@@ -26,7 +27,7 @@ def cover_ticket(value: object) -> SecretStr | None:
 
 
 def cover_transport() -> httpx.AsyncBaseTransport:
-    return httpx.AsyncHTTPTransport(trust_env=False)
+    return MetadataTransport(trust_env=False)
 
 
 def _thumbnail(data: bytearray) -> bytes | None:
@@ -48,7 +49,7 @@ async def fetch_thumbnail(ticket: SecretStr) -> bytes | None:
     url = ticket.get_secret_value()
     if not cover_ticket(url):
         return None
-    # No API credentials, proxy, cookies, redirect following or HTTP client's URL logging.
+    # No API credentials, cookies, redirects or HTTP client URL logging.
     req = httpx.Request(
         "GET",
         url,
