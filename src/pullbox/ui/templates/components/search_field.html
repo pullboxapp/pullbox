@@ -23,7 +23,8 @@
   input_class_name="",
   root_style="",
   input_id="",
-  aria_label=""
+  aria_label="",
+  input_attrs={}
 ) %}
 {%- set normalized_size = namespace(value=size) -%}
 {%- if normalized_size.value == "default" -%}
@@ -62,7 +63,7 @@
   </svg>
 
   <input
-    type="text"
+    type="text"{{ input_attrs|xmlattr }}
     {% if input_id %}id="{{ input_id }}"{% endif %}
     {% if aria_label %}aria-label="{{ aria_label }}"{% endif %}
     {% if mode != "local" and name %}name="{{ name }}"{% endif %}
@@ -86,6 +87,7 @@
   <button
     type="button"
     data-search-field-clear
+    {% if input_attrs.get(':disabled') %}:disabled="{{ input_attrs[':disabled'] }}"{% endif %}
     aria-label="Clear search"
     onclick="clearSearchField(this)"
     {% if clear_testid %}data-testid="{{ clear_testid }}"{% endif %}

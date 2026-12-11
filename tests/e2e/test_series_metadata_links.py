@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.pages.issue_detail import IssueDetailPage
+from tests.e2e.pages.provider_link import check_provider_picker
 from tests.e2e.pages.series_detail import SeriesDetailPage
 
 pytestmark = pytest.mark.e2e
@@ -62,6 +63,7 @@ def test_empty_provider_search_is_not_an_outage_and_can_be_retried(
     dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
     query = dialog.get_by_label("Series title", exact=True)
     expect(query).to_have_value(title)
+    check_provider_picker(dialog, "Series title")
     button = dialog.get_by_role("button", name="Search provider", exact=True)
     button.click()
     empty = dialog.get_by_text("No matches found. Try a shorter title or another provider.")
@@ -205,6 +207,8 @@ def test_provider_review_search_pagination_and_confirmation(
     page.evaluate("theme => applyTheme(theme)", theme)
     card = page.get_by_test_id("series-metadata-links")
     expect(card).to_contain_text("GCD 2999")
+    expect(card.get_by_role("heading", name="Metadata Sources", exact=True)).to_be_visible()
+    expect(card.locator("[data-provider-row] .pill-success")).to_have_text("Linked")
     card.evaluate("node => { node.keepThisCard = true; }")
     button = card.get_by_role("button", name="Link provider", exact=True)
     button.press("Enter")

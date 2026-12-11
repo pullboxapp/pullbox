@@ -30,11 +30,12 @@ function storyArcReviewPage(url) {
 
 function storyArcReviewDialog() {
   return {
-    phase: '', notice: '', xhr: null, opener: null,
+    phase: '', notice: '', xhr: null, opener: null, picking: false,
     start(event) {
       if (event.detail.target !== this.$refs.content) return;
       if (this.phase === 'saving') { event.preventDefault(); return; }
       this.xhr = event.detail.xhr;
+      this.picking = event.detail.elt.hasAttribute('data-arc-link-picker');
       this.phase = event.detail.requestConfig.verb === 'post' ? 'saving' : 'loading';
       if (!this.$refs.dialog.open) {
         this.notice = '';

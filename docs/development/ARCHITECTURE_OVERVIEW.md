@@ -381,6 +381,14 @@ post-commit events. Source-aware Story Arc search, complete command snapshots,
 Add/refresh UI and scheduled membership refresh use the same registry and
 existing catalog ownership, placement and reading-order services.
 
+Series and catalog-backed Story Arcs share the Metadata Sources card and provider
+status rows. Each page supplies its own actions. Arc provider search and chapter
+preview are read-only with respect to the library. Confirmation rechecks the
+selected catalog and ownership before recording the exact provider link; it
+does not adopt a catalog, update chapter membership, reorder, or write files.
+The next arc editor milestone covers local Title, Description, and Publisher
+overrides that survive provider refresh, separately from chapter and file actions.
+
 Story Arc member preview reads allow 150 seconds in the browser: the catalog
 can use 120 seconds, and rendering and response delivery need time too.
 A stalled read returns control to the user. Retrying from the preview keeps the

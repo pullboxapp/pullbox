@@ -1,4 +1,4 @@
-{% from "components/dropdown_select.html" import dropdown_select %}
+{% from "components/provider_link_dialog.html" import picker_fields %}
 <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
 <p class="text-sm text-pb-text-sec" role="status" x-show="busy">Loading provider metadata...</p>
 <div x-show="!candidate" class="space-y-4">
@@ -7,8 +7,13 @@
   {% else %}
   <p x-show="!sources.length" class="text-sm text-pb-text-sec">Every available provider is already linked, or no other provider is enabled. Enable another provider in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>, then return here.</p>
   {% endif %}
-  <form hx-boost="false" @submit.prevent="search()" class="space-y-3" x-show="sources.length">
-    {% if series_link_offer %}
+  <form hx-boost="false" @submit.prevent="search()" class="space-y-4" x-show="sources.length">
+    {% call picker_fields("series-link-source-trigger",
+            {"name":"series-link-source", "local_model":"source", "options_expression":"sourceOptions()", "local_on_change":"resetSearch()", "disabled_expression":"busy"},
+            "series-link-query", "Series title",
+            input_attrs={"required":"", "maxlength":300, "x-ref":"linkQuery", "x-model":"query", "@input":"resetSearch()", ":disabled":"busy",
+                         "x-effect":"query; $nextTick(() => syncSearchFieldState($el))"},
+            search_disabled="busy || !query.trim()", custom_provider=series_link_offer|default(false)) %}
     <p class="text-sm text-pb-text-sec" x-show="sources.length === 1">Provider: <span x-text="sources[0]?.label"></span></p>
     <fieldset x-show="sources.length > 1" :disabled="busy">
       <legend class="field-label">Provider</legend>
@@ -20,15 +25,7 @@
     </fieldset>
     <p x-show="source === 'gcd_local'" class="text-sm text-pb-text-sec" x-text="gcdApiAvailable ? 'Searches GCD Local first, then the GCD API if no matches are found.' : 'Searches GCD Local.'"></p>
     <p x-show="source === 'gcd_api_v2'" class="text-sm text-pb-text-sec">Searches the GCD API.</p>
-    {% else %}
-    <div><label for="series-link-source-trigger" class="field-label">Provider</label>
-      {{ dropdown_select(name="series-link-source", trigger_id="series-link-source-trigger", local_model="source", options_expression="sourceOptions()", local_on_change="resetSearch()", disabled_expression="busy") }}
-    </div>
-    {% endif %}
-    <div><label for="series-link-query" class="field-label">Series title</label>
-      <input id="series-link-query" x-ref="linkQuery" type="search" class="input w-full" x-model="query" @input="resetSearch()" maxlength="300" :disabled="busy">
-    </div>
-    <button type="submit" class="btn-primary btn-sm" :disabled="busy || !query.trim()">Search provider</button>
+    {% endcall %}
   </form>
   <div class="space-y-2" data-testid="series-link-results">
     {% if series_link_offer %}

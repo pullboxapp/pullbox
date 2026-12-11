@@ -1,4 +1,5 @@
 {% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
+{% from "components/provider_link_dialog.html" import dialog_panel %}
 {% if order_review %}
   {% set dialog_id, title, loading, failure = 'arc-order-review', 'Preview order changes', 'Comparing chapter order', 'Close this dialog and preview the order again.' %}
 {% elif chapter_review %}
@@ -8,20 +9,15 @@
 {% endif %}
 <dialog id="{{ dialog_id }}" x-ref="dialog" aria-labelledby="{{ dialog_id }}-title"
         class="m-auto bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem)" @cancel.prevent="close()" @click.self="close()">
-  <div class="modal-panel library-browser-modal" style="width: 100%; height: min(38rem, 80dvh)">
-    <header class="modal-header shrink-0">
-      <h2 id="{{ dialog_id }}-title" class="library-browser-modal__title" tabindex="-1" x-ref="title">{{ title }}</h2>
-      <button type="button" class="library-browser-modal__close" aria-label="Close review"
-              :disabled="phase === 'saving'" @click="close()">
-        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg>
-      </button>
-    </header>
+  {% call dialog_panel(dialog_id ~ "-title", title, "close()", "phase === 'saving'",
+                       title_attrs={"x-ref":"title", "x-text":none if order_review or chapter_review else "picking ? 'Link metadata provider' : 'Review provider link'"}) %}
     <div x-show="phase === 'loading' || phase === 'failed'" class="modal-body relative p-5">
       {% if order_review %}
       {{ comicvine_search_loading("arc-order-comparison-loading", "arc-order-comparison-loading", label=loading, detail="Checking the provider's chapter order against your saved reading order.") }}
       {% elif chapter_review %}
       {{ comicvine_search_loading("arc-chapter-review-loading", "arc-chapter-review-loading", label=loading, detail="Comparing the provider's chapter list with the chapters saved in this Story Arc.") }}
       {% else %}
+      {{ comicvine_search_loading("arc-link-picker-loading", "arc-link-picker-loading", label="Finding provider matches", detail="Checking available metadata sources for this Story Arc.") }}
       {{ comicvine_search_loading("arc-provider-review-loading", "arc-provider-review-loading", label=loading, detail="Fetching the chapter list so you can review this suggested provider link.") }}
       {% endif %}
       <p x-show="phase === 'failed'" role="alert">Could not confirm the provider response. {{ failure }}</p>
@@ -35,5 +31,5 @@
     </footer>
     <div id="{{ dialog_id }}-content" class="flex min-h-0 flex-1 flex-col" x-ref="content"
          x-show="phase === 'ready' || phase === 'saving'" hx-target="this" hx-swap="innerHTML" hx-push-url="false"></div>
-  </div>
+  {% endcall %}
 </dialog>

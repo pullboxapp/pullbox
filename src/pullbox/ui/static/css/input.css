@@ -6857,7 +6857,12 @@
     @apply fixed inset-0 z-50 flex items-start justify-center p-4 pt-16;
   }
   .modal-backdrop {
-    @apply fixed inset-0 z-0 bg-pb-overlay backdrop-blur-xs;
+    @apply fixed inset-0 z-0;
+  }
+  .modal-backdrop,
+  .modal-backdrop-effect,
+  dialog::backdrop {
+    @apply bg-pb-overlay backdrop-blur-xs;
   }
   .modal-panel {
     @apply relative z-10 flex w-full flex-col overflow-hidden rounded-xl border border-pb-border bg-pb-card;
@@ -9078,10 +9083,6 @@ input[type="range"].range-pb::-moz-range-thumb {
   border: 0;
   background: var(--pb-reader-canvas);
   color: var(--pb-reader-text);
-}
-
-.comic-reader::backdrop {
-  background: var(--pb-reader-canvas);
 }
 
 .comic-reader__shell {

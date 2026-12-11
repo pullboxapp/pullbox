@@ -743,6 +743,7 @@ Required anatomy:
 Rules:
 
 - one standard modal shell
+- Every modal dims and blurs the page using the shared themed backdrop. Native dialogs get this from `dialog::backdrop`; custom dialogs use `.modal-backdrop`, or `.modal-backdrop-effect` on an existing overlay that owns its positioning. Do not apply the filter to the dialog content.
 - use small, medium, and large width tiers only
 - critical consequences belong in a standard alert/banner treatment
 - footer keeps primary action to the right and secondary/destructive actions subordinate unless the workflow is explicitly destructive

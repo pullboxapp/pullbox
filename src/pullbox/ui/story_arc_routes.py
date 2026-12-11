@@ -86,7 +86,12 @@ from pullbox.services.story_arc_sync_recovery import (
     load_story_arc_file_sync_status,
     retry_story_arc_files,
 )
-from pullbox.ui import story_arc_catalog_routes, story_arc_link_routes, story_arc_source_routes
+from pullbox.ui import (
+    story_arc_catalog_routes,
+    story_arc_link_routes,
+    story_arc_provider_picker,
+    story_arc_source_routes,
+)
 from pullbox.ui.metadata_arc_search import arc_search_context
 from pullbox.ui.story_arc_local_issue_search import search_story_arc_local_issues
 from pullbox.ui.story_arc_presenters import (
@@ -100,6 +105,7 @@ router = APIRouter()
 router.include_router(story_arc_catalog_routes.router)
 router.include_router(story_arc_source_routes.router)
 router.include_router(story_arc_link_routes.router)
+router.include_router(story_arc_provider_picker.router)
 
 _GetTemplates = Callable[[], Jinja2Templates]
 _BuildContext = Callable[..., dict[str, object]]

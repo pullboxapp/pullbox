@@ -29,13 +29,14 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.services.metadata_arc_catalog import fetch_source_arc_catalog
 from pullbox.services.metadata_identity_review import record_identity_observation
 from pullbox.services.story_arc_catalog_types import catalog_snapshot
+from tests.e2e.pages.provider_link import check_provider_picker
 from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, registry
 
 pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def review_arc(seeded_server, monkeypatch):
+def review_arc(seeded_server, monkeypatch, request):
     cv = MetadataSource.COMICVINE_API
     key = str(uuid4().int % 1_000_000_000 + 1)
     adapter = CatalogAdapter(120, cv)
@@ -86,6 +87,8 @@ def review_arc(seeded_server, monkeypatch):
                     verification_state=IdentityVerificationState.VERIFIED,
                 )
             )
+            if not getattr(request, "param", True):
+                return arc.id
             evidence = IdentityEventEvidence(
                 ExactIdentityEvidence(
                     ExternalIdentityRef(
@@ -114,7 +117,84 @@ def review_arc(seeded_server, monkeypatch):
         )
 
     monkeypatch.setattr("pullbox.services.story_arc_linked_sources.fetch_current_arc_catalog", read)
-    return seeded_server.run_on_server(seed()), release
+    return seeded_server.run_on_server(seed()), release, key
+
+
+@pytest.mark.parametrize("review_arc", [False], indirect=True)
+def test_search_then_review_and_link_without_a_suggestion(
+    authed_page, seeded_server, review_arc, monkeypatch
+):
+    arc_id, release, key = review_arc
+    page = authed_page
+
+    async def search(request, session, *, q, page, source, base_url):
+        assert source is MetadataSource.COMICVINE_API and q == "Long provider review"
+        return {
+            "results": [
+                {
+                    "metadata": {
+                        "title": "Matching arc",
+                        "provider_id": key,
+                        "declared_issue_count": 120,
+                    },
+                    "existing_id": None,
+                    "source_label": "Comic Vine",
+                }
+            ]
+        }
+
+    monkeypatch.setattr("pullbox.ui.story_arc_provider_picker.arc_search_context", search)
+    url = f"{seeded_server}/story-arcs/{arc_id}"
+    page.goto(url)
+    card = page.get_by_role("region", name="Metadata Sources", exact=True)
+    card.get_by_role("button", name="Link provider", exact=True).click()
+    picker = page.get_by_role("dialog", name="Link metadata provider", exact=True)
+    expect(picker.get_by_role("button", name="Review link")).to_have_count(0)
+    picker.get_by_label("Provider", exact=True).click()
+    picker.get_by_role("option", name="ComicVine API").click()
+    picker.get_by_role("button", name="Search provider").click()
+    picker.get_by_role("button", name="Review chapters").click()
+    review = page.get_by_role("dialog", name="Review provider link")
+    expect(
+        review.get_by_role("status").filter(has_text="Loading provider chapters")
+    ).to_be_visible()
+    release.set()
+    expect(
+        review.get_by_role("region", name="Provider chapter preview").get_by_role("listitem")
+    ).to_have_count(120)
+    review.get_by_role("button", name="Link Comic Vine").click()
+    expect(review).to_be_hidden()
+    expect(card.locator("[data-provider-row] .pill-success")).to_have_count(2)
+    assert page.url == url
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_native_arc_modals_match_standard_backdrop(authed_page, seeded_server, review_arc, theme):
+    page = authed_page
+    arc_id, release, _ = review_arc
+    release.set()
+    page.goto(f"{seeded_server}/story-arcs/{arc_id}")
+    page.evaluate("theme => applyTheme(theme)", theme)
+    style = """(el, pseudo) => {
+        const s = getComputedStyle(el, pseudo);
+        return [s.backgroundColor, s.backdropFilter];
+    }"""
+    reference = page.locator(".modal-backdrop").first.evaluate(style)
+    assert reference[0].startswith("rgba(") and reference[1].startswith("blur(")
+    for action in (
+        "Link provider",
+        "Delete Story Arc",
+        "Review chapter changes",
+        "Preview order changes",
+    ):
+        opener = page.get_by_role("button", name=action, exact=True)
+        opener.click()
+        dialog = page.locator("dialog:modal")
+        expect(dialog).to_be_visible()
+        assert dialog.evaluate(style, "::backdrop") == reference, action
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(opener).to_be_focused()
 
 
 @pytest.mark.parametrize("width,height", [(1200, 900), (360, 640)])
@@ -123,9 +203,17 @@ def test_link_review_stays_on_arc_and_only_body_scrolls(
 ):
     page = authed_page
     page.set_viewport_size({"width": width, "height": height})
-    arc_id, release = review_arc
+    arc_id, release, _ = review_arc
     url = f"{seeded_server}/story-arcs/{arc_id}"
     page.goto(url)
+    card = page.get_by_role("region", name="Metadata Sources", exact=True)
+    expect(card.locator(".pill-success")).to_have_text("Linked")
+    card.get_by_role("button", name="Link provider", exact=True).click()
+    picker = page.get_by_role("dialog", name="Link metadata provider", exact=True)
+    expect(picker.get_by_role("button", name="Review link")).to_be_visible()
+    expect(picker.get_by_label("Story arc title")).to_have_value("Long provider review")
+    check_provider_picker(picker, "Story arc title")
+    picker.get_by_role("button", name="Cancel").click()
     opener = page.get_by_role("button", name="Review link", exact=True)
     dialog = page.get_by_role("dialog", name="Review provider link")
     held = []

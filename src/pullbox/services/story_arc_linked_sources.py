@@ -14,7 +14,7 @@ from pullbox.models.metadata_identity import StoryArcIdentityEvent
 from pullbox.models.story_arc import StoryArcExternalIdentity
 from pullbox.schemas.metadata_arc_catalog import ArcCatalogSelection
 from pullbox.schemas.metadata_identity_review import IdentityClaimRead, IdentityReviewRead
-from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability
+from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability, SourceDescriptor
 from pullbox.services.metadata_arc_catalog import GcdLocalRevalidationError
 from pullbox.services.metadata_arc_commands import fetch_current_arc_catalog
 from pullbox.services.metadata_discovery import describe_source_policies
@@ -32,7 +32,9 @@ KIND = MetadataEntityKind.STORY_ARC
 LABELS = {"comicvine": "Comic Vine", "metron": "Metron", "gcd": "GCD", "locg": "LOCG"}
 
 
-async def verified_ids(session: AsyncSession, arc: StoryArc) -> dict[str, str]:
+async def arc_identities(
+    session: AsyncSession, arc: StoryArc
+) -> dict[str, tuple[str, State | None]]:
     bindings = list(
         await session.scalars(
             select(StoryArcExternalIdentity).where(
@@ -41,12 +43,20 @@ async def verified_ids(session: AsyncSession, arc: StoryArc) -> dict[str, str]:
             )
         )
     )
-    result = {b.source: b.external_id for b in bindings if b.verification_state is State.VERIFIED}
+    result = {b.source: (b.external_id, b.verification_state) for b in bindings}
     # Legacy Comic Vine claims predate verification state. Never override a stale
     # or conflicting explicit claim with the compatibility column.
-    if arc.comicvine_id and not any(b.source == "comicvine" for b in bindings):
-        result["comicvine"] = str(arc.comicvine_id)
+    if arc.comicvine_id and "comicvine" not in result:
+        result["comicvine"] = (str(arc.comicvine_id), State.VERIFIED)
     return result
+
+
+async def verified_ids(session: AsyncSession, arc: StoryArc) -> dict[str, str]:
+    return {
+        ns: key
+        for ns, (key, state) in (await arc_identities(session, arc)).items()
+        if state is State.VERIFIED
+    }
 
 
 async def suggestions(session: AsyncSession, arc_id: int) -> list[IdentityClaimRead]:
@@ -76,15 +86,13 @@ async def reporting_providers(
     return names
 
 
-async def choices(session: AsyncSession, ids: dict[str, str]) -> list[ArcCatalogSelection]:
+async def catalog_sources(session: AsyncSession) -> list[SourceDescriptor]:
     policies = describe_source_policies(
         await read_source_policies(session),
         gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
     )
     return [
-        ArcCatalogSelection(
-            source=p.source, external_id=ids[p.identity_namespace.value], source_revision=p.revision
-        )
+        p
         for p in sorted(
             policies,
             key=lambda p: (
@@ -92,13 +100,22 @@ async def choices(session: AsyncSession, ids: dict[str, str]) -> list[ArcCatalog
                 p.source.value,
             ),
         )
-        if p.identity_namespace.value in ids
-        and p.enabled
+        if p.enabled
         and p.revision > 0
         and p.availability is None
         and {SourceCapability.STORY_ARC_DETAILS, SourceCapability.STORY_ARC_ISSUES}.issubset(
             p.capabilities
         )
+    ]
+
+
+async def choices(session: AsyncSession, ids: dict[str, str]) -> list[ArcCatalogSelection]:
+    return [
+        ArcCatalogSelection(
+            source=p.source, external_id=ids[p.identity_namespace.value], source_revision=p.revision
+        )
+        for p in await catalog_sources(session)
+        if p.identity_namespace.value in ids
     ]
 
 
@@ -175,6 +192,11 @@ async def link_proposal(
     preview, _ = await fetch_first(
         session, await choices(session, {review.identity_namespace.value: review.external_id})
     )
+    check_cross_identities(preview, ids)
+    return review, preview
+
+
+def check_cross_identities(preview: StoryArcCatalogPreview, ids: dict[str, str]) -> None:
     if preview.source_evidence is None or any(
         x.entity_kind is not KIND
         or (x.namespace.value in ids and ids[x.namespace.value] != x.external_id)
@@ -183,4 +205,3 @@ async def link_proposal(
         raise StoryArcCatalogError(
             "identity_conflict", "The provider identifies a different arc than the existing links."
         )
-    return review, preview

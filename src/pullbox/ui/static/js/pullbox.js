@@ -15836,7 +15836,7 @@ function clearSearchField(button) {
     return;
   }
 
-  if (mode === "local") {
+  if (mode === "local" || (mode === "submit" && input.required)) {
     input.focus();
     syncSearchFieldState(input);
     _maybeOpenSearchFieldHistory(root, true);

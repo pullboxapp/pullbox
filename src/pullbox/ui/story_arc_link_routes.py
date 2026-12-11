@@ -23,6 +23,7 @@ from pullbox.services.story_arc_link_compare import chapter_keys, compare_catalo
 from pullbox.services.story_arc_linked_sources import (
     KIND,
     LABELS,
+    arc_identities,
     choices,
     fetch_first,
     link_proposal,
@@ -250,7 +251,7 @@ async def arc_links(
     arc_id: int, request: Request, user: AuthenticatedUser, session: DbSession
 ) -> Response:
     arc = await _arc(session, arc_id)
-    linked = await verified_ids(session, arc)
+    linked = await arc_identities(session, arc)
     pending = (
         [s for s in await suggestions(session, arc_id) if s.identity_namespace.value not in linked]
         if arc.lifecycle is StoryArcLifecycle.ACTIVE

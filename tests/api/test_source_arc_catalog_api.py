@@ -216,8 +216,86 @@ def decision(fixture, snapshot):
     }
 
 
-async def test_arc_link_suggestion_is_not_a_verified_refresh_source(
+async def test_search_to_link_existing_arc_without_suggestion(
     authenticated_client, arc_command_setup, sec_db
+):
+    client, fixture = authenticated_client, arc_command_setup
+    async with sec_db.begin() as db:
+        arc = StoryArc(name="Existing reading order", comicvine_id=56465)
+        db.add(arc)
+        await db.flush()
+        arc_id = arc.id
+        db.add_all(
+            [
+                IssueStoryArc(
+                    story_arc_id=arc_id,
+                    sequence_number=seq,
+                    source_ordinal=seq,
+                    source_issue_id=key,
+                )
+                for seq, key in [(1, "101"), (2, "100")]
+            ]
+        )
+    base = f"/story-arcs/{arc_id}/link-provider"
+    headers = {**csrf(client), "HX-Request": "true", "HX-Target": "arc-provider-review-content"}
+    picker = await client.get(base, headers=headers)
+    assert picker.status_code == 200 and "Search provider" in picker.text
+    search = await client.get(
+        base, params={"source": "metron_api", "q": "Native arc"}, headers=headers
+    )
+    candidate = base + "/metron_api/4"
+    assert candidate in search.text
+    fixture["arc_links"] = {"cv_id": 999}
+    blocked = await client.get(candidate, headers=headers)
+    assert "different arc" in blocked.text and 'name="fingerprint"' not in blocked.text
+    fixture["arc_links"] = {"cv_id": 56465}
+    reviewed = await client.get(candidate, headers=headers)
+    assert "2 listed chapters" in reviewed.text and "Native arc" in reviewed.text
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]+)"', reviewed.text))
+    async with sec_db() as db:
+        assert not (await db.scalars(select(StoryArcExternalIdentity))).all()
+    stale = await client.post(candidate, data={**fields, "fingerprint": "0" * 64}, headers=headers)
+    assert "review" in stale.text.lower() and stale.status_code == 200
+    async with sec_db() as db:
+        assert not (await db.scalars(select(StoryArcExternalIdentity))).all()
+    saved = await client.post(candidate, data=fields, headers=headers)
+    assert saved.status_code == 204 and saved.headers["HX-Trigger"] == "arc-provider-linked"
+    async with sec_db() as db:
+        binding = (await db.scalars(select(StoryArcExternalIdentity))).one()
+        assert (binding.source, binding.external_id, binding.story_arc_id) == (
+            "metron",
+            "4",
+            arc_id,
+        )
+        assert (await db.get(StoryArc, arc_id)).comicvine_id == 56465
+        assert list(
+            await db.scalars(
+                select(IssueStoryArc.source_issue_id)
+                .where(IssueStoryArc.story_arc_id == arc_id)
+                .order_by(IssueStoryArc.sequence_number)
+            )
+        ) == ["101", "100"]
+        assert not (await db.scalars(select(Issue))).all()
+    assert not fixture["searches"] and not list(fixture["root"].iterdir())
+    after = await client.get(base, headers=headers)
+    assert "No other enabled provider" in after.text
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(StoryArcExternalIdentity)
+            .where(
+                StoryArcExternalIdentity.story_arc_id == arc_id,
+                StoryArcExternalIdentity.source == "metron",
+            )
+            .values(verification_state="stale")
+        )
+    panel = await client.get(f"/story-arcs/{arc_id}/provider-links")
+    assert "Metron 4" in panel.text and "Needs review" in panel.text
+    blocked = await client.get(candidate, headers=headers)
+    assert 'name="fingerprint"' not in blocked.text
+
+
+async def test_arc_link_suggestion_is_not_a_verified_refresh_source(
+    authenticated_client, arc_command_setup, sec_db, monkeypatch
 ):
     fixture = arc_command_setup
     fixture["arc_links"] = {"cv_id": 56465}
@@ -233,6 +311,23 @@ async def test_arc_link_suggestion_is_not_a_verified_refresh_source(
     assert "Metron" in panel.text and "Linked" in panel.text
     async with sec_db() as session:
         assert (await session.scalars(select(StoryArcExternalIdentity.source))).all() == ["metron"]
+
+    async with sec_db.begin() as session:
+        session.add(SystemConfig(key="comicvine_api_key", value="synthetic"))
+        session.add(
+            MetadataSourceConfig(source="comicvine_api", enabled=True, priority=1, revision=1)
+        )
+
+    async def unexpected_fetch(*args, **kwargs):
+        pytest.fail("A known crosswalk disagreement should be blocked before reading chapters")
+
+    monkeypatch.setattr(
+        "pullbox.services.story_arc_linked_sources.fetch_current_arc_catalog", unexpected_fetch
+    )
+    wrong = await authenticated_client.get(
+        f"/story-arcs/{added.json()['id']}/link-provider/comicvine_api/123"
+    )
+    assert "different provider ID" in wrong.text and 'name="fingerprint"' not in wrong.text
 
 
 async def test_review_link_then_compare_and_apply_only_verified_order(

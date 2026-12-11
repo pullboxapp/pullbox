@@ -3,7 +3,8 @@
   {% if error %}
     <p role="alert">{{ error }}</p>
   {% elif preview %}
-    <p>Link <strong>{{ name }}</strong> to <strong>{{ preview.metadata.title }}</strong> ({{ labels[review.identity_namespace.value] }} {{ review.external_id }})?</p>
+    {% set provider_label = labels[preview.source.identity_namespace.value] %}
+    <p>Link <strong>{{ name }}</strong> to <strong>{{ preview.metadata.title }}</strong> ({{ provider_label }} {{ preview.metadata.provider_id }})?</p>
     <p>{{ members|length }} listed chapters. Linking does not add chapters, change their order, or touch files.</p>
     <ol class="list-decimal pl-6" aria-label="Provider chapters">
       {% for row in members %}<li>{{ row.series_name }} #{{ row.issue_number }}</li>{% endfor %}
@@ -14,20 +15,26 @@
   {% if modal %}
     <button type="button" class="btn-ghost btn-sm" @click="close()" :disabled="phase === 'saving'">Cancel</button>
   {% endif %}
+  {% if search_url %}
+    <button type="button" class="btn-ghost btn-sm" hx-get="/story-arcs/{{ arc_id }}/link-provider" data-arc-link-picker hx-indicator="#arc-link-picker-loading">Find another match</button>
+  {% endif %}
   {% if error and retry_event %}
     {% if modal %}
-      <button type="button" class="btn-primary btn-sm" hx-get="/story-arcs/{{ arc_id }}/provider-links/{{ retry_event }}">Review again</button>
+      <button type="button" class="btn-primary btn-sm" hx-get="/story-arcs/{{ arc_id }}/provider-links/{{ retry_event }}" hx-indicator="#arc-provider-review-loading">Review again</button>
     {% else %}
       <a class="btn-ghost btn-sm" href="/story-arcs/{{ arc_id }}/provider-links/{{ retry_event }}">Review again</a>
     {% endif %}
   {% elif preview and not error %}
-    <form method="post" action="/story-arcs/{{ arc_id }}/provider-links/{{ review.event_id }}" hx-post="/story-arcs/{{ arc_id }}/provider-links/{{ review.event_id }}"
+    {% set confirm_url = search_url or ("/story-arcs/" ~ arc_id ~ "/provider-links/" ~ review.event_id) %}
+    <form method="post" action="{{ confirm_url }}" hx-post="{{ confirm_url }}"
           {% if not modal %}hx-target="closest section" hx-select="section.series-domain-section-card" hx-swap="outerHTML"{% endif %} hx-disabled-elt="find button">
-      <input type="hidden" name="fingerprint" value="{{ review.fingerprint }}">
+      <input type="hidden" name="fingerprint" value="{{ search_proof or review.fingerprint }}">
+      {% if not search_url %}
       <input type="hidden" name="catalog_fingerprint" value="{{ preview.fingerprint }}">
       <input type="hidden" name="revision" value="{{ review.review_revision }}">
+      {% endif %}
       <button type="submit" class="btn-primary btn-sm">
-        {% if modal %}<span x-show="phase !== 'saving'">Link {{ labels[review.identity_namespace.value] }}</span><span x-show="phase === 'saving'" x-cloak>Linking…</span>{% else %}Link {{ labels[review.identity_namespace.value] }}{% endif %}
+        {% if modal %}<span x-show="phase !== 'saving'">Link {{ provider_label }}</span><span x-show="phase === 'saving'" x-cloak>Linking…</span>{% else %}Link {{ provider_label }}{% endif %}
       </button>
     </form>
   {% endif %}

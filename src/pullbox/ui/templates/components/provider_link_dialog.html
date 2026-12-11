@@ -1,0 +1,31 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
+{% from "components/search_field.html" import search_field %}
+
+{# The owning controller handles showing, closing and confirming the dialog. #}
+{% macro dialog_panel(title_id, title, close, close_disabled, panel_attrs={}, title_attrs={}) %}
+  <section class="modal-panel library-browser-modal" style="height: min(38rem, 80dvh)"{{ panel_attrs|xmlattr }}>
+    <header class="modal-header shrink-0">
+      <h2 id="{{ title_id }}" class="library-browser-modal__title" tabindex="-1"{{ title_attrs|xmlattr }}>{{ title }}</h2>
+      <button type="button" class="library-browser-modal__close" aria-label="Close review"
+              :disabled="{{ close_disabled }}" @click="{{ close }}">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    {{ caller() }}
+  </section>
+{% endmacro %}
+
+{% macro picker_fields(source_id, source_options, title_id, title_label, value="", input_attrs={}, search_disabled="", custom_provider=false) %}
+  {% if custom_provider %}{{ caller() }}{% else %}
+    <div>
+      <label for="{{ source_id }}" class="mb-2 block text-sm font-medium text-pb-text-sec">Provider</label>
+      {{ dropdown_select(trigger_id=source_id, class_name="w-full", **source_options) }}
+      {% if source_options.panel_host %}<div id="{{ source_options.panel_host[1:] }}"></div>{% endif %}
+    </div>
+  {% endif %}
+  <div>
+    <label for="{{ title_id }}" class="mb-2 block text-sm font-medium text-pb-text-sec">{{ title_label }}</label>
+    {{ search_field(name="q", input_id=title_id, value=value, placeholder="Search by title", class_name="w-full", input_attrs=input_attrs) }}
+  </div>
+  <button type="submit" class="btn-primary btn-sm"{% if search_disabled %} :disabled="{{ search_disabled }}"{% endif %}>Search provider</button>
+{% endmacro %}

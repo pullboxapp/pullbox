@@ -1,0 +1,38 @@
+{% from "components/provider_link_dialog.html" import picker_fields %}
+<div class="modal-body min-h-0 space-y-4 p-5 text-sm" role="region" aria-label="Find a provider match">
+  {% if suggestions %}
+    <h3 class="text-sm font-semibold text-pb-text">Suggested matches</h3>
+    {% include "partials/story_arc_provider_links.html" %}
+  {% endif %}
+  {% if providers %}
+    <form class="space-y-4" hx-get="{{ picker_url }}" data-arc-link-picker hx-indicator="#arc-link-picker-loading">
+      <p class="text-sm text-pb-text-sec">Choose a provider and search for this Story Arc. You’ll review its chapters before linking.</p>
+      {{ picker_fields("arc-link-source",
+                       {"name":"source", "value":selected.value, "options":providers, "panel_host":"#arc-link-options"},
+                       "arc-link-query", "Story arc title", value=title_query,
+                       input_attrs={"required":"", "minlength":2, "maxlength":200}) }}
+    </form>
+  {% else %}
+    <p>No other enabled provider is available to link. Check <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>.</p>
+  {% endif %}
+  {% for message in search.source_notices %}<p role="status">{{ message }}</p>{% endfor %}
+  {% if search.error_message %}<p role="alert">{{ search.error_message }}</p>{% endif %}
+  {% if search.results %}
+    <ul class="space-y-2" aria-label="Provider matches">
+    {% for row in search.results %}
+      <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-pb-border p-3">
+        <div><strong>{{ row.metadata.title }}</strong>
+          <p class="text-xs text-pb-text-sec">{{ row.source_label }} {{ row.metadata.provider_id }}{% if row.metadata.publisher %} · {{ row.metadata.publisher }}{% endif %}{% if row.metadata.declared_issue_count is not none %} · {{ row.metadata.declared_issue_count }} chapters{% endif %}</p>
+        </div>
+        {% if row.existing_id %}<span class="pill pill-warning">Already linked</span>{% else %}
+          <button type="button" class="btn-ghost btn-sm" hx-get="{{ picker_url }}/{{ selected.value }}/{{ row.metadata.provider_id }}" hx-indicator="#arc-provider-review-loading">Review chapters</button>
+        {% endif %}
+      </li>
+    {% endfor %}
+    </ul>
+    {% for url, label in [(search.previous_url, "Previous"), (search.next_url, "Next")] if url %}
+      <button type="button" class="btn-ghost btn-sm" hx-get="{{ url }}" data-arc-link-picker hx-indicator="#arc-link-picker-loading">{{ label }}</button>
+    {% endfor %}
+  {% elif search and not search.error_message %}<p role="status">No matching arcs. Try a shorter title or another provider.</p>{% endif %}
+</div>
+<footer class="modal-footer"><button type="button" class="btn-ghost btn-sm" @click="close()">Cancel</button></footer>
