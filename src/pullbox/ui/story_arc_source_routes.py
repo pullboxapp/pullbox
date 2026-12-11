@@ -32,7 +32,7 @@ from pullbox.services.metadata_arc_commands import (
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.provider_artwork import allowed_artwork_url
 from pullbox.services.story_arc_catalog_identity import catalog_owners
-from pullbox.services.story_arc_catalog_types import StoryArcCatalogError
+from pullbox.services.story_arc_catalog_types import StoryArcCatalogError, StoryArcCatalogPreview
 from pullbox.services.story_arc_file_defaults import load_story_arc_file_defaults
 from pullbox.services.story_arc_placement_integration import StoryArcPlacementIntegrationError
 from pullbox.services.story_arc_publication_review import (
@@ -56,10 +56,27 @@ async def publication_order_page(
     user: AuthenticatedUser,
     session: DbSession,
     changed: bool = False,
+    source: MetadataSource | None = None,
 ) -> Response:
     arc = await session.get(StoryArc, arc_id)
     if arc is None:
         raise HTTPException(404, "Story arc not found")
+    from pullbox.services.metadata_arc_commands import saved_arc_source
+    from pullbox.services.story_arc_linked_sources import choices, verified_ids
+    from pullbox.ui.story_arc_link_routes import linked_order
+
+    options = await choices(session, await verified_ids(session, arc))
+    origin = saved_arc_source(arc)
+    native_metron = origin is not None and origin.source is MetadataSource.METRON_API
+    if not native_metron or (source is not None and source is not MetadataSource.METRON_API):
+        chosen = source or (
+            options[0].source
+            if options
+            else origin.source
+            if origin
+            else MetadataSource.COMICVINE_API
+        )
+        return await linked_order(arc, request, user.username, session, chosen, options)
     review = None
     error = (
         "The preview changed. Nothing was applied. Review the current positions below."
@@ -77,6 +94,8 @@ async def publication_order_page(
         arc=arc,
         review=review,
         error=error,
+        options=options,
+        source_labels=SOURCE_LABELS,
     )
     response.headers["Cache-Control"] = "private, no-store"
     return response
@@ -266,6 +285,8 @@ async def source_refresh_preview(
     username: str,
     session: DbSession,
     error: str,
+    loaded_preview: StoryArcCatalogPreview | None = None,
+    skipped_labels: tuple[str, ...] = (),
 ) -> Response:
     arc_id, name = arc.id, arc.name
     initial_revision = arc.revision
@@ -285,7 +306,7 @@ async def source_refresh_preview(
     try:
         current = await current_selection(session, selection.source, selection.external_id)
         revision = current.source_revision
-        preview = await fetch_current_arc_catalog(
+        preview = loaded_preview or await fetch_current_arc_catalog(
             session,
             current,
             gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
@@ -323,6 +344,7 @@ async def source_refresh_preview(
         arc_cover_src=cover_src,
         arc_comicvine_url=resource_url,
         source_label=SOURCE_LABELS[selection.source],
+        skipped_labels=skipped_labels,
         source_revision=revision,
         revalidate_gcd=revalidate_gcd,
         preview=preview,

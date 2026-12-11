@@ -285,6 +285,15 @@ class StoryArcCatalogService:
     ) -> StoryArcCatalogRefreshPreview:
         self._validate_preview(preview)
         arc = await self._arc(session, story_arc_id, preview)
+        from pullbox.services.metadata_arc_commands import saved_arc_source
+
+        origin = saved_arc_source(arc)
+        if origin and origin.source.identity_namespace != preview.source.identity_namespace:
+            raise StoryArcCatalogError(
+                "linked_catalog_review",
+                "Use Check for updates on the Story Arc to compare this linked provider. "
+                "The original chapter catalog has not been replaced.",
+            )
         rows = list(
             (
                 await session.scalars(

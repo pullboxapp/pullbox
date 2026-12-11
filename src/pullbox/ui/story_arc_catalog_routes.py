@@ -219,12 +219,16 @@ async def story_arc_catalog_refresh_preview(
     session: DbSession,
     error: str = Query(""),
 ) -> Response:
+    from pullbox.ui.story_arc_link_routes import priority_refresh
     from pullbox.ui.story_arc_source_routes import source_refresh_preview
 
     username = user.username
     arc = await _provider_arc(session, story_arc_id)
     selection = _refresh_selection(arc)
     assert selection is not None
+    comparison = await priority_refresh(arc, selection, request, username, session, error)
+    if comparison is not None:
+        return comparison
     return await source_refresh_preview(arc, selection, request, username, session, error)
 
 

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Preview order changes' if mode == 'order' else 'Check for updates' }} · {{ name }}{% endblock %}
+{% block page_title %}{{ 'Preview order changes' if mode == 'order' else 'Check for updates' }}{% endblock %}
+{% block content %}
+<section class="series-domain-section-card space-y-4" hx-history="false">
+  <a class="btn-ghost btn-sm" href="/story-arcs/{{ arc_id }}">Back to {{ name }}</a>
+  {% if mode == 'order' %}
+    {% include "partials/story_arc_order_options.html" %}
+    <h2 class="series-domain-section-title">{{ source_label }} {{ 'publication order' if selected_source == 'metron_api' else 'listed order' }}</h2>
+  {% else %}
+    <h2 class="series-domain-section-title">{{ 'Checked ' ~ source_label if source_label else 'Check for updates' }}</h2>
+    {% if skipped %}<p>Could not get a complete chapter list from {{ skipped|join(', ') }}. Used {{ source_label }} instead.</p>{% endif %}
+  {% endif %}
+  {% if error %}<p role="alert">{{ error }}</p>
+  {% elif delta %}
+    {% if delta.uncertain %}
+      <p role="status">Some chapter identities could not be verified. They have not been counted as new or removed. Review their issue and series provider links, then check again.</p>
+      <ul>{% for label in delta.uncertain %}<li>{{ label }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if delta.added %}<h3>Listed by {{ source_label }}, not in this arc</h3><ul>{% for label in delta.added %}<li>{{ label }}</li>{% endfor %}</ul>{% endif %}
+    {% if delta.removed %}<h3>Not listed by {{ source_label }} · kept in your arc</h3><ul>{% for label in delta.removed %}<li>{{ label }}</li>{% endfor %}</ul>{% endif %}
+    {% if mode == 'updates' %}
+      {% if not delta.uncertain and not delta.added and not delta.removed %}<p role="status">No chapter changes. All {{ delta.matched|length }} chapters match.</p>{% endif %}
+      <p class="text-sm text-pb-text-sec">This comparison does not change membership, reading order, or files.</p>
+    {% elif rows %}
+      <table class="w-full text-left text-sm"><caption class="sr-only">Proposed chapter order</caption>
+        <thead><tr><th>Chapter</th><th>Current</th><th>Proposed</th></tr></thead>
+        <tbody>{% for label, old, new in rows %}<tr><th scope="row">{{ label }}</th><td>{{ old }}</td><td>{{ new }}</td></tr>{% endfor %}</tbody>
+      </table>
+      {% if blocked %}<p role="status">{{ blocked }}</p>{% else %}
+        <form method="post" action="/story-arcs/{{ arc_id }}/linked-order/{{ selected_source }}" hx-post="/story-arcs/{{ arc_id }}/linked-order/{{ selected_source }}" hx-target="closest section" hx-select="section.series-domain-section-card" hx-swap="outerHTML" hx-disabled-elt="find button">
+          <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+          <button class="btn-primary btn-sm" type="submit">Apply {{ source_label }} order</button>
+        </form>
+      {% endif %}
+    {% elif delta.order %}<p role="status">All {{ delta.order|length }} chapters are already in this order.</p>
+    {% else %}<p role="status">Order cannot be applied without a complete, one-to-one chapter match.</p>{% endif %}
+  {% endif %}
+</section>
+{% endblock %}

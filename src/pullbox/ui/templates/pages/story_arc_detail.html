@@ -38,6 +38,18 @@
   </div>
 
   {% include "partials/story_arc_detail_hero.html" %}
+  {% if story_arc.catalog_source_label %}
+    <section id="linked-providers" class="series-domain-section-card space-y-3"
+             x-data="storyArcLinkReview()" @htmx:before-request="start($event)"
+             @htmx:after-request="finish($event)" @arc-provider-linked.window="linked()">
+      <h2 class="series-domain-section-title" tabindex="-1" x-ref="heading">Linked providers</h2>
+      <p role="status" x-show="notice" x-cloak x-text="notice"></p>
+      <div hx-get="/story-arcs/{{ story_arc.id }}/provider-links" hx-trigger="load, arc-provider-linked from:body" hx-swap="innerHTML">
+        <a href="/story-arcs/{{ story_arc.id }}/provider-links" class="btn-ghost btn-sm">View provider links</a>
+      </div>
+      {% include "partials/story_arc_provider_link_modal.html" %}
+    </section>
+  {% endif %}
   {% include "partials/story_arc_file_sync.html" %}
 
   <div role="status" aria-live="polite" class="min-h-0">

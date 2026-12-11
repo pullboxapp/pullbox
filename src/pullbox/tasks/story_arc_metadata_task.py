@@ -79,6 +79,16 @@ async def _targets(
         claim.source == IdentityNamespace.COMICVINE for claim in claims
     ):
         identities[IdentityNamespace.COMICVINE] = str(arc.comicvine_id)
+    # Automatic membership writes are source-bound; foreign chapter lists are
+    # compared in the explicit provider review, not silently adopted here.
+    from pullbox.services.metadata_arc_commands import saved_arc_source
+
+    origin = saved_arc_source(arc)
+    origin_ns = (
+        origin.source.identity_namespace
+        if origin
+        else (IdentityNamespace.COMICVINE if arc.comicvine_id else None)
+    )
     return tuple(
         ArcCatalogSelection(
             source=source,
@@ -87,6 +97,7 @@ async def _targets(
         )
         for source in registry.ordered_sources(domain=MetadataDomain.STORY_ARCS)
         if source.identity_namespace in identities
+        and (origin_ns is None or source.identity_namespace == origin_ns)
         and registry.runtime[source].policy.revision > 0
         and all(
             registry.source_availability(source, capability) is None

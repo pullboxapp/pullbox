@@ -4,6 +4,7 @@
 {% block content %}
 <section class="series-domain-section-card space-y-4" hx-history="false">
   <a class="btn-ghost btn-sm" hx-boost="false" href="/story-arcs/{{ arc.id }}">Back to {{ arc.name }}</a>
+  {% include "partials/story_arc_order_options.html" %}
   <h2 class="series-domain-section-title">Metron publication order: {{ arc.name }}</h2>
   <p>Compare your saved reading order with publication order from the last saved Metron catalog. Nothing changes until you apply.</p>
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}

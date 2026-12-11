@@ -1,0 +1,34 @@
+<div class="{{ 'modal-body min-h-0 p-5' if modal else '' }} space-y-3 text-sm break-words"
+     {% if modal and preview %}tabindex="0" role="region" aria-label="Provider chapter preview"{% endif %}>
+  {% if error %}
+    <p role="alert">{{ error }}</p>
+  {% elif preview %}
+    <p>Link <strong>{{ name }}</strong> to <strong>{{ preview.metadata.title }}</strong> ({{ labels[review.identity_namespace.value] }} {{ review.external_id }})?</p>
+    <p>{{ members|length }} listed chapters. Linking does not add chapters, change their order, or touch files.</p>
+    <ol class="list-decimal pl-6" aria-label="Provider chapters">
+      {% for row in members %}<li>{{ row.series_name }} #{{ row.issue_number }}</li>{% endfor %}
+    </ol>
+  {% endif %}
+</div>
+<footer class="{{ 'modal-footer' if modal else 'flex justify-end' }} gap-2">
+  {% if modal %}
+    <button type="button" class="btn-ghost btn-sm" @click="close()" :disabled="phase === 'saving'">Cancel</button>
+  {% endif %}
+  {% if error and retry_event %}
+    {% if modal %}
+      <button type="button" class="btn-primary btn-sm" hx-get="/story-arcs/{{ arc_id }}/provider-links/{{ retry_event }}">Review again</button>
+    {% else %}
+      <a class="btn-ghost btn-sm" href="/story-arcs/{{ arc_id }}/provider-links/{{ retry_event }}">Review again</a>
+    {% endif %}
+  {% elif preview and not error %}
+    <form method="post" action="/story-arcs/{{ arc_id }}/provider-links/{{ review.event_id }}" hx-post="/story-arcs/{{ arc_id }}/provider-links/{{ review.event_id }}"
+          {% if not modal %}hx-target="closest section" hx-select="section.series-domain-section-card" hx-swap="outerHTML"{% endif %} hx-disabled-elt="find button">
+      <input type="hidden" name="fingerprint" value="{{ review.fingerprint }}">
+      <input type="hidden" name="catalog_fingerprint" value="{{ preview.fingerprint }}">
+      <input type="hidden" name="revision" value="{{ review.review_revision }}">
+      <button type="submit" class="btn-primary btn-sm">
+        {% if modal %}<span x-show="phase !== 'saving'">Link {{ labels[review.identity_namespace.value] }}</span><span x-show="phase === 'saving'" x-cloak>Linking…</span>{% else %}Link {{ labels[review.identity_namespace.value] }}{% endif %}
+      </button>
+    </form>
+  {% endif %}
+</footer>

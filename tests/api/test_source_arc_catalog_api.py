@@ -1,6 +1,7 @@
 """Real adapter, registry, snapshot and saver through authenticated commands."""
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 
 import httpx
@@ -90,7 +91,11 @@ async def arc_command_setup(authenticated_client, sec_db, monkeypatch, tmp_path)
                 ),
             )
         if request.url.path == "/api/arc/4/":
-            return httpx.Response(200, json={"id": 4, "name": "Native arc"}, headers=headers)
+            return httpx.Response(
+                200,
+                json={"id": 4, "name": "Native arc", **fixture.get("arc_links", {})},
+                headers=headers,
+            )
         if request.url.path == "/api/arc/4/issue_list/":
             page = int(request.url.params["page"])
             rows = fixture["issues"]
@@ -104,6 +109,11 @@ async def arc_command_setup(authenticated_client, sec_db, monkeypatch, tmp_path)
                     if page * 100 < len(rows)
                     else None,
                 ),
+            )
+        if request.url.path in {"/api/issue/100/", "/api/issue/101/"}:
+            identifier = int(request.url.path.split("/")[-2])
+            return httpx.Response(
+                200, json={**fixture["issues"][identifier - 100], "cv_id": identifier + 601}
             )
         assert request.url.path == "/api/series/8/", "Must not fetch whole parent catalogs"
         return httpx.Response(200, json={**series_row(8), "name": "Parent eight"}, headers=headers)
@@ -204,6 +214,157 @@ def decision(fixture, snapshot):
         "skipped_issue_ids": ["100"],
         "monitored": True,
     }
+
+
+async def test_arc_link_suggestion_is_not_a_verified_refresh_source(
+    authenticated_client, arc_command_setup, sec_db
+):
+    fixture = arc_command_setup
+    fixture["arc_links"] = {"cv_id": 56465}
+    snapshot = await preview(authenticated_client, fixture)
+    added = await authenticated_client.post(
+        BASE, json=decision(fixture, snapshot), headers=csrf(authenticated_client)
+    )
+    assert added.status_code == 201
+    url = f"/story-arcs/{added.json()['id']}/provider-links"
+    panel = await authenticated_client.get(url)
+    assert panel.status_code == 200
+    assert "Comic Vine" in panel.text and "56465" in panel.text and "Review link" in panel.text
+    assert "Metron" in panel.text and "Linked" in panel.text
+    async with sec_db() as session:
+        assert (await session.scalars(select(StoryArcExternalIdentity.source))).all() == ["metron"]
+
+
+async def test_review_link_then_compare_and_apply_only_verified_order(
+    authenticated_client, arc_command_setup, sec_db, monkeypatch
+):
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.schemas.metadata_sources import (
+        ProviderIssueRead,
+        ProviderSeriesRead,
+        ProviderStoryArcRead,
+        SourceStatus,
+    )
+    from pullbox.services import story_arc_linked_sources as links
+    from pullbox.services.metadata_arc_catalog import (
+        StoryArcSourceError,
+        project_source_arc_catalog,
+    )
+    from pullbox.services.story_arc_catalog_types import (
+        SourceArcCatalogEvidence,
+    )
+
+    client, fixture = authenticated_client, arc_command_setup
+    fixture["arc_links"] = {"cv_id": 56465}
+    headers = csrf(client)
+    created = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    arc_id = created.json()["id"]
+    base = f"/story-arcs/{arc_id}"
+    async with sec_db.begin() as db:
+        db.add(SystemConfig(key="comicvine_api_key", value="synthetic"))
+        db.add(MetadataSourceConfig(source="comicvine_api", enabled=True, priority=1, revision=1))
+    cv = {"source": "comicvine_api", "identity_namespace": "comicvine"}
+    evidence = SourceArcCatalogEvidence(
+        ProviderStoryArcRead(
+            **cv,
+            external_id="56465",
+            title="Verified arc",
+            declared_issue_count=2,
+            membership_complete=True,
+            issue_external_ids=["701", "702"],
+        ),
+        tuple(
+            ProviderIssueRead(
+                **cv, external_id=key, issue_number_text=num, series_external_id="9008"
+            )
+            for key, num in [("701", "13a"), ("702", "50-x")]
+        ),
+        (ProviderSeriesRead(**cv, external_id="9008", title="Verified parent"),),
+    )
+    original_fetch = links.fetch_current_arc_catalog
+    calls = []
+    unavailable = True
+
+    async def fetch(session, option, **kwargs):
+        calls.append(option.source)
+        if option.source is not MetadataSource.COMICVINE_API:
+            return await original_fetch(session, option, **kwargs)
+        await session.rollback()
+        if unavailable:
+            raise StoryArcSourceError(SourceStatus.RATE_LIMITED, 90)
+        return project_source_arc_catalog(evidence, option.source_revision)
+
+    monkeypatch.setattr(links, "fetch_current_arc_catalog", fetch)
+    panel = await client.get(base + "/provider-links")
+    url = re.search(r'hx-get="([^"]+/provider-links/\d+)"', panel.text)[1]
+    modal = {**headers, "HX-Request": "true", "HX-Target": "arc-provider-review-content"}
+    limited = await client.get(url, headers=modal)
+    assert "in about 2 min" in limited.text and "Review again" in limited.text
+    assert "<html" not in limited.text and 'class="modal-footer' in limited.text
+    assert 'name="catalog_fingerprint"' not in limited.text
+    unavailable = False
+    link = await client.get(url, headers=modal)
+    assert "2 listed chapters" in link.text and "Verified arc" in link.text
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]+)"', link.text))
+    stale = await client.post(url, data={**fields, "catalog_fingerprint": "0" * 64}, headers=modal)
+    assert "Nothing was changed" in stale.text
+    assert "<html" not in stale.text and 'name="fingerprint"' not in stale.text
+    confirmed = await client.post(url, data=fields, headers=modal, follow_redirects=False)
+    assert confirmed.status_code == 204 and confirmed.headers["HX-Trigger"] == "arc-provider-linked"
+    assert "HX-Redirect" not in confirmed.headers
+
+    async def positions():
+        async with sec_db() as db:
+            return list(
+                await db.scalars(
+                    select(IssueStoryArc.source_issue_id)
+                    .where(IssueStoryArc.story_arc_id == arc_id)
+                    .order_by(IssueStoryArc.sequence_number)
+                )
+            )
+
+    assert await positions() == ["101", "100"]
+    calls.clear()
+    checked = await client.get(base + "/catalog-refresh")
+    assert "All 2 chapters match" in checked.text and calls == [MetadataSource.COMICVINE_API]
+    order = await client.get(base + "/publication-order?source=comicvine_api")
+    assert "Compare order from" in order.text and "Proposed" in order.text
+    proof = re.search(r'name="fingerprint" value="([^"]+)"', order.text)[1]
+    denied = await client.post(
+        base + "/linked-order/comicvine_api", data={"fingerprint": "0" * 64}, headers=headers
+    )
+    assert "comparison changed" in denied.text and await positions() == ["101", "100"]
+    done = await client.post(
+        base + "/linked-order/comicvine_api",
+        data={"fingerprint": proof},
+        headers=headers,
+        follow_redirects=False,
+    )
+    assert done.status_code == 303 and await positions() == ["100", "101"]
+    unavailable = True
+    calls.clear()
+    fallback = await client.get(base + "/catalog-refresh")
+    assert fallback.status_code == 200 and calls == [
+        MetadataSource.COMICVINE_API,
+        MetadataSource.METRON_API,
+    ]
+    async with sec_db.begin() as db:
+        from pullbox.tasks.story_arc_metadata_task import _registry, _targets
+
+        arc = await db.get(StoryArc, arc_id)
+        targets = await _targets(db, arc, await _registry(db))
+        assert [t.source for t in targets] == [MetadataSource.METRON_API]
+        await db.execute(
+            update(MetadataSourceConfig)
+            .where(MetadataSourceConfig.source == "metron_api")
+            .values(domain_priorities={"story_arcs": 0})
+        )
+    calls.clear()
+    preferred = await client.get(base + "/catalog-refresh")
+    assert preferred.status_code == 200 and calls == [MetadataSource.METRON_API]
+    assert not list(fixture["root"].iterdir())
 
 
 async def test_complete_native_arc_review_add_and_duplicate_keep_one_graph(

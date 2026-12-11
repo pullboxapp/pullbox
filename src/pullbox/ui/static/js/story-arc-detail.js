@@ -28,6 +28,47 @@ function storyArcReviewPage(url) {
   };
 }
 
+function storyArcLinkReview() {
+  return {
+    phase: '', notice: '', xhr: null, opener: null,
+    start(event) {
+      if (event.detail.target !== this.$refs.content) return;
+      if (this.phase === 'saving') { event.preventDefault(); return; }
+      this.xhr = event.detail.xhr;
+      this.phase = event.detail.requestConfig.verb === 'post' ? 'saving' : 'loading';
+      if (!this.$refs.dialog.open) {
+        this.notice = '';
+        this.opener = event.detail.elt;
+        this.$refs.dialog.showModal();
+      }
+      this.$refs.title.focus({preventScroll: true});
+    },
+    finish(event) {
+      if (event.detail.xhr !== this.xhr) return;
+      this.xhr = null;
+      this.phase = event.detail.successful ? 'ready' : 'failed';
+    },
+    close() {
+      if (this.phase === 'saving') return;
+      const pending = this.xhr;
+      this.xhr = null;
+      pending?.abort();
+      this.$refs.dialog.close();
+      this.$refs.content.replaceChildren();
+      this.phase = '';
+      this.opener?.focus({preventScroll: true});
+    },
+    linked() {
+      if (this.phase !== 'saving') return;
+      this.xhr = null;
+      this.phase = '';
+      this.close();
+      this.notice = 'Provider linked.';
+      this.$refs.heading.focus({preventScroll: true});
+    },
+  };
+}
+
 function storyArcDetail() {
   return {
     coverModalOpen: false, coverModalUrl: '', reordering: false, reorderError: '',

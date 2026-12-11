@@ -1,0 +1,15 @@
+<div class="space-y-3">
+  {% for provider, key in linked.items() %}
+    <p><strong>{{ labels.get(provider, provider) }}</strong> · {{ key }} <span class="pill pill-success">Linked</span></p>
+  {% endfor %}
+  {% for claim in suggestions %}
+    <div class="flex flex-wrap items-center gap-2">
+      <strong>{{ labels.get(claim.identity_namespace.value, claim.identity_namespace.value) }}</strong> · {{ claim.external_id }}
+      <span class="pill pill-warning">{{ 'Suggested by ' ~ reported[claim.event_id] if claim.event_id in reported else 'Suggested match' }}</span>
+      <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="arc-provider-review"
+              hx-get="/story-arcs/{{ arc.id }}/provider-links/{{ claim.event_id }}" hx-target="#arc-provider-review-content"
+              hx-swap="innerHTML" hx-push-url="false">Review link</button>
+    </div>
+  {% endfor %}
+  {% if not linked and not suggestions %}<p>No provider links or suggestions.</p>{% endif %}
+</div>

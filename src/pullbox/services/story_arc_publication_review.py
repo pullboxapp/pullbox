@@ -28,6 +28,8 @@ from pullbox.services.story_arc_service import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -126,6 +128,23 @@ async def preview_publication_order(session: AsyncSession, arc: StoryArc) -> Pub
                 i,
             )
         )
+    blocked = await order_block(session, arc, members)
+    fingerprint = _hash(
+        (
+            arc.id,
+            arc.revision,
+            catalog["snapshot_fingerprint"],
+            [(m.member_id, m.old, m.new) for m in moves],
+        )
+    )
+    return PublicationReview(
+        tuple(moves), arc.revision, fingerprint, len(members) - len(matched), blocked
+    )
+
+
+async def order_block(
+    session: AsyncSession, arc: StoryArc, members: Sequence[IssueStoryArc]
+) -> str:
     blocked = ""
     member_ids = select(IssueStoryArc.id).where(IssueStoryArc.story_arc_id == arc.id)
     if arc.lifecycle != StoryArcLifecycle.ACTIVE:
@@ -161,17 +180,7 @@ async def preview_publication_order(session: AsyncSession, arc: StoryArc) -> Pub
         blocked = (
             "Arc files are being synchronized. Preview the order again after that work finishes."
         )
-    fingerprint = _hash(
-        (
-            arc.id,
-            arc.revision,
-            catalog["snapshot_fingerprint"],
-            [(m.member_id, m.old, m.new) for m in moves],
-        )
-    )
-    return PublicationReview(
-        tuple(moves), arc.revision, fingerprint, len(members) - len(matched), blocked
-    )
+    return blocked
 
 
 async def apply_publication_order(

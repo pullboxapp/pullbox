@@ -73,6 +73,7 @@
     </div>
   </section>
 
+  {% if skipped_labels %}<p role="status">Could not get a complete chapter list from {{ skipped_labels|join(', ') }}. Checked {{ source_label }} instead.</p>{% endif %}
   {% if error_message %}
     <div role="alert" class="rounded-lg border border-pb-error/40 bg-pb-error/10 px-4 py-3 text-sm text-pb-text">
       <p class="font-semibold">Couldn't finish the update check</p>

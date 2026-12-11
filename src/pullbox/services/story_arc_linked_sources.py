@@ -1,0 +1,169 @@
+"""Verified Story Arc sources and priority-ordered, complete catalog reads."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+
+from sqlalchemy import select
+
+from pullbox.config import get_settings
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState as State
+from pullbox.models.metadata_identity import StoryArcIdentityEvent
+from pullbox.models.story_arc import StoryArcExternalIdentity
+from pullbox.schemas.metadata_arc_catalog import ArcCatalogSelection
+from pullbox.schemas.metadata_identity_review import IdentityClaimRead, IdentityReviewRead
+from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability
+from pullbox.services.metadata_arc_commands import fetch_current_arc_catalog
+from pullbox.services.metadata_discovery import describe_source_policies
+from pullbox.services.metadata_identity_review import list_identity_claims, preview_identity_review
+from pullbox.services.metadata_sources import read_source_policies
+from pullbox.services.story_arc_catalog_types import StoryArcCatalogError
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.models.story_arc import StoryArc
+    from pullbox.services.story_arc_catalog_types import StoryArcCatalogPreview
+
+KIND = MetadataEntityKind.STORY_ARC
+LABELS = {"comicvine": "Comic Vine", "metron": "Metron", "gcd": "GCD", "locg": "LOCG"}
+
+
+async def verified_ids(session: AsyncSession, arc: StoryArc) -> dict[str, str]:
+    bindings = list(
+        await session.scalars(
+            select(StoryArcExternalIdentity).where(
+                StoryArcExternalIdentity.story_arc_id == arc.id,
+                StoryArcExternalIdentity.namespace == "story_arc",
+            )
+        )
+    )
+    result = {b.source: b.external_id for b in bindings if b.verification_state is State.VERIFIED}
+    # Legacy Comic Vine claims predate verification state. Never override a stale
+    # or conflicting explicit claim with the compatibility column.
+    if arc.comicvine_id and not any(b.source == "comicvine" for b in bindings):
+        result["comicvine"] = str(arc.comicvine_id)
+    return result
+
+
+async def suggestions(session: AsyncSession, arc_id: int) -> list[IdentityClaimRead]:
+    rows, _ = await list_identity_claims(session, KIND, arc_id, limit=200, offset=0)
+    return [
+        c
+        for row in rows
+        if (c := IdentityClaimRead.model_validate(row)).verification_state is State.OBSERVED
+    ]
+
+
+async def reporting_providers(
+    session: AsyncSession, arc_id: int, claims: list[IdentityClaimRead]
+) -> dict[int, str]:
+    names = {}
+    for event_id, payload in await session.execute(
+        select(StoryArcIdentityEvent.id, StoryArcIdentityEvent.request_json).where(
+            StoryArcIdentityEvent.story_arc_id == arc_id,
+            StoryArcIdentityEvent.id.in_([c.event_id for c in claims]),
+        )
+    ):
+        try:
+            ns = json.loads(payload)["origin"]["source_identity"]["namespace"]
+            names[event_id] = LABELS[ns]
+        except (TypeError, ValueError, KeyError):
+            continue
+    return names
+
+
+async def choices(session: AsyncSession, ids: dict[str, str]) -> list[ArcCatalogSelection]:
+    policies = describe_source_policies(
+        await read_source_policies(session),
+        gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
+    )
+    return [
+        ArcCatalogSelection(
+            source=p.source, external_id=ids[p.identity_namespace.value], source_revision=p.revision
+        )
+        for p in sorted(
+            policies,
+            key=lambda p: (
+                p.domain_priorities.get(MetadataDomain.STORY_ARCS, p.priority),
+                p.source.value,
+            ),
+        )
+        if p.identity_namespace.value in ids
+        and p.enabled
+        and p.revision > 0
+        and p.availability is None
+        and {SourceCapability.STORY_ARC_DETAILS, SourceCapability.STORY_ARC_ISSUES}.issubset(
+            p.capabilities
+        )
+    ]
+
+
+async def fetch_first(
+    session: AsyncSession, options: list[ArcCatalogSelection]
+) -> tuple[StoryArcCatalogPreview, list[MetadataSource]]:
+    skipped: list[MetadataSource] = []
+    for option in options:
+        try:
+            preview = await fetch_current_arc_catalog(
+                session,
+                option,
+                gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
+                refresh_existing=True,
+            )
+            if (
+                preview.source is not option.source
+                or preview.metadata.provider_id != option.external_id
+            ):
+                raise StoryArcCatalogError(
+                    "identity_conflict",
+                    "The provider returned a different arc. Nothing was changed.",
+                )
+            if not preview.membership_complete:
+                raise StoryArcCatalogError(
+                    "incomplete_membership", "The source returned an incomplete list."
+                )
+            return preview, skipped
+        except StoryArcCatalogError as exc:
+            if (
+                exc.code not in {"incomplete_membership", "source_timeout", "source_unavailable"}
+                or option is options[-1]
+            ):
+                raise
+            skipped.append(option.source)
+    raise StoryArcCatalogError(
+        "unavailable", "No enabled source can read the linked arc. Check Metadata settings."
+    )
+
+
+async def link_proposal(
+    session: AsyncSession, arc: StoryArc, event_id: int
+) -> tuple[IdentityReviewRead, StoryArcCatalogPreview]:
+    arc_id = arc.id
+    review = IdentityReviewRead.model_validate(
+        await preview_identity_review(session, KIND, arc_id, event_id)
+    )
+    if (
+        review.verification_state is not State.OBSERVED
+        or review.owner_local_id not in {None, arc_id}
+        or review.current_external_id not in {None, review.external_id}
+    ):
+        raise StoryArcCatalogError(
+            "identity_conflict",
+            "This suggestion is no longer available or already belongs to another arc.",
+        )
+    ids = await verified_ids(session, arc)
+    preview, _ = await fetch_first(
+        session, await choices(session, {review.identity_namespace.value: review.external_id})
+    )
+    if preview.source_evidence is None or any(
+        x.entity_kind is not KIND
+        or (x.namespace.value in ids and ids[x.namespace.value] != x.external_id)
+        for x in preview.source_evidence.arc.cross_identities
+    ):
+        raise StoryArcCatalogError(
+            "identity_conflict", "The provider identifies a different arc than the existing links."
+        )
+    return review, preview

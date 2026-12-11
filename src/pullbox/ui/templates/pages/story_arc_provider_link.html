@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Review provider link · {{ name }}{% endblock %}
+{% block page_title %}Review provider link{% endblock %}
+{% block content %}
+<section class="series-domain-section-card space-y-4">
+  <a href="/story-arcs/{{ arc_id }}#linked-providers" class="btn-ghost btn-sm">Back to {{ name }}</a>
+  <h2 class="series-domain-section-title">Review provider link</h2>
+  {% include "partials/story_arc_provider_link_review.html" %}
+</section>
+{% endblock %}
