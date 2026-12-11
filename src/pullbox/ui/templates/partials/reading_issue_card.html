@@ -14,7 +14,7 @@
     <span class="reading-card-cover-frame">
       {% if reading_card.cover_url %}
         <img
-          src="{{ reading_card.cover_url }}"
+          src="{{ browser_cover(reading_card.cover_url) }}"
           alt="{{ reading_card.series_title }} {{ reading_card.issue_label }} cover"
           class="reading-card-cover"
           loading="{{ 'eager' if reading_card_index|default(0) < 4 else 'lazy' }}"

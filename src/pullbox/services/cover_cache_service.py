@@ -15,6 +15,7 @@ import structlog
 from pullbox.config import get_settings
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.library_file_ownership import build_managed_placement_signature
+from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.services.cover_resolver import resolve_covers_dir
 
 if TYPE_CHECKING:
@@ -279,6 +280,7 @@ async def cache_series_cover(session: AsyncSession, series: Series) -> Path | No
         try:
             async with httpx.AsyncClient(
                 timeout=10.0,
+                transport=MetadataTransport(),
                 headers={"User-Agent": "Pullbox/1.0"},
             ) as client:
                 response = await client.get(series.cover_url)
@@ -321,6 +323,7 @@ async def cache_story_arc_cover(session: AsyncSession, story_arc: StoryArc) -> P
         try:
             async with httpx.AsyncClient(
                 timeout=10.0,
+                transport=MetadataTransport(),
                 headers={"User-Agent": "Pullbox/1.0"},
             ) as client:
                 response = await client.get(source_url)

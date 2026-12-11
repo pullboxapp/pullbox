@@ -361,3 +361,21 @@ async def test_search_result_urls_cannot_be_active_content(authenticated_client,
     assert "Metron match" in response.text
     assert "javascript:alert" not in response.text
     assert "private.example" not in response.text
+
+
+async def test_proxy_search_uses_only_local_cover_tickets(
+    authenticated_client, discovery, monkeypatch
+):
+    from pullbox.core import metadata_proxy
+
+    route = metadata_proxy.ProxySettings(enabled=True, host="proxy.test", metron=True)
+    monkeypatch.setattr(metadata_proxy, "_active", route)
+    row = discovery[0].return_value.results[0]
+    url = "https://static.metron.cloud/media/series/example.jpg"
+    row.image_url = url
+    response = await authenticated_client.get("/series/add?q=Proxied&source=metron_api")
+    assert response.status_code == 200
+    assert 'src="/api/v1/metadata/artwork/' in response.text
+    assert 'data-series-cover-url="/api/v1/metadata/artwork/' in response.text
+    assert url not in response.text
+    assert row.image_url == url

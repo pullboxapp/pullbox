@@ -30,7 +30,7 @@ from pullbox.services.metadata_discovery import (
 )
 from pullbox.services.metadata_search_cache import MetadataSearchCache, discovery_cache_key
 from pullbox.services.metadata_source_notices import source_access_detail
-from pullbox.services.provider_artwork import allowed_artwork_url
+from pullbox.services.provider_artwork import allowed_artwork_url, browser_cover
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -255,7 +255,7 @@ async def format_source_series_results(
                 "dom_id": f"metadata-result-{row.identity_namespace.value}-{row.external_id}",
                 "publisher_name": row.publisher,
                 "resource_url": _resource_url(row),
-                "cover_url": row.image_url
+                "cover_url": browser_cover(row.image_url)
                 if row.image_url and allowed_artwork_url(row.image_url)
                 else None,
                 "already_added": bool(owner and owner[1]),

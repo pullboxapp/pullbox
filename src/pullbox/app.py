@@ -253,6 +253,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
     await _run_dev_auto_migrations_if_enabled()
 
+    from pullbox.services.metadata_proxy import load_proxy
+
+    async with get_session_factory()() as session:
+        await load_proxy(session)
+
     # Apply any logging overrides saved in the database
     try:
         await _apply_db_logging_overrides(settings)

@@ -19,6 +19,14 @@ _LIFESPAN_EVENTS: list[str] = []
 
 
 class _FakeSession:
+    async def get(self, model: type[object], key: str) -> None:
+        from pullbox.models.config import SystemConfig
+        from pullbox.services.metadata_proxy import KEY
+
+        assert model is SystemConfig and key == KEY
+        _LIFESPAN_EVENTS.append("metadata_proxy_read")
+        return None
+
     async def __aenter__(self) -> _FakeSession:
         return self
 
@@ -416,6 +424,9 @@ async def test_import_recovery_completes_before_scheduler_can_start(
     async with patched_lifespan.app.lifespan(FastAPI()):
         assert "import_recovery_completed" in _LIFESPAN_EVENTS
         assert "scheduler_started" in _LIFESPAN_EVENTS
+    assert _LIFESPAN_EVENTS.index("metadata_proxy_read") < _LIFESPAN_EVENTS.index(
+        "import_recovery_completed"
+    )
     assert _LIFESPAN_EVENTS.index("removal_recovery_completed") < _LIFESPAN_EVENTS.index(
         "conversion_recovery_completed"
     )

@@ -23,12 +23,13 @@
           @click="coverModalUrl = {{ issue.cover_path|tojson|forceescape }}; coverModalOpen = true"
         >
         {% elif issue.cover_url %}
+        {% set remote_cover = browser_cover(issue.cover_url) %}
         <img
-          src="{{ issue.cover_url }}"
+          src="{{ remote_cover }}"
           alt="#{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}"
           data-testid="issue-detail-cover-link"
           class="series-domain-cover-image"
-          @click="coverModalUrl = {{ issue.cover_url|tojson|forceescape }}; coverModalOpen = true"
+          @click="coverModalUrl = {{ remote_cover|tojson|forceescape }}; coverModalOpen = true"
         >
         {% else %}
         <div data-testid="issue-detail-cover-placeholder" class="series-domain-cover-placeholder">

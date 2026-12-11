@@ -227,10 +227,15 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
             load_https_settings_snapshot,
             runtime_snapshot_to_dict,
         )
+        from pullbox.services import metadata_proxy
 
         # DB-backed settings (logging, backup, etc.)
         result = await session.execute(select(SystemConfig).order_by(SystemConfig.key))
-        ctx["configs"] = {c.key: c.value for c in result.scalars().all()}
+        rows = {row.key: row for row in result.scalars()}
+        ctx["metadata_proxy"] = metadata_proxy.public_settings(
+            metadata_proxy.read_settings(rows.pop(metadata_proxy.KEY, None))
+        )
+        ctx["configs"] = {key: row.value for key, row in rows.items()}
 
         identity = await load_app_identity_settings(session)
         ctx["identity"] = {
