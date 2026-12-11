@@ -1,12 +1,10 @@
 {% from "components/dropdown_select.html" import dropdown_select %}
-<div x-data="issueFileMetadata({{ 'null' if recovery_mode|default(false) else issue.id }}, {{ 'true' if post_processing_review|default(false) else 'false' }})" class="mt-3 space-y-2" data-testid="issue-file-metadata"
+<div x-data="issueFileMetadata({{ 'null' if recovery_mode|default(false) else issue.id }}, {{ 'true' if post_processing_review|default(false) else 'false' }})" class="{{ 'mt-3 space-y-2' if recovery_mode|default(false) else 'contents' }}" data-testid="issue-file-metadata"
   {% if post_processing_review|default(false) %}@review-post-processing-metadata.window="showRecovery($event.detail.downloadId, true)"{% endif %}
   {% if recovery_mode|default(false) %}@review-direct-metadata.window="showRecovery($event.detail.pendingId)" :data-metadata-recovery-open="open ? 'true' : 'false'"{% endif %}>
   {% if not recovery_mode|default(false) %}
-  <div class="flex flex-wrap gap-2">
-    <button type="button" class="btn-ghost btn-sm" @click="show(true)" :disabled="busy">Edit metadata</button>
-    <button type="button" class="btn-ghost btn-sm" @click="show()" :disabled="busy">Write file metadata</button>
-  </div>
+  <button type="button" class="btn-ghost btn-sm" @click="show(true)" :disabled="busy">Edit metadata</button>
+  <button type="button" class="btn-ghost btn-sm" @click="show()" :disabled="busy">Write file metadata</button>
   <p class="text-sm text-pb-text-sec" x-show="active()" x-cloak x-text="job && job.state === 'QUEUED' ? 'The file metadata update is queued.' : 'The file metadata job is active in the background.'"></p>
   {% endif %}
   <template x-teleport="body">

@@ -114,7 +114,10 @@ def test_issue_provider_review_and_refresh_without_page_reload(
             "title": "Library title",
             "cover_date": "2024-01-01",
         },
-        "identities": [{"namespace": "gcd", "external_id": "500", "state": "verified"}],
+        "identities": [
+            {"namespace": "gcd", "external_id": "500", "state": "verified"},
+            {"namespace": "comicvine", "external_id": "800", "state": "stale"},
+        ],
         "sources": [{"source": "metron_api", "label": "Metron", "series_external_id": "42"}],
         "can_refresh": True,
         "origins": [{"field": "description", "source": "gcd_local", "user_override": False}],
@@ -191,11 +194,31 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     page.goto(f"{seeded_server}/issues/1")
     page.evaluate("theme => applyTheme(theme)", theme)
     panel = page.get_by_test_id("issue-metadata-links")
-    expect(panel).to_be_visible()
+    expect(panel.get_by_role("heading", name="Metadata Sources", exact=True)).to_be_visible()
+    rows = panel.locator("[data-provider-row]")
+    expect(rows.filter(has_text="GCD 500").locator(".pill-success")).to_have_text("Linked")
+    expect(rows.filter(has_text="ComicVine 800").locator(".pill-warning")).to_have_text(
+        "Needs review"
+    )
+    library_file = page.get_by_test_id("issue-library-file-section")
+    for name in ("Edit metadata", "Write file metadata"):
+        expect(panel.get_by_role("button", name=name, exact=True)).to_be_visible()
+        expect(library_file.get_by_role("button", name=name, exact=True)).to_have_count(0)
+    expect(library_file.get_by_test_id("issue-library-file-path-panel")).to_be_visible()
     panel.get_by_role("button", name="Link provider", exact=True).click()
     dialog = page.get_by_role("dialog", name="Link issue metadata provider")
+    expect(dialog.get_by_role("button", name="Close review")).to_be_visible()
+    expect(dialog.get_by_label("Provider", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("textbox")).to_have_count(0)
     dialog.get_by_role("button", name="Browse provider issues").click()
     expect(dialog.get_by_role("button", name="Review issue 1", exact=True)).to_be_visible()
+    cancel = dialog.locator("footer").get_by_role("button", name="Cancel")
+    expect(cancel).to_be_in_viewport()
+    before = cancel.bounding_box()
+    assert dialog.locator(".modal-body").evaluate(
+        "el => { el.scrollTop = el.scrollHeight; return el.scrollTop > 0 }"
+    )
+    assert cancel.bounding_box() == before
     expect(dialog.get_by_role("button", name="Review issue 11", exact=True)).to_have_count(0)
     dialog.get_by_role("button", name="Next", exact=True).click()
     expect(dialog.get_by_role("button", name="Review issue 11", exact=True)).to_be_visible()

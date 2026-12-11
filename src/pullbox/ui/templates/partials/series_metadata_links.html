@@ -1,5 +1,5 @@
 {% from "components/metadata_sources_card.html" import card_class, metadata_sources_card, provider_row %}
-{% from "components/provider_link_dialog.html" import dialog_panel %}
+{% from "components/provider_link_dialog.html" import entity_link_dialog %}
 <section class="{{ card_class }}" data-testid="series-metadata-links" x-data="seriesMetadataLinks({{ series.id }})" aria-labelledby="series-metadata-heading">
   {% call(slot) metadata_sources_card("series-metadata-heading") %}
     {% if slot == "providers" %}
@@ -29,20 +29,8 @@
   </div>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
-  <template x-teleport="body">
-    <div class="modal-shell" style="align-items: center; padding: 1rem" x-show="open" x-cloak @keydown.escape.window="if (open) closeLink()" @keydown.tab.window="trapFocus($event)">
-      <div class="modal-backdrop" @click="closeLink()"></div>
-      {% call dialog_panel("series-link-title", "Link metadata provider", "closeLink()", "linking",
-                           {"role":"dialog", "aria-modal":"true", "aria-labelledby":"series-link-title", "tabindex":"-1", "x-ref":"linkDialog"}) %}
-        <div class="modal-body space-y-4 p-5" :aria-busy="busy">
-          <p class="text-sm text-pb-text-sec">Link another provider to this existing series. This does not add a series, rematch issues, or change files. Refresh metadata afterward to fill gaps using your source priority.</p>
-          {% include "partials/series_link_picker_fields.html" %}
-        </div>
-        <footer class="modal-footer">
-          <button type="button" class="btn-ghost btn-sm" @click="closeLink()">Cancel</button>
-          <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()">Link this series</button>
-        </footer>
-      {% endcall %}
-    </div>
-  </template>
+  {% call entity_link_dialog("series-link-title", "Link metadata provider", "Link this series") %}
+    <p class="text-sm text-pb-text-sec">Link another provider to this existing series. This does not add a series, rematch issues, or change files. Refresh metadata afterward to fill gaps using your source priority.</p>
+    {% include "partials/series_link_picker_fields.html" %}
+  {% endcall %}
 </section>

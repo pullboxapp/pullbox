@@ -473,6 +473,8 @@ class TestIssueDetailRouteContracts:
         assert 'data-testid="issue-action-search"' in response.text
         assert 'data-testid="issue-action-read"' not in response.text
         assert 'data-testid="issue-library-file-section"' not in response.text
+        assert 'data-testid="issue-file-metadata"' not in response.text
+        assert 'data-testid="issue-metadata-links"' in response.text
 
     async def test_emergency_reader_gate_hides_the_entry_point(
         self,

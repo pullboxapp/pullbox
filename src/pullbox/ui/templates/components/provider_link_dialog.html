@@ -15,14 +15,34 @@
   </section>
 {% endmacro %}
 
-{% macro picker_fields(source_id, source_options, title_id, title_label, value="", input_attrs={}, search_disabled="", custom_provider=false) %}
-  {% if custom_provider %}{{ caller() }}{% else %}
-    <div>
-      <label for="{{ source_id }}" class="mb-2 block text-sm font-medium text-pb-text-sec">Provider</label>
-      {{ dropdown_select(trigger_id=source_id, class_name="w-full", **source_options) }}
-      {% if source_options.panel_host %}<div id="{{ source_options.panel_host[1:] }}"></div>{% endif %}
+{# Series and Issue share a controller contract, but browse and review different records. #}
+{% macro entity_link_dialog(title_id, title, confirm_label) %}
+  {% set render_body = caller %}
+  <template x-teleport="body">
+    <div class="modal-shell" style="align-items: center; padding: 1rem" x-show="open" x-cloak @keydown.escape.window="if (open) closeLink()" @keydown.tab.window="trapFocus($event)">
+      <div class="modal-backdrop" @click="closeLink()"></div>
+      {% call dialog_panel(title_id, title, "closeLink()", "linking",
+                           {"role":"dialog", "aria-modal":"true", "aria-labelledby":title_id, "tabindex":"-1", "x-ref":"linkDialog"}) %}
+        <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy">{{ render_body() }}</div>
+        <footer class="modal-footer">
+          <button type="button" class="btn-ghost btn-sm" @click="closeLink()">Cancel</button>
+          <button type="button" class="btn-primary btn-sm" x-show="candidate" :disabled="busy || !candidate || !!conflict()" @click="confirm()">{{ confirm_label }}</button>
+        </footer>
+      {% endcall %}
     </div>
-  {% endif %}
+  </template>
+{% endmacro %}
+
+{% macro provider_select(source_id, source_options) %}
+  <div>
+    <label for="{{ source_id }}" class="mb-2 block text-sm font-medium text-pb-text-sec">Provider</label>
+    {{ dropdown_select(trigger_id=source_id, class_name="w-full", **source_options) }}
+    {% if source_options.panel_host %}<div id="{{ source_options.panel_host[1:] }}"></div>{% endif %}
+  </div>
+{% endmacro %}
+
+{% macro picker_fields(source_id, source_options, title_id, title_label, value="", input_attrs={}, search_disabled="", custom_provider=false) %}
+  {% if custom_provider %}{{ caller() }}{% else %}{{ provider_select(source_id, source_options) }}{% endif %}
   <div>
     <label for="{{ title_id }}" class="mb-2 block text-sm font-medium text-pb-text-sec">{{ title_label }}</label>
     {{ search_field(name="q", input_id=title_id, value=value, placeholder="Search by title", class_name="w-full", input_attrs=input_attrs) }}

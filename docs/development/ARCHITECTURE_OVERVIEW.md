@@ -381,9 +381,13 @@ post-commit events. Source-aware Story Arc search, complete command snapshots,
 Add/refresh UI and scheduled membership refresh use the same registry and
 existing catalog ownership, placement and reading-order services.
 
-Series and catalog-backed Story Arcs share the Metadata Sources card and provider
-status rows. Each page supplies its own actions. Arc provider search and chapter
-preview are read-only with respect to the library. Confirmation rechecks the
+Series, Issues and Story Arcs share the Metadata Sources card and provider
+status rows. Each page supplies its own actions. Series and Issues use the same
+link dialog: Series searches by title; Issues browse the selected provider's
+verified parent series. For managed CBZ issues, Edit metadata and Write file
+metadata appear in Metadata Sources; the library file's details and paths
+remain in Library File. Arc provider search and chapter preview are read-only
+with respect to the library. Confirmation rechecks the
 selected catalog and ownership before recording the exact provider link; it
 does not adopt a catalog, update chapter membership, reorder, or write files.
 The operator-only Story Arc editor saves changes to Title, Description and

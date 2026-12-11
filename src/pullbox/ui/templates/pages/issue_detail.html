@@ -72,6 +72,7 @@
     <span>Choose a complete replacement. The current file stays in place until replacement succeeds.</span>
     <a href="/intervention?tab=recovery" hx-boost="false" class="btn-ghost btn-sm">Back to recovery</a>
   </div>
+  {% set can_edit_file_metadata = issue.library_file and issue.library_file.file_format.value == 'cbz' and issue.library_file.storage_mode.value == 'managed' %}
   {% include "partials/issue_metadata_links.html" %}
   {% include "partials/issue_detail_library_file.html" %}
 

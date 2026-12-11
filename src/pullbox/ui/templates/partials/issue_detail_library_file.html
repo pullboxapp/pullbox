@@ -54,7 +54,7 @@
   {% else %}
     {{ file_path_panel(issue.library_file.file_path, "Path", "Copy path", "issue-library-file") }}
   {% endif %}
-  {% if issue.library_file.file_format.value == 'cbz' and issue.library_file.storage_mode.value == 'managed' %}
+  {% if can_edit_file_metadata %}
     {% set preserved = (issue.library_file.naming_snapshot or {}).get('download_metadata_preserved') %}
     {% if preserved and preserved.reason == 'paired_xml_review_required' %}
       <p class="text-sm text-pb-text-sec mt-3" data-testid="download-metadata-preserved"
@@ -64,10 +64,9 @@
         {% if counts and counts.proposed_comicinfo is integer and counts.existing_metroninfo is integer %}
           ComicInfo.xml would have recorded {{ counts.proposed_comicinfo }} pages; MetronInfo.xml recorded {{ counts.existing_metroninfo }}.
         {% endif %}
-        Use <strong>Edit metadata</strong> to review both documents together.
+        Use <strong>Edit metadata</strong> in Metadata Sources to review both documents together.
       </p>
     {% endif %}
-    {% include "partials/issue_file_metadata.html" %}
   {% else %}
     <p class="text-sm text-pb-text-sec mt-3">File metadata writing is available for managed CBZ copies. Files kept in place are not modified.</p>
   {% endif %}
