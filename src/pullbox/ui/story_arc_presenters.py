@@ -201,6 +201,7 @@ class StoryArcDetailView:
     initial_placements: StoryArcInitialPlacementView | None = None
     manual_editable: bool = True
     catalog_source_label: str | None = None
+    has_metron_publication_order: bool = False
 
     @property
     def active(self) -> bool:
@@ -1117,6 +1118,9 @@ async def load_story_arc_detail(
         initial_placements=_initial_placement_view(arc),
         manual_editable=can_manually_edit_arc(arc),
         catalog_source_label=source_label,
+        has_metron_publication_order=bool(
+            source_selection and source_selection.source == MetadataSource.METRON_API
+        ),
     )
 
 

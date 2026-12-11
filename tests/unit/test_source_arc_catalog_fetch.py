@@ -89,6 +89,41 @@ async def fetch(adapter, **kwargs):
     )
 
 
+def test_publication_order_breaks_ties_without_reordering_source_evidence():
+    from datetime import date
+
+    from pullbox.services.metron_publication_order import publication_issues
+
+    adapter = CatalogAdapter(6)
+    parents = [
+        row(Source.METRON_API).model_copy(update={"external_id": key, "sort_title": name})
+        for key, name in (("42", "Z"), ("43", "A"))
+    ]
+    early, late = date(2023, 1, 1), date(2023, 1, 20)
+    for issue, (cover, store, number) in zip(
+        adapter.members,
+        [
+            (early, late, "2"),
+            (early, late, "2"),
+            (early, None, "1"),
+            (early, late, "10"),
+            (None, early, "1"),
+            (early, early, "9"),
+        ],
+        strict=True,
+    ):
+        issue.cover_date, issue.store_date, issue.issue_number_text = cover, store, number
+    assert [item.external_id for item in publication_issues(adapter.members, parents)] == [
+        "1005",
+        "1003",
+        "1001",
+        "1000",
+        "1002",
+        "1004",
+    ]
+    assert [item.external_id for item in adapter.members] == [str(i) for i in range(1000, 1006)]
+
+
 async def test_complete_pages_and_parents_preserve_order_raw_designations_and_crosswalks():
     adapter = CatalogAdapter()
     cross = ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.ISSUE, "99")

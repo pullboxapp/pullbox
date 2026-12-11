@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Preview order changes · {{ arc.name }}{% endblock %}
+{% block page_title %}Preview order changes{% endblock %}
+{% block content %}
+<section class="series-domain-section-card space-y-4" hx-history="false">
+  <a class="btn-ghost btn-sm" hx-boost="false" href="/story-arcs/{{ arc.id }}">Back to {{ arc.name }}</a>
+  <h2 class="series-domain-section-title">Metron publication order: {{ arc.name }}</h2>
+  <p>Compare your saved reading order with publication order from the last saved Metron catalog. Nothing changes until you apply.</p>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if review %}
+    {% set changes = review.changes %}
+    {% if review.fixed %}<p>{{ review.fixed }} {{ 'chapter stays' if review.fixed == 1 else 'chapters stay' }} in place because there is no corresponding issue in the saved Metron catalog.</p>{% endif %}
+    {% if changes %}
+      <p><strong>{{ changes|length }} of {{ review.moves|length }} chapters would move.</strong> Applying replaces their current positions, including manual edits. It does not change matches, skips, or comic files.</p>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <caption class="sr-only">Chapters that would move, listed in proposed order</caption>
+          <thead><tr><th scope="col" class="table-head-cell">Chapter</th><th scope="col" class="table-head-cell">Current</th><th scope="col" class="table-head-cell">Proposed</th></tr></thead>
+          <tbody>{% for row in changes %}
+            <tr><th scope="row" class="px-4 py-2 text-left">{{ row.title }}</th><td class="px-4 py-2">{{ row.old }}</td><td class="px-4 py-2">{{ row.new }}</td></tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+      {% if review.blocked %}<p role="status">{{ review.blocked }}</p>{% else %}
+        <form method="post" action="/story-arcs/{{ arc.id }}/publication-order" hx-post="/story-arcs/{{ arc.id }}/publication-order" hx-swap="none">
+          <input type="hidden" name="revision" value="{{ review.revision }}">
+          <input type="hidden" name="fingerprint" value="{{ review.fingerprint }}">
+          <button type="submit" class="btn-primary">Apply publication order</button>
+        </form>
+      {% endif %}
+    {% elif review.moves|length > review.fixed %}
+      <p role="status">The matched chapters are already in Metron publication order.</p>
+    {% else %}
+      <p role="status">No chapters can be compared with the saved Metron catalog.</p>
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

@@ -3,7 +3,7 @@
 from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, BackgroundTasks, Form, Path, Request
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Path, Request
 from pydantic import Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 from starlette.responses import Response
@@ -35,6 +35,10 @@ from pullbox.services.story_arc_catalog_identity import catalog_owners
 from pullbox.services.story_arc_catalog_types import StoryArcCatalogError
 from pullbox.services.story_arc_file_defaults import load_story_arc_file_defaults
 from pullbox.services.story_arc_placement_integration import StoryArcPlacementIntegrationError
+from pullbox.services.story_arc_publication_review import (
+    apply_publication_order,
+    preview_publication_order,
+)
 from pullbox.services.story_arc_service import StoryArcServiceError
 from pullbox.ui.metadata_series_search import SOURCE_LABELS
 from pullbox.ui.story_arc_catalog_forms import StoryArcCatalogAddForm
@@ -43,6 +47,57 @@ from pullbox.ui.story_arc_presenters import load_story_arc_placement_roots
 
 router = APIRouter()
 _NativeId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,254}$")]
+
+
+@router.get("/story-arcs/{arc_id}/publication-order", include_in_schema=False)
+async def publication_order_page(
+    arc_id: int,
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    changed: bool = False,
+) -> Response:
+    arc = await session.get(StoryArc, arc_id)
+    if arc is None:
+        raise HTTPException(404, "Story arc not found")
+    review = None
+    error = (
+        "The preview changed. Nothing was applied. Review the current positions below."
+        if changed
+        else ""
+    )
+    try:
+        review = await preview_publication_order(session, arc)
+    except StoryArcServiceError as exc:
+        error = str(exc)
+    response = _render(
+        request,
+        user.username,
+        "pages/story_arc_publication_order.html",
+        arc=arc,
+        review=review,
+        error=error,
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@router.post("/story-arcs/{arc_id}/publication-order", include_in_schema=False)
+async def confirm_publication_order(
+    arc_id: int,
+    request: Request,
+    _user: AuthenticatedUser,
+    session: DbSession,
+    revision: Annotated[int, Form(ge=1, lt=2**63)],
+    fingerprint: Annotated[str, Form(pattern=r"^[a-f0-9]{64}$")],
+) -> Response:
+    try:
+        await apply_publication_order(session, arc_id, revision, fingerprint)
+        await session.commit()
+    except (StoryArcServiceError, IntegrityError):
+        await session.rollback()
+        return _redirect(request, f"/story-arcs/{arc_id}/publication-order?changed=1")
+    return _redirect(request, f"/story-arcs/{arc_id}?notice=publication-order")
 
 
 class SourceArcAddForm(StoryArcCatalogAddForm):
@@ -115,6 +170,7 @@ async def source_arc_preview(
 ) -> Response:
     username = user.username
     preview = None
+    members: list[dict[str, str]] = []
     gcd_member_recovery = None
     message = command_message(code=error) if error else ""
     revision = 0
@@ -127,7 +183,11 @@ async def source_arc_preview(
         preview = await fetch_current_arc_catalog(
             session, selection, gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled
         )
-        await describe_arc_catalog(session, preview)
+        described = await describe_arc_catalog(session, preview)
+        members = _members(preview)
+        if source is MetadataSource.METRON_API:
+            by_id = {item["provider_id"]: item for item in members}
+            members = [by_id[row.external_id] for row in described.issues]
     except (StoryArcServiceError, StoryArcPlacementIntegrationError, ValidationError) as exc:
         await session.rollback()
         preview, message = None, command_message(exc)
@@ -140,7 +200,7 @@ async def source_arc_preview(
         username,
         "pages/story_arc_catalog_preview.html",
         preview=preview,
-        members=_members(preview) if preview else [],
+        members=members,
         provider_id=provider_id,
         preview_url=f"/story-arcs/catalog/{source.value}/{provider_id}",
         source_revision=revision,

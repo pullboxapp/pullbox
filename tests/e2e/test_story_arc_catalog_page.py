@@ -85,6 +85,81 @@ def advance_account_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[timedelt
     return advance
 
 
+def test_existing_metron_order_preview_and_apply(authed_page, seeded_server):
+    from datetime import date
+
+    from pullbox.models.story_arc import IssueStoryArc, StoryArcSourceKind
+    from pullbox.services.story_arc_catalog_types import catalog_snapshot
+    from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, fetch
+
+    async def seed():
+        adapter = CatalogAdapter(2)
+        for item, day in zip(adapter.members, (15, 1), strict=True):
+            item.cover_date = date(2024, 1, 1)
+            item.store_date = date(2023, 12, day)
+        preview = await fetch(adapter)
+        async with get_session_factory().begin() as session:
+            arc = StoryArc(
+                name="Metron order fixture",
+                diagnostics={
+                    "provider_catalog": {
+                        "snapshot": catalog_snapshot(preview),
+                        "snapshot_fingerprint": preview.fingerprint,
+                    }
+                },
+            )
+            session.add(arc)
+            await session.flush()
+            session.add(
+                IssueStoryArc(
+                    story_arc_id=arc.id,
+                    sequence_number=2,
+                    source_ordinal=0,
+                    source_issue_number_text="11",
+                    source_series_name="Manual",
+                )
+            )
+            for position, item in zip((1, 3), adapter.members, strict=True):
+                session.add(
+                    IssueStoryArc(
+                        story_arc_id=arc.id,
+                        sequence_number=position,
+                        source_ordinal=position,
+                        source_kind=StoryArcSourceKind.PROVIDER,
+                        source_arc_id="42",
+                        source_issue_id=item.external_id,
+                        source_series_id=item.series_external_id,
+                        source_series_name=f"Parent {item.series_external_id}",
+                        source_issue_number_text=item.issue_number_text,
+                        evidence={"provider": "metron"},
+                    )
+                )
+            return arc.id
+
+    async def cleanup(arc_id):
+        async with get_session_factory().begin() as session:
+            await session.execute(delete(StoryArc).where(StoryArc.id == arc_id))
+
+    arc_id = seeded_server.run_on_server(seed())
+    page = authed_page
+    try:
+        page.goto(f"{seeded_server}/story-arcs/{arc_id}")
+        preview = page.get_by_role("link", name="Preview order changes")
+        preview.click()
+        expect(page.get_by_text("2 of 3 chapters would move.")).to_be_visible()
+        expect(page.get_by_text("1 chapter stays in place", exact=False)).to_be_visible()
+        first = page.get_by_role("row").nth(1)
+        expect(first.get_by_role("rowheader")).to_have_text("Parent 43 #2")
+        expect(first.get_by_role("cell")).to_have_text(["3", "1"])
+        page.get_by_role("button", name="Apply publication order").click()
+        page.wait_for_url(f"**/story-arcs/{arc_id}?notice=publication-order")
+        preview.click()
+        expect(page.get_by_text("already in Metron publication order", exact=False)).to_be_visible()
+        expect(page.get_by_role("button", name="Apply publication order")).to_have_count(0)
+    finally:
+        seeded_server.run_on_server(cleanup(arc_id))
+
+
 def test_catalog_search_uses_standard_comicvine_loading_popup(
     authed_page: Page, seeded_server: str
 ) -> None:

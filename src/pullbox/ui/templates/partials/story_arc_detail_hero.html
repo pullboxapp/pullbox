@@ -120,6 +120,9 @@
         </form>
 
         {% if story_arc.catalog_source_label %}
+          {% if story_arc.active and story_arc.has_metron_publication_order %}
+            <a class="btn-ghost" hx-boost="false" href="/story-arcs/{{ story_arc.id }}/publication-order">Preview order changes</a>
+          {% endif %}
           {{ provider_update_link("/story-arcs/" ~ story_arc.id ~ "/catalog-refresh", testid="story-arc-action-provider-review", source_label=story_arc.catalog_source_label) }}
         {% endif %}
 

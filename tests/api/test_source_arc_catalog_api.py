@@ -215,7 +215,7 @@ async def test_complete_native_arc_review_add_and_duplicate_keep_one_graph(
     assert snapshot["arc"]["title"] == "Native arc"
     assert [row["issue_number_text"] for row in snapshot["issues"]] == ["13a", "50-x"]
     assert snapshot["series"][0]["cross_identities"]
-    assert snapshot["order_basis"] == "response_order"
+    assert snapshot["order_basis"] == "metron_publication_order"
     assert snapshot["file_summary"] == "No separate folder"
     async with sec_db() as session:
         assert await session.scalar(select(func.count()).select_from(StoryArc)) == 0
@@ -246,6 +246,84 @@ async def test_complete_native_arc_review_add_and_duplicate_keep_one_graph(
     }
     assert all(client.client.is_closed for client in fixture["clients"])
     assert "synthetic-arc-command-token" not in result.text
+
+
+async def test_publication_order_preview_is_explicit_offline_and_revision_bound(
+    authenticated_client, arc_command_setup, sec_db
+):
+    import re
+
+    client, fixture = authenticated_client, arc_command_setup
+    fixture["issues"][0]["store_date"] = "2023-12-20"
+    fixture["issues"][1]["store_date"] = "2023-12-06"
+    snapshot = await preview(client, fixture)
+    assert [row["external_id"] for row in snapshot["issues"]] == ["101", "100"]
+    new_page = await client.get("/story-arcs/catalog/metron_api/4")
+    assert "Metron publication order" in new_page.text
+    body = {**decision(fixture, snapshot), "ordered_issue_ids": ["100", "101"]}
+    result = await client.post(BASE, json=body, headers=csrf(client))
+    assert result.status_code == 201
+    arc_id = result.json()["id"]
+    url = f"/story-arcs/{arc_id}/publication-order"
+    calls = len(fixture["calls"])
+
+    async def state():
+        async with sec_db() as db:
+            return [
+                tuple(row)
+                for row in await db.execute(
+                    select(
+                        IssueStoryArc.source_issue_id,
+                        IssueStoryArc.source_ordinal,
+                        IssueStoryArc.issue_id,
+                        IssueStoryArc.resolution_state,
+                        IssueStoryArc.sync_eligible,
+                    )
+                    .where(IssueStoryArc.story_arc_id == arc_id)
+                    .order_by(IssueStoryArc.sequence_number)
+                )
+            ]
+
+    before = await state()
+    assert [row[:2] for row in before] == [("100", 1), ("101", 2)]
+    page = await client.get(url)
+    assert "Apply publication order" in page.text
+    assert await state() == before
+    form = {
+        field: re.search(rf'name="{field}" value="([^"]+)"', page.text)[1]
+        for field in ("revision", "fingerprint")
+    }
+    stale = await client.post(
+        url, data={**form, "fingerprint": "0" * 64}, headers=csrf(client), follow_redirects=False
+    )
+    assert stale.status_code in (303, 409) and await state() == before
+    # A placement created after preview must also prevent applying that preview.
+    from pullbox.models.story_arc import (
+        StoryArcPlacement,
+        StoryArcPlacementMode,
+        StoryArcPlacementOwnership,
+    )
+
+    async with sec_db.begin() as db:
+        member_id = await db.scalar(
+            select(IssueStoryArc.id).where(IssueStoryArc.story_arc_id == arc_id).limit(1)
+        )
+        placement = StoryArcPlacement(
+            issue_story_arc_id=member_id,
+            mode=StoryArcPlacementMode.COPY,
+            ownership=StoryArcPlacementOwnership.MANAGED,
+            placement_path="/synthetic/copy.cbz",
+        )
+        db.add(placement)
+    guarded = await client.post(url, data=form, headers=csrf(client), follow_redirects=True)
+    assert "Use the reading-order arrows" in guarded.text
+    assert "Apply publication order" not in guarded.text and await state() == before
+    async with sec_db.begin() as db:
+        await db.delete(await db.get(StoryArcPlacement, placement.id))
+    saved = await client.post(url, data=form, headers=csrf(client), follow_redirects=False)
+    assert saved.status_code == 303 and await state() == before[::-1]
+    assert "already in Metron publication order" in (await client.get(url)).text
+    assert len(fixture["calls"]) == calls
 
 
 @pytest.mark.parametrize(

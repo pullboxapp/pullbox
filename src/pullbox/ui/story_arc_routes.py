@@ -119,6 +119,7 @@ class _StoryArcTemplateUser:
 
 
 _NOTICE_MESSAGES = {
+    "publication-order": "Metron publication order applied. Matches and files are unchanged.",
     "catalog-added": (
         "Story arc added with your reviewed reading order. "
         "Canonical files stay in their series folders."

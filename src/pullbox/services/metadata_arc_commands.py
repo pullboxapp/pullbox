@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.library_policy import load_search_on_add_default
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.story_arc import StoryArc
 from pullbox.schemas.metadata_arc_catalog import (
     ArcCatalogAdd,
@@ -23,6 +24,7 @@ from pullbox.services.metadata_arc_refresh import prepare_arc_metadata
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.metron_publication_order import publication_issues
 from pullbox.services.story_arc_catalog import StoryArcCatalogService
 from pullbox.services.story_arc_catalog_identity import require_catalog_source_revision
 from pullbox.services.story_arc_catalog_types import (
@@ -140,15 +142,18 @@ async def describe_arc_catalog(
     evidence = preview.source_evidence
     if evidence is None or preview.source_revision is None:
         raise StoryArcCatalogError("snapshot_changed", "Preview this source again")
+    publication = story_arc_id is None and preview.source is MetadataSource.METRON_API
     result = ArcCatalogPreviewRead(
         source=preview.source,
         external_id=preview.metadata.provider_id,
         source_revision=preview.source_revision,
         fingerprint=preview.fingerprint,
         arc=evidence.arc,
-        issues=list(evidence.issues),
+        issues=publication_issues(evidence.issues, evidence.series)
+        if publication
+        else list(evidence.issues),
         series=list(evidence.series),
-        order_basis=preview.order_basis,
+        order_basis="metron_publication_order" if publication else preview.order_basis,
     )
     if story_arc_id is None:
         defaults = await load_story_arc_file_defaults(session)
