@@ -74,6 +74,7 @@ type EditableIssueField = Literal[
     "title",
     "description",
     "cover_date",
+    "publication_date",
     "store_date",
     "page_count",
     "content_rating",
@@ -158,6 +159,7 @@ LIBRARY_ISSUE_FIELDS = (
     "title",
     "description",
     "cover_date",
+    "publication_date",
     "store_date",
     "page_count",
     "credits",
@@ -251,7 +253,7 @@ class IssueMetadataEditorReview(BaseModel):
         if self.confirmed_rating and "content_rating" not in self.edits:
             raise ValueError("Confirm the mapping only with a content rating edit.")
         for field, edit in self.edits.items():
-            if field == "content_rating" and edit.protect is None:
+            if field in {"content_rating", "publication_date"} and edit.protect is None:
                 raise ValueError("A library revision and protection choice are required.")
             if edit.classification is not None and (
                 field != "content_rating" or edit.source == "clear"

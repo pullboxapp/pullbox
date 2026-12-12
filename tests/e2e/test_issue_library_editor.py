@@ -72,6 +72,20 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_publication_date_saved_label_survives_reopening(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    printed = dialog.get_by_label("New Publication date", exact=True)
+    printed.fill("December 2009")
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(page.get_by_test_id("issue-publication-date")).to_have_text("Publication date: Dec 2009")
+    edit.click()
+    expect(printed).to_have_value("December 2009")
+
+
 def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server):
     page = authed_page
     errors = []
@@ -96,6 +110,67 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
     assert not errors
+
+
+def test_publication_date_only_saves_to_library_and_preserves_both_dates(
+    authed_page, seeded_server
+):
+    page = authed_page
+    proof = "c" * 64
+    saves = []
+
+    def library(route):
+        if route.request.method == "PATCH":
+            saves.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "revision": "a" * 64,
+                "values": {"cover_date": "2009-12-01", "store_date": "2009-10-21"},
+                "source_labels": {},
+                "protected_fields": [],
+            }
+        )
+
+    page.route("**/issues/1/metadata-editor/library", library)
+    page.route(
+        "**/issues/1/metadata-editor/sources",
+        lambda route: route.fulfill(
+            json={
+                "sources": [
+                    {
+                        "source": "gcd_local",
+                        "label": "GCD Local",
+                        "values": {"publication_date": "December 2009"},
+                        "proofs": {"publication_date": proof},
+                    }
+                ],
+                "can_fetch": False,
+            }
+        ),
+    )
+    page.route(
+        "**/issues/1/metadata-editor/preview",
+        lambda route: route.fulfill(json={"file_id": 1, "ready": True, "editor_fields": []}),
+    )
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_role("radio", name="Library and comic file").check()
+    dialog.get_by_role("button", name="Compare Publication date sources").click(timeout=4000)
+    dialog.get_by_role("menuitem", name="GCD Local: December 2009").click()
+    expect(dialog.get_by_label("New Publication date", exact=True)).to_have_value("December 2009")
+    expect(dialog.get_by_label("New Cover date", exact=True)).to_have_value("2009-12-01")
+    expect(dialog.get_by_label("New Store date", exact=True)).to_have_value("2009-10-21")
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).to_be_hidden()
+    assert saves[0]["edits"] == {
+        "publication_date": {
+            "source": "custom",
+            "value": "December 2009",
+            "protect": False,
+            "selection": {"source": "gcd_local", "proof": proof},
+        }
+    }
 
 
 def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(

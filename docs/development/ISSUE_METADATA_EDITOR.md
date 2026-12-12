@@ -4,7 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. **Library only** is the default. Edit the title, summary, cover date,
-store date, catalog page count, content rating, creator credits, cover prices,
+publication date, store date, catalog page count, content rating, creator credits, cover prices,
 ISBN, UPC or GTIN. The lock protects a value
 (including a blank) from refresh. Undo restores the saved value without changing
 the lock. Closing with unsaved changes asks whether to discard them.
@@ -17,6 +17,14 @@ choice; **Saved source** changes only after saving. Choose a source again
 to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
+
+**Publication date** preserves the printed wording separately from **Cover date**
+and **Store date**. Use the dropdown for a linked GCD Local or GCD API issue,
+or enter a year, month, full date or printed label. For example, the editor
+keeps `December 2009`, while Issue Details uses your date format and shows
+only the month and year. Labels such as `Winter 2009` stay as written.
+A date ending in `?` remains uncertain. This field is library-only: saving
+it alone does not start a file job, even with **Library and comic file** selected.
 
 **Content rating** keeps the publisher's label, including wording such as
 **Parental Advisory**. The editor can show GCD Local and cached ratings on
@@ -204,6 +212,7 @@ or a stale link does not produce an issue shortcut.
 | Manga | Same choices, plus Yes (right to left) | Manga | No native equivalent | Corrects the book's metadata, not the reader's settings, page order, or Metron's manga volume number. |
 | Notes | Plain text, up to 4096 characters including protected markers | Notes | Notes | Choose the prose from either file, enter text, or clear it. Each document keeps its own trailing identity markers. |
 | Cover date | ISO date | Year/Month/Day | CoverDate | Editable, distinct from store date |
+| Publication date | Printed wording and calendar precision | None | None | Library only. Never substitutes for the cover or on-sale date. |
 | Cover prices | Up to 128 country and amount pairs | No native equivalent | Prices/Price and its country attribute | Add, reorder, correct, or remove entries. Country codes can repeat. Zero and decimal precision are preserved; the format has no currency field. |
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | Integer 0-1000000 | PageCount | PageCount | Editable, never changes physical pages |

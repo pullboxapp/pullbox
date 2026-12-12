@@ -11,6 +11,7 @@ from pullbox.core.duration_format import format_duration_ms_label
 from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.core.issue_numbers import format_issue_number as _format_issue_number
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.models.series import SeriesStatus
 
 
@@ -24,6 +25,29 @@ def format_issue_number(value: float, exact_text: str | None = None) -> str:
     if exact_text:
         return normalize_issue_number_text(exact_text)
     return _format_issue_number(value)
+
+
+def format_publication_date(label: str) -> str:
+    """Format only known calendar parts, never a timestamp or a made-up day."""
+    from calendar import month_abbr
+
+    from pullbox.core.display_time import format_datetime, get_cached_display_settings
+
+    printed = parse_publication_date(label)
+    if not printed.iso or printed.precision == "year":
+        return label
+    style = str(get_cached_display_settings().get("date_format", "MMM DD, YYYY"))
+    if printed.precision == "day":
+        display = format_datetime(date.fromisoformat(printed.iso), date_format=style)
+    else:
+        year, month = printed.iso.split("-")
+        if style == "YYYY-MM-DD":
+            display = printed.iso
+        elif style in {"MM/DD/YYYY", "DD/MM/YYYY"}:
+            display = f"{month}/{year}"
+        else:
+            display = f"{month_abbr[int(month)]} {year}"
+    return display + ("?" if printed.uncertain else "")
 
 
 def format_filesize(value: int) -> str:

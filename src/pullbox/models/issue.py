@@ -158,6 +158,10 @@ class Issue(Base, IdentityMixin, TimestampMixin):
     content_rating: Mapped[str | None] = mapped_column(String(128))
     age_classification: Mapped[str | None] = mapped_column(String(32))
     store_date: Mapped[date | None] = mapped_column(Date)
+    publication_date: Mapped[str | None] = mapped_column(String(255))
+    publication_date_iso: Mapped[str | None] = mapped_column(String(10))
+    publication_date_precision: Mapped[str | None] = mapped_column(String(5))
+    publication_date_uncertain: Mapped[bool | None]
     metadata_source: Mapped[str | None] = mapped_column(String(50))
 
     # Integrity check (added by utilities sprint UT-F.1)

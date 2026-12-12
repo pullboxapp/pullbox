@@ -36,7 +36,12 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         fields = profile.edition_choices if field in EDITION_FIELDS else profile
         if fields is None:
             continue
-        text = display_editor_value(getattr(fields, field))
+        value = (
+            profile.publication_date_choice
+            if field == "publication_date"
+            else getattr(fields, field)
+        )
+        text = display_editor_value(value)
         if not text:
             continue
         if field == "description" and profile.identity_namespace is IdentityNamespace.GCD:

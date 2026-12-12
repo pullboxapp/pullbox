@@ -16,16 +16,13 @@ from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorReview,
 )
 from pullbox.schemas.metadata_snapshot import (
-    FieldOrigin,
     MetadataSnapshot,
     MetadataValues,
-    field_domain,
 )
 from pullbox.services.issue_metadata_editor import (
-    custom_issue_value,
+    apply_library_field,
     display_editor_value,
     edited_content_rating,
-    issue_edit_source,
     issue_library_revision,
 )
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -118,23 +115,7 @@ async def save_issue_library(
         for key, edit in review.edits.items():
             if key == "content_rating":
                 continue
-            if edit.source == "custom" and isinstance(edit.value, str):
-                values[key] = custom_issue_value(key, edit.value)
-            elif edit.source == "clear":
-                values[key] = () if key == "credits" else None
-            elif edit.source in {"library", "reset"}:
-                if key == "description":
-                    values[key] = plain_description(member.baseline, member.values.description)
-            else:
-                raise ValueError("Only local corrections can be saved to the library.")
-            origins[key] = FieldOrigin(
-                field=key,
-                domain=field_domain(snapshot.entity_kind, key),
-                observed_at=datetime.now(UTC),
-                user_override=bool(edit.protect),
-                provider_managed=not edit.protect,
-                copied_from=issue_edit_source(state, key, edit, origins.get(key)),
-            )
+            apply_library_field(state, key, edit, values, origins)
         if review.edits.keys() & {"gtin", "isbn", "upc"}:
             gtin = barcode_gtin("gtin", values.get("gtin"))
             if gtin and (kind := native_kind(gtin)):

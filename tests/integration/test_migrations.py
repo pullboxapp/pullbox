@@ -372,6 +372,33 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_publication_date_upgrade_does_not_infer_from_existing_dates(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "t7b89012defa")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue_id = _seed_reader_state_owner(db, slug="publication")
+            db.execute(
+                text(
+                    "UPDATE issues SET release_date='2009-12-01', store_date='2009-10-21' "
+                    "WHERE id=:id"
+                ),
+                {"id": issue_id},
+            )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT release_date,store_date,publication_date,publication_date_iso,"
+                    "publication_date_precision,publication_date_uncertain FROM issues WHERE id=:id"
+                ),
+                {"id": issue_id},
+            ).one() == ("2009-12-01", "2009-10-21", None, None, None, None)
+    finally:
+        engine.dispose()
+
+
 def test_edition_migration_projects_only_accepted_snapshot_fields(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "s6a78901cdef")
@@ -2052,7 +2079,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["t7b89012defa"]
+        assert script.get_heads() == ["u8c90123efab"]
+        assert script.get_revision("u8c90123efab").down_revision == "t7b89012defa"
         assert script.get_revision("t7b89012defa").down_revision == "s6a78901cdef"
         assert script.get_revision("s6a78901cdef").down_revision == "r5f67890bcde"
         assert script.get_revision("r5f67890bcde").down_revision == "q4e56789abcd"

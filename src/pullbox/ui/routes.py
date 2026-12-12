@@ -81,6 +81,9 @@ from pullbox.ui.formatters import (
     format_localtime_time as _format_localtime_time,
 )
 from pullbox.ui.formatters import (
+    format_publication_date as _format_publication_date,
+)
+from pullbox.ui.formatters import (
     format_series_year_label as _format_series_year_label,
 )
 from pullbox.ui.formatters import (
@@ -168,6 +171,7 @@ def _load_dashboard_storage_health_status() -> str:
 
 
 templates.env.filters["issue_num"] = _format_issue_number
+templates.env.filters["publication_date"] = _format_publication_date
 
 
 templates.env.filters["filesize"] = _format_filesize

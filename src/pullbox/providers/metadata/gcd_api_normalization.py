@@ -9,6 +9,7 @@ from typing import cast
 
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries, text_fact
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.schemas.metadata_sources import (
@@ -148,7 +149,11 @@ def issue(value: object) -> ProviderIssueRead:
 
 def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value)
-    result.edition_choices = gcd_choices(object_row(value))
+    row = object_row(value)
+    result.edition_choices = gcd_choices(row)
+    result.publication_date_choice = gcd_publication_date(
+        row.get("publication_date"), row.get("key_date")
+    )
     return result
 
 

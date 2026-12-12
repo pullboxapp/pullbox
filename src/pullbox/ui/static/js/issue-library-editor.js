@@ -6,6 +6,8 @@ function issueLibraryEditor(id, managed) {
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "page_count", label: "Catalog page count", input_type: "number"},
     {key: "cover_date", label: "Cover date", input_type: "date"},
+    {key: "publication_date", label: "Publication date", input_type: "text", max_length: 255,
+      reason: "Library only. Enter YYYY, YYYY-MM, YYYY-MM-DD or the printed wording, such as December 2009."},
     {key: "store_date", label: "Store date", input_type: "date"},
     {key: "content_rating", label: "Content rating", input_type: "text", max_length: 128},
     {key: "isbn", label: "ISBN", input_type: "text", max_length: 40},
@@ -177,7 +179,7 @@ function issueLibraryEditor(id, managed) {
       if (!this.canSave()) return;
       const body = this.payload();
       this.busy = true; this.error = "";
-      this.saving = this.mode === "library";
+      this.saving = this.mode === "library" || Object.keys(body.edits).every(key => key === "publication_date");
       const generation = this.generation;
       const original = this.original;
       try {

@@ -263,6 +263,10 @@ class ProviderIssueRead(BaseModel):
     title: str | None = None
     description: str | None = None
     cover_date: date | None = None
+    # An editor choice only; do not include it in automatic issue assembly.
+    publication_date_choice: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
     store_date: date | None = None
     page_count: int | None = None
     content_rating: str | None = Field(default=None, max_length=128, exclude_if=lambda v: v is None)

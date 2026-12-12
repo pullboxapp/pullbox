@@ -20,12 +20,12 @@ from pullbox.services.migration_backup_input import BackupInputError, database_s
 if TYPE_CHECKING:
     from pathlib import Path
 
-SOURCE_REVISION = "t7b89012defa"
+SOURCE_REVISION = "u8c90123efab"
 # Fingerprints from empty, Alembic-migrated SQLite databases. Older snapshots
 # can transfer without a rewrite if their actual classifications are canonical.
 _PREVIOUS_LAYOUT = "e7cba84ac733597272281907576d8c689dc1db888b33f15e9c91f0112ebe0d66"
 _SQLITE_LAYOUTS = {
-    SOURCE_REVISION: "fbe6d05c28032f1e602dbbdcaa0e92b174f72617857a6028691284e64f3daff2",
+    SOURCE_REVISION: "04d0228dd5404e6799958cd0e3b04324c3744424ef20d6996333160efca0feab",
     "p3d456789abc": "d0349255ba2d818481963d88ff371487866cd8eda447d4ab4fd776eb45f91721",
     "o2c3456789ab": _PREVIOUS_LAYOUT,
     "n1b23456789a": _PREVIOUS_LAYOUT,

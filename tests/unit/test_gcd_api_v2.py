@@ -188,6 +188,34 @@ async def test_gcd_api_edition_choices_are_exact_and_optional(extra, expected):
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "label,key,expected",
+    [
+        ("December 2009", "2009-12-00", "December 2009"),
+        ("Winter 2009", "2009-12-01", "Winter 2009"),
+        ("", "2009-12-00", "2009-12"),
+        (None, "2009-00-00", "2009"),
+        ("", "0000-00-00", None),
+        ("", "2009-13-00", None),
+        ("", "2009-02-30", None),
+        ("", "2009-12-01", None),
+        ("X" * 256, "2009-12-01", None),
+        ("December\n2009", "2009-12-00", None),
+    ],
+)
+async def test_gcd_publication_date_choice_is_not_a_manufactured_day(label, key, expected):
+    from pullbox.services.issue_editor_sources import _values
+
+    row = {**issue_row(), "publication_date": label, "key_date": key}
+    client = source(lambda _: httpx.Response(200, json=row))
+    try:
+        result = await client.issue("765609")
+        assert result.status is SourceStatus.OK
+        assert _values(result.data).get("publication_date") == expected
+    finally:
+        await client.close()
+
+
 async def test_full_dates_are_distinct_and_fractional_page_counts_stay_unknown():
     row = {
         **issue_row(),

@@ -62,6 +62,9 @@
         {% if issue.title %}
         <p data-testid="issue-detail-subtitle" class="series-domain-hero-subtitle">{{ issue.title }}</p>
         {% endif %}
+        {% if issue.publication_date %}
+        <p data-testid="issue-publication-date" class="text-sm text-pb-text-sec break-words" title="{{ issue.publication_date }}">Publication date: {{ issue.publication_date|publication_date }}</p>
+        {% endif %}
         <div data-testid="issue-detail-status-row" class="series-domain-status-row">
           {{ status_badge(issue.status.value) }}
           {% if issue.library_file %}

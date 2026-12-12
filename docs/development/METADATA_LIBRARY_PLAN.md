@@ -203,6 +203,17 @@ file observations. It does not visit files, change evidence or contact
 providers. Restore the pre-upgrade backup to roll back populated edition data.
 Provider printing resolution and price parsing from provider text are separate.
 
+### M2 publication dates
+
+Migration `u8c90123efab` leaves existing rows unset. On selection, store
+the original `publication_date` label plus `publication_date_iso` (YYYY,
+YYYY-MM, or YYYY-MM-DD), `publication_date_precision` (year, month, day,
+or text) and `publication_date_uncertain`. A season or range retains its
+text without a calendar guess. GCD issue details prefer the printed label;
+if absent, a partial key such as 2009-12-00 supplies 2009-12. A complete
+sort key alone is not evidence of a separate printed label. This is an
+explicit library selection, not an automatic refresh or XML field.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

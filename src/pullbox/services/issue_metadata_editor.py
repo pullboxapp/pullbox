@@ -312,6 +312,14 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "publication_date":
+        try:
+            return MetadataValues(publication_date=text).publication_date
+        except ValidationError:
+            raise IssueMetadataEditError(
+                "Enter a valid publication date (YYYY, YYYY-MM, YYYY-MM-DD) "
+                "or a printed label of up to 255 characters."
+            ) from None
     if field == "prices":
         try:
             return parse_cover_prices(text)
@@ -426,6 +434,34 @@ def custom_issue_value(field: str, text: str) -> object:
         raise IssueMetadataEditError(
             f"Enter a valid {EDITABLE_FIELDS[field][0].lower()}."
         ) from None
+
+
+def apply_library_field(
+    state: SeriesRefreshState,
+    key: str,
+    edit: IssueMetadataEdit,
+    values: dict[str, object],
+    origins: dict[str, FieldOrigin],
+) -> None:
+    """Apply a library decision, including library-only fields in a paired save."""
+    member = state.issues[0]
+    if edit.source == "custom" and isinstance(edit.value, str):
+        values[key] = custom_issue_value(key, edit.value)
+    elif edit.source == "clear":
+        values[key] = () if key == "credits" else None
+    elif edit.source in {"library", "reset"}:
+        if key == "description":
+            values[key] = plain_description(member.baseline, member.values.description)
+    else:
+        raise IssueMetadataEditError("Only local corrections can be saved to the library.")
+    origins[key] = FieldOrigin(
+        field=key,
+        domain=field_domain(MetadataEntityKind.ISSUE, key),
+        observed_at=datetime.now(UTC),
+        user_override=bool(edit.protect),
+        provider_managed=not edit.protect,
+        copied_from=issue_edit_source(state, key, edit, origins.get(key)),
+    )
 
 
 def edited_content_rating(
@@ -548,6 +584,8 @@ def prepare_issue_editor(
             effective["age_rating"] = IssueMetadataEdit(source="custom", value=projection.value)
             rating = rating.model_copy(update={"xml_choice": projection})
     values["content_rating"] = rating
+    if publication := review.edits.get("publication_date"):
+        apply_library_field(metadata, "publication_date", publication, values, origins)
     native_barcodes: dict[str, object] = {}
     ci, mi = preserved_roots(files, allow_price_review=True)
     links: DocumentLinks | None = None

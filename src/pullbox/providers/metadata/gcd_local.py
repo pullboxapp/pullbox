@@ -19,6 +19,7 @@ from pullbox.core.edition_evidence import (
     title_key,
 )
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
 from pullbox.providers.metadata.edition_choices import gcd_choices
@@ -415,6 +416,7 @@ class GcdLocalSource:
             columns = {r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")}
             for name, limit in (
                 ("rating", 128),
+                ("publication_date", 255),
                 ("variant_name", 120),
                 ("price", 512),
                 ("isbn", 40),
@@ -439,7 +441,11 @@ class GcdLocalSource:
                 return None
             credits = read_credits(db, [identifier])
             profile = _issue(found[0], self.snapshot, credits.get(identifier))
-            profile.edition_choices = gcd_choices(dict(found[0]))
+            row = dict(found[0])
+            profile.edition_choices = gcd_choices(row)
+            profile.publication_date_choice = gcd_publication_date(
+                row.get("publication_date"), row.get("key_date")
+            )
             return profile
 
         result = await self._read(read)

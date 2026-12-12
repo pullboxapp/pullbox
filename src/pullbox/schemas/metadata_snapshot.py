@@ -24,6 +24,7 @@ from pullbox.core.issue_barcodes import BARCODE_HELP, barcode_gtin
 from pullbox.core.issue_community_rating import RATING_HELP, shared_score
 from pullbox.core.issue_notes import NOTES_LIMIT, safe_notes_prose
 from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -158,6 +159,9 @@ class MetadataValues(BaseModel):
     issue_count: int | None = Field(default=None, ge=0, le=1000000, strict=True)
     issue_number_text: str | None = Field(default=None, max_length=320)
     cover_date: date | None = None
+    publication_date: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
     store_date: date | None = None
     page_count: int | None = Field(default=None, ge=0, le=1000000, strict=True)
     age_rating: SharedAgeRating | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -195,6 +199,13 @@ class MetadataValues(BaseModel):
     locations: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
+
+    @field_validator("publication_date")
+    @classmethod
+    def valid_publication_date(cls, value: str | None) -> str | None:
+        if value is not None:
+            parse_publication_date(value)
+        return value
 
     @field_validator("review", "scan_information")
     @classmethod

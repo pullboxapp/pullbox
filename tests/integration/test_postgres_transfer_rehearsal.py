@@ -129,7 +129,10 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     else:
         with closing(sqlite3.connect(backup)) as db, db:
             db.execute(
-                "UPDATE issues SET content_rating='Parental Advisory', age_classification='Mature' "
+                "UPDATE issues SET content_rating='Parental Advisory', "
+                "age_classification='Mature', "
+                "publication_date='December 2009', publication_date_iso='2009-12', "
+                "publication_date_precision='month', publication_date_uncertain=0 "
                 "WHERE id=83"
             )
             db.execute(

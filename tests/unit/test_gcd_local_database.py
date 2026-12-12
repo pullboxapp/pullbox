@@ -86,6 +86,22 @@ async def test_issue_content_rating_is_optional_and_lossless(tmp_path, label):
     assert result.issue_number_text == "13a"
 
 
+async def test_gcd_local_publication_date_preserves_printed_wording(tmp_path):
+    from pullbox.services.issue_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN publication_date TEXT")
+        db.execute(
+            "UPDATE gcd_issue SET publication_date='December 2009', key_date='2009-12-00', "
+            "on_sale_date='2009-10-21' WHERE id=10"
+        )
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    values = _values((await adapter.issue("10")).data)
+    assert values["publication_date"] == "December 2009"
+    assert "cover_date" not in values and values["store_date"] == "2009-10-21"
+
+
 async def test_gcd_edition_choices_use_only_the_linked_wolverine_printing(tmp_path):
     from pullbox.services.issue_editor_sources import _values
 
