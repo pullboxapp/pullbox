@@ -265,6 +265,7 @@
   "tests/integration/test_migration_assets.py": "2",
   "tests/integration/test_migration_media_assets.py": "4",
   "tests/integration/test_migration_restore_config.py": "2",
+  "tests/integration/test_migration_upgrade.py": "4",
   "tests/integration/test_migrations.py": "1",
   "tests/integration/test_mylar_compiled_sidecar.py": "4",
   "tests/integration/test_mylar_first_series_followup.py": "2",

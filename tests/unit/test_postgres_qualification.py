@@ -47,6 +47,24 @@ def test_gate_requires_mixed_folder_rollback_and_stale_conflict_recovery_on_both
                     )
 
 
+def test_gate_requires_current_and_legacy_rehearsals_on_both_majors():
+    from scripts.run_postgres_qualification import required_nodes
+
+    nodes = set(required_nodes())
+    rehearsal = (
+        "tests/integration/test_postgres_transfer_rehearsal.py::test_complete_verified_rehearsal"
+    )
+    release = (
+        "tests/integration/test_migration_upgrade.py::test_populated_release_backup_to_postgresql"
+    )
+    for major in (16, 18):
+        assert f"{rehearsal}[{major}]" not in nodes
+        for legacy in (True, False):
+            assert f"{rehearsal}[{major}-{legacy}]" in nodes
+        for revision in ("n5h6i7j8k901", "p3d456789abc"):
+            assert f"{release}[{major}-{revision}]" in nodes
+
+
 def test_gate_requires_gcd_add_and_exact_follow_up_on_both_majors():
     from scripts.run_postgres_qualification import required_nodes
 

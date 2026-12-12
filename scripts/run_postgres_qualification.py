@@ -11,7 +11,6 @@ CASES = (
     "test_database_migration_target::test_fresh_postgres_migrations_reach_head",
     "test_database_migration_target::test_populated_postgres_migration_preserves_values_and_backfills",
     "test_database_migration_target::test_postgres_downgrade_cannot_lose_large_import_byte_count",
-    "test_postgres_transfer_rehearsal::test_complete_verified_rehearsal",
     "test_postgres_transfer_stage::test_killed_copy_does_not_activate_partial_library",
     "test_postgres_transfer_stage::test_full_target_stays_closed_and_original_retries_on_new_target",
     "test_postgres_cutover::test_cutover_refuses_drift_then_releases_original_database",
@@ -54,7 +53,16 @@ def required_nodes() -> list[str]:
                 nodes.append(f"tests/integration/{module}.py::{test}[{major}-large-browser]")
     module = "tests/integration/test_postgres_mylar.py::"
     for major in (16, 18):
+        for revision in ("n5h6i7j8k901", "p3d456789abc"):
+            nodes.append(
+                "tests/integration/test_migration_upgrade.py::"
+                f"test_populated_release_backup_to_postgresql[{major}-{revision}]"
+            )
         for flag in (True, False):
+            nodes.append(
+                "tests/integration/test_postgres_transfer_rehearsal.py::"
+                f"test_complete_verified_rehearsal[{major}-{flag}]"
+            )
             nodes.append(f"{module}test_review_series_title[{major}-{flag}]")
             nodes.append(f"{module}test_reference_series_title[{major}-{flag}]")
         for interruption in ("outage", "cancel"):

@@ -12,7 +12,8 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -31,11 +32,26 @@ from pullbox.config import get_settings  # noqa: E402
 from pullbox.services.database_migration_preflight import (  # noqa: E402
     PreflightReport,
     inspect_snapshot_connection,
+    inspection_plan,
 )
 from pullbox.services.migration_backup_input import (  # noqa: E402
     BackupInputError,
     database_snapshot,
 )
+from pullbox.services.migration_upgrade import upgraded_copy, verify_upgrade  # noqa: E402
+
+_UPGRADE_ERRORS = {
+    "upgrade_confirmation_mismatch": (
+        "The confirmation does not match this backup and upgrade plan. "
+        "Run the rehearsal without --confirm-upgrade and review the new plan."
+    ),
+    "upgrade_space": "Not enough space for the private SQLite copy. Check temporary storage.",
+    "upgrade_unavailable": "The upgrade steps could not be verified. Use a complete checkout.",
+    "upgrade_failed": "The temporary SQLite upgrade failed. Keep the original backup for review.",
+    "upgrade_data_mismatch": (
+        "The upgraded copy did not preserve the original library. No transfer was attempted."
+    ),
+}
 
 
 def _docker(*args, endpoint=None, **kwargs):
@@ -132,16 +148,45 @@ async def _copy(db, dsn, counts, major):
         await pg.close(timeout=10)
 
 
-def _run(path, major, report):
-    with (
-        database_snapshot(path, get_settings().db_url) as (snapshot, _),
-        closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as db,
-    ):
-        db.execute("BEGIN")
-        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 * 1024 * 1024)
-        checks = PreflightReport()
-        inspect_snapshot_connection(db, checks)
+def _inspect(stack, snapshot):
+    uri = snapshot.as_uri() + "?mode=ro&immutable=1"
+    db = stack.enter_context(closing(sqlite3.connect(uri, uri=True)))
+    db.execute("BEGIN")
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 * 1024 * 1024)
+    checks = PreflightReport()
+    inspect_snapshot_connection(db, checks)
+    return db, checks
+
+
+def _run(path, major, report, confirmation=None):
+    with ExitStack() as stack:
+        snapshot, version = stack.enter_context(database_snapshot(path, get_settings().db_url))
+        db, checks = _inspect(stack, snapshot)
         report["source_revision"] = checks.source_revision
+        report["backup_version"] = version
+        inspection_plan(snapshot, checks)
+        plan = checks.upgrade_plan
+        if plan is not None:
+            report["upgrade_plan"] = asdict(plan)
+        if confirmation is not None and plan is not None:
+            copy = stack.enter_context(upgraded_copy(snapshot, plan, confirmation))
+            verified, updated = _inspect(stack, copy)
+            if updated.blockers:
+                report["blockers"] = updated.blockers
+                return
+            changes = verify_upgrade(db, verified, checks.tables, updated.tables, plan)
+            report["upgrade"] = {
+                "revision": updated.source_revision,
+                "new_tables": {
+                    name: count
+                    for name, count in updated.tables.items()
+                    if name not in checks.tables
+                },
+                **changes,
+            }
+            db, checks = verified, updated
+        elif confirmation is not None and not checks.blockers:
+            raise BackupInputError("upgrade_confirmation_mismatch")
         if checks.blockers:
             report["blockers"] = checks.blockers
             return
@@ -179,6 +224,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backup", required=True, type=Path)
     parser.add_argument("--postgres-major", choices=("16", "18"), required=True)
+    parser.add_argument(
+        "--confirm-upgrade",
+        metavar="SHA256",
+        help="Confirm the exact plan from an earlier inspection. Upgrade a temporary copy only.",
+    )
     args = parser.parse_args()
     report = {
         "rehearsal_passed": False,
@@ -188,9 +238,13 @@ def main():
         "blockers": {},
     }
     try:
-        _run(args.backup, args.postgres_major, report)
+        _run(args.backup, args.postgres_major, report, args.confirm_upgrade)
     except (RehearsalError, BackupInputError) as exc:
-        report["blockers"] = {str(exc): "Rehearsal stopped. No cutover was performed."}
+        report.pop("upgrade_plan", None)
+        code = str(exc)
+        report["blockers"] = {
+            code: _UPGRADE_ERRORS.get(code, "Rehearsal stopped. No cutover was performed.")
+        }
     except KeyboardInterrupt:
         report["blockers"] = {"cancelled": "Rehearsal cancelled."}
     except Exception as exc:

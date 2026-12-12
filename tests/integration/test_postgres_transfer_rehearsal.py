@@ -78,7 +78,7 @@ def backup(tmp_path):
     return db
 
 
-def run(db, major):
+def run(db, major, *options):
     with db.open("rb") as source:
         before = hashlib.file_digest(source, "sha256").digest()
     result = subprocess.run(
@@ -89,6 +89,7 @@ def run(db, major):
             str(db),
             "--postgres-major",
             str(major),
+            *options,
         ],
         cwd=ROOT,
         capture_output=True,
@@ -105,12 +106,13 @@ def run(db, major):
     return result.returncode, json.loads(result.stdout)
 
 
-@pytest.mark.parametrize(("major", "old_layout"), [(16, True), (16, False), (18, False)])
+@pytest.mark.parametrize("old_layout", [True, False])
+@pytest.mark.parametrize("major", [16, 18])
 def test_complete_verified_rehearsal(backup, major, old_layout):
     if os.environ.get("PULLBOX_TEST_MIGRATION_TARGET_DOCKER") != "1":
         pytest.skip("opt in to disposable PostgreSQL containers")
     if old_layout:
-        # An older schema with canonical issue labels still transfers without rewriting rows.
+        # Preserve history and retired arc IDs through a confirmed, copy-only upgrade.
         subprocess.run(
             [
                 sys.executable,
@@ -148,11 +150,22 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "(issue_edition_id,position,country,amount,currency) "
                 "VALUES(1,0,'US','3.990','USD'),(1,1,NULL,'0.00','CAD')"
             )
-    code, report = run(backup, major)
+    options = []
+    if old_layout:
+        code, plan = run(backup, major)
+        assert code == 1 and not plan["target_started"]
+        assert set(plan["blockers"]) == {"upgrade_required"}
+        options = ["--confirm-upgrade", plan["upgrade_plan"]["confirmation"]]
+    code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == (69 if old_layout else 73)
-    if not old_layout:
+    assert len(report["verified_tables"]) == 73
+    if old_layout:
+        assert report["source_revision"] == "n1b23456789a"
+        assert report["upgrade"]["original_tables_verified"] == 69
+        assert report["upgrade"]["revision"] == "u8c90123efab"
+        assert report["verified_tables"]["issue_editions"] == 0
+    else:
         assert report["verified_tables"]["issue_editions"] == 1
         assert report["verified_tables"]["issue_edition_identifiers"] == 1
         assert report["verified_tables"]["issue_edition_prices"] == 2

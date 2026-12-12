@@ -963,6 +963,12 @@ and runs serially. It never accepts a URL for an existing database. It prints
 the image revision, PostgreSQL and host driver versions. A skipped, absent or
 deselected required case is a failure.
 
+Both majors require the current-schema rehearsal and confirmed copy-only
+rehearsals of populated v1.3.0, historical import and edge backups. Keep the
+originals byte-identical. Verify the original records before starting the
+target and the full current schema after transfer, including retired Story Arc
+IDs. Release qualification must select every parameterized case explicitly.
+
 Both majors must report `target_storage_full` for a confirmed PostgreSQL
 disk-full error during schema initialization or row transfer. The qualification
 case exhausts only a dedicated 16 MiB tmpfs tablespace. It checks that the

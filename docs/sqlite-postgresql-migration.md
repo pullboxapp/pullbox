@@ -128,8 +128,9 @@ and [pg_restore reference](https://www.postgresql.org/docs/16/app-pgrestore.html
 
 3. If a check blocks, follow the message in Pullbox, take a fresh backup, and
    rerun the command. Do not delete SQLite journals or mark recovery records
-   complete by hand. For an older schema, upgrade a separately restored copy
-   first; keep the original backup intact.
+   complete by hand. For `upgrade_required`, review the plan and
+   [rehearse the older backup](#rehearse-an-older-backup). An unknown revision
+   or changed schema cannot use this path. Keep the original backup intact.
 
 An import waiting at Step 3 still blocks migration even if no files are being
 written. In the original SQLite instance, go to **Import > History > Open review**.
@@ -383,6 +384,41 @@ From the stopped source to a working import took 36 to 37 seconds in that test,
 including approval checks. It used local ARM64 Docker, an in-memory PostgreSQL
 data volume and small generated comics. Those times exclude making independent
 backups of the original media and do not predict cutover time on a NAS.
+
+### Rehearse an older backup
+
+If the rehearsal reports **upgrade_required**, nothing has been transferred.
+The source check and rehearsal recognize the v1.3.0 schema and selected later
+schemas, including the edge schema at `p3d456789abc`. They check the actual
+layout, integrity, relationships and unfinished work, not just the version.
+For a ZIP, the reported Pullbox version comes from its manifest. For a raw
+database, use the schema revision to identify the source.
+
+1. Review the source revision, database SHA-256 and ordered migrations in
+   `upgrade_plan`. The estimated space on the rehearsal host is three times
+   the database size plus 256 MiB for the copy, rebuild and journal. Allow
+   separate space for ZIP extraction and the temporary PostgreSQL database.
+2. Only if the plan matches the intended backup, repeat the same command with
+   `--confirm-upgrade` and the exact `upgrade_plan.confirmation` value:
+
+   ```sh
+   python scripts/rehearse_postgres_transfer.py --backup /path/to/pullbox_backup.zip --postgres-major 16 --confirm-upgrade CONFIRMATION
+   ```
+
+3. Check `rehearsal_passed`, `upgrade` and `verified_tables`. The first
+   comparison checks every original table and column on a private temporary
+   SQLite copy. Known changes such as normalizing issue types and suggestion
+   status labels or preserving accepted age ratings are counted separately.
+   New tables and their row counts are listed. A missing row, unexpected change
+   or blocked operation stops the rehearsal before PostgreSQL starts. The second
+   comparison checks the complete upgraded library against PostgreSQL.
+
+The confirmation is specific to the database bytes and migration steps.
+If either changes, inspect again. The upgraded copy is removed on exit.
+Neither the original backup nor the running SQLite instance is upgraded.
+For a real migration, upgrade a separately restored SQLite instance first,
+verify it, and make a fresh stopped-source capture from that instance.
+The rehearsal report cannot replace a source capture or first-start approval.
 
 ## Keep an offline staging copy
 

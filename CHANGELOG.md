@@ -218,6 +218,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Rehearse a SQLite library transfer](docs/sqlite-postgresql-migration.md#rehearse-a-copy)
   against a disposable PostgreSQL 16 or 18 database. The rehearsal verifies
   records and relationships without changing your files or switching databases.
+- [Rehearse an older SQLite backup](docs/sqlite-postgresql-migration.md#rehearse-an-older-backup)
+  after reviewing the upgrade plan. Pullbox upgrades a temporary copy and
+  checks your original records before transferring anything to PostgreSQL.
 - Before a PostgreSQL migration, you can now [check the destination](docs/sqlite-postgresql-migration.md#check-the-destination)
   without changing it. Pullbox explains when a database is occupied, shared, or
   unsuitable. Neither the source nor the target command switches your live library.

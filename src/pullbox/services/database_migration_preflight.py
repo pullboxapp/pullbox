@@ -16,19 +16,25 @@ from pullbox import __version__
 from pullbox.models import Base
 from pullbox.models.issue import IssueType
 from pullbox.services.migration_backup_input import BackupInputError, database_snapshot
+from pullbox.services.migration_upgrade import UpgradePlan, plan_upgrade
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 SOURCE_REVISION = "u8c90123efab"
-# Fingerprints from empty, Alembic-migrated SQLite databases. Older snapshots
-# can transfer without a rewrite if their actual classifications are canonical.
+# Shape fingerprints from clean Alembic upgrades. Only the current revision
+# can pass preflight; historical fingerprints admit a copy-only upgrade plan.
 _PREVIOUS_LAYOUT = "e7cba84ac733597272281907576d8c689dc1db888b33f15e9c91f0112ebe0d66"
 _SQLITE_LAYOUTS = {
     SOURCE_REVISION: "04d0228dd5404e6799958cd0e3b04324c3744424ef20d6996333160efca0feab",
+    "t7b89012defa": "fbe6d05c28032f1e602dbbdcaa0e92b174f72617857a6028691284e64f3daff2",
+    "s6a78901cdef": "8e5f88f006452f53b92e4b2b27b291f9c09b0fb6ca5551d89156389c77efad97",
+    "r5f67890bcde": "476b38b1ea07d2b2b3e7c800ee4c38b45b8dfec992f403c7023373fa2c5247d5",
+    "q4e56789abcd": "085985140f6f6d54557a8eb41dfdb10ca6b3d3cccb3d0a266f35410d229c2728",
     "p3d456789abc": "d0349255ba2d818481963d88ff371487866cd8eda447d4ab4fd776eb45f91721",
     "o2c3456789ab": _PREVIOUS_LAYOUT,
     "n1b23456789a": _PREVIOUS_LAYOUT,
+    "n5h6i7j8k901": "2b3e348156b4d1e70b24af07f3bbae61b907301ba504dd87dc76e6cf3e6c1e97",
 }
 _NEXT = (
     "Source inspection only. Live writer shutdown, storage, secrets, PostgreSQL "
@@ -51,6 +57,12 @@ _BLOCKERS = {
         "never the original."
     ),
     "schema_mismatch": "The source layout is not recognized. Do not transfer this backup.",
+    "upgrade_required": (
+        "An older SQLite schema needs a rehearsal on a temporary upgraded copy. "
+        "Review the plan before confirming. Keep the original backup."
+    ),
+    "upgrade_space": "Not enough temporary disk space to safely upgrade a copy of this backup.",
+    "upgrade_unavailable": "Could not verify the upgrade steps. Use a complete Pullbox checkout.",
     "foreign_key_violation": "Broken database relationships. Investigate on a separate copy.",
     "inspection_io": "Check input permissions and temporary disk space, then retry.",
 }
@@ -139,9 +151,10 @@ class PreflightReport:
     source_checks_passed: bool = False
     cutover_ready: bool = False
     next_step: str = _NEXT
+    upgrade_plan: UpgradePlan | None = None
 
 
-def _layout_digest(db: sqlite3.Connection) -> str:
+def _verified_tables(db: sqlite3.Connection, revision: str) -> set[str]:
     tables = set(Base.metadata.tables) | {"alembic_version"}
     public = {
         name
@@ -149,7 +162,8 @@ def _layout_digest(db: sqlite3.Connection) -> str:
         if schema == "main" and not name.startswith("sqlite_") and kind == "table"
     }
     if (
-        public != tables
+        not public.issubset(tables)
+        or (revision == SOURCE_REVISION and public != tables)
         or db.execute(
             "SELECT 1 FROM sqlite_schema WHERE type NOT IN ('table','index') LIMIT 1"
         ).fetchone()
@@ -160,7 +174,7 @@ def _layout_digest(db: sqlite3.Connection) -> str:
     ):
         raise BackupInputError("schema_mismatch")
     shape: list[object] = []
-    for name in sorted(tables):
+    for name in sorted(public):
         columns = db.execute(
             'SELECT name,upper(type),"notnull",dflt_value,pk,hidden '
             "FROM pragma_table_xinfo(?) ORDER BY cid",
@@ -184,7 +198,9 @@ def _layout_digest(db: sqlite3.Connection) -> str:
             ).fetchone()
             indexes.append(json.dumps([unique, origin, partial, keys, ddl[0] if ddl else None]))
         shape.append([name, columns, sorted(groups.values(), key=str), sorted(indexes)])
-    return hashlib.sha256(json.dumps(shape).encode()).hexdigest()
+    if hashlib.sha256(json.dumps(shape).encode()).hexdigest() != _SQLITE_LAYOUTS[revision]:
+        raise BackupInputError("schema_mismatch")
+    return public - {"alembic_version"}
 
 
 def inspect_snapshot_connection(db: sqlite3.Connection, report: PreflightReport) -> None:
@@ -203,11 +219,13 @@ def inspect_snapshot_connection(db: sqlite3.Connection, report: PreflightReport)
         and re.fullmatch(r"[a-z0-9]{12}", versions[0][0])
     ):
         report.source_revision = versions[0][0]
-    if report.source_revision is None or report.source_revision not in _SQLITE_LAYOUTS:
+    revision = report.source_revision
+    if revision is None or revision not in _SQLITE_LAYOUTS:
         raise BackupInputError("unsupported_revision")
-    if _layout_digest(db) != _SQLITE_LAYOUTS[report.source_revision]:
-        raise BackupInputError("schema_mismatch")
+    tables = _verified_tables(db, revision)
     names = tuple(kind.name for kind in IssueType)
+    if revision in {"n5h6i7j8k901", "n1b23456789a", "o2c3456789ab"}:
+        names += tuple(kind.value for kind in IssueType)
     if db.execute(
         "SELECT 1 FROM issues WHERE issue_type NOT IN ("
         + ",".join("?" for _ in names)
@@ -235,10 +253,13 @@ def inspect_snapshot_connection(db: sqlite3.Connection, report: PreflightReport)
     inventory = {
         name: select(func.count()).select_from(table)
         for name, table in sorted(Base.metadata.tables.items())
+        if name in tables
     }
     for name, query in inventory.items():
         report.tables[name] = db.execute(str(query)).fetchone()[0]
     for name, (predicate, action) in _WORK.items():
+        if name not in inventory:
+            continue  # Only a verified legacy schema can lack these journals.
         count = db.execute(str(inventory[name].where(predicate))).fetchone()[0]
         if count:
             if name == "import_jobs":
@@ -254,6 +275,14 @@ def inspect_snapshot_connection(db: sqlite3.Connection, report: PreflightReport)
                     )
                     action = f"{guidance} {action}" if reviews < count else guidance
             report.blockers[name] = f"{count} outstanding. {action} Then take a fresh backup."
+    if revision != SOURCE_REVISION and not report.blockers:
+        report.blockers["upgrade_required"] = _BLOCKERS["upgrade_required"]
+
+
+def inspection_plan(snapshot: Path, report: PreflightReport) -> None:
+    """An upgrade plan is never a passed source check or staging approval."""
+    if report.source_revision and set(report.blockers) == {"upgrade_required"}:
+        report.upgrade_plan = plan_upgrade(snapshot, report.source_revision, SOURCE_REVISION)
 
 
 def inspect_migration_backup(path: Path, *, configured_url: str) -> PreflightReport:
@@ -266,6 +295,7 @@ def inspect_migration_backup(path: Path, *, configured_url: str) -> PreflightRep
             uri = snapshot.as_uri() + "?mode=ro&immutable=1"
             with closing(sqlite3.connect(uri, uri=True)) as db:
                 inspect_snapshot_connection(db, report)
+                inspection_plan(snapshot, report)
     except BackupInputError as exc:
         code = str(exc)
         report.blockers[code] = _BLOCKERS[code]
@@ -273,5 +303,7 @@ def inspect_migration_backup(path: Path, *, configured_url: str) -> PreflightRep
         report.blockers["invalid_database"] = _BLOCKERS["invalid_database"]
     except OSError:
         report.blockers["inspection_io"] = _BLOCKERS["inspection_io"]
+    if set(report.blockers) != {"upgrade_required"}:
+        report.upgrade_plan = None
     report.source_checks_passed = not report.blockers
     return report

@@ -440,6 +440,18 @@ def main() -> None:
                 )
             for reason in report.blockers.values():
                 print(f"- {reason}")
+            if plan := report.upgrade_plan:
+                if report.backup_version:
+                    print(f"Backup created by Pullbox {report.backup_version}")
+                print("Pending migrations on a temporary copy:")
+                for revision in plan.revisions:
+                    print(f"- {revision}: {plan.descriptions[revision]}")
+                print(
+                    f"Temporary space: {plan.required_bytes:,} bytes estimated; "
+                    f"{plan.available_bytes:,} available here."
+                )
+                print(f"Backup database SHA-256: {plan.source_sha256}")
+                print(f"Rehearsal only: add --confirm-upgrade {plan.confirmation}")
             print(report.next_step)
         if not report.source_checks_passed:
             sys.exit(1)
