@@ -243,8 +243,18 @@ class SABnzbdClient:
 
         # Check history
         history_data = await self._request({"mode": "history", "limit": 50})
-        for slot in history_data.get("history", {}).get("slots", []):
+        history = history_data.get("history", {})
+        postprocessing = _safe_int(history.get("ppslots")) or 0
+        for index, slot in enumerate(history.get("slots", [])):
             if slot.get("nzo_id") == external_id:
+                # SABnzbd prepends live post-processing slots to history. A slot
+                # can say Completed before the database publishes final storage.
+                if (
+                    slot.get("status") == "Completed"
+                    and not slot.get("storage")
+                    and (slot.get("loaded") is True or index < postprocessing)
+                ):
+                    return self._map_history_slot({**slot, "status": "Finalizing"})
                 return self._map_history_slot(slot)
 
         raise SABnzbdError(f"Download not found: {external_id}")
@@ -399,6 +409,7 @@ class SABnzbdClient:
 
         # Post-processing phases appear in history, not queue
         _history_post_phases = {
+            "Finalizing",
             "Repairing",
             "Extracting",
             "Verifying",

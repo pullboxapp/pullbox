@@ -288,6 +288,51 @@ class TestDownloadStatus:
             "limit": 50,
         }
 
+    async def test_completed_postproc_slot_waits_for_final_storage(self) -> None:
+        client = _make_client()
+        slot = {
+            "nzo_id": "nzo-53",
+            "name": "Absolute Batman 025",
+            "status": "Completed",
+            "path": "/staging/incomplete/Absolute Batman 025",
+            "loaded": True,
+            "storage": "",
+        }
+        final_path = "/data/download/Absolute Batman 025/Absolute Batman 025.cbz"
+        stored = {**slot, "loaded": False, "storage": final_path}
+        client._request = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[
+                {"queue": {"slots": []}},
+                {"history": {"ppslots": 1, "slots": [slot]}},
+                {"queue": {"slots": []}},
+                {"history": {"ppslots": 1, "slots": [{**slot, "nzo_id": "other"}, stored]}},
+            ]
+        )
+
+        pending = await client.get_download_status("nzo-53")
+        assert pending.state == "finalizing"
+        assert pending.client_state == "Finalizing"
+        assert pending.downloaded_path is None
+        finished = await client.get_download_status("nzo-53")
+        assert finished.state == "completed"
+        assert finished.downloaded_path == final_path
+        await client.close()
+
+    async def test_finished_history_without_storage_does_not_wait_forever(self) -> None:
+        client = _make_client()
+        slot = {"nzo_id": "done", "status": "Completed", "storage": "", "loaded": False}
+        client._request = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[
+                {"queue": {"slots": []}},
+                {"history": {"ppslots": 0, "slots": [slot]}},
+            ]
+        )
+
+        finished = await client.get_download_status("done")
+        assert finished.state == "completed"
+        assert finished.downloaded_path is None
+        await client.close()
+
     async def test_get_download_status_raises_when_missing_from_queue_and_history(self) -> None:
         client = _make_client()
         client._request = AsyncMock(  # type: ignore[method-assign]
