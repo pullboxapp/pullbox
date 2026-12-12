@@ -28,6 +28,7 @@ _MAIN_SHELL_ASSET_PATHS = (
     _STATIC_DIR / "js" / "series-metadata-editor.js",
     _STATIC_DIR / "js" / "series-metadata-propagation.js",
     _STATIC_DIR / "js" / "issue-file-metadata.js",
+    _STATIC_DIR / "js" / "issue-library-editor.js",
     _STATIC_DIR / "js" / "add-series.js",
     _STATIC_DIR / "js" / "whats-new-find-add.js",
 )

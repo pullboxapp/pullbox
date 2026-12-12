@@ -888,6 +888,20 @@ async def test_arc_editor_compares_verified_details_only_on_request(
     cached = (await client.get(url + "/sources")).json()
     assert cached["sources"][0]["values"]["title"] == "New title"
     assert [call.url.path for call in fixture["calls"]] == ["/api/arc/4/"]
+    row = cached["sources"][0]
+    saved = await client.patch(
+        url,
+        json={
+            "expected_revision": before["revision"],
+            "title": row["values"]["title"],
+            "protection": {"title": True},
+            "selections": {"title": {"source": row["source"], "proof": row["proofs"]["title"]}},
+        },
+        headers=headers,
+    )
+    assert saved.status_code == 200, saved.text
+    assert (await client.get(url)).json()["source_labels"]["title"] == "Metron"
+    assert len(fixture["calls"]) == 1
 
 
 async def test_arc_editor_omits_unsupported_catalogs_and_conflicting_provider_details(

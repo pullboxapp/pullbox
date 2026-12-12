@@ -57,10 +57,13 @@ def test_review_preserved_torrent_from_issue(authed_page, seeded_server, tmp_pat
 
 
 def apply_page_count_review(page, managed, original, members, notice):
+    expect(notice).to_contain_text("Write file metadata")
+    expect(notice).to_contain_text("Advanced fields")
+    page.get_by_role("button", name="Write file metadata", exact=True).click()
     with page.expect_response("**/metadata-editor/preview") as initial:
-        page.get_by_role("button", name="Edit metadata", exact=True).click()
+        page.get_by_role("button", name="Advanced fields", exact=True).click()
     assert initial.value.ok, initial.value.text()
-    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog = page.get_by_role("dialog", name="Write file metadata")
     dialog.get_by_role("button", name="All fields", exact=True).click()
     _source(page, dialog, "Catalog page count", "Enter correction")
     dialog.get_by_label("New Catalog page count", exact=True).fill("2")

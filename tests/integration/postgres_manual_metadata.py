@@ -102,11 +102,12 @@ async def exercise(page, library, sql, db):
     await page.goto("/issues/10001")
     await refresh_issue()
     assert sql(db, "SELECT title FROM issues WHERE id=10001") == "Title from GCD"
+    await page.get_by_role("button", name="Write file metadata", exact=True).click()
     async with page.expect_response("**/issues/10001/metadata-editor/preview") as response:
-        await page.get_by_role("button", name="Edit metadata", exact=True).click()
+        await page.get_by_role("button", name="Advanced fields", exact=True).click()
     result = await response.value
     assert result.ok, await result.text()
-    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog = page.get_by_role("dialog", name="Write file metadata")
     await dialog.get_by_role("button", name="All fields", exact=True).click()
     await dialog.get_by_label("Update Title", exact=True).check()
     await dialog.get_by_role("button", name="Value source for Title").click()
@@ -206,8 +207,9 @@ async def exercise(page, library, sql, db):
         assert fromstring(archive.read("MetronInfo.xml")).findtext("StoreDate") == "2024-11-20"
 
     async def review_date(choice):
-        await page.get_by_role("button", name="Edit metadata", exact=True).click()
-        editor = page.get_by_role("dialog", name="Edit issue metadata")
+        await page.get_by_role("button", name="Write file metadata", exact=True).click()
+        await page.get_by_role("button", name="Advanced fields", exact=True).click()
+        editor = page.get_by_role("dialog", name="Write file metadata")
         await editor.get_by_role("button", name="All fields", exact=True).click()
         await editor.get_by_label("Update Store date", exact=True).check()
         await editor.get_by_role("button", name="Value source for Store date").click()

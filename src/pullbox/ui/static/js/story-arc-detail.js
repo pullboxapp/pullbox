@@ -135,6 +135,7 @@ function storyArcMetadataEditor(id) {
       for (const field of this.changes()) {
         const draft = this.drafts[field.key];
         if (draft.source !== "unchanged") body[field.key] = draft.value;
+        if (draft.selection) (body.selections ??= {})[field.key] = draft.selection;
         body.protection[field.key] = this.locked(field);
       }
       this.busy = true; this.saving = true; this.error = "";

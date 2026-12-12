@@ -10,6 +10,88 @@ from tests.e2e.accessibility import assert_no_axe_violations
 pytestmark = pytest.mark.e2e
 
 
+def test_advanced_fields_belong_to_file_writer_and_keep_drafts_separate(authed_page, seeded_server):
+    page = authed_page
+    errors, advanced, writes = [], [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    basic = {
+        "file_id": 1,
+        "file_name": "Issue.cbz",
+        "ready": True,
+        "unchanged": False,
+        "review_key": "a" * 64,
+        "changes": [],
+    }
+
+    def preview(route):
+        advanced.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                **basic,
+                "review_key": "b" * 64,
+                "editor_changed": bool(advanced[-1]["edits"]),
+                "editor_fields": [
+                    {
+                        "key": "issue.notes",
+                        "label": "Notes",
+                        "input_type": "textarea",
+                        "current": "Original",
+                        "options": [{"source": "library", "value": "Original"}],
+                        "differs": True,
+                        "editable": True,
+                    }
+                ],
+            }
+        )
+
+    def write(route):
+        writes.append(route.request.post_data_json)
+        route.abort()
+
+    page.route("**/issues/1/file-metadata/preview", lambda route: route.fulfill(json=basic))
+    page.route("**/issues/1/metadata-editor/preview", preview)
+    page.route("**/issues/1/*/write", write)
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    library = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(library.get_by_label("Library and comic file")).to_be_enabled()
+    expect(library.get_by_role("button", name="Review file fields")).to_have_count(0)
+    expect(library.get_by_role("button", name="Advanced fields")).to_have_count(0)
+    library.get_by_role("button", name="Close", exact=True).click()
+    advanced.clear()
+    trigger = page.get_by_role("button", name="Write file metadata", exact=True)
+    trigger.click()
+    dialog = page.get_by_role("dialog", name="Write file metadata")
+    toggle = dialog.get_by_role("button", name="Advanced fields", exact=True)
+    write_both = dialog.get_by_role("button", name="Write both metadata files")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(write_both).to_be_enabled()
+    expect(dialog.get_by_role("button", name="All fields")).to_be_hidden()
+    assert not advanced
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    dialog.get_by_label("Update Notes", exact=True).check()
+    dialog.get_by_role("button", name="Value source for Notes").click()
+    page.get_by_role("option", name="Enter correction", exact=True).click()
+    notes = dialog.get_by_label("New Notes", exact=True)
+    notes.fill("Only on explicit approval")
+    toggle.click()
+    expect(notes).to_be_hidden()
+    expect(write_both).to_be_disabled()
+    toggle.click()
+    expect(notes).to_have_value("Only on explicit approval")
+    dialog.get_by_role("button", name="Update preview").click()
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+    assert advanced[-1] == {
+        "edits": {"notes": {"source": "custom", "value": "Only on explicit approval"}}
+    }
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    trigger.click()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(write_both).to_be_enabled()
+    assert not writes and not errors
+
+
 @pytest.mark.parametrize("accepted", [False, True], ids=["not-recorded", "queued"])
 def test_lost_issue_edit_response_checks_the_exact_job(
     authed_page, seeded_server, accepted, tmp_path
@@ -59,8 +141,9 @@ def test_lost_issue_edit_response_checks_the_exact_job(
     page.route("**/metadata-editor/preview", preview)
     page.route("**/metadata-editor/write", write)
     page.goto(f"{seeded_server}/issues/1")
-    page.get_by_role("button", name="Edit metadata", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    page.get_by_role("button", name="Write file metadata", exact=True).click()
+    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Write file metadata")
     dialog.get_by_label("Update Title", exact=True).check()
     dialog.get_by_role("button", name="Update preview").click()
     apply = dialog.get_by_role("button", name="Apply selected changes")
@@ -349,9 +432,10 @@ def test_editor_select_preview_apply_and_validation_retention(
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(f"{seeded_server}/issues/1")
     page.evaluate("theme => applyTheme(theme)", theme)
-    trigger = page.get_by_role("button", name="Edit metadata", exact=True)
+    trigger = page.get_by_role("button", name="Write file metadata", exact=True)
     trigger.click()
-    dialog = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
+    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Write file metadata", exact=True)
     expect(dialog).to_be_visible()
     expect(dialog.get_by_text("No differences to review.")).to_be_visible()
     pages = dialog.get_by_role("group", name="ComicInfo page annotations", exact=True)

@@ -65,7 +65,10 @@ cached LOCG release data, embedded XML, or a value calculated by Pullbox (such
 as issue count). Every editable field shows this line. Saved manual corrections
 show **Custom**, whether locked or unlocked. Blank fields and values without
 a recorded source show **None**. Editing or previewing a new value does not
-change the source shown for the currently saved value.
+change the source shown for the currently saved value. **Selected source**
+identifies a pending provider or `series.json` choice. Saving that choice
+records its source even if the text already matched. A further manual edit
+removes that selection; locking and unlocking do not.
 
 GCD Local and GCD API notes are plain text in the editor, the compiled preview
 and the written `series.json`. For example, `R&D` stays `R&D` and a literal

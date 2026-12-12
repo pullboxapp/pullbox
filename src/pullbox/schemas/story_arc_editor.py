@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
+from pullbox.schemas.metadata_sources import EditorSelection
+
 type ArcEditorField = Literal["title", "description", "publisher"]
 
 
@@ -15,6 +17,7 @@ class ArcEditorPatch(BaseModel):
     description: str | None = Field(default=None, max_length=200000)
     publisher: str | None = Field(default=None, max_length=255)
     protection: dict[ArcEditorField, StrictBool] = Field(default_factory=dict)
+    selections: dict[ArcEditorField, EditorSelection] = Field(default_factory=dict)
 
     @field_validator("title", "publisher", "description")
     @classmethod

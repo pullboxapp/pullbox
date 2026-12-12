@@ -11,6 +11,7 @@
         <span x-show="!identities.length" class="text-sm text-pb-text-sec">No verified provider links yet.</span>
       </div>
     {% else %}
+      {% include "partials/issue_library_editor.html" %}
       {% if can_edit_file_metadata %}
         {% include "partials/issue_file_metadata.html" %}
       {% endif %}

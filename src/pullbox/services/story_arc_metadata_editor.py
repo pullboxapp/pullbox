@@ -23,7 +23,11 @@ from pullbox.services.metadata_baselines import (
     load_metadata_baseline,
     save_metadata_baselines,
 )
-from pullbox.services.metadata_editor_origins import origin_label
+from pullbox.services.metadata_editor_origins import (
+    origin_label,
+    retained_source,
+    verified_selection,
+)
 from pullbox.services.story_arc_catalog_persistence import publisher_id
 from pullbox.services.story_arc_service import (
     StoryArcConflictError,
@@ -77,6 +81,11 @@ async def arc_metadata_editor(
         or (previous and getattr(previous.values, key) != current[key])
     }
     protection = patch.protection if patch else {}
+    selections = patch.selections if patch else {}
+    if patch and any(
+        key not in patch.model_fields_set or not getattr(patch, key) for key in selections
+    ):
+        raise StoryArcConflictError("Select a value for each chosen source.")
     changed = {
         key: getattr(patch, key)
         for key in FIELDS
@@ -84,9 +93,11 @@ async def arc_metadata_editor(
     }
     if (protected & changed.keys()) - protection.keys():
         raise StoryArcConflictError("Unlock protected fields before changing their values.")
-    edited = set(changed) | {
-        key for key, value in protection.items() if value != (key in protected)
-    }
+    edited = (
+        set(changed)
+        | set(selections)
+        | {key for key, value in protection.items() if value != (key in protected)}
+    )
     if edited:
         identities = await verified_arc_identities(session, arc_id)
         if previous and not set(previous.identities).issubset(identities):
@@ -113,7 +124,17 @@ async def arc_metadata_editor(
         now = datetime.now(UTC)
         current.update(changed)
         for key in sorted(edited):
-            protect = protection.get(key, False)
+            protect = protection.get(key, key in protected)
+            copied_from = None
+            if key in selections:
+                try:
+                    copied_from = verified_selection(
+                        selections[key], KIND, arc_id, key, current[key] or "", identities
+                    )
+                except ValueError as exc:
+                    raise StoryArcConflictError(str(exc)) from exc
+            elif previous and getattr(previous.values, key) == current[key]:
+                copied_from = retained_source(origins.get(key))
             if protect:
                 protected.add(key)
             else:
@@ -124,6 +145,7 @@ async def arc_metadata_editor(
                 observed_at=now,
                 user_override=protect,
                 provider_managed=not protect,
+                copied_from=copied_from,
             )
         snapshot = MetadataSnapshot(
             **(
@@ -145,6 +167,12 @@ async def arc_metadata_editor(
         origin = origins.get(key)
         if not current[key]:
             labels[key] = None
+        elif (
+            origin
+            and origin.copied_from
+            and (key in edited or (previous and getattr(previous.values, key) == current[key]))
+        ):
+            labels[key] = origin_label(origin)
         elif key in protected or (origin and origin.provider_managed):
             labels[key] = "Custom"
         else:

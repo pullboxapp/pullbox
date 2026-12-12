@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Self, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks
@@ -12,6 +12,7 @@ from pullbox.schemas.metadata_issue_universes import (
     IssueUniverseEntry,
     IssueUniverseList,
 )
+from pullbox.schemas.metadata_sources import EditorSelection
 
 type EditorConflictField = Literal[
     "xml.Web",
@@ -151,8 +152,22 @@ EDITOR_XML_FIELDS: dict[EditorXmlField, EditorConflictField] = {
 }
 
 
+LIBRARY_ISSUE_FIELDS = ("title", "description", "cover_date", "store_date", "page_count", "credits")
+
+
+class IssueLibraryRead(BaseModel):
+    revision: str
+    values: dict[str, str]
+    source_labels: dict[str, str]
+    protected_fields: list[str]
+
+
 class IssueMetadataEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    # Omission preserves both the legacy protection policy and saved review hashes.
+    protect: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
+    selection: EditorSelection | None = Field(default=None, exclude_if=lambda v: v is None)
 
     source: Literal[
         "library", "ComicInfo.xml", "MetronInfo.xml", "custom", "clear", "reset", "isbn", "upc"
@@ -168,6 +183,8 @@ class IssueMetadataEdit(BaseModel):
 
     @model_validator(mode="after")
     def explicit_custom_value(self) -> Self:
+        if self.selection is not None and (self.source != "custom" or self.protect is None):
+            raise ValueError("Only a copied issue value can carry a source selection.")
         if (self.source == "custom") != (self.value is not None):
             raise ValueError("Only a custom correction accepts a value. Use Clear to remove one.")
         return self
@@ -175,6 +192,10 @@ class IssueMetadataEdit(BaseModel):
 
 class IssueMetadataEditorReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    library_revision: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None
+    )
 
     edits: dict[EditableIssueField, IssueMetadataEdit] = Field(
         default_factory=dict, max_length=len(get_args(EditableIssueField.__value__))
@@ -196,6 +217,13 @@ class IssueMetadataEditorReview(BaseModel):
     @model_validator(mode="after")
     def matching_input_types(self) -> Self:
         for field, edit in self.edits.items():
+            if edit.protect is not None and (
+                field not in LIBRARY_ISSUE_FIELDS
+                or not self.library_revision
+                or edit.source not in {"custom", "clear", "library", "reset"}
+                or (edit.source == "reset" and edit.protect)
+            ):
+                raise ValueError("Invalid refresh protection for this field.")
             if edit.source in ("isbn", "upc") and field != "gtin":
                 raise ValueError("Only the ComicInfo barcode can use a Metron ISBN or UPC.")
             if edit.source != "custom":
@@ -245,6 +273,7 @@ class IssueMetadataEditorApproval(IssueMetadataEditorReview):
 class IssueMetadataEditorOption(BaseModel):
     source: str
     value: str
+    proof: str | None = Field(default=None, exclude_if=lambda v: v is None)
     selectable: bool = True
 
 

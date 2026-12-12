@@ -109,7 +109,11 @@ function seriesMetadataEditor(seriesId) {
     choices(field) {
       const name = field.key.slice(7), files = this.fileChoices[field.key] || [];
       const choices = this.providerChoices(name);
-      for (const file of files) choices.push({ key: file.token, label: files.length > 1 ? file.label : "series.json", value: file.value, titles: file.titles });
+      for (const file of files) choices.push({
+        key: file.token, label: files.length > 1 ? file.label : "series.json",
+        value: file.value, titles: file.titles,
+        selection: file.proof ? {source: "series.json", proof: file.proof} : null,
+      });
       if (files.some(file => file.value !== field.current) && this.mode !== "library_only") {
         choices.push({ key: "library", label: "Library", value: field.current, titles: field.title_draft, library: true });
       }
@@ -133,6 +137,7 @@ function seriesMetadataEditor(seriesId) {
           if (field.input_type === "titles") value = value.map(row => ({ name: row.name.trim(), language: row.language.trim().toLowerCase() }));
           if (field.input_type === "number" && String(value).trim() && Number.isSafeInteger(Number(value))) value = Number(value);
           edit = { action: "set", value: value };
+          if (draft.selection) edit.selection = draft.selection;
         } else if (["library", "clear", "reset"].includes(source)) edit = { action: source };
         else edit = { action: "sidecar", source };
         if (source !== "reset" && !this.locked(field, draft)) edit.protect_from_refresh = false;

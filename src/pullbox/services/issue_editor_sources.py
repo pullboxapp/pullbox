@@ -1,0 +1,158 @@
+"""Issue editor comparisons: exact linked details, never a search or a refresh."""
+
+import asyncio
+from datetime import UTC, datetime
+from html import unescape
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
+from pullbox.schemas.metadata_sources import (
+    Comparison,
+    ComparisonSource,
+    MetadataDomain,
+    ProviderIssueRead,
+    SourceCapability,
+    SourceOutcome,
+    SourceStatus,
+)
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
+from pullbox.services.issue_library_editor import issue_editor_state
+from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
+from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_editor_origins import sign_comparison
+from pullbox.services.metadata_read_cache import source_read_cache
+from pullbox.services.metadata_source_notices import source_access_detail
+from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.series_metadata_links import SOURCE_LABELS
+
+
+def _values(profile: ProviderIssueRead) -> dict[str, str]:
+    values = {}
+    for field in LIBRARY_ISSUE_FIELDS:
+        text = display_editor_value(getattr(profile, field))
+        if not text:
+            continue
+        if field == "description" and profile.identity_namespace is IdentityNamespace.GCD:
+            text = unescape(text)
+        try:
+            values[field] = display_editor_value(custom_issue_value(field, text))
+        except ValueError:
+            continue
+    return values
+
+
+async def compare_issue_sources(
+    session: AsyncSession, issue_id: int, *, remote: bool, gcd_api_enabled: bool
+) -> Comparison:
+    before = await issue_editor_state(session, issue_id)
+    member = before.issues[0]
+    links = {ref.namespace: ref.external_id for ref in member.identities}
+    parents = {ref.namespace: ref.external_id for ref in before.series.identities}
+    reader = MetadataSourceRegistry(
+        await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled),
+        gcd_api_enabled=gcd_api_enabled,
+        read_cache=source_read_cache(session),
+        revalidate_reads=remote,
+    )
+    await session.rollback()
+    capability = SourceCapability.ISSUE_DETAILS
+    sources = [
+        source
+        for source in reader.ordered_sources(domain=MetadataDomain.ISSUES)
+        if source.identity_namespace in links
+        and source.identity_namespace in parents
+        and source in reader.factories
+        and capability in reader.factories[source].capabilities
+    ]
+    local = {
+        source
+        for source in sources
+        if SourceCapability.OFFLINE in reader.factories[source].capabilities
+    }
+
+    async def matches(source: MetadataSource, profile: ProviderIssueRead) -> bool:
+        namespace = source.identity_namespace
+        if (
+            profile.source != source
+            or profile.identity_namespace != namespace
+            or profile.external_id != links[namespace]
+            or profile.series_external_id != parents[namespace]
+            or any(
+                ref.entity_kind != MetadataEntityKind.ISSUE
+                or links.get(ref.namespace, ref.external_id) != ref.external_id
+                for ref in profile.cross_identities
+            )
+        ):
+            return False
+        try:
+            if is_gcd_unnumbered(profile):
+                await verify_unnumbered_issue(
+                    reader,
+                    profile,
+                    member.values.issue_number_text,
+                    before.series.values.year_start,
+                )
+                return True
+            return (
+                normalize_issue_number_text(profile.issue_number_text)
+                == member.values.issue_number_text
+            )
+        except ValueError:
+            return False
+
+    async def compare(source: MetadataSource) -> ComparisonSource:
+        external_id = links[source.identity_namespace]
+        row = ComparisonSource(
+            source=source, label=SOURCE_LABELS[source], status=SourceStatus.NOT_QUERIED
+        )
+        unavailable = reader.source_availability(source, capability)
+        retry = None
+        if unavailable:
+            row.status = unavailable
+        elif remote or source in local:
+            result = await reader.issue(source, external_id)
+            row.status = result.status
+            retry = result.retry_after_seconds
+            if row.status == SourceStatus.OK:
+                if result.data and await matches(source, result.data):
+                    row.values = _values(result.data)
+                    row.checked_at = datetime.now(UTC)
+                else:
+                    row.status = SourceStatus.INCOMPATIBLE_RESPONSE
+        elif reader.read_cache:
+            cached = await reader.read_cache.peek_issue(
+                source, reader.runtime[source].policy.revision, external_id
+            )
+            if cached and await matches(source, cached[1]):
+                row.checked_at, row.values, row.status = (
+                    cached[0],
+                    _values(cached[1]),
+                    SourceStatus.OK,
+                )
+        if row.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
+            row.notice = (
+                source_access_detail(
+                    SourceOutcome(source=source, status=row.status, retry_after_seconds=retry)
+                )
+                or "No matching issue values returned."
+            )
+        sign_comparison(
+            row, MetadataEntityKind.ISSUE, issue_id, external_id, parents[source.identity_namespace]
+        )
+        return row
+
+    rows = await asyncio.gather(
+        *(compare(source) for source in sources if not remote or source not in local)
+    )
+    if before != await issue_editor_state(session, issue_id):
+        raise ValueError("This issue changed. Reopen the editor before comparing.")
+    return Comparison(
+        sources=list(rows),
+        can_fetch=any(
+            source not in local and reader.source_availability(source, capability) is None
+            for source in sources
+        ),
+    )

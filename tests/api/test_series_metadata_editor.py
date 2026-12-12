@@ -40,7 +40,7 @@ def endpoint(series_id):
 
 
 async def test_comparison_retains_last_success_but_never_fetches_api_on_open(
-    authenticated_client, sidecar_target, monkeypatch, sec_db
+    authenticated_client, sidecar_target, monkeypatch, sec_db, metadata_queue
 ):
     from pullbox.core.metadata_identity import MetadataSource
     from pullbox.models.metadata_identity import SeriesProviderObservation
@@ -103,6 +103,27 @@ async def test_comparison_retains_last_success_but_never_fetches_api_on_open(
         assert (updated.id, updated.created_at) == original
         assert updated.updated_at >= updated.created_at
     assert not (folder / "series.json").exists()
+    await approve(
+        authenticated_client,
+        series_id,
+        {
+            "mode": "library_only",
+            "edits": {
+                "title": {
+                    "action": "set",
+                    "value": row["values"]["title"],
+                    "selection": {"source": row["source"], "proof": row["proofs"]["title"]},
+                }
+            },
+        },
+    )
+    report = await authenticated_client.post(
+        endpoint(series_id) + "/preview",
+        json={"mode": "library_only"},
+        headers=csrf(authenticated_client),
+    )
+    field = next(f for f in report.json()["editor_fields"] if f["key"] == "series.title")
+    assert field["current_source_label"] == "ComicVine API" and field["overridden"]
 
 
 async def test_comparison_rejects_wrong_identity_and_ignores_unverified_link(
@@ -663,7 +684,8 @@ async def test_copy_json_to_library_only_does_not_bind_or_write_destination(
     metadata = response.json()
     assert metadata["targets"] == [] and metadata["destination_key"] is None
     field = next(f for f in metadata["editor_fields"] if f["key"] == "series.description")
-    selected = next(s["value"] for s in field["sources"] if s["token"] != "library")
+    choice = next(s for s in field["sources"] if s["token"] != "library")
+    selected = choice["value"]
     assert selected == "Copy me"
     file.write_text('{"ComicID":42,"description":"Changed after the selection"}')
     before = file.stat(), file.read_bytes()
@@ -673,13 +695,25 @@ async def test_copy_json_to_library_only_does_not_bind_or_write_destination(
         {
             "mode": "library_only",
             "edits": {
-                "description": {"action": "set", "value": selected, "protect_from_refresh": False}
+                "description": {
+                    "action": "set",
+                    "value": selected,
+                    "protect_from_refresh": False,
+                    "selection": {"source": "series.json", "proof": choice["proof"]},
+                }
             },
         },
     )
     await metadata_queue.dispatch_next()
     async with sec_db() as db:
         assert (await db.get(Series, sid)).description == "Copy me"
+    reopened = await authenticated_client.post(
+        endpoint(sid) + "/preview",
+        json={"mode": "library_only"},
+        headers=csrf(authenticated_client),
+    )
+    saved = next(f for f in reopened.json()["editor_fields"] if f["key"] == "series.description")
+    assert saved["current_source_label"] == "series.json" and not saved["overridden"]
     assert file.stat().st_mtime_ns == before[0].st_mtime_ns
     assert file.read_bytes() == before[1]
 

@@ -193,7 +193,11 @@ def assemble_metadata(
         protected = field in overrides or edited or (prior is not None and prior.user_override)
         chosen = prior or FieldOrigin(field=field, domain=domain, observed_at=now)
         if protected:
-            chosen = FieldOrigin(field=field, domain=domain, observed_at=now, user_override=True)
+            # Keep an explicit source choice on refresh, not on out-of-editor changes.
+            if edited or not (prior and prior.user_override and prior.copied_from):
+                chosen = FieldOrigin(
+                    field=field, domain=domain, observed_at=now, user_override=True
+                )
         elif (fields is None or field in fields) and not any(
             f"archive:{kind.value}:{field}:{reason}" in diagnostics
             for reason in ("disagreement", "current_disagreement")

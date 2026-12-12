@@ -69,6 +69,8 @@ class FileMetadataPreview(BaseModel):
     converts_to_cbz: bool = False
     editor_fields: list[IssueMetadataEditorField] = Field(default_factory=list)
     editor_changed: bool = False
+    editor_file_revision: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    editor_direct_save: bool | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class FileMetadataApproval(FileMetadataReview):

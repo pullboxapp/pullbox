@@ -24,6 +24,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_editor_origins import sign_comparison
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
@@ -189,4 +190,8 @@ async def compare_series_sources(
             )
     if remote:
         await session.commit()
+    for row in rows:
+        sign_comparison(
+            row, MetadataEntityKind.SERIES, series_id, links[row.source.identity_namespace][1]
+        )
     return Comparison(sources=rows, can_fetch=can_fetch)

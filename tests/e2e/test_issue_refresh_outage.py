@@ -47,8 +47,9 @@ def test_issue_refresh_with_missing_preferred_catalog(
     assert refresh().ok
     expect(page.get_by_test_id("issue-description-section")).to_contain_text("Preferred summary")
     assert legacy_snapshot(db_path, folder) == original
-    page.get_by_role("button", name="Edit metadata", exact=True).click()
-    editor = page.get_by_role("dialog", name="Edit issue metadata")
+    page.get_by_role("button", name="Write file metadata", exact=True).click()
+    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    editor = page.get_by_role("dialog", name="Write file metadata")
     editor.get_by_role("button", name="All fields").click()
     editor.get_by_label("Update Title", exact=True).check()
     editor.get_by_role("button", name="Value source for Title", exact=True).click()

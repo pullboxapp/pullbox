@@ -4,6 +4,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
+from pullbox.schemas.metadata_sources import EditorSelection
 from pullbox.schemas.series_publication_titles import (
     SeriesPublicationTitle,
     SeriesPublicationTitles,
@@ -35,9 +36,12 @@ class SeriesMetadataEdit(BaseModel):
     protect_from_refresh: StrictBool | None = Field(default=None, exclude_if=lambda v: v is None)
     value: StrictStr | StrictInt | SeriesPublicationTitles | None = None
     source: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    selection: EditorSelection | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def action_payload(self) -> Self:
+        if self.selection is not None and self.action != "set":
+            raise ValueError("Only a copied series value can carry a source selection.")
         if self.action == "reset" and self.protect_from_refresh is not None:
             raise ValueError("Reset already removes refresh protection.")
         if self.action == "set":
@@ -72,6 +76,7 @@ class SeriesMetadataEditorSource(BaseModel):
     token: str
     label: str
     value: str
+    proof: str | None = Field(default=None, exclude_if=lambda v: v is None)
     titles: tuple[SeriesPublicationTitle, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 

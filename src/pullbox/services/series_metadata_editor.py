@@ -45,7 +45,12 @@ from pullbox.services.library_mutation_coordination import (
 )
 from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
-from pullbox.services.metadata_editor_origins import saved_field_sources
+from pullbox.services.metadata_editor_origins import (
+    choice_proof,
+    retained_source,
+    saved_field_sources,
+    verified_selection,
+)
 from pullbox.services.metadata_entity_values import apply_series_metadata_values
 from pullbox.services.metadata_series_refresh_state import (
     SeriesRefreshState,
@@ -377,7 +382,9 @@ async def prepare_series_editor(
         source_label = field_sources.get(field)
         if missing_metadata_value(current):
             source_label = None
-        elif previous and (previous.user_override or previous.provider_managed):
+        elif (
+            not source_label and previous and (previous.user_override or previous.provider_managed)
+        ):
             # Unlocked editor values remain custom until a provider replaces them.
             source_label = "Custom"
         edit = review.edits.get(type_cast("EditableSeriesField", field))
@@ -409,12 +416,27 @@ async def prepare_series_editor(
                     )
                 values[field] = _validated(field, selected)
             protected_value = edit.action != "reset" and edit.protect_from_refresh is not False
+            copied_from = None
+            if edit.selection:
+                copied_from = verified_selection(
+                    edit.selection,
+                    snapshot.entity_kind,
+                    series_id,
+                    field,
+                    _display(values[field]),
+                    state.series.identities,
+                )
+            elif edit.action in {"library", "reset"}:
+                copied_from = retained_source(previous)
+            elif edit.action == "sidecar":
+                copied_from = "series.json"
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(snapshot.entity_kind, field),
                 observed_at=series.updated_at,
                 user_override=protected_value,
                 provider_managed=not protected_value,
+                copied_from=copied_from,
             )
         choices = (
             [item.value for item in SeriesStatus]
@@ -460,6 +482,13 @@ async def prepare_series_editor(
                             token=token,
                             label=name,
                             value=_display(source[field]),
+                            proof=choice_proof(
+                                snapshot.entity_kind,
+                                series_id,
+                                field,
+                                _display(source[field]),
+                                "series.json",
+                            ),
                             titles=type_cast("tuple[SeriesPublicationTitle, ...]", source[field])
                             if field == "publication_titles"
                             else (),

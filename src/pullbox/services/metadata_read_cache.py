@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
+    ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
     SourceCapability,
@@ -130,7 +131,18 @@ class MetadataReadCache:
             MetadataFetch[ProviderStoryArcRead],
         )
 
-    async def _peek_detail[T: (ProviderSeriesRead, ProviderStoryArcRead)](
+    async def peek_issue(
+        self, source: MetadataSource, revision: int, identifier: str
+    ) -> tuple[datetime, ProviderIssueRead] | None:
+        return await self._peek_detail(
+            source,
+            revision,
+            identifier,
+            SourceCapability.ISSUE_DETAILS,
+            MetadataFetch[ProviderIssueRead],
+        )
+
+    async def _peek_detail[T: (ProviderSeriesRead, ProviderStoryArcRead, ProviderIssueRead)](
         self,
         source: MetadataSource,
         revision: int,

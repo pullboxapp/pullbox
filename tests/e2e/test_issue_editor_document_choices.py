@@ -80,8 +80,9 @@ def test_use_document_for_checked_fields_only(authed_page, seeded_server, docume
     page.route(endpoint + "/preview", preview)
     page.route(endpoint + "/write", write)
     page.goto(f"{seeded_server}/issues/1")
-    page.get_by_role("button", name="Edit metadata", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    page.get_by_role("button", name="Write file metadata", exact=True).click()
+    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Write file metadata")
     shortcut = dialog.get_by_role("button", name="Use " + document, exact=True)
     expect(shortcut).to_be_hidden()
     for label in ("Title", "Page count", "Age rating", "Review"):

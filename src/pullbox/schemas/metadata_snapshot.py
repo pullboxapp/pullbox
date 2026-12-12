@@ -37,7 +37,7 @@ from pullbox.schemas.metadata_issue_links import IssueWebLinks
 from pullbox.schemas.metadata_issue_prices import IssuePriceList
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
 from pullbox.schemas.metadata_labels import IssueLabels, MetronTitleList
-from pullbox.schemas.metadata_sources import MetadataDomain
+from pullbox.schemas.metadata_sources import EditorSource, MetadataDomain
 from pullbox.schemas.series_publication_titles import SeriesPublicationTitles
 
 type EmbeddedDocument = Literal["ComicInfo.xml", "MetronInfo.xml"]
@@ -257,6 +257,8 @@ class FieldOrigin(BaseModel):
     observed_at: AwareDatetime
     user_override: bool = False
     provider_managed: bool = Field(default=False, exclude_if=lambda value: not value)
+    # A manual choice describes where the value came from, not who controls refresh.
+    copied_from: EditorSource | None = Field(default=None, exclude_if=lambda value: value is None)
     derivation: Literal["classification", "lifecycle", "catalog", "normalization"] | None = None
     embedded_documents: tuple[EmbeddedDocument, ...] = ()
     passive_release: PassiveReleaseOrigin | None = None
@@ -297,6 +299,10 @@ class MetadataSnapshot(BaseModel):
                 or origin.field in fields
                 or origin.domain is not field_domain(self.entity_kind, origin.field)
                 or (origin.user_override and origin.source is not None)
+                or (
+                    origin.copied_from is not None
+                    and not (origin.user_override or origin.provider_managed)
+                )
                 or (
                     origin.provider_managed
                     and (

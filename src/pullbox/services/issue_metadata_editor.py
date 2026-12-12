@@ -1,5 +1,7 @@
 """Issue-only field inventory and corrections on an independently bound archive."""
 
+import hashlib
+import json
 from datetime import UTC, date, datetime
 from typing import cast
 from xml.etree.ElementTree import Element
@@ -31,10 +33,12 @@ from pullbox.core.issue_community_rating import (
     shared_score,
 )
 from pullbox.core.issue_notes import UneditableNotesError, document_notes, safe_notes_prose
+from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
+    LIBRARY_ISSUE_FIELDS,
     EditableIssueField,
     EditorXmlField,
     IssueMetadataEdit,
@@ -48,6 +52,7 @@ from pullbox.schemas.metadata_issue_prices import IssuePriceEntry
 from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, selectable_labels
 from pullbox.schemas.metadata_snapshot import (
+    EmbeddedDocument,
     FieldOrigin,
     MetadataSnapshot,
     MetadataValues,
@@ -55,6 +60,7 @@ from pullbox.schemas.metadata_snapshot import (
     field_domain,
     selectable_imprint,
 )
+from pullbox.schemas.metadata_sources import EditorSource
 from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError,
@@ -67,7 +73,12 @@ from pullbox.services.archive_metadata_preservation import (
     preserved_roots,
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
-from pullbox.services.metadata_editor_origins import saved_field_sources
+from pullbox.services.metadata_editor_origins import (
+    choice_proof,
+    retained_source,
+    saved_field_sources,
+    verified_selection,
+)
 from pullbox.services.metadata_series_refresh_state import (
     ISSUE_FIELDS,
     SERIES_FIELDS,
@@ -257,7 +268,46 @@ def _mirrored_edit(
     )
 
 
-def _custom_value(field: str, text: str) -> object:
+def issue_edit_source(
+    state: SeriesRefreshState, field: str, edit: IssueMetadataEdit, previous: FieldOrigin | None
+) -> EditorSource | None:
+    if edit.selection and isinstance(edit.value, str):
+        member = state.issues[0]
+        try:
+            return verified_selection(
+                edit.selection,
+                MetadataEntityKind.ISSUE,
+                member.local_id,
+                field,
+                edit.value,
+                member.identities,
+                state.series.identities,
+            )
+        except ValueError as exc:
+            raise IssueMetadataEditError(str(exc)) from exc
+    if edit.source in {"library", "reset"}:
+        return retained_source(previous)
+    if edit.source in ("ComicInfo.xml", "MetronInfo.xml"):
+        return edit.source
+    return None
+
+
+def issue_library_revision(state: SeriesRefreshState) -> str:
+    """Bind a draft to the saved issue, including edits made outside the editor."""
+    member = state.issues[0]
+    payload = (
+        state.series.local_id,
+        state.series.event_id,
+        member.local_id,
+        member.baseline_revision,
+        member.event_id,
+        member.values.model_dump(mode="json"),
+        [(ref.namespace, ref.external_id, status, rev) for ref, status, rev in member.claims],
+    )
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def custom_issue_value(field: str, text: str) -> object:
     if not text.strip():
         raise IssueMetadataEditError(
             f"Enter a {EDITABLE_FIELDS[field][0].lower()} or choose Clear value."
@@ -413,6 +463,10 @@ def prepare_issue_editor(
 ]:
     """Never use client-supplied source values or adopt unselected descriptive changes."""
     series_state, issue_state = metadata.series, metadata.issues[0]
+    if review.library_revision and review.library_revision != issue_library_revision(metadata):
+        raise IssueMetadataEditError(
+            "This issue changed. Reopen the editor before reviewing the file."
+        )
     issue_sources = saved_field_sources(issue_state)
     series = assembled_series.model_copy(update={"values": series_state.values})
     issue = assembled_issue.model_copy(update={"values": issue_state.values})
@@ -543,7 +597,7 @@ def prepare_issue_editor(
                 values[field] = (
                     edit.value
                     if isinstance(edit.value, tuple)
-                    else _custom_value(field, edit.value or "")
+                    else custom_issue_value(field, edit.value or "")
                 )
             elif edit.source == "clear":
                 values[field] = () if field == "credits" else None
@@ -596,12 +650,14 @@ def prepare_issue_editor(
                 values[field] = options[edit.source]
             else:
                 raise ArchiveMetadataRenderError("choices_changed", field)
+            locked = edit.source != "reset" if edit.protect is None else edit.protect
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(issue.entity_kind, field),
                 observed_at=datetime.now(UTC),
-                user_override=edit.source != "reset",
-                provider_managed=edit.source == "reset",
+                user_override=locked,
+                provider_managed=not locked,
+                copied_from=issue_edit_source(metadata, field, edit, previous),
             )
         if field == "gtin":
             generic = barcode_gtin(
@@ -693,6 +749,18 @@ def prepare_issue_editor(
                         source=source,
                         value=display_editor_value(value),
                         selectable=_selectable(field, value),
+                        proof=choice_proof(
+                            issue.entity_kind,
+                            issue_state.local_id,
+                            field,
+                            display_editor_value(value),
+                            cast("EmbeddedDocument", source),
+                        )
+                        if review.library_revision
+                        and field in LIBRARY_ISSUE_FIELDS
+                        and source in ("ComicInfo.xml", "MetronInfo.xml")
+                        and value
+                        else None,
                     )
                     for source, value in options.items()
                 ],

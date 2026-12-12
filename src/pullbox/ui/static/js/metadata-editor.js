@@ -82,7 +82,10 @@ function metadataEditorControls(endpoint, entity) {
       }
     },
     providerChoices(name) {
-      return this.compared.map(row => ({ key: row.source, label: row.label, value: row.values[name] }))
+      return this.compared.map(row => ({
+        key: row.source, label: row.label, value: row.values[name],
+        selection: row.proofs?.[name] ? {source: row.source, proof: row.proofs[name]} : null,
+      }))
         .filter(option => option.value != null && option.value !== "");
     },
     toggleSources(field, last = false) {
@@ -133,6 +136,12 @@ function metadataEditorControls(endpoint, entity) {
       if (field.input_type === "titles") this.showTitles(true);
       this.directEdit(field);
       if (option.library) draft.source = "library";
+      // A user can correct the saved source without changing the displayed text.
+      if (option.selection) {
+        draft.selection = option.selection;
+        draft.selectionLabel = option.label;
+        draft.source = "custom";
+      }
       this.expandedField = null;
       this.$nextTick(() => document.getElementById("compare-" + field.key)?.focus());
     },
@@ -162,6 +171,8 @@ function metadataEditorControls(endpoint, entity) {
         ? !(empty && !field.title_draft?.length) && JSON.stringify(titles(draft.value)) !== JSON.stringify(titles(field.title_draft?.length ? field.title_draft : [{}]))
         : String(draft.value ?? "") !== String(field.current ?? ""));
       draft.badNumber = badNumber;
+      draft.selection = null;
+      draft.selectionLabel = null;
       draft.source = !changed ? "unchanged" : empty && field.can_clear && !badNumber ? "clear" : "custom";
       this.invalidate?.();
     },

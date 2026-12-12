@@ -51,8 +51,10 @@
   <template x-for="field in fields()" :key="field.key">
     <fieldset class="rounded-lg border border-pb-border min-w-0" :class="[field.input_type === 'titles' ? 'p-2 md:col-span-2' : 'px-4 pb-4 pt-2 space-y-2', field.input_type === 'textarea' && 'md:col-span-2']">
       <legend class="{{ label_type }} px-1" :class="field.input_type === 'titles' && 'sr-only'" x-text="field.label"></legend>
-      <p class="{{ helper_type }}" :class="field.input_type === 'titles' && 'px-2 pb-2'"
-         x-text="'Saved source: ' + (field.current_source_label || 'None')"></p>
+      <p class="{{ helper_type }} flex flex-wrap gap-x-3" :class="field.input_type === 'titles' && 'px-2 pb-2'">
+        <span x-text="'Saved source: ' + (field.current_source_label || 'None')"></span>
+        <span x-show="drafts[field.key]?.selectionLabel" x-text="drafts[field.key]?.selectionLabel ? 'Selected source: ' + drafts[field.key].selectionLabel : ''"></span>
+      </p>
       <p class="{{ helper_type }}" x-show="field.input_type !== 'titles' && field.reason" :id="'editor-reason-' + field.key" x-text="field.reason"></p>
       <template x-if="field.editable && drafts[field.key]">
         <div class="space-y-2">
@@ -67,7 +69,7 @@
                 <textarea class="input-pb w-full min-h-32" :id="'{{ prefix }}-editor-value-' + field.key" rows="5" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy"></textarea>
               </template>
               <template x-if="!field.options.length && !['textarea', 'titles'].includes(field.input_type)">
-                <input class="input-pb w-full" :id="'{{ prefix }}-editor-value-' + field.key" :aria-describedby="field.reason ? 'editor-reason-' + field.key : null" :type="field.input_type === 'number' ? 'number' : 'text'" :step="field.input_type === 'number' ? '1' : null" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy">
+                <input class="input-pb w-full" :id="'{{ prefix }}-editor-value-' + field.key" :aria-describedby="field.reason ? 'editor-reason-' + field.key : null" :type="['number', 'date'].includes(field.input_type) ? field.input_type : 'text'" :step="field.input_type === 'number' ? '1' : null" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy">
               </template>
             </fieldset>
             <button type="button" class="icon-btn shrink-0" x-show="choices(field).length" :id="'compare-' + field.key"

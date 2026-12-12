@@ -69,10 +69,11 @@ def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_p
             has=page.get_by_role("rowheader", name="Summary", exact=True)
         )
         expect(origin.get_by_role("cell")).to_have_text(source)
+        page.get_by_role("button", name="Write file metadata", exact=True).click()
         with page.expect_response("**/metadata-editor/preview") as preview:
-            page.get_by_role("button", name="Edit metadata", exact=True).click()
+            page.get_by_role("button", name="Advanced fields", exact=True).click()
         assert preview.value.ok, preview.value.text()
-        editor = page.get_by_role("dialog", name="Edit issue metadata")
+        editor = page.get_by_role("dialog", name="Write file metadata")
         editor.get_by_role("button", name="All fields").click()
         field = editor.get_by_role("group", name="Summary", exact=True)
         expect(field.get_by_text(f"Saved source: {source}", exact=True)).to_be_visible()

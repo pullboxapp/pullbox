@@ -1,0 +1,318 @@
+"""The shared issue editor keeps the library and reviewed archive destinations distinct."""
+
+import pytest
+from playwright.sync_api import expect
+
+from tests.e2e.accessibility import assert_no_axe_violations
+
+pytestmark = pytest.mark.e2e
+
+
+def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
+    authed_page, seeded_server
+):
+    page = authed_page
+    errors, archive, saves = [], [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on(
+        "request",
+        lambda request: (
+            archive.append(request.url) if "/metadata-editor/preview" in request.url else None
+        ),
+    )
+
+    def library(route):
+        if route.request.method == "PATCH":
+            saves.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "revision": "a" * 64,
+                "values": {"title": "Saved title"},
+                "source_labels": {"title": "Custom"},
+                "protected_fields": ["title"],
+            }
+        )
+
+    page.route("**/issues/2/metadata-editor/library", library)
+    page.goto(f"{seeded_server}/issues/2")
+    trigger = page.get_by_role("button", name="Edit metadata", exact=True)
+    expect(trigger).to_be_visible()
+    trigger.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_text("Library and comic file")).to_have_count(0)
+    title = dialog.get_by_label("New Title", exact=True)
+    expect(title).to_be_disabled()
+    expect(dialog.get_by_text("Saved source: Custom")).to_be_visible()
+    dialog.get_by_role("button", name="Protect Title from refresh").click()
+    title.fill("Draft title")
+    dialog.get_by_role("button", name="Undo Title value change").click()
+    expect(title).to_have_value("Saved title")
+    title.fill("Revised title")
+    expect(dialog.get_by_text("1 unsaved change", exact=True)).to_be_visible()
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Keep editing").click()
+    expect(title).to_have_value("Revised title")
+    dialog.get_by_role("button", name="Close editor").click()
+    page.get_by_role("button", name="Discard changes").click()
+    trigger.click()
+    expect(title).to_be_disabled()
+    expect(title).to_have_value("Saved title")
+    dialog.get_by_role("button", name="Protect Title from refresh").click()
+    title.fill("Saved without a comic")
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).to_be_hidden()
+    assert saves == [
+        {
+            "library_revision": "a" * 64,
+            "edits": {
+                "title": {"source": "custom", "value": "Saved without a comic", "protect": False}
+            },
+        }
+    ]
+    assert not archive and not errors
+
+
+def test_reselecting_identical_locked_credits_corrects_the_source(authed_page, seeded_server):
+    page = authed_page
+    saves = []
+    value = "Daniel Way | writer\nSteve Dillon | artist"
+
+    def library(route):
+        if route.request.method == "PATCH":
+            saves.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "revision": "a" * 64,
+                "values": {"credits": value},
+                "source_labels": {"credits": "GCD Local" if saves else "Custom"},
+                "protected_fields": ["credits"],
+            }
+        )
+
+    page.route("**/issues/2/metadata-editor/library", library)
+    page.route(
+        "**/issues/2/metadata-editor/sources",
+        lambda route: route.fulfill(
+            json={
+                "sources": [
+                    {
+                        "source": "gcd_local",
+                        "label": "GCD Local",
+                        "values": {"credits": value},
+                        "proofs": {"credits": "e" * 64},
+                    }
+                ],
+                "can_fetch": False,
+            }
+        ),
+    )
+    page.goto(f"{seeded_server}/issues/2")
+    trigger = page.get_by_role("button", name="Edit metadata", exact=True)
+    trigger.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    lock = dialog.get_by_role("button", name="Protect Creator credits from refresh")
+    compare = dialog.get_by_role("button", name="Compare Creator credits sources")
+    option = dialog.get_by_role("menuitem", name="GCD Local: Daniel Way")
+    credits = dialog.get_by_label("New Creator credits", exact=True)
+    expect(credits).to_be_disabled()
+    lock.click()
+    compare.click()
+    option.click()
+    expect(dialog.get_by_text("Selected source: GCD Local")).to_be_visible()
+    credits.fill("A manual correction | writer")
+    expect(dialog.get_by_text("Selected source: GCD Local")).to_have_count(0)
+    dialog.get_by_role("button", name="Undo Creator credits value change").click()
+    expect(dialog.get_by_text("Saved source: Custom")).to_be_visible()
+    compare.click()
+    option.click()
+    lock.click()
+    expect(credits).to_have_value(value)
+    expect(dialog.get_by_text("1 unsaved change", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).to_be_hidden()
+    assert saves[0]["edits"] == {
+        "credits": {
+            "source": "custom",
+            "value": value,
+            "protect": True,
+            "selection": {"source": "gcd_local", "proof": "e" * 64},
+        }
+    }
+    trigger.click()
+    expect(dialog.get_by_text("Saved source: GCD Local")).to_be_visible()
+    expect(credits).to_be_disabled()
+
+
+def test_closing_during_issue_file_check_cannot_submit_the_edit(authed_page, seeded_server):
+    page = authed_page
+    pending, writes = [], []
+    plan = {
+        "file_id": 1,
+        "file_name": "Batman.cbz",
+        "ready": True,
+        "editor_file_revision": "a" * 64,
+        "review_key": "b" * 64,
+        "changes": [],
+        "editor_fields": [],
+    }
+
+    def check(route):
+        if route.request.post_data_json["edits"]:
+            pending.append(route)
+        else:
+            route.fulfill(json=plan)
+
+    def write(route):
+        writes.append(route.request.post_data_json)
+        route.abort()
+
+    page.route("**/issues/1/metadata-editor/preview", check)
+    page.route("**/issues/1/metadata-editor/write", write)
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_label("Library and comic file").check()
+    dialog.get_by_label("New Title", exact=True).fill("Draft title")
+    save = dialog.get_by_role("button", name="Save changes", exact=True)
+    with page.expect_request("**/metadata-editor/preview"):
+        save.click()
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Keep editing").click()
+    pending.pop().fulfill(json={**plan, "editor_changed": True, "editor_direct_save": True})
+    expect(save).to_be_enabled()
+    expect(dialog.get_by_label("New Title", exact=True)).to_have_value("Draft title")
+    assert not writes
+
+
+@pytest.mark.parametrize("scenario", ["clean", "extra", "changed", "conflict"])
+def test_issue_save_reviews_only_conflicts_and_unexpected_changes(
+    authed_page, seeded_server, scenario
+):
+    page = authed_page
+    errors, writes, remote, previews = [], [], [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def sources(route):
+        rows = []
+        if route.request.method == "POST":
+            remote.append(True)
+            rows = [
+                {
+                    "source": "metron_api",
+                    "label": "Metron",
+                    "values": {"title": "From Metron"},
+                    "proofs": {"title": "f" * 64},
+                }
+            ]
+        route.fulfill(json={"sources": rows, "can_fetch": True})
+
+    def preview(route):
+        edits = route.request.post_data_json["edits"]
+        previews.append(edits)
+        conflict = scenario == "conflict"
+        route.fulfill(
+            json={
+                "file_id": 1,
+                "file_name": "Batman.cbz",
+                "ready": not conflict,
+                "conflicts": [{"key": "series.issue_count", "label": "Series issue count"}]
+                if conflict
+                else [],
+                "editor_changed": bool(edits),
+                "editor_direct_save": bool(edits) and scenario in {"clean", "changed"},
+                "editor_file_revision": ("d" if edits and scenario == "changed" else "c") * 64,
+                "review_key": "b" * 64,
+                "changes": []
+                if conflict or not edits
+                else [
+                    {
+                        "document": "ComicInfo.xml",
+                        "field": "Title",
+                        "before": "Same title",
+                        "after": "From Metron",
+                    }
+                ],
+                "editor_fields": [
+                    {
+                        "key": "issue.title",
+                        "options": [
+                            {"source": source, "value": "Same title", "selectable": True}
+                            for source in ("ComicInfo.xml", "MetronInfo.xml")
+                        ],
+                    }
+                ],
+            }
+        )
+
+    def write(route):
+        writes.append(route.request.post_data_json)
+        route.fulfill(status=202, json={"job_id": "owned", "state": "QUEUED"})
+
+    page.route("**/issues/1/metadata-editor/sources", sources)
+    page.route("**/issues/1/metadata-editor/preview", preview)
+    page.route("**/issues/1/metadata-editor/write", write)
+
+    def status(route):
+        job = {"id": "owned", "state": "COMPLETED", "percent": 100}
+        route.fulfill(json={"job": job if writes else None})
+
+    page.route("**/issues/1/file-metadata/job*", status)
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_label("Library only", exact=True)).to_be_checked()
+    compare = dialog.get_by_role("button", name="Compare Title sources")
+    compare.click()
+    expect(dialog.get_by_role("menuitem")).to_have_count(2)
+    dialog.get_by_role("menuitem", name="ComicInfo.xml", exact=False).click()
+    title = dialog.get_by_label("New Title", exact=True)
+    expect(title).to_have_value("Same title")
+    assert not remote
+    dialog.get_by_role("button", name="Fetch provider values").click()
+    expect(dialog.get_by_text("Provider comparison finished.")).to_be_visible()
+    expect(title).to_have_value("Same title")
+    compare.click()
+    dialog.get_by_role("menuitem", name="Metron: From Metron").click()
+    expect(title).to_have_value("From Metron")
+    assert_no_axe_violations(
+        page, name="issue-library-editor", include=['[aria-labelledby="issue-editor-title"]']
+    )
+    dialog.get_by_label("Library and comic file").check()
+    save = dialog.get_by_role("button", name="Save changes", exact=True)
+    expect(save).to_be_enabled()
+    save.click()
+    if scenario == "conflict":
+        expect(dialog.get_by_text("The file still has conflicts.", exact=False)).to_be_visible()
+        expect(dialog.get_by_text("Series issue count", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("Use Write file metadata", exact=False)).to_be_visible()
+        expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_disabled()
+        dialog.get_by_role("button", name="Back", exact=True).click()
+        expect(title).to_have_value("From Metron")
+        assert not writes and not errors
+        return
+    if scenario != "clean":
+        expect(dialog.get_by_text("Proposed: From Metron")).to_be_visible()
+        assert not writes
+        dialog.get_by_role("button", name="Back", exact=True).click()
+        expect(title).to_have_value("From Metron")
+        save.click()
+        dialog.get_by_role("button", name="Apply selected changes").click()
+    expect(dialog.get_by_text("Library and comic file saved.")).to_be_visible()
+    assert len(previews) == (2 if scenario == "clean" else 3)
+    assert previews[-1] == writes[0]["edits"]
+    assert len(writes) == 1 and writes[0]["review_key"] == "b" * 64
+    assert writes[0]["edits"] == {
+        "title": {
+            "source": "custom",
+            "value": "From Metron",
+            "protect": False,
+            "selection": {"source": "metron_api", "proof": "f" * 64},
+        }
+    }
+    assert writes[0]["library_revision"] and writes[0]["request_id"]
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    expect(dialog.get_by_label("Library only", exact=True)).to_be_checked()
+    expect(save).to_be_disabled()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(dialog).not_to_be_visible()
+    assert not errors

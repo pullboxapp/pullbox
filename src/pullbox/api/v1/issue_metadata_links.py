@@ -17,6 +17,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataReview,
 )
 from pullbox.schemas.issue_metadata_editor import (
+    IssueLibraryRead,
     IssueMetadataEditorApproval,
     IssueMetadataEditorReview,
 )
@@ -28,10 +29,21 @@ from pullbox.schemas.issue_metadata_links import (
     IssueRefreshRead,
 )
 from pullbox.schemas.metadata_identity_review import IdentityReviewReceiptRead
-from pullbox.schemas.metadata_sources import MetadataFetch, MetadataPage, ProviderIssueRead
+from pullbox.schemas.metadata_sources import (
+    Comparison,
+    MetadataFetch,
+    MetadataPage,
+    ProviderIssueRead,
+)
 from pullbox.schemas.series_metadata_links import SeriesLinkConfirm
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
+from pullbox.services.issue_editor_sources import compare_issue_sources
 from pullbox.services.issue_file_metadata import file_metadata_error, prepare_file_metadata
+from pullbox.services.issue_library_editor import (
+    issue_editor_state,
+    library_read,
+    save_issue_library,
+)
 from pullbox.services.issue_metadata_links import (
     confirm_issue_link,
     issue_link_candidates,
@@ -197,6 +209,55 @@ async def file_job(
     return await file_job_status(session, job)
 
 
+@router.get("/{issue_id}/metadata-editor/library")
+async def read_editor_library(
+    issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser
+) -> IssueLibraryRead:
+    try:
+        return library_read(await issue_editor_state(session, issue_id))
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.patch("/{issue_id}/metadata-editor/library")
+async def update_editor_library(
+    issue_id: LocalId,
+    body: IssueMetadataEditorReview,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+) -> IssueLibraryRead:
+    try:
+        result = await save_issue_library(session, issue_id, body)
+        await session.commit()
+        return result
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/{issue_id}/metadata-editor/sources")
+async def read_editor_sources(
+    issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+) -> Comparison:
+    try:
+        return await compare_issue_sources(
+            session, issue_id, remote=False, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+        )
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/{issue_id}/metadata-editor/sources")
+async def fetch_editor_sources(
+    issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+) -> Comparison:
+    try:
+        return await compare_issue_sources(
+            session, issue_id, remote=True, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+        )
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/{issue_id}/metadata-editor/preview", response_model=FileMetadataPreview)
 async def editor_preview(
     issue_id: LocalId,
@@ -217,7 +278,7 @@ async def editor_write(
     session: DbSession,
     user: InteractiveOperatorUser,
 ) -> dict[str, str]:
-    review = IssueMetadataEditorReview(edits=body.edits)
+    review = IssueMetadataEditorReview(edits=body.edits, library_revision=body.library_revision)
     job_id = _editor_job_id(user.id, issue_id, body.request_id) if body.request_id else None
     config = {
         "issue_id": issue_id,

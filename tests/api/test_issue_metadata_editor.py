@@ -261,8 +261,9 @@ async def test_blank_keep_only_does_not_queue_a_write(authenticated_client, sec_
         assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
+@pytest.mark.parametrize("protect", [None, False, True], ids=["legacy", "unlocked", "locked"])
 async def test_editor_custom_title_writes_both_xml_and_persists_override(
-    authenticated_client, sec_db, tmp_path, monkeypatch
+    authenticated_client, sec_db, tmp_path, monkeypatch, protect
 ):
     import pullbox.api.v1.issue_metadata_links as api
 
@@ -277,6 +278,17 @@ async def test_editor_custom_title_writes_both_xml_and_persists_override(
             issue.description = "Keep this unselected summary."
         endpoint = f"/api/v1/issues/{issue_id}/metadata-editor"
         body = {"edits": {"title": {"source": "custom", "value": "Planet Atmos correction"}}}
+        if protect is not None:
+            current = await authenticated_client.get(endpoint + "/library")
+            assert current.status_code == 200, current.text
+            body["library_revision"] = current.json()["revision"]
+            body["edits"]["title"]["protect"] = protect
+            rejected = await authenticated_client.post(
+                endpoint + "/preview",
+                json={**body, "library_revision": "0" * 64},
+                headers=csrf(authenticated_client),
+            )
+            assert rejected.status_code == 409 and "Reopen the editor" in rejected.text
         before = path.read_bytes()
         preview = await authenticated_client.post(
             endpoint + "/preview", json=body, headers=csrf(authenticated_client)
@@ -311,7 +323,131 @@ async def test_editor_custom_title_writes_both_xml_and_persists_override(
                 select(IssueMetadataBaseline).where(IssueMetadataBaseline.issue_id == issue_id)
             )
             snapshot = MetadataSnapshot.model_validate_json(baseline.snapshot_json)
-            assert any(o.field == "title" and o.user_override for o in snapshot.origins)
+            origin = next(o for o in snapshot.origins if o.field == "title")
+            assert origin.user_override is (protect is not False)
+            assert origin.provider_managed is (protect is False)
+
+
+async def test_shared_editor_direct_save_is_limited_to_requested_changes(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue_id}/metadata-editor"
+        client = authenticated_client
+        headers = csrf(client)
+
+        async def preview(edits):
+            revision = (await client.get(endpoint + "/library")).json()["revision"]
+            body = {"library_revision": revision, "edits": edits}
+            response = await client.post(endpoint + "/preview", json=body, headers=headers)
+            assert response.status_code == 200, response.text
+            return body, response.json()
+
+        title = {"source": "custom", "value": "Initial title", "protect": False}
+        body, first = await preview({"title": title})
+        assert first["ready"] and not first["editor_direct_save"]  # Adds XML documents.
+        submitted = await client.post(
+            endpoint + "/write", json={**body, "review_key": first["review_key"]}, headers=headers
+        )
+        assert submitted.status_code == 202, submitted.text
+        await manager.dispatch_next()
+        before = path.read_bytes()
+        _, opened = await preview({})
+        assert opened["ready"] and not opened["editor_direct_save"]
+        assert opened["editor_file_revision"] != first["editor_file_revision"]
+        edits = {
+            "title": {**title, "value": "Updated title"},
+            "description": {**title, "value": "New summary"},
+            "cover_date": {**title, "value": "2006-05-01"},
+            "store_date": {**title, "value": "2006-04-12"},
+            "page_count": {**title, "value": "32"},
+            "credits": {**title, "value": "New Writer | Writer"},
+        }
+        body, clean = await preview(edits)
+        assert clean["editor_file_revision"] == opened["editor_file_revision"]
+        assert clean["review_key"] != opened["review_key"]
+        assert clean["ready"] and clean["editor_direct_save"], clean["changes"]
+        async with sec_db.begin() as session:
+            issue = await session.get(Issue, issue_id)
+            issue.description = "An unrelated library change not yet in either file."
+        _, extra = await preview({"title": edits["title"]})
+        assert any("Summary" in change["field"] for change in extra["changes"])
+        assert extra["ready"] and not extra["editor_direct_save"]
+        stale = await client.post(
+            endpoint + "/write", json={**body, "review_key": clean["review_key"]}, headers=headers
+        )
+        assert stale.status_code == 409 and path.read_bytes() == before
+        body, refreshed = await preview(edits)
+        assert refreshed["editor_direct_save"]
+        response = await client.post(
+            endpoint + "/write",
+            json={**body, "review_key": refreshed["review_key"]},
+            headers=headers,
+        )
+        assert response.status_code == 202, response.text
+        await manager.dispatch_next()
+        saved = (await client.get(endpoint + "/library")).json()
+        assert not set(edits).intersection(saved["protected_fields"])
+        assert saved["values"]["title"] == "Updated title"
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("Title") == "Updated title"
+            metron = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert metron.findtext("Stories/Story") == "Updated title"
+            assert metron.findtext("Credits/Credit/Creator") == "New Writer"
+
+
+async def test_file_write_keeps_explicit_xml_source_on_reopen(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(sec_db, plan, path, "", "", ci_extra="<Title>Selected title</Title>")
+        endpoint = f"/api/v1/issues/{issue}/metadata-editor"
+        client = authenticated_client
+        headers = csrf(client)
+        revision = (await client.get(endpoint + "/library")).json()["revision"]
+        body = {"library_revision": revision, "edits": {}}
+        initial = await client.post(endpoint + "/preview", json=body, headers=headers)
+        assert initial.status_code == 200, initial.text
+        field = next(f for f in initial.json()["editor_fields"] if f["key"] == "issue.title")
+        choice = next(o for o in field["options"] if o["source"] == "ComicInfo.xml")
+        body["edits"]["title"] = {
+            "source": "custom",
+            "value": choice["value"],
+            "protect": True,
+            "selection": {"source": choice["source"], "proof": choice["proof"]},
+        }
+        preview = await client.post(endpoint + "/preview", json=body, headers=headers)
+        assert preview.status_code == 200 and preview.json()["ready"], preview.text
+        body["review_key"] = preview.json()["review_key"]
+        submitted = await client.post(endpoint + "/write", json=body, headers=headers)
+        assert submitted.status_code == 202, submitted.text
+        await manager.dispatch_next()
+        report = await client.get(f"/api/v1/issues/{issue}/file-metadata/job")
+        assert report.json()["job"]["state"] == "COMPLETED", report.text
+        saved = (await client.get(endpoint + "/library")).json()
+        assert saved["source_labels"]["title"] == "ComicInfo.xml"
+        assert saved["values"]["title"] == "Selected title"
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert (
+                ET.fromstring(archive.read("MetronInfo.xml")).findtext("Stories/Story")
+                == "Selected title"
+            )
 
 
 async def test_issue_editor_receipt_tracks_only_the_submitted_edit(

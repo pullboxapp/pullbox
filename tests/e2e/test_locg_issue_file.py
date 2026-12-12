@@ -92,8 +92,9 @@ def test_release_date_refresh_then_write(authed_page, seeded_server, tmp_path, m
     )
     expect(origin.get_by_role("cell")).to_have_text("LOCG release context")
 
-    page.get_by_role("button", name="Edit metadata", exact=True).click()
-    editor = page.get_by_role("dialog", name="Edit issue metadata")
+    page.get_by_role("button", name="Write file metadata", exact=True).click()
+    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    editor = page.get_by_role("dialog", name="Write file metadata")
     editor.get_by_role("button", name="All fields").click()
     field = editor.get_by_role("group", name="Store date", exact=True)
     expect(field.get_by_text("Saved source: LOCG release context", exact=True)).to_be_visible()

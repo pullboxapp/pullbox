@@ -1,0 +1,177 @@
+/* Both destinations use Save. Only a verified, expected XML plan can skip manual review. */
+function issueLibraryEditor(id, managed) {
+  const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
+  const definitions = [
+    {key: "title", label: "Title", input_type: "text", max_length: 500},
+    {key: "page_count", label: "Catalog page count", input_type: "number"},
+    {key: "cover_date", label: "Cover date", input_type: "date"},
+    {key: "store_date", label: "Store date", input_type: "date"},
+    {key: "description", label: "Summary", input_type: "textarea", max_length: 200000},
+    {key: "credits", label: "Creator credits", input_type: "textarea", max_length: 200000,
+      reason: "Enter one creator per line as Name | Role."},
+  ];
+  return {
+    ...metadataEditorControls(endpoint, "issue"),
+    original: null, saving: false, stale: false, mode: "library", file: null,
+    fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
+    destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
+    resetDraft() {
+      this.original = null; this.drafts = {}; this.error = ""; this.stale = false;
+      this.file = null; this.fileBusy = false; this.fileError = ""; this.mode = "library";
+      this.preview = null; this.review = null;
+    },
+    dismiss() { this.dismissEditor(); },
+    showEditor() { this.review = null; this.preview = null; this.navigate("editor"); },
+    fields() {
+      if (!this.original) return [];
+      return definitions.map(field => ({
+        ...field, options: [], editable: true, can_clear: true, read_only: false,
+        current: this.original.values[field.key] ?? "",
+        current_source_label: this.original.source_labels[field.key],
+        overridden: this.original.protected_fields.includes(field.key),
+      }));
+    },
+    choices(field) {
+      const row = this.file?.editor_fields?.find(item => item.key === "issue." + field.key);
+      const choices = this.providerChoices(field.key);
+      for (const option of row?.options || []) {
+        if (!option.value || option.selectable === false) continue;
+        if (option.source === "library") {
+          if (row.differs && this.mode === "file")
+            choices.push({key: "library", label: "Library", value: option.value, library: true});
+        } else {
+          choices.push({
+            key: option.source, label: option.source, value: option.value,
+            selection: option.proof ? {source: option.source, proof: option.proof} : null,
+          });
+        }
+      }
+      return choices;
+    },
+    changes() {
+      return this.fields().filter(field => {
+        const draft = this.drafts[field.key];
+        return draft && (draft.source !== "unchanged" || this.locked(field) !== field.overridden);
+      });
+    },
+    hasUnsavedChanges() { return this.changes().length > 0; },
+    canSave() {
+      return !this.busy && !this.stale && !this.confirmingDiscard && this.hasUnsavedChanges()
+        && (this.mode === "library" || !!this.file)
+        && !this.changes().some(field => this.drafts[field.key].badNumber);
+    },
+    payload() {
+      const edits = {};
+      for (const field of this.changes()) {
+        const draft = this.drafts[field.key];
+        const protect = this.locked(field);
+        let source = draft.source;
+        if (source === "unchanged") source = !protect ? "reset" : field.current ? "library" : "clear";
+        edits[field.key] = {source, protect};
+        if (source === "custom") {
+          edits[field.key].value = String(draft.value);
+          if (draft.selection) edits[field.key].selection = draft.selection;
+        }
+      }
+      return {edits, library_revision: this.original.revision};
+    },
+    sendToFile(detail) {
+      return !window.dispatchEvent(new CustomEvent("issue-file-review", {
+        cancelable: true, detail: {id, trigger: this.trigger, ...detail},
+      }));
+    },
+    async show() {
+      this.trigger = document.activeElement;
+      if (managed && this.sendToFile({resume: true})) return;
+      const generation = ++this.generation;
+      this.resetDraft();
+      this.open = true; this.busy = true;
+      this.navigate("editor");
+      try {
+        const data = await this.request(endpoint + "/library");
+        if (generation !== this.generation) return;
+        this.original = data;
+        this.drafts = Object.fromEntries(this.fields().map(field => [field.key, this.initialDraft(field)]));
+        this.loadSources();
+        if (managed) this.loadFile(data.revision);
+      } catch (error) {
+        if (generation === this.generation) this.error = error.message;
+      } finally { if (generation === this.generation) this.busy = false; }
+    },
+    async loadFile(revision) {
+      const original = this.original;
+      this.fileBusy = true;
+      try {
+        const data = await this.request(endpoint + "/preview", {edits: {}, library_revision: revision});
+        if (original === this.original && this.open) this.file = data;
+      } catch (error) {
+        if (original === this.original && this.open) this.fileError = error.message;
+      } finally { if (original === this.original) this.fileBusy = false; }
+    },
+    sameFile(plan) {
+      return !!this.file?.editor_file_revision && plan?.file_id === this.file.file_id
+        && plan.editor_file_revision === this.file.editor_file_revision;
+    },
+    reviewReason() {
+      if (!this.preview) return "";
+      if (!this.preview.ready) {
+        if (this.preview.conflicts?.some(row => !row.selected && row.key.startsWith("series.")))
+          return "The file still has conflicts. Use Write file metadata on the issue to resolve the series values. You can still save your edits to the library only.";
+        return "The file still has conflicts. Go back and select the values to keep. For other XML fields, open Write file metadata and expand Advanced fields.";
+      }
+      if (this.preview.editor_file_revision && !this.sameFile(this.preview))
+        return "The comic file changed since you opened the editor. Review the new file changes before applying.";
+      if (!this.file?.ready || this.file.conflicts?.length || this.preview.conflicts?.length
+          || this.preview.editor_fields?.some(row => row.differs && this.review?.edits[row.key.replace(/^issue\./, "")]))
+        return "The library and embedded metadata disagreed. Review the proposed values before applying.";
+      if (this.preview.changes?.some(change => change.field === "Document"))
+        return "This save will add missing XML metadata to the comic. Review the new document contents before applying.";
+      return "Check the proposed file changes before applying. They may affect more than the fields you edited.";
+    },
+    async save() {
+      if (!this.canSave()) return;
+      const body = this.payload();
+      this.busy = true; this.error = "";
+      this.saving = this.mode === "library";
+      const generation = this.generation;
+      const original = this.original;
+      try {
+        if (this.saving) {
+          await this.request(endpoint + "/library", body, "PATCH");
+          if (!this.disposed) window.location.reload();
+          return;
+        }
+        const data = await this.request(endpoint + "/preview", body);
+        if (generation !== this.generation || !this.open || this.confirmingDiscard) return;
+        if (this.mode !== "file" || JSON.stringify(this.payload()) !== JSON.stringify(body)) {
+          this.error = "Your edits changed during the file check. Save again to check the latest values.";
+          return;
+        }
+        this.preview = data; this.review = body;
+        if (data.editor_direct_save === true && data.ready && data.editor_changed
+            && this.file?.ready && !data.converts_to_cbz && this.sameFile(data)
+            && !this.file.conflicts?.length && !data.conflicts?.length) {
+          this.submitFile();
+          return;
+        }
+        this.navigate("preview");
+      } catch (error) {
+        if (generation !== this.generation) return;
+        this.stale = this.saving && (!error.status || error.status >= 500);
+        this.error = this.stale ? "Could not confirm the save. Reopen the editor to check the saved values." : error.message;
+      } finally {
+        if (original === this.original) {
+          this.busy = false; this.saving = false;
+        }
+      }
+    },
+    apply() {
+      if (this.busy || !this.preview?.ready || !this.preview.editor_changed || !this.review) return;
+      this.submitFile();
+    },
+    submitFile() {
+      if (this.sendToFile({preview: this.preview, review: this.review})) this.dismiss();
+      else this.error = "A file job is pending. Close the editor and check its status.";
+    },
+  };
+}

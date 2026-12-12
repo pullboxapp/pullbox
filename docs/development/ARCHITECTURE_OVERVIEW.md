@@ -384,14 +384,26 @@ existing catalog ownership, placement and reading-order services.
 Series, Issues and Story Arcs share the Metadata Sources card and provider
 status rows. Each page supplies its own actions. Series and Issues use the same
 link dialog: Series searches by title; Issues browse the selected provider's
-verified parent series. For managed CBZ issues, Edit metadata and Write file
-metadata appear in Metadata Sources; the library file's details and paths
+verified parent series. All issues offer Edit metadata. Managed CBZ issues
+also offer Write file metadata; the library file's details and paths
 remain in Library File. Arc provider search and chapter preview are read-only
 with respect to the library. Confirmation rechecks the
 selected catalog and ownership before recording the exact provider link; it
 does not adopt a catalog, update chapter membership, reorder, or write files.
-Series and Story Arcs share the metadata editor dialog, field controls, saved
-source labels, provider comparisons and discard prompt. The operator-only
+Series, Issues and Story Arcs share the metadata editor dialog, field controls,
+saved source labels, provider comparisons and discard prompt. For a copied
+value the server verifies the displayed choice against the entity, field,
+source, value and applicable verified provider IDs, including the issue's
+parent. The baseline's `copied_from` is attribution only, not a provider
+claim, refresh priority or permission to write files. Issue edits
+default to the library and recheck the saved revision, identities and values.
+File writes additionally require an exact XML preview and the original
+file job and receipt checks. The shared Issue editor can submit the preview
+directly on Save only for the same file revision, with no conflicts or
+changes outside the requested fields. This decision uses the full change set
+before display limits. The preview key is rechecked on submission and execution.
+See [Single-Issue Metadata Editor](ISSUE_METADATA_EDITOR.md).
+The operator-only
 Story Arc editor saves Title, Description and Publisher to the library only.
 Opening compares local and cached details; **Fetch provider values** requests
 verified arc details, not chapters. Picking a value changes only the draft.

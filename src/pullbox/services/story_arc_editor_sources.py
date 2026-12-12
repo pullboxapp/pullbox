@@ -19,6 +19,7 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.services.metadata_arc_baselines import verified_arc_identities
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_editor_origins import sign_comparison
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
@@ -102,6 +103,7 @@ async def compare_arc_sources(
                 )
                 or "No values returned for this Story Arc."
             )
+        sign_comparison(row, MetadataEntityKind.STORY_ARC, arc_id, external_id)
         return row
 
     sources = [

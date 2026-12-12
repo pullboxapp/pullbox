@@ -251,6 +251,176 @@ async def test_issue_review_rechecks_authority_before_confirmation(
         )
 
 
+async def test_library_editor_without_a_file_explicit_locks_stale_edits_and_refresh(
+    authenticated_client, issue_target, sec_db
+):
+    client = authenticated_client
+    base = f"/api/v1/issues/{issue_target}"
+    endpoint = base + "/metadata-editor/library"
+    headers = csrf(client)
+    initial = await client.get(endpoint)
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["values"]["title"] == "My manual title"
+    body = {
+        "library_revision": initial.json()["revision"],
+        "edits": {
+            "title": {"source": "custom", "value": "My edit", "protect": False},
+            "description": {"source": "clear", "protect": True},
+            "page_count": {"source": "custom", "value": "45", "protect": True},
+        },
+    }
+    assert (await client.patch(endpoint, json=body)).status_code == 403
+    saved = await client.patch(endpoint, json=body, headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert (await client.patch(endpoint, json=body, headers=headers)).status_code == 409
+    current = (await client.get(endpoint)).json()
+    assert set(current["protected_fields"]) == {"description", "page_count"}
+    assert current["source_labels"]["title"] == "Custom"
+    assert current["source_labels"]["description"] == "None"
+    await link(client, issue_target)
+    refreshed = await client.post(base + "/refresh-metadata", headers=headers)
+    assert refreshed.status_code == 200, refreshed.text
+    result = (await client.get(endpoint)).json()
+    assert result["values"]["title"] == "Provider title"
+    assert result["values"]["description"] == ""
+    assert result["values"]["page_count"] == "45"
+    assert result["source_labels"]["title"] == "Metron"
+    async with sec_db() as session:
+        issue = await session.get(Issue, issue_target)
+        assert issue.issue_number_text == "50-X" and issue.manual_skip
+        assert issue.status is IssueStatus.OWNED
+
+
+async def test_issue_reopen_does_not_refill_a_protected_empty_summary(
+    authenticated_client, issue_target, sec_db, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from pullbox.providers.metadata.comicvine import ComicVineProvider
+
+    calls = []
+
+    async def lookup(self, external_id, **kwargs):
+        calls.append(external_id)
+        return SimpleNamespace(
+            description="Refilled", comicvine_url=None, store_date=None, cover_url=None
+        )
+
+    monkeypatch.setattr(ComicVineProvider, "get_issue", lookup)
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, issue_target)
+        issue.comicvine_id = 456
+    endpoint = f"/api/v1/issues/{issue_target}/metadata-editor/library"
+    original = (await authenticated_client.get(endpoint)).json()
+    response = await authenticated_client.patch(
+        endpoint,
+        json={
+            "library_revision": original["revision"],
+            "edits": {"description": {"source": "clear", "protect": True}},
+        },
+        headers=csrf(authenticated_client),
+    )
+    assert response.status_code == 200, response.text
+    assert (await authenticated_client.get(f"/issues/{issue_target}")).status_code == 200
+    assert not calls
+    assert (await authenticated_client.get(endpoint)).json()["values"]["description"] == ""
+
+
+async def test_editor_credits_remember_a_verified_choice_across_lock_and_refresh(
+    authenticated_client, issue_target, monkeypatch
+):
+    from pullbox.schemas.metadata_credits import MetadataCredit
+
+    client = authenticated_client
+    await link(client, issue_target)
+    base = f"/api/v1/issues/{issue_target}"
+    editor = base + "/metadata-editor"
+    calls = []
+
+    async def credits(self, source, external_id):
+        calls.append(external_id)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(credits=(MetadataCredit(name="Daniel Way", role="writer"),)),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", credits)
+    row = (await client.post(editor + "/sources", json={}, headers=csrf(client))).json()["sources"][
+        0
+    ]
+    choice = {"source": row["source"], "proof": row["proofs"]["credits"]}
+    value = row["values"]["credits"]
+
+    async def save(edit):
+        revision = (await client.get(editor + "/library")).json()["revision"]
+        return await client.patch(
+            editor + "/library",
+            json={
+                "library_revision": revision,
+                "edits": {"credits": edit},
+            },
+            headers=csrf(client),
+        )
+
+    manual = {"source": "custom", "value": value, "protect": True}
+    assert (await save(manual)).json()["source_labels"]["credits"] == "Custom"
+    selected = {**manual, "selection": choice}
+    assert (await save({**selected, "value": "Someone Else | artist"})).status_code == 409
+    assert (
+        await save({**selected, "selection": {**choice, "source": "gcd_local"}})
+    ).status_code == 409
+    saved = await save(selected)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["source_labels"]["credits"] == "Metron"
+    assert "credits" in saved.json()["protected_fields"]
+    assert calls == ["123"]
+    assert (await client.post(base + "/refresh-metadata", headers=csrf(client))).status_code == 200
+    linked = (await client.get(url(issue_target))).json()
+    origin = next(o for o in linked["origins"] if o["field"] == "credits")
+    assert origin["copied_from"] == "metron_api" and origin["user_override"]
+    unlocked = await save({"source": "reset", "protect": False})
+    assert unlocked.json()["source_labels"]["credits"] == "Metron"
+    typed = await save({**manual, "value": "New Creator | writer"})
+    assert typed.json()["source_labels"]["credits"] == "Custom"
+
+
+async def test_issue_comparison_requires_exact_parent_and_number_and_explicit_api_fetch(
+    authenticated_client, issue_target, monkeypatch
+):
+    client = authenticated_client
+    await link(client, issue_target)
+    endpoint = f"/api/v1/issues/{issue_target}/metadata-editor/sources"
+    calls = []
+    changes = {}
+
+    async def detail(self, source, external_id):
+        calls.append(external_id)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(title="Provider value", **changes),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", detail)
+    local = await client.get(endpoint)
+    assert local.status_code == 200, local.text
+    assert not calls and local.json()["can_fetch"]
+    fetched = await client.post(endpoint, json={}, headers=csrf(client))
+    assert calls == ["123"]
+    assert fetched.json()["sources"][0]["values"]["title"] == "Provider value"
+    for wrong in (
+        {"series_external_id": "888"},
+        {"issue_number_text": "50"},
+        {"external_id": "999"},
+    ):
+        changes.clear()
+        changes.update(wrong)
+        rejected = await client.post(endpoint, json={}, headers=csrf(client))
+        assert rejected.json()["sources"][0]["values"] == {}
+    assert (await client.get(endpoint.removesuffix("sources") + "library")).json()["values"][
+        "title"
+    ] == "My manual title"
+
+
 async def test_issue_refresh_fills_gaps_and_preserves_manual_fields_and_ownership(
     authenticated_client, issue_target, sec_db, monkeypatch
 ):

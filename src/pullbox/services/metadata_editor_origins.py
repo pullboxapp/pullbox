@@ -1,12 +1,91 @@
 """Describe the source of a saved field, never of a value only proposed by review."""
 
+import hmac
+import json
+
+from pullbox.core.config_resolver import get_application_secret
+from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_snapshot import FieldOrigin
+from pullbox.schemas.metadata_sources import ComparisonSource, EditorSelection, EditorSource
 from pullbox.services.metadata_assembly import missing_metadata_value
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 
+def choice_proof(
+    kind: MetadataEntityKind,
+    local_id: int,
+    field: str,
+    value: str,
+    source: EditorSource,
+    external_id: str = "",
+    parent_id: str = "",
+) -> str:
+    """Attest only to the displayed value. This never authorizes an edit or a write."""
+    if kind == MetadataEntityKind.STORY_ARC:
+        value = " ".join(value.split()) if field == "title" else value.strip()
+    data = json.dumps(
+        ["editor-choice-v1", kind, local_id, field, source, external_id, parent_id, value]
+    ).encode()
+    return hmac.digest(get_application_secret().encode(), data, "sha256").hex()
+
+
+def sign_comparison(
+    row: ComparisonSource,
+    kind: MetadataEntityKind,
+    local_id: int,
+    external_id: str,
+    parent_id: str = "",
+) -> None:
+    row.proofs = {
+        field: choice_proof(kind, local_id, field, value, row.source, external_id, parent_id)
+        for field, value in row.values.items()
+        if value
+    }
+
+
+def verified_selection(
+    selection: EditorSelection,
+    kind: MetadataEntityKind,
+    local_id: int,
+    field: str,
+    value: str,
+    identities: tuple[ExternalIdentityRef, ...],
+    parents: tuple[ExternalIdentityRef, ...] = (),
+) -> EditorSource:
+    source = selection.source
+    external_id = parent_id = ""
+    if isinstance(source, MetadataSource):
+        namespace = source.identity_namespace
+        external_id = next(
+            (ref.external_id for ref in identities if ref.namespace == namespace), ""
+        )
+        if kind == MetadataEntityKind.ISSUE:
+            parent_id = next((ref.external_id for ref in parents if ref.namespace == namespace), "")
+        if not external_id or (kind == MetadataEntityKind.ISSUE and not parent_id):
+            raise ValueError(
+                "The provider link changed. Reopen the editor and choose a source again."
+            )
+    expected = choice_proof(kind, local_id, field, value, source, external_id, parent_id)
+    if not value or not hmac.compare_digest(expected, selection.proof):
+        raise ValueError(
+            "This value no longer matches the selected source. Choose it again or edit it manually."
+        )
+    return source
+
+
+def retained_source(origin: FieldOrigin | None) -> EditorSource | None:
+    if origin is None:
+        return None
+    if len(origin.embedded_documents) == 1:
+        return origin.embedded_documents[0]
+    return origin.copied_from or origin.source
+
+
 def origin_label(origin: FieldOrigin) -> str | None:
+    if origin.copied_from is not None:
+        source = origin.copied_from
+        return SOURCE_LABELS[source] if isinstance(source, MetadataSource) else source
     if origin.source is not None:
         return SOURCE_LABELS[origin.source]
     if origin.passive_release is not None:
@@ -31,10 +110,9 @@ def saved_field_sources(state: RefreshEntityState) -> dict[str, str]:
     for origin in baseline.origins:
         current = getattr(state.values, origin.field)
         if (
-            origin.user_override
-            or origin.field in state.overrides
-            or missing_metadata_value(current)
+            missing_metadata_value(current)
             or current != getattr(baseline.values, origin.field)
+            or (origin.field in state.overrides and not origin.copied_from)
         ):
             continue
         if label := origin_label(origin):

@@ -1,0 +1,47 @@
+{% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison, helper_type, label_type %}
+<div x-data="issueLibraryEditor({{ issue.id }}, {{ 'true' if can_edit_file_metadata else 'false' }})" data-testid="issue-library-editor">
+  <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="show()" @issue-editor-back.window="if ($event.detail === {{ issue.id }}) { $el.focus(); show() }">Edit metadata</button>
+  {% set subtitle = issue.series.title ~ ' #' ~ issue.issue_number|issue_num(issue.issue_number_text|default(none)) %}
+  {% call(slot) editor_dialog("issue", "Edit issue metadata", subtitle, close_disabled="saving") %}
+    {% if slot == "body" %}
+      <p class="{{ helper_type }}" role="status" x-show="busy && !original">Loading saved metadata...</p>
+      <div x-show="original && screen === 'editor'" class="space-y-4">
+        {% if can_edit_file_metadata %}
+        <fieldset class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-pb-border px-4 pb-3 pt-1" :disabled="busy">
+          <legend class="{{ label_type }} px-1">Save to</legend>
+          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="issue-editor-mode" value="library" x-model="mode">Library only</label>
+          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="issue-editor-mode" value="file" x-model="mode" :disabled="!file">Library and comic file</label>
+          <p class="w-full {{ helper_type }}" role="status" x-show="fileBusy">Checking comic file...</p>
+          <p class="w-full text-sm text-pb-warning" x-show="fileError" x-text="fileError"></p>
+        </fieldset>
+        {% else %}
+        <p class="{{ helper_type }}">Library only. A managed CBZ is needed to write file metadata.</p>
+        {% endif %}
+        {{ provider_comparison() }}
+        {{ editor_fields("issue") }}
+      </div>
+      {% if can_edit_file_metadata %}
+      <div x-show="screen === 'preview'" class="space-y-4">
+        <h3 class="{{ label_type }} break-all" x-text="preview?.file_name"></h3>
+        <p class="text-sm text-pb-warning" role="status" x-text="reviewReason()"></p>
+        <template x-for="field in changes()" :key="field.key">
+          <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + (drafts[field.key]?.value || 'Empty') + (locked(field) ? ' (protected)' : ' (unlocked)')"></p>
+        </template>
+        <template x-for="conflict in (preview?.conflicts || []).filter(row => !row.selected)" :key="conflict.key">
+          <p class="{{ helper_type }}" x-text="conflict.label + (conflict.note ? ': ' + conflict.note : '')"></p>
+        </template>
+        {% include "partials/issue_metadata_xml_changes.html" %}
+      </div>
+      {% endif %}
+    {% else %}
+      <p class="w-full text-sm text-pb-error" role="alert" x-show="error" x-text="error" x-cloak></p>
+      <p class="text-sm text-pb-text-sec grow" role="status" x-show="original" x-text="changeLabel(changes().length)"></p>
+      <button type="button" class="btn-ghost ml-auto" @click="close()" :disabled="saving">Close</button>
+      <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : 'Save changes'"></button>
+      {% if can_edit_file_metadata %}
+      <button type="button" class="btn-ghost" x-show="screen === 'preview'" @click="showEditor()">Back</button>
+      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="busy || !preview?.ready || !preview?.editor_changed" @click="apply()">Apply selected changes</button>
+      {% endif %}
+    {% endif %}
+  {% endcall %}
+</div>

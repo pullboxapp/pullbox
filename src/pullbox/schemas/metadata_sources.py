@@ -57,6 +57,16 @@ class SourceStatus(enum.StrEnum):
     NOT_MODIFIED = "not_modified"
 
 
+type EditorSource = MetadataSource | Literal["series.json", "ComicInfo.xml", "MetronInfo.xml"]
+
+
+class EditorSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: EditorSource
+    proof: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ComparisonSource(BaseModel):
     source: MetadataSource
     label: str
@@ -64,6 +74,7 @@ class ComparisonSource(BaseModel):
     notice: str | None = None
     checked_at: datetime | None = None
     values: dict[str, str] = Field(default_factory=dict)
+    proofs: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
 
 class Comparison(BaseModel):

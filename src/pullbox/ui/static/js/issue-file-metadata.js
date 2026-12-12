@@ -167,7 +167,7 @@ function issueFileMetadata(issueId, fromHistory = false) {
     recovery: !issueId, resolved: false, editor: false, downloadReview: false,
     open: false, busy: false, error: "", preview: null, job: null, choices: {}, choicesDirty: false,
     timer: null, disposed: false, trigger: null, generation: 0, jobGeneration: 0,
-    editReceipt: null, unconfirmed: false, missingReceipt: false,
+    editReceipt: null, unconfirmed: false, missingReceipt: false, sharedReview: null, alternateReview: null,
     init: function () { if (endpoint) this.loadJob(); },
     destroy: function () { this.disposed = true; this.generation += 1; clearTimeout(this.timer); },
     request: async function (url, body) {
@@ -226,19 +226,60 @@ function issueFileMetadata(issueId, fromHistory = false) {
       this.busy = false;
       if (this.open && !this.active() && !this.resolved && !(this.job && this.job.state === "PAUSED")) await this.loadPreview();
     },
-    show: async function (editor = false) {
+    // Use the same job, receipt, and cancellation path for both issue editors.
+    acceptReview(event) {
+      const { id, trigger, preview, review, resume } = event.detail;
+      if (id !== issueId || this.busy || this.open || event.defaultPrevented) return;
+      const pending = this.unconfirmed || this.active() || this.job?.state === "PAUSED";
+      if (resume && !pending) return;
+      if (!resume && (pending || !review)) return;
+      event.preventDefault();
+      this.trigger = trigger;
+      this.open = true;
+      this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
+      if (resume) return;
+      this.jobGeneration++;
+      this.error = ""; this.job = null; this.editReceipt = null;
+      this.alternateReview = null;
+      this.editor = true; this.preview = preview; this.sharedReview = review;
+      this.choices = {}; this.choicesDirty = false;
+      this.initializeFields(preview);
+      this.write();
+    },
+    show: async function () {
       if (this.busy) return;
-      this.editor = this.unconfirmed || editor;
       this.trigger = document.activeElement;
       this.open = true;
       this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
-      if (!this.unconfirmed && (!this.job || ["COMPLETED", "FAILED", "CANCELLED", "ROLLED_BACK"].includes(this.job.state))) await this.loadPreview();
+      if (this.unconfirmed || this.active() || this.job?.state === "PAUSED") return;
+      this.editor = false; this.alternateReview = null;
+      await this.loadPreview();
+    },
+    async toggleAdvanced() {
+      if (this.busy || this.recovery || this.sharedReview || this.job || this.unconfirmed || this.preview?.converts_to_cbz) return;
+      // The two previews use different endpoints and approval keys. Never mix their drafts.
+      const other = this.alternateReview;
+      this.alternateReview = {
+        preview: this.preview, choices: this.choices, choicesDirty: this.choicesDirty,
+        error: this.error, editReceipt: this.editReceipt,
+      };
+      this.editor = !this.editor;
+      if (other) Object.assign(this, other);
+      else await this.loadPreview();
+    },
+    get hiddenAdvancedChanges() {
+      return !this.editor && !!this.alternateReview && Object.values(this.editorDrafts).some(row => row.selected);
     },
     close: function () {
       this.open = false;
       this.generation += 1;
       if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
       if (this.recovery && this.resolved) htmx.trigger(document.body, fromHistory ? "post-processing:refresh" : "intervention:refresh");
+    },
+    backToEditor() {
+      if (!this.sharedReview || this.busy || this.unconfirmed || this.active() || this.job?.state === "PAUSED") return;
+      this.close();
+      window.dispatchEvent(new CustomEvent("issue-editor-back", { detail: issueId }));
     },
     choose: function (key, source) {
       this.choices[key] = source;
@@ -255,7 +296,7 @@ function issueFileMetadata(issueId, fromHistory = false) {
       });
     },
     canWrite: function () {
-      return !this.unconfirmed && !!this.preview && this.preview.ready !== false && !this.choicesDirty && (this.recovery || !this.editor || this.preview.editor_changed);
+      return !this.unconfirmed && !this.hiddenAdvancedChanges && !!this.preview && this.preview.ready !== false && !this.choicesDirty && (this.recovery || !this.editor || this.preview.editor_changed);
     },
     recoveryChoiceMissing: function (conflict, field) {
       if (!this.choicesDirty) return conflict.selected == null;
@@ -326,13 +367,13 @@ function issueFileMetadata(issueId, fromHistory = false) {
       if (reset && this.recovery && editRecovery && !this.editor) {
         Object.keys(this.choices).filter(key => key.startsWith("series.")).forEach(key => { choices[key] = this.choices[key]; });
       }
-      if (reset && !this.recovery) { this.job = null; this.preview = null; this.editReceipt = null; }
+      if (reset && !this.recovery) { this.job = null; this.preview = null; this.editReceipt = null; this.sharedReview = null; }
       try {
         var edits = reset ? {} : this.editorEdits();
         var body = Object.keys(choices).length ? { choices: choices } : {};
         if (this.recovery && editRecovery) body.editor = { edits: edits };
         else if (this.recovery && !this.downloadReview && reset) body.offer_field_repair = true;
-        else if (this.editor) body = { edits: edits };
+        else if (this.editor) body = this.sharedReview || { edits: edits };
         var data = await this.request(this.reviewEndpoint() + "/preview", body);
         if (this.disposed || generation !== this.generation) return;
         if (this.downloadReview && !this.confirmsDownloadChoices(choices, data.conflicts || [])) {
@@ -360,7 +401,7 @@ function issueFileMetadata(issueId, fromHistory = false) {
           approval.limit_bytes = this.preview.limit_bytes;
         }
         if (this.editor && this.recovery) approval.editor = { edits: this.editorEdits() };
-        else if (this.editor) approval.edits = this.editorEdits();
+        else if (this.editor) Object.assign(approval, this.sharedReview || { edits: this.editorEdits() });
         if ((!this.editor || this.recovery) && Object.keys(this.choices).length) approval.choices = Object.assign({}, this.choices);
         if (this.editor && !this.recovery) {
           if (this.editReceipt?.key !== approval.review_key) {

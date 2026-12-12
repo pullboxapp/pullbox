@@ -46,8 +46,9 @@ def test_preview_additional_creator_from_existing_xml(
     )
     original = path.read_bytes(), path.stat().st_mtime_ns
     page.goto(f"{seeded_server}/issues/{issue}")
-    page.get_by_role("button", name="Edit metadata", exact=True).click()
-    editor = page.get_by_role("dialog", name="Edit issue metadata")
+    page.get_by_role("button", name="Write file metadata", exact=True).click()
+    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    editor = page.get_by_role("dialog", name="Write file metadata")
     editor.get_by_role("button", name="All fields", exact=True).click()
     editor.get_by_label("Update Creator credits", exact=True).check()
     editor.get_by_role("button", name="Value source for Creator credits").click()
@@ -85,8 +86,9 @@ def test_review_unsupported_library_credit_without_guessing_a_role(
     original = path.read_bytes(), path.stat().st_mtime_ns
     try:
         page.goto(f"{seeded_server}/issues/{issue}")
-        page.get_by_role("button", name="Edit metadata", exact=True).click()
-        editor = page.get_by_role("dialog", name="Edit issue metadata")
+        page.get_by_role("button", name="Write file metadata", exact=True).click()
+        page.get_by_role("button", name="Advanced fields", exact=True).click()
+        editor = page.get_by_role("dialog", name="Write file metadata")
         field = editor.get_by_role("group", name="Creator credits", exact=True)
         expect(field).to_contain_text("does not support the creator role 'art director'")
         expect(editor.get_by_role("button", name="Apply selected changes")).to_be_disabled()

@@ -18,6 +18,7 @@ from pullbox.ui import standalone_shell
         "metadata-editor.js",
         "series-metadata-links.js",
         "issue-file-metadata.js",
+        "issue-library-editor.js",
         "series-metadata-editor.js",
         "series-metadata-propagation.js",
     ],

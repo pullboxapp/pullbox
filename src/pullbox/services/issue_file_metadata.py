@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ from pullbox.core.archive_metadata import (
     MetadataFile,
     read_archive_metadata,
 )
+from pullbox.core.archive_metadata_fields import COMICINFO_ROLES
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -32,7 +34,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataPreview,
     SharedXmlChoices,
 )
-from pullbox.schemas.issue_metadata_editor import EDITOR_XML_FIELDS
+from pullbox.schemas.issue_metadata_editor import EDITOR_XML_FIELDS, LIBRARY_ISSUE_FIELDS
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
     ArchiveMetadataTarget,
@@ -125,7 +127,8 @@ def file_metadata_error(exc: BaseException) -> str:
         )
     if code == "invalid_price":
         return (
-            "Open Edit issue fields and select Cover prices. Enter a two-letter country code "
+            "In Write file metadata, expand Advanced fields and select Cover prices. "
+            "For import or recovery, use Edit issue fields. Enter a two-letter country code "
             "and a decimal amount for each price, or choose Clear value. No file was changed."
         )
     if code == "comicinfo_text_identity_change":
@@ -160,9 +163,9 @@ def file_metadata_error(exc: BaseException) -> str:
             "StoryArc": "embedded story arcs",
         }.get(field, SHARED_FIELD_LABELS.get(field, "metadata"))
         return (
-            f"The file no longer matches your saved {label}. Open Edit metadata on "
-            f"the issue, select {label.capitalize()}, and preview the value to keep. "
-            "No file was changed."
+            f"The file no longer matches your saved {label}. Open Write file metadata on "
+            f"the issue, expand Advanced fields, select {label.capitalize()}, "
+            "and preview the value to keep. No file was changed."
         )
     if code == "ambiguous_list_id":
         if getattr(exc, "field", "") == "Universes":
@@ -496,6 +499,29 @@ def _fields(payload: bytes | None) -> dict[str, str]:
     return result
 
 
+def _issue_for_render(
+    issue: MetadataSnapshot, editor: IssueMetadataEditorReview | None
+) -> MetadataSnapshot:
+    # The renderer requires explicit authority to replace embedded values. Grant it
+    # for this render only; publication must persist the actual refresh locks.
+    if not editor or not editor.library_revision:
+        return issue
+    unlocked = {
+        key
+        for key, edit in editor.edits.items()
+        if key in LIBRARY_ISSUE_FIELDS and edit.protect is False and edit.source != "reset"
+    }
+    if not unlocked:
+        return issue
+    origins = tuple(
+        origin.model_copy(update={"user_override": True, "provider_managed": False})
+        if origin.field in unlocked
+        else origin
+        for origin in issue.origins
+    )
+    return issue.model_copy(update={"origins": origins})
+
+
 def review_metadata_pair(
     metadata: SeriesRefreshState,
     files: ArchiveMetadataFiles,
@@ -505,6 +531,8 @@ def review_metadata_pair(
     primary: ExternalIdentityRef | None,
     choices: FileMetadataChoices,
     editor: IssueMetadataEditorReview | None,
+    *,
+    managed_editor: bool = False,
 ) -> tuple[
     MetadataSnapshot,
     MetadataSnapshot,
@@ -579,7 +607,7 @@ def review_metadata_pair(
     try:
         rendered = render_archive_metadata(
             series,
-            issue,
+            _issue_for_render(issue, editor) if managed_editor else issue,
             files,
             primary_identity=primary,
             previous_series=metadata.series.baseline,
@@ -676,7 +704,47 @@ def review_metadata_pair(
     )
 
 
-def preview_xml_changes(
+_EDITOR_XML_PATHS = {
+    "ComicInfo/Title[1]": "title",
+    "MetronInfo/Stories[1]/Story[1]": "title",
+    "ComicInfo/Summary[1]": "description",
+    "MetronInfo/Summary[1]": "description",
+    "ComicInfo/PageCount[1]": "page_count",
+    "MetronInfo/PageCount[1]": "page_count",
+    "ComicInfo/Year[1]": "cover_date",
+    "ComicInfo/Month[1]": "cover_date",
+    "ComicInfo/Day[1]": "cover_date",
+    "MetronInfo/CoverDate[1]": "cover_date",
+    "MetronInfo/StoreDate[1]": "store_date",
+    **{f"ComicInfo/{role}[1]": "credits" for role in COMICINFO_ROLES},
+}
+
+
+def _only_requested_changes(
+    editor: IssueMetadataEditorReview,
+    fields: list[IssueMetadataEditorField],
+    changes: list[FileMetadataChange],
+) -> bool:
+    """Unknown paths, document additions and incidental repairs need explicit review."""
+    if not editor.edits or not editor.edits.keys() <= set(LIBRARY_ISSUE_FIELDS):
+        return False
+    requested = {key for key, edit in editor.edits.items() if edit.source in {"custom", "clear"}}
+    edited = {f"issue.{key}" for key in editor.edits}
+    if any(row.differs and row.key in edited for row in fields):
+        return False
+    for change in changes:
+        field = _EDITOR_XML_PATHS.get(change.field)
+        if re.fullmatch(
+            r"MetronInfo/Credits\[1\]/Credit\[\d+\]/(?:Creator\[1\]|Roles\[1\]/Role\[\d+\])",
+            change.field,
+        ):
+            field = "credits"
+        if not field or field not in requested:
+            return False
+    return True
+
+
+def _xml_changes(
     files: ArchiveMetadataFiles, rendered: RenderedArchiveMetadata
 ) -> list[FileMetadataChange]:
     changes = []
@@ -703,7 +771,13 @@ def preview_xml_changes(
                     document=name, field="Document", before=None, after="Add reconciled metadata"
                 ),
             )
-    return changes[:200]
+    return changes
+
+
+def preview_xml_changes(
+    files: ArchiveMetadataFiles, rendered: RenderedArchiveMetadata
+) -> list[FileMetadataChange]:
+    return _xml_changes(files, rendered)[:200]
 
 
 def _prepare(
@@ -723,10 +797,26 @@ def _prepare(
     primary = archive_primary_identity(binding, archive)
     series, issue, editor_fields, conflicts, shared_choices, rendered, effective = (
         review_metadata_pair(
-            binding.metadata, files, archive, series, issue, primary, choices, editor
+            binding.metadata,
+            files,
+            archive,
+            series,
+            issue,
+            primary,
+            choices,
+            editor,
+            managed_editor=True,
         )
     )
     evidence = TypeAdapter(ArchiveMetadataTarget).dump_json(target)
+    # Compare the same input at open and save, independently of the edited output.
+    revision = None
+    if editor and editor.library_revision:
+        revision = hashlib.sha256(
+            evidence
+            + hashlib.sha256(files.comicinfo.payload or b"").digest()
+            + hashlib.sha256(files.metroninfo.payload or b"").digest()
+        ).hexdigest()
     evidence += json.dumps(choices, sort_keys=True, separators=(",", ":")).encode()
     if editor is not None:
         evidence += json.dumps(editor.model_dump(), sort_keys=True, separators=(",", ":")).encode()
@@ -745,6 +835,8 @@ def _prepare(
                 ).hexdigest(),
                 unchanged=False,
                 ready=False,
+                editor_file_revision=revision,
+                editor_direct_save=False if revision else None,
                 conflicts=conflicts,
                 converts_to_cbz=converts,
                 editor_fields=editor_fields,
@@ -753,7 +845,7 @@ def _prepare(
             shared_choices=shared_choices,
             effective_editor=effective,
         )
-    changes = preview_xml_changes(files, rendered)
+    changes = _xml_changes(files, rendered)
     review_key = hashlib.sha256(evidence + rendered.comicinfo + rendered.metroninfo).hexdigest()
     canonical_names = False
     if not converts:
@@ -787,7 +879,16 @@ def _prepare(
         FileMetadataPreview(
             file_id=binding.library_file_id,
             file_name=target.path.name,
-            changes=changes,
+            changes=changes[:200],
+            editor_file_revision=revision,
+            editor_direct_save=(
+                canonical_names
+                and not conflicts
+                and not choices
+                and _only_requested_changes(effective, editor_fields, changes)
+                if revision and effective
+                else None
+            ),
             review_key=review_key,
             unchanged=unchanged,
             converts_to_cbz=converts,
@@ -894,7 +995,7 @@ async def write_file_metadata(
             target.path,
             target.path.parent,
             series,
-            issue,
+            _issue_for_render(issue, editor),
             max_uncompressed_bytes=limit,
             primary_identity=prepared.primary,
             previous_series=target.binding.metadata.series.baseline,

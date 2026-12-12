@@ -1,16 +1,50 @@
 # Single-Issue Metadata Editor
 
-This is the first manual-editing milestone, not the completed full-field,
-series/sidecar or bulk-editing scope. Anna verification is unrelated and parked.
-
 ## User Workflow
 
-On an owned issue, choose **Edit metadata**. The default **Differences** view
+Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
+a file. **Library only** is the default. Edit the title, summary, cover date,
+store date, catalog page count or creator credits. The lock protects a value
+(including a blank) from refresh. Undo restores the saved value without changing
+the lock. Closing with unsaved changes asks whether to discard them.
+
+Opening uses local and cached provider details. **Fetch provider values** asks
+enabled APIs for verified issue links under the matching parent series.
+Choosing a comparison value records its provider or XML document without
+refreshing or linking anything. **Selected source** identifies the pending
+choice; **Saved source** changes only after saving. Choose a source again
+to correct the attribution even when the text matches. Typing a correction
+instead saves it as **Custom**. Changing the lock alone preserves the source.
+Library saves reject stale drafts and do not write files.
+
+For a managed CBZ, the editor also compares eligible ComicInfo.xml and
+MetronInfo.xml values. Choose **Library and comic file** and **Save changes**.
+Pullbox checks both XML documents before queuing the update. You do not need to
+lock a field to write its new value. The lock controls future refreshes.
+
+If the file changed since opening, values disagree, or the update includes
+other changes (including adding a missing XML document), Pullbox pauses for
+review. **Back** returns to the draft without writing. Resolve outstanding
+conflicts before using **Apply selected changes**. A stale library revision
+or invalid file still blocks the write. Library-only editing remains available
+if the comic cannot be read. After a completed write, **Back** opens the
+editor with saved values and **Close** returns to the issue.
+
+For XML-specific corrections, open **Write file metadata** and expand
+**Advanced fields**. The section starts collapsed. Collapsing preserves the
+draft for this dialog, but the ordinary write cannot apply hidden selections.
+Expand the section again to apply or deselect them. The default **Differences** view
 highlights existing disagreements; **All fields** exposes the catalog inventory
 even when no conflict exists. Select the fields, choose saved library/XML values
 or enter corrections, then **Update preview** and **Apply selected changes**.
 Preview does not query providers or write files. The existing background progress
 and cancellation controls apply after approval.
+
+An advanced correction can be stored in the issue's metadata snapshot even
+without a dedicated issue column. Reading an XML option is not a database
+update. The What's New release cache is also separate from that snapshot:
+a price or community rating displayed there is not automatically saved on
+the issue. Verified LOCG release context can fill a missing store date.
 
 After a download import or an issue-page **Import File** using **Copy**,
 **Library File** explains when Pullbox
@@ -29,7 +63,7 @@ alongside the existing MetronInfo.xml. **Close** leaves the files as they are.
 owned issue. It preserves both documents in the managed copy and leaves the
 original in place. The library's transfer setting stays on **Move**.
 
-If the browser loses the response to **Apply selected changes**, use **Check
+If the browser loses the response to a file save, use **Check
 this edit**. It reads the saved job for that operator, issue and submission,
 not the latest job on the issue. A queued job is not a completed file write.
 If no job is recorded yet, check again or choose **Review changes again**.
@@ -257,7 +291,7 @@ match, filename, or reading order. Clearing the total removes the tag; -1 means
 unknown and 0 is distinct from both. A malformed legacy total can be corrected
 or cleared without having to replace it during unrelated edits.
 
-The issue-page editor requires one independently bound, managed CBZ/ZIP. Missing,
+Writing the comic requires one independently bound, managed CBZ/ZIP. Missing,
 referenced/read-only, actively importing and ambiguous files retain the existing
 writer's rejection. Native formats require the separate explicit conversion
 workflow. There is no implicit conversion, rename, move, download or sidecar write.
@@ -285,8 +319,9 @@ existing archive publication journal publishes the reconciled pair and finalizes
 canonical values, credits and provenance. Unselected disagreements still block;
 select-all does not approve identity changes or shared XML conflicts.
 
-The optional `FieldOrigin.provider_managed` flag records an explicit override
-reset without inventing provider attribution. Existing snapshots remain readable.
+The optional `FieldOrigin.provider_managed` flag records an unlocked correction
+or an explicit override reset without inventing provider attribution.
+Existing snapshots remain readable.
 New snapshots may contain this flag, so rollback to an older application requires
 the corresponding consistent database backup, not just an old container image.
 Normal refresh behavior is unchanged unless this explicit flag is present.

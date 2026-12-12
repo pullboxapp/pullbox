@@ -29,6 +29,7 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.page_sources import SUPPORTED_READER_FORMATS
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
+from pullbox.models.metadata_baseline import IssueMetadataBaseline
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.series import Series
 from pullbox.models.story_arc import (
@@ -434,11 +435,14 @@ async def issue_detail(
         else f"/series/{issue.series_id}"
     )
 
-    # The legacy fill has no field provenance. Linked issues use the explicit,
-    # priority-aware refresh so merely opening the page cannot claim a blank field.
+    # Legacy enrichment cannot distinguish a missing value from a protected blank.
+    # Once an issue has a baseline, only explicit, provenance-aware refresh may fill it.
     if (
         issue.comicvine_id
         and not issue.description
+        and not await session.scalar(
+            select(IssueMetadataBaseline.issue_id).where(IssueMetadataBaseline.issue_id == issue.id)
+        )
         and not await session.scalar(
             select(
                 select(IssueExternalIdentity.id)

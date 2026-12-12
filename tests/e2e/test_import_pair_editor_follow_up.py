@@ -16,6 +16,7 @@ from pullbox.services.import_catalog_hydration import run_pending_catalog_hydrat
 from pullbox.services.import_metadata_follow_up import count_failed_metadata_writes
 from tests.e2e.conftest import _run_async_blocking, _running_live_server, _seed_usage_stats_choice
 from tests.e2e.test_series_metadata_editor import _source
+from tests.integration.metadata_identity.test_import_metadata_enrichment import full_issue
 from tests.integration.metadata_identity.test_import_paired_pipeline import run_pipeline_import
 
 pytestmark = pytest.mark.e2e
@@ -73,6 +74,24 @@ def test_manual_edit_clears_import_follow_up(authed_page, seeded_server, tmp_pat
             )
 
     job, file_id, issue_id, managed, source, originals = _run_async_blocking(import_pair())
+    lookups = []
+
+    async def imported_issue(self, provider_id, **kwargs):
+        # The legacy detail page fills missing descriptions before the editor opens.
+        lookups.append(provider_id)
+        number = int(provider_id) - 456
+        return full_issue(
+            provider_id=provider_id,
+            issue_number=number,
+            issue_number_text=str(number),
+            description=None,
+            store_date=None,
+            comicvine_url=None,
+        )
+
+    monkeypatch.setattr(
+        "pullbox.providers.metadata.comicvine.ComicVineProvider.get_issue", imported_issue
+    )
     before = managed.read_bytes()
     page = authed_page
     page.goto(f"{seeded_server}/import?tab=collection&resume_job_id={job}&resume_step=5")
@@ -86,8 +105,12 @@ def test_manual_edit_clears_import_follow_up(authed_page, seeded_server, tmp_pat
         "Page count at last comparison: ComicInfo.xml would record 2; MetronInfo.xml recorded 12."
     )
     card.get_by_role("link", name="Open issue").click()
-    page.get_by_role("button", name="Edit metadata", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(page.get_by_test_id("issue-detail-page")).to_be_visible()
+    detail_lookups = list(lookups)
+    page.get_by_role("button", name="Write file metadata", exact=True).click()
+    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    assert lookups == detail_lookups
+    dialog = page.get_by_role("dialog", name="Write file metadata")
     dialog.get_by_role("button", name="All fields", exact=True).click()
     _source(page, dialog, "Title", "ComicInfo.xml")
     _source(page, dialog, "Catalog page count", "Enter correction")
