@@ -384,6 +384,56 @@ async def test_editor_credits_remember_a_verified_choice_across_lock_and_refresh
     assert typed.json()["source_labels"]["credits"] == "Custom"
 
 
+async def test_verified_metron_content_rating_selection_preserves_source_and_classification(
+    authenticated_client, issue_target, monkeypatch
+):
+    from pullbox.providers.metadata.metron_normalization import issue as metron_issue
+
+    client = authenticated_client
+    await link(client, issue_target)
+    editor = f"/api/v1/issues/{issue_target}/metadata-editor"
+    calls = []
+
+    async def detail(self, source, external_id):
+        calls.append(external_id)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=metron_issue(
+                {
+                    "id": 123,
+                    "series": {"id": 42},
+                    "number": "50-X",
+                    "rating": {"id": 4, "name": "Mature"},
+                    "average_rating": "4.5",
+                }
+            ),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", detail)
+    original = (await client.get(editor + "/library")).json()
+    assert (await client.get(editor + "/sources")).json()["can_fetch"]
+    assert calls == []
+    fetched = await client.post(editor + "/sources", json={}, headers=csrf(client))
+    row = fetched.json()["sources"][0]
+    assert row["values"]["content_rating"] == "Mature"
+    edit = {
+        "source": "custom",
+        "value": "Mature",
+        "protect": False,
+        "selection": {"source": row["source"], "proof": row["proofs"]["content_rating"]},
+    }
+    saved = await client.patch(
+        editor + "/library",
+        json={"library_revision": original["revision"], "edits": {"content_rating": edit}},
+        headers=csrf(client),
+    )
+    assert saved.status_code == 200, saved.text
+    reopened = (await client.get(editor + "/library")).json()
+    assert reopened["source_labels"]["content_rating"] == "Metron"
+    assert reopened["values"]["content_rating"] == reopened["age_classification"] == "Mature"
+    assert calls == ["123"]
+
+
 async def test_issue_comparison_requires_exact_parent_and_number_and_explicit_api_fetch(
     authenticated_client, issue_target, monkeypatch
 ):

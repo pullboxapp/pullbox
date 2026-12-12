@@ -14,6 +14,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
+    provider_content_rating,
 )
 
 SOURCE = MetadataSource.GCD_API_V2
@@ -127,6 +128,7 @@ def issue(value: object) -> ProviderIssueRead:
             page_count = int(decimal_pages)
     return ProviderIssueRead(
         edition_printing=EditionPrinting.gcd(row),
+        content_rating=provider_content_rating(row.get("rating")),
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=identifier,

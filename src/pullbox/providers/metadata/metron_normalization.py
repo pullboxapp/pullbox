@@ -20,6 +20,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
+    provider_content_rating,
 )
 
 
@@ -216,7 +217,11 @@ def issue(value: object) -> ProviderIssueRead:
         key = None
     variants = row.get("variants")
     cover_date = _date(row.get("cover_date"))
+    rating = row.get("rating")
     return ProviderIssueRead(
+        content_rating=provider_content_rating(
+            rating.get("name") if isinstance(rating, dict) else None
+        ),
         edition_printing=EditionPrinting(
             not variants if isinstance(variants, list) else None,
             None,

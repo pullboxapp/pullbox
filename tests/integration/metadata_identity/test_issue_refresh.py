@@ -51,9 +51,10 @@ class IssueAdapter(ReadAdapter):
         )
 
 
-def reader(*adapters):
+def reader(*adapters, gcd_api_enabled=False):
     return MetadataSourceRegistry(
         [runtime(item.data.source, revision=1) for item in adapters],
+        gcd_api_enabled=gcd_api_enabled,
         factories={
             item.data.source: registration(item, capabilities=list(SourceCapability))
             for item in adapters
@@ -243,7 +244,12 @@ async def seed_gcd_link(factory):
     return issue_id, bundle.issues[0]
 
 
-async def test_gcd_rating_decisions_follow_exact_label_and_lock(identity_probe_db):
+@pytest.mark.parametrize(
+    "source,source_label", [(Source.GCD_LOCAL, "GCD Local"), (Source.GCD_API_V2, "GCD API")]
+)
+async def test_gcd_rating_decisions_follow_exact_label_and_lock(
+    identity_probe_db, source, source_label
+):
     from pullbox.services.metadata_editor_origins import choice_proof
     from tests.integration.metadata_identity.test_issue_content_rating import (
         read,
@@ -254,7 +260,7 @@ async def test_gcd_rating_decisions_follow_exact_label_and_lock(identity_probe_d
     _, factory, _ = identity_probe_db
     issue_id, profile = await seed_gcd_link(factory)
     label = "Parental Advisory"
-    source = Source.GCD_LOCAL
+    api_enabled = source == Source.GCD_API_V2
     evidence = choice_proof(Kind.ISSUE, issue_id, "content_rating", label, source, "9000", "2999")
     current = await read(factory, issue_id)
     selection = {
@@ -267,7 +273,7 @@ async def test_gcd_rating_decisions_follow_exact_label_and_lock(identity_probe_d
     async with factory.begin() as session:
         await save_issue_library(session, issue_id, review(current, content_rating=selection))
     saved = await read(factory, issue_id)
-    assert saved.source_labels["content_rating"] == "GCD Local"
+    assert saved.source_labels["content_rating"] == source_label
 
     async def refresh(value):
         gcd = IssueAdapter(
@@ -283,7 +289,10 @@ async def test_gcd_rating_decisions_follow_exact_label_and_lock(identity_probe_d
         )
         async with factory() as session:
             await refresh_issue_from_sources(
-                session, issue_id, gcd_api_enabled=False, registry=reader(gcd)
+                session,
+                issue_id,
+                gcd_api_enabled=api_enabled,
+                registry=reader(gcd, gcd_api_enabled=api_enabled),
             )
             await session.commit()
         return await read(factory, issue_id)

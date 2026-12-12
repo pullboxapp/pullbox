@@ -42,6 +42,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderStoryArcRead,
     SeriesDiscoveryQuery,
     SourceStatus,
+    provider_content_rating,
 )
 from pullbox.services.metadata_discovery import MetadataSourceError, SourcePage
 from pullbox.services.metadata_source_reads import MAX_PAGE, PAGE_SIZE, page_number, source_id
@@ -136,10 +137,8 @@ def _issue(
         key = None
     pages = row["page_count"]
     rating = row["rating"] if "rating" in row.keys() else None  # noqa: SIM118 - Row tests values
-    if not isinstance(rating, str) or not rating.isprintable() or not rating.strip():
-        rating = None
     return ProviderIssueRead(
-        content_rating=rating.strip() if rating else None,
+        content_rating=provider_content_rating(rating),
         credits=credits,
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,

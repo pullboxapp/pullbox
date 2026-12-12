@@ -230,6 +230,13 @@ class ProviderSeriesRead(BaseModel):
     language: str | None = None
 
 
+def provider_content_rating(value: object) -> str | None:
+    """Ignore a malformed optional label without rejecting the rest of an issue."""
+    if not isinstance(value, str) or len(value) > 128 or not value.isprintable():
+        return None
+    return value.strip() or None
+
+
 class ProviderIssueRead(BaseModel):
     edition_printing: EditionPrinting | None = Field(default=None, exclude=True)
     credits: MetadataCredits | None = None

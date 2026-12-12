@@ -18,8 +18,10 @@ instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
 
 **Content rating** keeps the publisher's label, including wording such as
-**Parental Advisory**. A verified GCD Local issue can supply it. The library
-automatically classifies labels that exactly match an age classification.
+**Parental Advisory**. The editor can show GCD Local and cached ratings on
+open. Use **Fetch provider values** to compare current Metron and GCD API
+ratings for verified issue links. The library automatically classifies labels
+that exactly match an age classification.
 Choose an **Age classification** to classify other labels without renaming them.
 Changing the label resets that decision. A community score is a different field.
 

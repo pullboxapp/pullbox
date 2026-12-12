@@ -123,6 +123,30 @@ async def test_exact_issue_preserves_lettered_numbers_and_does_not_invent_partia
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "rating,expected",
+    [
+        (" Parental Advisory ", "Parental Advisory"),
+        ("", None),
+        (None, None),
+        (5, None),
+        ({"name": "Teen"}, None),
+        ("T\n+", None),
+        ("X" * 129, None),
+    ],
+)
+async def test_gcd_api_content_rating_keeps_only_bounded_printable_text(rating, expected):
+    row = {**issue_row(), "rating": rating}
+    client = source(lambda _: httpx.Response(200, json=row))
+    try:
+        result = await client.issue("765609")
+        assert result.status is SourceStatus.OK
+        assert result.data.page_count == 36
+        assert result.data.content_rating == expected
+    finally:
+        await client.close()
+
+
 async def test_full_dates_are_distinct_and_fractional_page_counts_stay_unknown():
     row = {
         **issue_row(),

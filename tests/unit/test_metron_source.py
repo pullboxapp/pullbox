@@ -296,6 +296,30 @@ async def test_issue_numbers_page_field_and_issue_crosswalks(number, key):
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "rating,expected",
+    [
+        ({"id": 5, "name": " Teen Plus "}, "Teen Plus"),
+        (None, None),
+        ({"id": 5}, None),
+        ({"name": 4.5}, None),
+        ({"name": "Mature\nTeen"}, None),
+        ({"name": "X" * 129}, None),
+        ("Teen", None),
+    ],
+)
+async def test_metron_content_rating_uses_only_the_label_not_community_scores(rating, expected):
+    row = {**issue_row(7), "rating": rating, "average_rating": "4.5", "rating_count": 33}
+    client = source(lambda _: httpx.Response(200, json=row))
+    try:
+        result = await client.issue("7")
+        assert result.status == SourceStatus.OK
+        assert result.data.title == "A title"
+        assert result.data.content_rating == expected
+    finally:
+        await client.close()
+
+
 async def test_story_arc_search_details_and_members_are_not_claimed_as_reading_order():
     def handle(request):
         if request.url.path.endswith("issue_list/"):
