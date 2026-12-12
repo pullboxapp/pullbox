@@ -4,6 +4,8 @@ function issueLibraryEditor(id, managed) {
   const controls = metadataEditorControls(endpoint, "issue");
   const definitions = [
     {key: "title", label: "Title", input_type: "text", max_length: 500},
+    {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
+      reason: "Another number printed on this issue. It does not change the tracked number or crossover position."},
     {key: "page_count", label: "Catalog page count", input_type: "text", max_length: 12,
       reason: "Use up to three decimal places. Add ? for an uncertain count, for example 32.5?."},
     {key: "cover_date", label: "Cover date", input_type: "date"},

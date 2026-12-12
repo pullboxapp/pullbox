@@ -82,7 +82,8 @@ async def test_restart_reuses_snapshot_then_revalidates_outside_transactions(ide
         assert row.provider_name == "metron_api"
 
 
-async def test_metron_issue_refresh_upgrades_pre_edition_snapshot_once(identity_probe_db):
+@pytest.mark.parametrize("previous", [{}, {"edition_choices": 1}])
+async def test_metron_issue_refresh_upgrades_older_snapshots_once(identity_probe_db, previous):
     _, factory, _ = identity_probe_db
     cache = MetadataReadCache(factory)
     source = Source.METRON_API
@@ -102,6 +103,7 @@ async def test_metron_issue_refresh_upgrades_pre_edition_snapshot_once(identity_
         "operation": operation.value,
         "external_id": "42",
         "page": 1,
+        **previous,
     }
     key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
     await cache._store(source, key, request, old.model_dump_json().encode(), datetime.now(UTC))
@@ -112,6 +114,7 @@ async def test_metron_issue_refresh_upgrades_pre_edition_snapshot_once(identity_
         if validator:
             return model(status=SourceStatus.NOT_MODIFIED, validator=validator)
         profile.edition_choices = EditionChoices(prices="2.99 USD")
+        profile.alternative_number_choice = "0150-X"
         return model(status=SourceStatus.OK, validator=MODIFIED, data=profile)
 
     for _ in range(2):
@@ -130,6 +133,7 @@ async def test_metron_issue_refresh_upgrades_pre_edition_snapshot_once(identity_
     assert calls == [None, MODIFIED]
     cached = await cache.peek_issue(source, 1, "42")
     assert cached[1].edition_choices.prices == "2.99 USD"
+    assert cached[1].alternative_number_choice == "0150-X"
 
 
 async def test_editor_does_not_replay_gcd_notes_in_summary(identity_probe_db):

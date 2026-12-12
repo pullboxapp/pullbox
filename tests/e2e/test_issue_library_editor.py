@@ -72,6 +72,31 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_alternative_issue_number_keeps_suffix_and_zeros(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    field = dialog.get_by_label("New Alternative issue number", exact=True)
+    field.fill("0150-X")
+    undo = dialog.get_by_role("button", name="Undo Alternative issue number value change")
+    undo.click()
+    expect(field).to_have_value("")
+    field.fill("0150-X")
+    lock = dialog.get_by_role("button", name="Protect Alternative issue number from refresh")
+    lock.click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(field).to_have_value("0150-X")
+    expect(field).to_be_disabled()
+    lock.click()
+    field.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+
+
 def test_issue_notes_save_and_lock_without_changing_summary(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

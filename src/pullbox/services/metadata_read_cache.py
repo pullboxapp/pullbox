@@ -47,9 +47,10 @@ def _address(
         "external_id": identifier,
         "page": page,
     }
-    # A 304 against a pre-edition Metron snapshot would keep omitting price and barcodes.
+    # Revalidate only after the cached detail includes all current editor choices.
     if source is MetadataSource.METRON_API and capability is SourceCapability.ISSUE_DETAILS:
         request["edition_choices"] = 1
+        request["alternative_number"] = 1
     # Older GCD issue responses put editorial notes in the summary, even on a 304.
     if source in {MetadataSource.GCD_API_V2, MetadataSource.GCD_LOCAL} and capability in {
         SourceCapability.ISSUE_LIST,

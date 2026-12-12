@@ -3,7 +3,8 @@
 ## User Workflow
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
-a file. **Library only** is the default. Edit the title, summary, notes, cover date,
+a file. **Library only** is the default. Edit the title, alternative issue number,
+summary, notes, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
 cover prices, ISBN, UPC or GTIN. The lock protects a value
@@ -350,7 +351,9 @@ preview asks which ComicInfo value to keep rather than silently restoring it.
 
 **Alternate series**, **Number in alternate series**, and **Total in alternate
 series** describe the book's [ComicInfo crossover grouping](https://anansi-project.github.io/docs/comicinfo/documentation#alternateseries--alternatenumber--alternatecount).
-**Alternative issue number** edits only the MetronInfo field. For example, the
+**Alternative issue number** is a separate library field. Type a label, select
+it from a linked Metron issue or copy it from MetronInfo.xml. Only a reviewed
+file save can update MetronInfo.xml; ComicInfo.xml has no equivalent. The
 same issue can be 003-b in a crossover and 0150-X in MetronInfo. Select each
 field separately. Neither number changes the tracked issue, series, provider
 match, filename, or reading order. Clearing the total removes the tag; -1 means

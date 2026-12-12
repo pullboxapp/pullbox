@@ -4,11 +4,142 @@ import pytest
 from sqlalchemy import select
 
 from pullbox.models import Issue
+from pullbox.providers.metadata import metron_normalization
+from pullbox.services.issue_editor_sources import _values
+from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_issue_metadata_editor import edit
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
+from tests.integration.metadata_identity.test_series_adoption import (
+    configured_sources,  # noqa: F401
+)
+
+
+async def test_library_alternative_is_explicit_and_keeps_exact_number(identity_probe_db):
+    from pullbox.core.metadata_identity import MetadataEntityKind
+    from pullbox.services.metadata_editor_origins import choice_proof
+    from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
+    from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter, reader
+    from tests.integration.metadata_identity.test_series_refresh import seed
+
+    _, factory, _ = identity_probe_db
+    series_id, issue_id, bundle = await seed(factory)
+    reference = bundle.issues[0]
+    row = {
+        "id": reference.external_id,
+        "series": {"id": reference.series_external_id},
+        "number": reference.issue_number_text,
+        "alt_number": "0150-X",
+    }
+    profile = metron_normalization.issue_detail(row)
+    assert "alternative_number" not in _values(metron_normalization.issue(row))
+    choices = _values(profile)
+    assert choices["alternative_number"] == "0150-X" and "alternate_number" not in choices
+    async with factory() as session:
+        await refresh_issue_from_sources(
+            session, issue_id, gcd_api_enabled=False, registry=reader(IssueAdapter(profile))
+        )
+        await session.commit()
+    before = await read(factory, issue_id)
+    assert not before.values["alternative_number"]
+    proof = choice_proof(
+        MetadataEntityKind.ISSUE,
+        issue_id,
+        "alternative_number",
+        "0150-X",
+        profile.source,
+        profile.external_id,
+        profile.series_external_id,
+    )
+    selection = {"source": profile.source, "proof": proof}
+    draft = review(
+        before,
+        alternative_number=dict(source="custom", value="0150-X", protect=True, selection=selection),
+    )
+    async with factory.begin() as session:
+        await save_issue_library(session, issue_id, draft)
+    async with factory() as session:
+        changed = metron_normalization.issue_detail({**row, "alt_number": "151"})
+        await refresh_issue_from_sources(
+            session, issue_id, gcd_api_enabled=False, registry=reader(IssueAdapter(changed))
+        )
+        await session.commit()
+    saved = await read(factory, issue_id)
+    assert saved.values["alternative_number"] == "0150-X"
+    assert saved.source_labels["alternative_number"] == "Metron"
+    assert "alternative_number" in saved.protected_fields
+    async with factory.begin() as session:
+        current = await session.get(Issue, issue_id)
+        assert current.alternative_number == "0150-X"
+        assert (current.series_id, current.issue_number_text, current.issue_number) == (
+            series_id,
+            "1",
+            1,
+        )
+        await save_issue_library(
+            session, issue_id, review(saved, alternative_number=dict(source="clear", protect=True))
+        )
+    cleared = await read(factory, issue_id)
+    assert not cleared.values["alternative_number"]
+    assert "alternative_number" in cleared.protected_fields
+
+
+async def test_file_save_only_changes_metron_alternative_number(identity_probe_db, tmp_path):
+    from uuid import uuid4
+
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from tests.integration.metadata_identity.test_issue_metadata_editor import (
+        no_control,
+        no_progress,
+    )
+
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<AlternateNumber>003-b</AlternateNumber>",
+            mi_extra="<AlternativeNumber>150</AlternativeNumber>",
+        )
+        before = path.read_bytes()
+        first = review(
+            await read(factory, issue),
+            alternative_number=dict(source="custom", value="00150", protect=False),
+        )
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, first)
+        assert path.read_bytes() == before
+        draft = review(
+            await read(factory, issue),
+            alternative_number=dict(source="custom", value="0150-X", protect=False),
+        )
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=draft)).preview
+        assert report.ready
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=draft,
+        )
+        saved = await read(factory, issue)
+        assert "alternative_number" not in saved.protected_fields
+        assert saved.values["alternative_number"] == "0150-X"
+        ci, mi = documents(path)
+        assert ci.findtext("AlternateNumber") == "003-b"
+        assert mi.findtext("AlternativeNumber") == "0150-X"
+        assert ci.findtext("Number") == mi.findtext("Number") == "50-X"
 
 
 async def test_alternate_numbers_belong_to_their_own_document(identity_probe_db, tmp_path):
@@ -58,6 +189,7 @@ async def test_alternate_numbers_belong_to_their_own_document(identity_probe_db,
         assert mi.find("AlternateSeries") is ci.find("AlternativeNumber") is None
         assert mi.findtext("IDS/ID") == "42" and mi.find("Series").get("id") == "12"
         async with factory() as session:
+            assert (await session.get(Issue, issue)).alternative_number == "0150-X"
             assert (
                 await session.scalar(select(Issue.issue_number_text).where(Issue.id == issue))
                 == "50-X"

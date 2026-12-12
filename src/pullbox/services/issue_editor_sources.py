@@ -37,6 +37,8 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             continue
         if field == "publication_date":
             value = profile.publication_date_choice
+        elif field == "alternative_number":
+            value = profile.alternative_number_choice
         elif field == "notes":
             value = profile.notes_choice
         else:

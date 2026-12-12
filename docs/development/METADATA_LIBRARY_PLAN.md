@@ -255,6 +255,14 @@ are not reclassified. GCD issue notes are explicit editor choices, not plot
 summaries or automatic enrichment. Both XML projections preserve each
 document's identity markers. Series and arc descriptions are unaffected.
 
+### M2 alternative issue number
+
+Migration `z3b45678def0` adds nullable `issues.alternative_number` and projects
+previously accepted MetronInfo corrections. Exact Metron issue details can offer
+`alt_number` for selection. Preserve letters and leading zeroes. Do not infer
+legacy numbering, use this value for matching or sorting, or copy the ComicInfo
+crossover position. The existing issue number and file paths remain unchanged.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

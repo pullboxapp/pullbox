@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from typing import cast
 from urllib.parse import unquote, urlsplit
 
+from pullbox.core.comicinfo_text import selectable_single_line
 from pullbox.core.edition_evidence import EditionPrinting, isbn_fact
 from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.core.issue_numbers import normalize_issue_number_text
@@ -252,6 +253,13 @@ def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value)
     row = object_row(value)
     result.edition_choices = metron_choices(row)
+    alternative = row.get("alt_number")
+    if (
+        isinstance(alternative, str)
+        and alternative == alternative.strip()
+        and selectable_single_line(alternative)
+    ):
+        result.alternative_number_choice = alternative
     imprint = row.get("imprint")
     if isinstance(imprint, dict):
         name = imprint.get("name")

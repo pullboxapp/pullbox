@@ -726,6 +726,7 @@ _EDITOR_XML_PATHS = {
     "MetronInfo/Summary[1]": "description",
     "ComicInfo/Notes[1]": "notes",
     "MetronInfo/Notes[1]": "notes",
+    "MetronInfo/AlternativeNumber[1]": "alternative_number",
     "ComicInfo/PageCount[1]": "page_count",
     "ComicInfo/Imprint[1]": "imprint",
     "MetronInfo/Publisher[1]/Imprint[1]": "imprint",

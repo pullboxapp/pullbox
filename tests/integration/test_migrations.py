@@ -372,6 +372,50 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_alternative_number_upgrade_projects_only_accepted_metron_numbers(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "y2a34567cdef")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            for index, origin in enumerate(
+                [{"user_override": True}, {"provider_managed": True}, {}]
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"alternative{index}")
+                db.execute(
+                    text("UPDATE issues SET issue_number=1, issue_number_text='1' WHERE id=:id"),
+                    {"id": issue},
+                )
+                payload = json.dumps(
+                    {
+                        "values": {"alternate_number": "003-A", "alternative_number": "0150-X"},
+                        "origins": [
+                            {"field": "alternate_number", "user_override": True},
+                            {"field": "alternative_number", **origin},
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT issue_number,issue_number_text,alternative_number "
+                    "FROM issues ORDER BY id"
+                )
+            ).all() == [(1, "1", "0150-X"), (1, "1", "0150-X"), (1, "1", None)]
+        with pytest.raises(RuntimeError, match="alternative"):
+            command.downgrade(cfg, "y2a34567cdef")
+    finally:
+        engine.dispose()
+
+
 def test_issue_notes_upgrade_keeps_summaries_and_only_projects_accepted_prose(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "x1f23456bcde")
@@ -2234,7 +2278,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["y2a34567cdef"]
+        assert script.get_heads() == ["z3b45678def0"]
+        assert script.get_revision("z3b45678def0").down_revision == "y2a34567cdef"
         assert script.get_revision("y2a34567cdef").down_revision == "x1f23456bcde"
         assert script.get_revision("x1f23456bcde").down_revision == "w0e12345abcd"
         assert script.get_revision("w0e12345abcd").down_revision == "v9d01234fabc"

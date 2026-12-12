@@ -303,6 +303,7 @@ async def read_series_refresh_state(
             description=issue.description,
             notes=issue.notes,
             issue_number_text=issue.effective_issue_number_text,
+            alternative_number=issue.alternative_number,
             cover_date=issue.release_date,
             publication_date=issue.publication_date,
             indicia_publisher=issue.indicia_publisher,

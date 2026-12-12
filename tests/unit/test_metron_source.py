@@ -23,6 +23,17 @@ TOKEN = "synthetic-metron-token-not-a-credential"
 MODIFIED = "Wed, 16 Sep 2026 12:00:00 GMT"
 
 
+@pytest.mark.parametrize("bad", [None, "", " 0150-X ", 150, "A\nB", "[CVDB42]", "x" * 256])
+def test_invalid_alternative_does_not_hide_or_relabel_the_issue(bad):
+    from pullbox.providers.metadata import metron_normalization
+    from pullbox.services.issue_editor_sources import _values
+
+    row = {"id": 42, "series": {"id": 12}, "number": "50-X", "alt_number": bad}
+    profile = metron_normalization.issue_detail(row)
+    assert profile.issue_number_text == "50-X"
+    assert "alternative_number" not in _values(profile)
+
+
 def series_row(identifier=1):
     return {
         "id": identifier,
