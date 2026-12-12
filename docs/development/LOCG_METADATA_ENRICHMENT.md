@@ -5,6 +5,9 @@ proven issue store date from the public What's New release cache. This is
 passive release context, not a new executable provider, settings entry,
 credential, crawler or source-priority choice.
 
+The [v2.0 library metadata plan](METADATA_LIBRARY_PLAN.md) describes a separate,
+optional on-demand LOCG provider. It does not replace or execute this feed path.
+
 ## Adding From What's New
 
 For a published release, **Add Series** uses the configured managed default

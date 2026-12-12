@@ -1,0 +1,203 @@
+# Relational library metadata: v2.0 delivery plan
+
+Decision date: 2026-12-11. **Design, not a description of shipped behavior.**
+M0 records scope. M1 checkpoints the existing editor. Stop for review before
+the first migration. Names below describe logical tables, not final DDL.
+
+## What the library owns
+
+An issue can have metadata before a user owns a file. Searching, comparing,
+refreshing and enriching the library must not require a comic or silently
+rewrite one. The unit of acquisition and reading remains the issue.
+
+| Layer | Responsibility |
+| --- | --- |
+| Library columns and relations | Accepted, queryable values. One accepted value or ordered set per field, not an untyped property bag. |
+| Provider observations | Last successful normalized comparison per verified target and source. Offer alternatives without treating them as accepted. |
+| Metadata baselines | Last committed reconciliation values, origins, protection, revision and diagnostics. Commit alongside the library projection, never as an independent edit. |
+| Transport cache | Expiring responses for request reuse. Expiry is not a metadata deletion. |
+| Files | Portable ComicInfo.xml, MetronInfo.xml and series.json projections, subject to their own review, file identity and publication guards. |
+
+See [database standards](DATABASE_STANDARDS.md), [Series editor](SERIES_METADATA_EDITOR.md),
+[Issue editor](ISSUE_METADATA_EDITOR.md) and [passive LOCG enrichment](LOCG_METADATA_ENRICHMENT.md).
+The current release-feed contract stays valid even when the optional LOCG
+provider is absent, disabled or unavailable.
+
+## Field inventory and ownership
+
+Keep existing columns and junctions where their meaning matches. Add nullable
+typed columns for individual facts, child rows for repeated facts and real
+foreign keys for shared resources. Distinguish missing, deliberately cleared,
+unknown, zero, approximate and not applicable. Keep exact identifiers as text.
+
+| Owner | Fields and relationships |
+| --- | --- |
+| Series | Title, sort title, description, publisher, imprint, start/end year and uncertainty, volume, total volumes, publication status, series type, archive/publication format, language, country, frequency, color, dimensions, paper stock, binding, publication notes, cover artwork. Preserve status overrides. Keep provider-declared counts separate from the accepted issue catalog. |
+| Series relationships | Ordered localized publication titles (name and language), search aliases, genres, keywords, related series and relation type. A matching alias is not a translated title. |
+| Issue | Exact number and existing numeric sort key, title, description, description kind (including solicitation), issue type, alternative number, legacy numbering, cover date, store/on-sale date, final order cutoff, publication date text/precision/uncertainty, catalog page count and certainty, age/content classification, imprint override, indicia publisher, brand, format override, collection title, manga volume, manga/reading direction, black-and-white flag, main character or team, notes, review, artwork. |
+| Issue relationships | Creator roles, characters, teams, locations, genres, universes and designations, tags, keywords, ordered reference links and primary flag, series groups, crossover series/number/count, descriptive arc names/positions, story-title list, reprints, editions and source-specific community ratings. ComicInfo AlternateNumber is a crossover position, not MetronInfo AlternativeNumber or the tracked issue number. |
+| Edition or printing | Parent issue, variant name, cover type, printing, base edition reference, format, artwork, provider references, identifier scheme and literal (ISBN, UPC, GTIN, supplement, distributor SKU), normalized lookup value, price amount, currency, country and original representation. A cover alone is not proof of the owned printing. |
+| Ratings | Separate provider, score, scale, vote count if known, observation time and selected score for export. Content classification is not a community score. A manual rating must not inherit provider votes. |
+| Arc | Title, sort title, description, publisher, language, first publication year and uncertainty, disambiguation, notes, keywords, cover, provider identities and related arcs. Keep the three existing editable fields and their protections. |
+| Arc membership | Existing reviewed chapter order, provider ordinal, unresolved chapters, match evidence and synchronization state. Descriptive issue/content arc references are not tracked memberships. |
+| Indexed content | Issue, optional verified edition, source entry ID, sequence, type, title, inferred-title flag, feature, synopsis, first line, fractional page count and uncertainty, job number, notes, keywords, genres, credits, appearances, teams, locations, universes, arc references, reprint origins and destinations. |
+| Shared resources | Publishers, publisher-scoped imprints, creators, characters, teams, locations, universes, genres, tags and keywords. Preserve IDs, disambiguation, display names, order and attribution when available. |
+| File only | Scan information, technical image/page data, archive layout, checksums, physical paths and unmodeled document extensions. Preserve existing file-associated snapshot values; never propagate these to another copy as bibliographic facts. |
+| Evidence only | Provider links, observed crosswalks, freshness, attribution, release week, listing/display title, variant count, popularity and pull/have/read/want/pick counts. Protect identity and artwork via their own workflows. Never persist proxy secrets or expiring signed artwork URLs as metadata. |
+
+## Relational design
+
+- Extend `series`, `issues`, `story_arcs`, `publishers`, `creators` and
+  `issue_creators` rather than replacing them. Add `imprints`,
+  `series_publication_titles`, `series_aliases` and `series_relations`.
+  Use typed junctions for shared resources. Preserve credited-as text, roles,
+  order, uncertainty and signatures. Do not combine creators by display name.
+- `issue_editions` has one issue parent, zero or more identifiers, prices and
+  artwork rows. Scope a base-edition link to the same issue. Keep unmatched
+  edition data as evidence; never infer ownership or make a second wanted issue.
+  Use exact amounts, not floating point. Currency does not imply country.
+  Index scheme plus normalized identifier for lookup, not global ownership.
+  Keep the original price string when a compound price cannot be parsed safely.
+- `issue_ratings` retains each provider separately. `issue_links` preserves
+  order and at most one primary. Keep crossover data independent of identity.
+- `issue_contents` stores occurrences, not globally unique stories. Include
+  comic and text stories, illustrations, covers, editorial pages and other
+  typed entries. Preserve untitled and repeated entries. Index issue plus
+  sequence and a stable tiebreaker. Do not derive reader page offsets from
+  catalog page counts. A title-only XML list is not authority to manufacture
+  provider entries, combine stories or erase richer contents.
+- `content_external_identities` binds exact provider entries to the verified
+  parent. `content_credits` and appearance rows carry their own roles,
+  credited names, appearance type, universe and origin/flashback/death flags.
+  Keep text-only evidence where a structured match is unproven. A story credit
+  must not become an issue-wide credit by accident.
+- `issue_arc_references` and `content_arc_references` preserve descriptive
+  names, provider references and optional positions without adding, reordering
+  or monitoring an arc. `reprint_relations` records direction, source, target
+  and notes. Allow external references without creating missing issues.
+- Use existing namespace ownership, verification, review and revision checks.
+  Extend the series observation pattern to issues and arcs, keyed by verified
+  identity **and source** so Local and API can differ. Bind observations to
+  the current target and link revision. Record checked time, source version,
+  normalized values, completeness and provenance. Never replay a stale link.
+  Retain the last successful comparison on errors; mark it stale, not current.
+- Use standard keys/timestamps, uniqueness constraints and bounded values.
+  Index common lookup/filter paths and reverse junctions. Avoid eager loading
+  detailed graphs on grids. Test batch query counts and plans on SQLite and
+  PostgreSQL before adding speculative indexes.
+
+### Example acceptance cases
+
+1. Marvel Comics Presents (1988) #158 has four eight-page comic stories plus
+   non-story entries in GCD. Preserve the contents without creating four
+   library issues or accepting an extract as a complete comic.
+2. Wolverine #42's story Vendetta references Civil War. Ingesting the reference
+   must not subscribe to Civil War, alter a bookmark or change reading order.
+3. A price of `1.50 USD; 2.10 CAD` can yield two amounts. Neither country is
+   inferred. An unresolved variant's barcode cannot be applied to the base issue.
+4. Selecting identical GCD Local credits can correct the saved source without
+   changing the text. Locking or unlocking alone must not change that source.
+
+## Provider and refresh boundaries
+
+| Input | Use and constraints |
+| --- | --- |
+| Comic Vine Local | Core catalog, aliases, numbers, dates and artwork references. Absence of API-only details is not an explicit clear. |
+| Comic Vine API | Descriptions, credits, appearances, locations, arc references and artwork where returned. |
+| Metron | Series, publication and issue detail, credits, ratings, prices, identifiers, variants, references and crosswalks. Preserve existing account holds, quotas and queued-request checks. |
+| GCD Local / API | One identity namespace, separate observations. Publication, edition, story and reprint data. Preserve uncertainty. Never substitute a story synopsis for an issue summary. |
+| LOCG on demand | Independent opt-in Pullbox provider. Search, verified series and issue/edition linking, complete paginated catalogs, details, artwork and editor choices. No Story Arc capability. |
+| What's New / Upcoming | Existing passive Pullbox Data release summaries and matching rules. No new scraper dependency, provider activation or inferred barcode/variant ownership. |
+| Embedded documents | Keep the existing paired XML and sidecar contracts. Copying is explicit; reading alone never establishes provider ownership. |
+
+The LOCG provider has **no shared runtime, parser package, credentials or
+deployment** with Pullbox Data. No changes to that service. Keep compatible
+timeout, concurrency, retry, backoff, jitter, pacing and freshness settings
+with conservative local defaults. Use Pullbox's encrypted per-provider proxy
+selection for requests and artwork. Do not fall back to direct traffic when a
+selected proxy fails. Stop on access denials and honor rate limits. No scheduled
+website crawl, raw HTML archive, challenge solver or live provider dependency in
+tests. Establish keyword search, complete catalog pagination and variant handling
+with fixtures before enabling Add Series. A recent-release subset is not a catalog.
+
+Follow configured domain priority for eligible sources. A choice of source
+and a refresh lock are independent. Preserve user edits and protected blanks.
+Neither a missing field nor an incomplete response deletes accepted metadata.
+Recheck source policy, exact parent and issue ownership, baseline revision and
+current values after I/O in a short transaction. Keep the library and baseline
+in sync. A rejected or stale result cannot mutate either. Do not expand a
+catalog read into a detail request per issue during normal navigation.
+
+## Delivery checkpoints
+
+| Step | Testable exit |
+| --- | --- |
+| M0 | Field ownership, boundaries, examples and migration review defined here. |
+| M1 | Shared Issue editor, source attribution, locks, safe save and separate advanced XML controls. No schema change. |
+| M2 | Begin with GCD Local content rating on a verified issue. Then extend the scalar, edition and related tables in individually tested slices. |
+| M3 | Existing adapters supply verified missing fields and persistent comparisons without overwriting protected values or adding per-row network calls. |
+| M4 | Independent LOCG provider with offline search, pagination, fallback, throttling and proxy tests; separate authorization before live qualification. |
+| M5 | Typed contents, credits, appearances, arc and reprint references survive refresh. No story UI. |
+| M6 | Shared editors expose appropriate library values. Reconcile only representable, approved file projections and preserve unmapped content. |
+| M7 | Explicit, resumable **Enrich library metadata** utility, as specified below. |
+| M8 | Populated upgrades, fresh installs, SQLite-to-PostgreSQL transfer, performance, recovery and release qualification. |
+
+### M1 acceptance on a test library
+
+1. Open an unowned issue. Edit a title, undo it, change a lock and discard
+   the draft. Reopening must show saved values. Saving a library-only change
+   must not require an archive or make any file writes.
+2. On a verified issue with matching GCD Local credits, unlock the field,
+   choose GCD Local (even if the text matches), then save and reopen. The
+   saved source must be GCD Local, not Custom. A lock-only change must retain
+   that origin. A typed correction must not claim the provider supplied it.
+3. On a disposable managed CBZ, choose Library and comic file. An expected
+   change should proceed after validation without a second confirmation.
+   A changed file, a conflict or extra differences must stop for review.
+   Back preserves the draft. A stale library revision rejects the write.
+4. Open Write file metadata. Advanced fields starts closed. Collapsing it
+   must not let hidden draft choices leak into an ordinary write. Import
+   follow-up and recovery retain their existing confirmation steps.
+
+### M2 review gate (before any migration)
+
+The library must be able to keep a label such as `Ages 15+` even though the
+current paired writer accepts only Unknown, Everyone and Teen as shared labels.
+Review proposed column, origin, baseline compatibility, backfill, versioning and
+export behavior first. Never silently convert the label to Teen or Unknown.
+Prove lossless database save/reload, protected blanks, stale rejection,
+unchanged unrelated fields and no implicit file write. A nonrepresentable
+value must not cause competing XML values or obstruct unrelated library edits.
+
+Use additive migrations with a verified backup and rehearsal. Preserve current
+values, links, origins, protected blanks, catalog/reading state, files, journals
+and rollback evidence. Never infer provenance or fetch provider data during
+migration. Verify fresh and populated SQLite and PostgreSQL 16/18, including
+transfer checks for new tables, before applying any upgrade to a live library.
+
+Questions for the first review:
+
+- Keep the exact accepted library label independently of the common XML enum.
+  Should a nullable issue column and a compatible baseline field represent it,
+  without treating every archived label as an accepted library value?
+- Backfill only unambiguous accepted values. Leave unknown provenance unknown,
+  preserve intentional clears, and report conflicts rather than guessing.
+  Which old snapshots are eligible, and how will rollback preserve richer labels?
+- When no lossless representation exists, keep both embedded ratings intact,
+  explain the exception and allow unrelated safe changes. Existing conflicts
+  between the documents must still go through the paired review workflow.
+
+### M7 utility contract
+
+Let the operator select library, publisher, series or issues, optionally owned
+only, and field groups. Use configured priority, selected providers, or strictly
+local/cached data. Estimate work from local information before starting. Reuse
+existing utility progress, bounded batches, cancellation and resume. Revalidate
+each write; fill only absent eligible values under verified links. Preserve
+locks, intentional clears and zero values. Report filled, skipped, unmatched,
+ambiguous, deferred and failed items. Never change catalogs, provider links,
+files, acquisition or monitoring. No automatic upgrade-time sweep.
+
+Out of scope for v2.0: bulk replacement, bulk provider matching, multi-variant
+ownership or downloads, individual story UI/reading, dedicated entity-management
+pages, smart collections and recommendations.
