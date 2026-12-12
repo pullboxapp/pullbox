@@ -187,27 +187,36 @@ class GcdLocalSource:
 
     async def one_shot_issue(self, series_id: str, year: int) -> tuple[str, str] | None:
         """Require explicit one-shot format and one canonical issue in the linked volume."""
+        return await self._standalone_issue(series_id, year, require_one_shot=True)
+
+    async def unnumbered_issue_id(self, series_id: str, year: int) -> str | None:
+        """A standalone publication need not be marketed as a one-shot to link its issue."""
+        member = await self._standalone_issue(series_id, year, require_one_shot=False)
+        return member[0] if member and member[1] == "[nn]" else None
+
+    async def _standalone_issue(
+        self, series_id: str, year: int, *, require_one_shot: bool
+    ) -> tuple[str, str] | None:
 
         def read(db: sqlite3.Connection) -> tuple[str, str] | None:
-            query = (
-                series_query()
-                .add_columns(column("publishing_format"))
-                .where(
-                    SERIES.c.id == series_id,
-                    SERIES.c.year_began == year,
-                    SERIES.c.is_current == 0,
-                    column("is_singleton") == 1,
-                )
+            query = series_query().where(
+                SERIES.c.id == series_id,
+                SERIES.c.year_began == year,
+                SERIES.c.is_current == 0,
+                column("is_singleton") == 1,
             )
+            if require_one_shot:
+                query = query.add_columns(column("publishing_format"))
             matches = rows(db, query)
             if not matches or matches[0]["issue_count"] != 1:
                 return None
-            publication = matches[0]["publishing_format"]
-            if not isinstance(publication, str):
-                return None
-            formats = publication.casefold().split(";")
-            if not any(term.strip() in {"one-shot", "one shot"} for term in formats):
-                return None
+            if require_one_shot:
+                publication = matches[0]["publishing_format"]
+                if not isinstance(publication, str):
+                    return None
+                formats = publication.casefold().split(";")
+                if not any(term.strip() in {"one-shot", "one shot"} for term in formats):
+                    return None
             issues = rows(db, issue_query().where(ISSUE.c.series_id == series_id).limit(2))
             if len(issues) != 1:
                 return None

@@ -14,7 +14,7 @@ from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
-from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_one_shot
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -143,7 +143,7 @@ async def refresh_issue_from_sources(
             isinstance(item, ProviderIssueRead) and is_gcd_unnumbered(item)
             for item in fetched.candidates
         ):
-            await recheck_one_shot(session, registry, series_id, issue_id)
+            await recheck_standalone_issue(session, registry, series_id, issue_id)
         rechecked_facts = await read_series_release_facts(
             session, current.series.identities, now=datetime.now(UTC), lock=True
         )

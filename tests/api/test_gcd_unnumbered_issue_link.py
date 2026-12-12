@@ -1,4 +1,4 @@
-"""A reviewed, unnumbered GCD one-shot is not a general alias for issue #1."""
+"""An unnumbered standalone GCD publication is not a general alias for issue #1."""
 
 import os
 import sqlite3
@@ -32,10 +32,19 @@ async def civil_war(authenticated_client, sec_db, tmp_path, request):
             INSERT INTO gcd_issue VALUES
                 (300965,18798,'[nn]','Opening Shot',1,0,NULL,'','2006-04-01','',32);
         """)
-        if getattr(request, "param", None) == "ambiguous":
+        case = getattr(request, "param", None)
+        if case == "ambiguous":
             db.execute(
                 "INSERT INTO gcd_issue VALUES (300966,18798,'[nn]','Second',2,0,NULL,'','','',24)"
             )
+        elif case == "not_singleton":
+            db.execute("UPDATE gcd_series SET is_singleton=0 WHERE id=18798")
+        elif case == "current":
+            db.execute("UPDATE gcd_series SET is_current=1 WHERE id=18798")
+        elif case == "wrong_year":
+            db.execute("UPDATE gcd_series SET year_began=2005 WHERE id=18798")
+        elif case is not None:
+            db.execute("UPDATE gcd_series SET publishing_format=? WHERE id=18798", (case,))
     assert (await activate(authenticated_client, path)).status_code == 200
     async with sec_db.begin() as session:
         series = Series(
@@ -60,7 +69,10 @@ async def civil_war(authenticated_client, sec_db, tmp_path, request):
         return issue.id
 
 
-async def test_unnumbered_one_shot_link_and_refresh(authenticated_client, sec_db, civil_war):
+@pytest.mark.parametrize(
+    "civil_war", ["one-shot; giveaway", "graphic novel", "collected edition", ""], indirect=True
+)
+async def test_unnumbered_standalone_link_and_refresh(authenticated_client, sec_db, civil_war):
     client = authenticated_client
     base = f"/api/v1/issues/{civil_war}/metadata-links"
     page = await client.post(
@@ -104,7 +116,16 @@ async def test_unnumbered_one_shot_link_and_refresh(authenticated_client, sec_db
 
 
 @pytest.mark.parametrize(
-    "civil_war,local_number", [("ambiguous", 1), ("singleton", 2)], indirect=["civil_war"]
+    "civil_war,local_number",
+    [
+        ("ambiguous", 1),
+        ("not_singleton", 1),
+        ("current", 1),
+        ("wrong_year", 1),
+        ("one-shot; giveaway", 2),
+        ("graphic novel", 2),
+    ],
+    indirect=["civil_war"],
 )
 async def test_unproven_unnumbered_issue_stays_unlinked(
     authenticated_client, sec_db, civil_war, local_number
@@ -119,7 +140,8 @@ async def test_unproven_unnumbered_issue_stays_unlinked(
         json={"source": "gcd_local", "external_id": "300965"},
         headers=csrf(client),
     )
-    assert result.status_code == 409 and "one-shot" in result.json()["detail"], result.text
+    assert result.status_code == 409, result.text
+    assert "standalone publication" in result.json()["detail"]
     async with sec_db() as session:
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
@@ -154,8 +176,9 @@ async def test_confirm_rejects_changed_one_shot_evidence(
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
+@pytest.mark.parametrize("civil_war", ["one-shot; giveaway", "graphic novel"], indirect=True)
 @pytest.mark.parametrize("identifier", [300965, 300966])
-async def test_gcd_api_requires_exact_local_one_shot_member(
+async def test_gcd_api_requires_exact_local_standalone_member(
     authenticated_client, sec_app, monkeypatch, civil_war, identifier
 ):
     import httpx
@@ -196,4 +219,5 @@ async def test_gcd_api_requires_exact_local_one_shot_member(
         )
         assert confirmed.status_code == 200, confirmed.text
     else:
-        assert result.status_code == 409 and "one-shot" in result.json()["detail"], result.text
+        assert result.status_code == 409, result.text
+        assert "this exact issue" in result.json()["detail"]

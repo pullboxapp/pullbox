@@ -69,7 +69,10 @@ async def search(client, query="Swamp Thing"):
     )
 
 
-@pytest.mark.parametrize(("singleton", "description"), [(0, "one-shot"), (1, ""), (1, "ongoing")])
+@pytest.mark.parametrize(
+    ("singleton", "description"),
+    [(0, "one-shot"), (1, ""), (1, "ongoing"), (1, "graphic novel"), (1, "collected edition")],
+)
 async def test_single_issue_count_is_not_one_shot_proof(tmp_path, singleton, description):
     from pullbox.providers.metadata.gcd_local import GcdLocalSource
     from pullbox.providers.metadata.gcd_local_database import validate_candidate
@@ -84,6 +87,7 @@ async def test_single_issue_count_is_not_one_shot_proof(tmp_path, singleton, des
         )
     source = GcdLocalSource(await validate_candidate(str(path)))
     assert await source.one_shot_issue("3001", 2001) is None
+    assert await source.unnumbered_issue_id("3001", 2001) is None
 
 
 @pytest.mark.parametrize(

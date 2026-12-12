@@ -46,7 +46,7 @@ from pullbox.schemas.series_metadata_links import SeriesLinkConfirm, SeriesLinkI
 from pullbox.services.gcd_unnumbered import (
     is_gcd_unnumbered,
     proof_token,
-    recheck_one_shot,
+    recheck_standalone_issue,
     verify_unnumbered_issue,
 )
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -298,7 +298,7 @@ async def preview_issue_link(
         ):
             raise ValueError("The issue or source settings changed. Preview the match again.")
         if proof is not None:
-            await recheck_one_shot(session, updated, context.current.series_id, issue_id)
+            await recheck_standalone_issue(session, updated, context.current.series_id, issue_id)
         identity = ExternalIdentityRef(
             query.source.identity_namespace, MetadataEntityKind.ISSUE, query.external_id
         )
@@ -359,7 +359,9 @@ async def confirm_issue_link(
                 current, source, body.source_revision, proof=proof
             )
             if digest_matches:
-                await recheck_one_shot(session, registry, current.current.series_id, issue_id)
+                await recheck_standalone_issue(
+                    session, registry, current.current.series_id, issue_id
+                )
         if (
             state.series.local_id != current.current.series_id
             or registry.runtime[source].policy.revision != body.source_revision

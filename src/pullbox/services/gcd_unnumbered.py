@@ -1,4 +1,4 @@
-"""Exact one-shot evidence for GCD's unnumbered designation, never a number alias."""
+"""Exact standalone evidence for GCD's unnumbered designation, never a number alias."""
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +24,7 @@ def _catalog(registry: MetadataSourceRegistry) -> GcdLocalSource:
         runtime = registry.runtime[source]
         if runtime.gcd_snapshot:
             return GcdLocalSource(runtime.gcd_snapshot)
-    raise ValueError("To verify an unnumbered one-shot, enable a validated GCD Local catalog.")
+    raise ValueError("To verify an unnumbered issue, enable a validated GCD Local catalog.")
 
 
 def proof_token(registry: MetadataSourceRegistry) -> str | None:
@@ -35,7 +35,7 @@ def proof_token(registry: MetadataSourceRegistry) -> str | None:
     return f"{local.policy.revision}:{snapshot.sha256}:{snapshot.validated_at.isoformat()}"
 
 
-async def recheck_one_shot(
+async def recheck_standalone_issue(
     session: AsyncSession,
     registry: MetadataSourceRegistry,
     series_id: int,
@@ -46,7 +46,7 @@ async def recheck_one_shot(
     ):
         raise ValueError(
             "This library series contains other issues. Review the series link "
-            "before matching an unnumbered one-shot."
+            "before matching an unnumbered issue."
         )
     try:
         await _catalog(registry).cache_token()
@@ -63,14 +63,15 @@ async def verify_unnumbered_issue(
     catalog = _catalog(registry)
     if is_gcd_unnumbered(candidate) and local_number == "1" and series_year is not None:
         try:
-            member = await catalog.one_shot_issue(candidate.series_external_id, series_year)
+            member_id = await catalog.unnumbered_issue_id(candidate.series_external_id, series_year)
         except MetadataSourceError as exc:
             raise ValueError(
-                "GCD Local could not verify this one-shot. Check the catalog in Metadata settings."
+                "GCD Local could not verify this issue. Check the catalog in Metadata settings."
             ) from exc
-        if member == (candidate.external_id, "[nn]"):
+        if member_id == candidate.external_id:
             return
     raise ValueError(
-        "GCD lists this issue as unnumbered. It can only match library #1 when GCD Local "
-        "verifies this exact issue as the sole issue of the linked one-shot for that year."
+        "GCD lists this issue as unnumbered. To link it to library #1, GCD Local must "
+        "identify the linked series as a standalone publication for that year and "
+        "list this exact issue as its only issue. Check the series link and year."
     )
