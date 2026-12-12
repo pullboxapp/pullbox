@@ -726,6 +726,8 @@ _EDITOR_XML_PATHS = {
     "MetronInfo/Summary[1]": "description",
     "ComicInfo/Notes[1]": "notes",
     "ComicInfo/MainCharacterOrTeam[1]": "main_character_or_team",
+    "ComicInfo/BlackAndWhite[1]": "black_and_white",
+    "ComicInfo/Manga[1]": "manga",
     "ComicInfo/Review[1]": "review",
     "MetronInfo/Notes[1]": "notes",
     "MetronInfo/AlternativeNumber[1]": "alternative_number",

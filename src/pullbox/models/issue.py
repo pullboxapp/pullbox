@@ -153,6 +153,8 @@ class Issue(Base, IdentityMixin, TimestampMixin):
     alternative_number: Mapped[str | None] = mapped_column(String(255))
     collection_title: Mapped[str | None] = mapped_column(String(4096))
     manga_volume: Mapped[str | None] = mapped_column(String(4096))
+    black_and_white: Mapped[str | None] = mapped_column(String(7))
+    manga: Mapped[str | None] = mapped_column(String(17))
     main_character_or_team: Mapped[str | None] = mapped_column(String(255))
     review: Mapped[str | None] = mapped_column(Text)
     title: Mapped[str | None] = mapped_column(String(500))

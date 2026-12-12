@@ -103,9 +103,9 @@
               <template x-for="option in choices(field)" :key="option.key">
                 <button type="button" role="menuitem" tabindex="-1" class="dropdown-select-option"
                         :disabled="busy || locked(field) || field.read_only === true" @click="choose(field, option)"
-                        data-tooltip-auto :data-tooltip="option.value" data-tip-size="wide"
-                        :aria-label="option.label + ': ' + option.value">
-                  <span class="dropdown-select-option-label truncate" data-tooltip-measure><strong x-text="option.label + ': '"></strong><span x-text="option.value"></span></span>
+                        data-tooltip-auto :data-tooltip="option.displayValue ?? option.value" data-tip-size="wide"
+                        :aria-label="option.label + ': ' + (option.displayValue ?? option.value)">
+                  <span class="dropdown-select-option-label truncate" data-tooltip-measure><strong x-text="option.label + ': '"></strong><span x-text="option.displayValue ?? option.value"></span></span>
                 </button>
               </template>
             </div></template>

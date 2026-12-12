@@ -372,6 +372,44 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_comicinfo_flag_upgrade_preserves_only_accepted_states(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "b5d6789af012")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            for index, field in enumerate(["black_and_white", "manga", "manga_volume"]):
+                _, issue = _seed_reader_state_owner(db, slug=f"flags{index}")
+                payload = json.dumps(
+                    {
+                        "values": {"black_and_white": "Unknown", "manga": "YesAndRightToLeft"},
+                        "origins": [
+                            {
+                                "field": field,
+                                "user_override": index == 0,
+                                "provider_managed": index != 0,
+                            }
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text("SELECT black_and_white,manga FROM issues ORDER BY id")
+            ).all() == [("Unknown", None), (None, "YesAndRightToLeft"), (None, None)]
+        with pytest.raises(RuntimeError, match="ComicInfo flags"):
+            command.downgrade(cfg, "b5d6789af012")
+    finally:
+        engine.dispose()
+
+
 def test_comicinfo_text_upgrade_projects_only_accepted_values(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "a4c56789ef01")
@@ -2357,7 +2395,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["b5d6789af012"]
+        assert script.get_heads() == ["c6e789ab0123"]
+        assert script.get_revision("c6e789ab0123").down_revision == "b5d6789af012"
         assert script.get_revision("b5d6789af012").down_revision == "a4c56789ef01"
         assert script.get_revision("a4c56789ef01").down_revision == "z3b45678def0"
         assert script.get_revision("z3b45678def0").down_revision == "y2a34567cdef"

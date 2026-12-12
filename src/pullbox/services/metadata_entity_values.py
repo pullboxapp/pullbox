@@ -38,6 +38,8 @@ def apply_issue_metadata_values(issue: Issue, values: MetadataValues) -> None:
     issue.alternative_number = values.alternative_number
     issue.collection_title = values.collection_title
     issue.manga_volume = values.manga_volume
+    issue.black_and_white = values.black_and_white
+    issue.manga = values.manga
     issue.main_character_or_team = values.main_character_or_team
     issue.review = values.review
     issue.release_date, issue.store_date = values.cover_date, values.store_date

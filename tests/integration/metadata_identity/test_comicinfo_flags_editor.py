@@ -1,19 +1,98 @@
 """Review color and manga flags explicitly; these are not a volume or a reader preference."""
 
+from uuid import uuid4
+
 import pytest
 
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
+from pullbox.models import Issue
 from pullbox.schemas.metadata_sources import ProviderIssueRead
+from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
-from tests.integration.metadata_identity.test_issue_metadata_editor import edit
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
+from tests.integration.metadata_identity.test_issue_metadata_editor import (
+    edit,
+    no_control,
+    no_progress,
+)
 from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter, reader
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
 from tests.integration.metadata_identity.test_series_adoption import (
     configured_sources,  # noqa: F401
 )
+
+
+async def test_library_flags_distinguish_blank_unknown_and_reading_direction(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Manga>YesAndRightToLeft</Manga><BlackAndWhite>No</BlackAndWhite>",
+            mi_extra="<MangaVolume>007</MangaVolume>",
+        )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        initial = await read(factory, issue)
+        assert initial.values["black_and_white"] == initial.values["manga"] == ""
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=review(initial))).preview
+        field = next(f for f in report.editor_fields if f.key == "issue.manga")
+        choice = next(o for o in field.options if o.source == "ComicInfo.xml")
+        assert choice.value == "YesAndRightToLeft" and choice.proof
+        draft = review(
+            initial,
+            manga=dict(
+                source="custom",
+                value=choice.value,
+                protect=True,
+                selection=dict(source=choice.source, proof=choice.proof),
+            ),
+            black_and_white=dict(source="custom", value="Unknown", protect=False),
+        )
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, draft)
+        saved = await read(factory, issue)
+        assert saved.source_labels["manga"] == "ComicInfo.xml"
+        assert "manga" in saved.protected_fields
+        assert saved.values["manga_volume"] == initial.values["manga_volume"]
+        async with factory() as session:
+            row = await session.get(Issue, issue)
+            assert (row.black_and_white, row.manga) == ("Unknown", choice.value)
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        change = review(
+            saved,
+            manga=dict(source="clear", protect=True),
+            black_and_white=dict(source="custom", value="Yes", protect=False),
+        )
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=change)).preview
+        assert report.ready
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=change,
+        )
+        after = await read(factory, issue)
+        assert after.values["manga"] == "" and "manga" in after.protected_fields
+        ci, mi = documents(path)
+        assert ci.find("Manga") is None and ci.findtext("BlackAndWhite") == "Yes"
+        assert mi.findtext("MangaVolume") == "007"
+        assert mi.find("Manga") is mi.find("BlackAndWhite") is None
 
 
 async def test_optional_comicinfo_flags_keep_separate_states(identity_probe_db, tmp_path):
@@ -70,6 +149,9 @@ async def test_optional_comicinfo_flags_keep_separate_states(identity_probe_db, 
             )
             await session.commit()
         assert (path.read_bytes(), path.stat().st_mtime_ns) == before_refresh
+        async with factory() as session:
+            row = await session.get(Issue, issue)
+            assert (row.black_and_white, row.manga) == ("No", "YesAndRightToLeft")
         saved = await preview(factory, issue)
         assert saved.ready and all(
             f.overridden and not f.differs

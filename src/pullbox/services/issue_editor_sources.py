@@ -32,7 +32,14 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 def _values(profile: ProviderIssueRead) -> dict[str, str]:
     values = {}
     for field in LIBRARY_ISSUE_FIELDS:
-        if field in {"collection_title", "manga_volume", "main_character_or_team", "review"}:
+        if field in {
+            "collection_title",
+            "manga_volume",
+            "main_character_or_team",
+            "review",
+            "black_and_white",
+            "manga",
+        }:
             # No exact provider equivalents. Never infer these from series, cast or summary.
             continue
         fields = profile.edition_choices if field in EDITION_FIELDS else profile

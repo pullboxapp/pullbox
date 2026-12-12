@@ -202,6 +202,78 @@ def test_unowned_issue_feature_and_review_preserve_summary(authed_page, seeded_s
     expect(dialog).not_to_be_visible()
 
 
+def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
+    authed_page, seeded_server
+):
+    page = authed_page
+    choice = {"source": "ComicInfo.xml", "value": "YesAndRightToLeft", "proof": "b" * 64}
+    page.route(
+        "**/issues/1/metadata-editor/preview",
+        lambda r: r.fulfill(
+            json={
+                "file_id": 1,
+                "ready": True,
+                "editor_fields": [{"key": "issue.manga", "options": [choice]}],
+            }
+        ),
+    )
+    page.route(
+        "**/issues/1/metadata-editor/library",
+        lambda r: r.continue_() if r.request.method == "GET" else r.fulfill(json={}),
+    )
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_role("button", name="Compare Manga sources", exact=True).click()
+    dialog.get_by_role("menuitem", name="ComicInfo.xml: Yes (right to left)").click()
+    expect(dialog.locator("#issue-editor-value-manga")).to_contain_text("Yes (right to left)")
+    expect(dialog.get_by_text("Selected source: ComicInfo.xml", exact=True)).to_be_visible()
+    with page.expect_request(
+        lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
+    ) as sent:
+        dialog.get_by_role("button", name="Save changes").click()
+    assert sent.value.post_data_json["edits"] == {
+        "manga": {
+            "source": "custom",
+            "value": "YesAndRightToLeft",
+            "protect": False,
+            "selection": {"source": "ComicInfo.xml", "proof": "b" * 64},
+        }
+    }
+
+
+def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    manga = dialog.locator("#issue-editor-value-manga")
+    color = dialog.locator("#issue-editor-value-black_and_white")
+    expect(manga).to_contain_text("Choose a value")
+    manga.click()
+    page.get_by_role("option", name="Yes (right to left)", exact=True).click()
+    lock = dialog.get_by_role("button", name="Protect Manga from refresh", exact=True)
+    lock.click()
+    color.click()
+    page.get_by_role("option", name="Unknown", exact=True).click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(manga).to_contain_text("Yes (right to left)")
+    expect(manga).to_be_disabled()
+    expect(color).to_contain_text("Unknown")
+    lock.click()
+    for field in (color, manga):
+        field.click()
+        page.get_by_role("option", name="No value", exact=True).click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(color).to_contain_text("Choose a value")
+    expect(manga).to_contain_text("Choose a value")
+
+
 def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

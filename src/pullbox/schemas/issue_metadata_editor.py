@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from pullbox.core.comicinfo_text import FLAG_CHOICES
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, IssuePriceList
@@ -170,6 +171,8 @@ LIBRARY_ISSUE_FIELDS = (
     "alternative_number",
     "collection_title",
     "manga_volume",
+    "black_and_white",
+    "manga",
     "description",
     "notes",
     "main_character_or_team",
@@ -190,6 +193,7 @@ LIBRARY_ISSUE_FIELDS = (
 
 class IssueLibraryRead(BaseModel):
     revision: str
+    flag_choices: dict[str, tuple[str, ...]] = Field(default_factory=FLAG_CHOICES.copy)
     classification_labels: dict[AgeClassification, tuple[str, str] | None] = Field(
         default_factory=lambda: {
             entry: rating.labels if (rating := entry.file_rating) else None

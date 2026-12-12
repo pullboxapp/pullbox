@@ -2,12 +2,17 @@
 function issueLibraryEditor(id, managed) {
   const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
   const controls = metadataEditorControls(endpoint, "issue");
+  const valueLabel = (key, value) =>
+    key === "manga" && value === "YesAndRightToLeft" ? "Yes (right to left)" : value;
   const definitions = [
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
       reason: "Another number printed on this issue. It does not change the tracked number or crossover position."},
     {key: "collection_title", label: "Collection title", input_type: "text", max_length: 4096,
       reason: "The collection this issue belongs to. This does not rename the issue or series."},
+    {key: "black_and_white", label: "Black and white", input_type: "select"},
+    {key: "manga", label: "Manga", input_type: "select",
+      reason: "Describes this issue. It does not change your reader settings."},
     {key: "manga_volume", label: "Manga volume", input_type: "text", max_length: 4096,
       reason: "A label such as 007-B. This does not change the series volume or reading direction."},
     {key: "page_count", label: "Catalog page count", input_type: "text", max_length: 12,
@@ -88,7 +93,10 @@ function issueLibraryEditor(id, managed) {
     fields() {
       if (!this.original) return [];
       return definitions.map(field => ({
-        ...field, options: [], editable: true, can_clear: true, read_only: false,
+        ...field, editable: true, can_clear: true, read_only: false,
+        options: (this.original.flag_choices?.[field.key] || []).map(value => ({
+          value, label: valueLabel(field.key, value),
+        })),
         current: this.original.values[field.key] ?? "",
         current_source_label: this.original.source_labels[field.key],
         overridden: this.original.protected_fields.includes(field.key),
@@ -101,10 +109,12 @@ function issueLibraryEditor(id, managed) {
         if (!option.value || option.selectable === false) continue;
         if (option.source === "library") {
           if (row.differs && this.mode === "file")
-            choices.push({key: "library", label: "Library", value: option.value, library: true});
+            choices.push({key: "library", label: "Library", value: option.value, library: true,
+              displayValue: valueLabel(field.key, option.value)});
         } else {
           choices.push({
             key: option.source, label: option.source, value: option.value,
+            displayValue: valueLabel(field.key, option.value),
             selection: option.proof ? {source: option.source, proof: option.proof} : null,
           });
         }

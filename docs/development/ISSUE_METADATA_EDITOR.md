@@ -4,7 +4,8 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. **Library only** is the default. Edit the title, alternative issue number,
-collection title, manga volume, main character or team, summary, notes, review, cover date,
+collection title, black and white, manga, manga volume, main character or team,
+summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
 cover prices, ISBN, UPC or GTIN. The lock protects a value
@@ -25,6 +26,12 @@ or select a value from MetronInfo.xml on a managed comic. Neither is inferred
 from the series title, series volume or issue number. A file save updates these
 labels in MetronInfo.xml only. ComicInfo series groups and reading direction
 are independent.
+
+**Black and white** and **Manga** accept **Unknown**, **No** or **Yes**.
+**Manga** also offers **Yes (right to left)**. Choose **No value** to remove
+a saved flag rather than record **Unknown**. You can select a value from
+ComicInfo.xml or set it yourself. A file save writes these fields only to
+ComicInfo.xml. Neither affects Manga volume, page order or reader preferences.
 
 **Main character or team** names one featured character or team without changing
 the cast. The dropdown offers the explicit ComicInfo.xml value first, then

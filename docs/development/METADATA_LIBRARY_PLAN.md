@@ -279,6 +279,14 @@ name from appearances, or review text from a synopsis, rating or scan credits.
 Only a reviewed file save projects these values to ComicInfo.xml. The library
 keeps each field's source and refresh protection independently.
 
+### M2 color and manga flags
+
+Migration `c6e789ab0123` projects previously accepted ComicInfo flags into
+nullable `issues.black_and_white` and `issues.manga` columns. Preserve explicit
+`Unknown`, `No`, `Yes` and (for manga only) `YesAndRightToLeft` separately
+from an unset value. Never infer flags from an edition label, read a comic
+during migration or change the reader's direction.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned
