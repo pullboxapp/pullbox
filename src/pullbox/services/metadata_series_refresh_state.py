@@ -306,6 +306,8 @@ async def read_series_refresh_state(
             alternative_number=issue.alternative_number,
             collection_title=issue.collection_title,
             manga_volume=issue.manga_volume,
+            main_character_or_team=issue.main_character_or_team,
+            review=issue.review,
             cover_date=issue.release_date,
             publication_date=issue.publication_date,
             indicia_publisher=issue.indicia_publisher,

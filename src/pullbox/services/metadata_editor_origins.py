@@ -4,9 +4,15 @@ import hmac
 import json
 
 from pullbox.core.config_resolver import get_application_secret
+from pullbox.core.featured_names import FeaturedNames
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_snapshot import FieldOrigin
-from pullbox.schemas.metadata_sources import ComparisonSource, EditorSelection, EditorSource
+from pullbox.schemas.metadata_sources import (
+    ComparisonSource,
+    EditorSelection,
+    EditorSource,
+    FeaturedChoice,
+)
 from pullbox.services.metadata_assembly import missing_metadata_value
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 from pullbox.services.series_metadata_links import SOURCE_LABELS
@@ -28,6 +34,34 @@ def choice_proof(
         ["editor-choice-v1", kind, local_id, field, source, external_id, parent_id, value]
     ).encode()
     return hmac.digest(get_application_secret().encode(), data, "sha256").hex()
+
+
+def featured_choices(
+    names: FeaturedNames,
+    issue_id: int,
+    source: EditorSource,
+    external_id: str = "",
+    parent_id: str = "",
+) -> tuple[FeaturedChoice, ...]:
+    return tuple(
+        FeaturedChoice(
+            kind=kind,
+            value=name,
+            selection=EditorSelection(
+                source=source,
+                proof=choice_proof(
+                    MetadataEntityKind.ISSUE,
+                    issue_id,
+                    "main_character_or_team",
+                    name,
+                    source,
+                    external_id,
+                    parent_id,
+                ),
+            ),
+        )
+        for kind, name in names
+    )
 
 
 def sign_comparison(

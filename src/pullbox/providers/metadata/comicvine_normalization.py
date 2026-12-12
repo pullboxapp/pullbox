@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from pullbox.core.featured_names import cast_names
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.base import IssueMetadata, SeriesMetadata
@@ -63,6 +64,7 @@ def issue(source: MetadataSource, row: IssueMetadata) -> ProviderIssueRead:
     except ValueError:
         key = None
     return ProviderIssueRead(
+        featured_names=cast_names(row.character_names, row.team_names),
         credits=parse_credits(
             [{"name": credit.get("name"), "role": credit.get("role")} for credit in row.creators]
         )

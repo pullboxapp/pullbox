@@ -99,6 +99,8 @@ class IssueMetadata:
     creators: list[dict[str, str]] = field(default_factory=list)
     story_arcs: list[dict[str, str]] = field(default_factory=list)
     issue_number_text: str | None = None
+    character_names: list[str] = field(default_factory=list, kw_only=True)
+    team_names: list[str] = field(default_factory=list, kw_only=True)
 
 
 @dataclass(frozen=True)

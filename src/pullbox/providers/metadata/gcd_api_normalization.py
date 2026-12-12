@@ -13,6 +13,7 @@ from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata.edition_choices import gcd_choices
+from pullbox.providers.metadata.gcd_cast import api_cast
 from pullbox.providers.metadata.gcd_publication_details import api_publication_details
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
@@ -152,6 +153,7 @@ def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value)
     row = object_row(value)
     result.edition_choices = gcd_choices(row)
+    result.featured_names = api_cast(row.get("stories"))
     api_publication_details(result, row)
     result.publication_date_choice = gcd_publication_date(
         row.get("publication_date"), row.get("key_date")

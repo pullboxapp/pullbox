@@ -22,7 +22,7 @@ from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_editions import EDITION_FIELDS
-from pullbox.services.metadata_editor_origins import sign_comparison
+from pullbox.services.metadata_editor_origins import featured_choices, sign_comparison
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
@@ -32,8 +32,8 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 def _values(profile: ProviderIssueRead) -> dict[str, str]:
     values = {}
     for field in LIBRARY_ISSUE_FIELDS:
-        if field in {"collection_title", "manga_volume"}:
-            # MetronInfo labels are not provider series titles or volume numbers.
+        if field in {"collection_title", "manga_volume", "main_character_or_team", "review"}:
+            # No exact provider equivalents. Never infer these from series, cast or summary.
             continue
         fields = profile.edition_choices if field in EDITION_FIELDS else profile
         if fields is None:
@@ -58,8 +58,15 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
     return values
 
 
-def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead) -> None:
+def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead, issue_id: int) -> None:
     row.values = _values(profile)
+    row.featured_choices = featured_choices(
+        profile.featured_names,
+        issue_id,
+        row.source,
+        profile.external_id,
+        profile.series_external_id,
+    )
     edition = profile.edition_choices
     if edition is None:
         return
@@ -145,7 +152,7 @@ async def compare_issue_sources(
             retry = result.retry_after_seconds
             if row.status == SourceStatus.OK:
                 if result.data and await matches(source, result.data):
-                    _apply_choices(row, result.data)
+                    _apply_choices(row, result.data, issue_id)
                     row.checked_at = datetime.now(UTC)
                 else:
                     row.status = SourceStatus.INCOMPATIBLE_RESPONSE
@@ -155,7 +162,7 @@ async def compare_issue_sources(
             )
             if cached and await matches(source, cached[1]):
                 row.checked_at, row.status = cached[0], SourceStatus.OK
-                _apply_choices(row, cached[1])
+                _apply_choices(row, cached[1], issue_id)
         if row.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
             row.notice = (
                 source_access_detail(

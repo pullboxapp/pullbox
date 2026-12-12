@@ -372,6 +372,47 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_comicinfo_text_upgrade_projects_only_accepted_values(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "a4c56789ef01")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            for index, field in enumerate(["main_character_or_team", "review", "title"]):
+                _, issue = _seed_reader_state_owner(db, slug=f"comictext{index}")
+                payload = json.dumps(
+                    {
+                        "values": {
+                            "main_character_or_team": "Spider-Man",
+                            "review": "Good.\n\nWhy?",
+                        },
+                        "origins": [
+                            {
+                                "field": field,
+                                "user_override": index == 0,
+                                "provider_managed": index != 0,
+                            }
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text("SELECT main_character_or_team,review FROM issues ORDER BY id")
+            ).all() == [("Spider-Man", None), (None, "Good.\n\nWhy?"), (None, None)]
+        with pytest.raises(RuntimeError, match="ComicInfo text"):
+            command.downgrade(cfg, "a4c56789ef01")
+    finally:
+        engine.dispose()
+
+
 def test_edition_label_upgrade_only_projects_individually_accepted_fields(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "z3b45678def0")
@@ -2316,7 +2357,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["a4c56789ef01"]
+        assert script.get_heads() == ["b5d6789af012"]
+        assert script.get_revision("b5d6789af012").down_revision == "a4c56789ef01"
         assert script.get_revision("a4c56789ef01").down_revision == "z3b45678def0"
         assert script.get_revision("z3b45678def0").down_revision == "y2a34567cdef"
         assert script.get_revision("y2a34567cdef").down_revision == "x1f23456bcde"

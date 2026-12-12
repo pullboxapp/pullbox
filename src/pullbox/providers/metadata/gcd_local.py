@@ -24,6 +24,7 @@ from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
 from pullbox.providers.metadata.edition_choices import gcd_choices
+from pullbox.providers.metadata.gcd_cast import local_cast
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
     HAS_PAGE_CERTAINTY,
@@ -473,6 +474,7 @@ class GcdLocalSource:
             profile = _issue(found[0], self.snapshot, credits.get(identifier))
             row = dict(found[0])
             profile.edition_choices = gcd_choices(row)
+            profile.featured_names = local_cast(db, identifier)
             local_publication_details(db, profile, row)
             profile.publication_date_choice = gcd_publication_date(
                 row.get("publication_date"), row.get("key_date")

@@ -61,6 +61,73 @@ def test_bad_brand_reference_never_offers_half_a_list():
 
 
 @pytest.mark.parametrize("source", [MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2])
+async def test_cast_names_require_exact_link_and_explicit_choice(
+    identity_probe_db, monkeypatch, source
+):
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    profile = gcd_api_normalization.issue_detail(
+        {
+            **ROW,
+            "stories": [{"characters": "Wolverine; Skaar"}],
+        }
+    ).model_copy(update={"source": source})
+    original = await read(factory, issue_id)
+    assert not original.values["main_character_or_team"]
+
+    async def runtimes(*args, **kwargs):
+        return [runtime(source, revision=1)]
+
+    async def detail(self, requested, external_id):
+        return MetadataFetch(status=SourceStatus.OK, data=profile)
+
+    async def compare():
+        async with factory() as session:
+            result = await issue_editor_sources.compare_issue_sources(
+                session, issue_id, remote=source == MetadataSource.GCD_API_V2, gcd_api_enabled=True
+            )
+            return result.sources[0]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(issue_editor_sources, "load_source_runtime", runtimes)
+        patch.setattr(issue_editor_sources.MetadataSourceRegistry, "issue", detail)
+        row = await compare()
+        assert [c.value for c in row.featured_choices] == ["Wolverine", "Skaar"]
+        assert "main_character_or_team" not in row.values
+        profile.series_external_id = "3000"
+        assert not (await compare()).featured_choices
+        profile.series_external_id = "2999"
+    async with factory() as session:
+        await refresh_issue_from_sources(
+            session,
+            issue_id,
+            gcd_api_enabled=True,
+            registry=reader(IssueAdapter(profile), gcd_api_enabled=True),
+        )
+        await session.commit()
+    current = await read(factory, issue_id)
+    assert not current.values["main_character_or_team"]
+    choice = row.featured_choices[1]
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue_id,
+            review(
+                current,
+                main_character_or_team=dict(
+                    source="custom",
+                    value=choice.value,
+                    selection=choice.selection,
+                    protect=False,
+                ),
+            ),
+        )
+    saved = await read(factory, issue_id)
+    assert saved.source_labels["main_character_or_team"] == row.label
+    assert saved.values["main_character_or_team"] == "Skaar"
+
+
+@pytest.mark.parametrize("source", [MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2])
 async def test_verified_fields_survive_refresh_and_clear_independently(
     identity_probe_db, monkeypatch, source
 ):

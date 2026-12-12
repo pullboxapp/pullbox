@@ -13,7 +13,7 @@ from pullbox.schemas.metadata_issue_universes import (
     IssueUniverseList,
 )
 from pullbox.schemas.metadata_snapshot import AgeClassification, SharedAgeRating
-from pullbox.schemas.metadata_sources import EditorSelection
+from pullbox.schemas.metadata_sources import EditorSelection, FeaturedChoice
 
 type EditorConflictField = Literal[
     "xml.Web",
@@ -172,6 +172,8 @@ LIBRARY_ISSUE_FIELDS = (
     "manga_volume",
     "description",
     "notes",
+    "main_character_or_team",
+    "review",
     "cover_date",
     *LIBRARY_ONLY_FIELDS,
     "imprint",
@@ -359,6 +361,7 @@ class IssueMetadataEditorField(BaseModel):
     allowed_values: tuple[str, ...] = ()
     supported_credit_roles: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
     options: list[IssueMetadataEditorOption] = Field(default_factory=list)
+    featured_choices: tuple[FeaturedChoice, ...] = Field(default=(), exclude_if=lambda v: not v)
     overridden: bool = False
     differs: bool = False
     selected: bool = False

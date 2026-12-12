@@ -30,9 +30,13 @@ function issueLibraryEditor(id, managed) {
     {key: "gtin", label: "GTIN", input_type: "text", max_length: 40},
     {key: "prices", label: "Cover prices", input_type: "textarea", max_length: 200000,
       reason: "One price per line, for example US 3.99 USD or 4.99 CAD. MetronInfo requires a country and stores only country and amount."},
+    {key: "main_character_or_team", label: "Main character or team", input_type: "text", max_length: 255,
+      reason: "Choose a name from the cast or type one. This does not change the cast list."},
     {key: "description", label: "Summary", input_type: "textarea", max_length: 200000},
     {key: "notes", label: "Notes", input_type: "textarea", max_length: 4096,
       reason: "Publication notes, not the story summary. File identity markers stay in their original XML document."},
+    {key: "review", label: "Review", input_type: "textarea", max_length: 20000,
+      reason: "Separate from the summary. Saving to the comic file includes this text in ComicInfo.xml."},
     {key: "credits", label: "Creator credits", input_type: "textarea", max_length: 200000,
       reason: "Enter one creator per line as Name | Role."},
   ];
@@ -104,6 +108,19 @@ function issueLibraryEditor(id, managed) {
             selection: option.proof ? {source: option.source, proof: option.proof} : null,
           });
         }
+      }
+      if (field.key === "main_character_or_team") {
+        const addNames = (items, label) => {
+          for (const {kind, value, selection} of items || []) {
+            choices.push({
+              key: selection.source + ":" + selection.proof,
+              label: (label || selection.source) + " (" + kind + ")",
+              value, selection,
+            });
+          }
+        };
+        for (const provider of this.compared) addNames(provider.featured_choices, provider.label);
+        addNames(row?.featured_choices);
       }
       return choices;
     },

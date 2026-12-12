@@ -4,7 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. **Library only** is the default. Edit the title, alternative issue number,
-collection title, manga volume, summary, notes, cover date,
+collection title, manga volume, main character or team, summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
 cover prices, ISBN, UPC or GTIN. The lock protects a value
@@ -25,6 +25,21 @@ or select a value from MetronInfo.xml on a managed comic. Neither is inferred
 from the series title, series volume or issue number. A file save updates these
 labels in MetronInfo.xml only. ComicInfo series groups and reading direction
 are independent.
+
+**Main character or team** names one featured character or team without changing
+the cast. The dropdown offers the explicit ComicInfo.xml value first, then
+individual names from verified issue details (Comic Vine API, Metron, GCD
+Local and GCD API) and embedded character or team lists in either XML file.
+GCD's unstructured story lists supply plain names labeled **appearance**, not
+inferred roles. Omit ambiguous rosters and annotated names. Retain each source
+separately; never select the first name automatically or use these suggestions
+to assign characters, teams or a lead during refresh. The Comic Vine local
+catalog has no cast list. No extra provider calls are needed for the suggestions.
+
+**Review** is multiline text, separate from Summary, Notes and ratings.
+Type a review or choose one from ComicInfo.xml. Choose **Library only** to
+keep the edit in Pullbox. **Library and comic file** includes these edits in
+ComicInfo.xml, not MetronInfo.xml. Scan information stays file-specific.
 
 **Publication date** preserves the printed wording separately from **Cover date**
 and **Store date**. Use the dropdown for a linked GCD Local or GCD API issue,

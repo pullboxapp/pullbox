@@ -7,6 +7,7 @@ from typing import Annotated, ClassVar, Literal, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries
+from pullbox.core.featured_names import MAX_NAMES, CastKind, FeaturedNames
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -68,6 +69,12 @@ class EditorSelection(BaseModel):
     proof: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class FeaturedChoice(BaseModel):
+    kind: CastKind
+    value: str
+    selection: EditorSelection
+
+
 class ComparisonSource(BaseModel):
     source: MetadataSource
     label: str
@@ -77,6 +84,7 @@ class ComparisonSource(BaseModel):
     values: dict[str, str] = Field(default_factory=dict)
     field_labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     proofs: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    featured_choices: tuple[FeaturedChoice, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
 class Comparison(BaseModel):
@@ -252,6 +260,9 @@ class EditionChoices(BaseModel):
 
 
 class ProviderIssueRead(BaseModel):
+    featured_names: FeaturedNames = Field(
+        default=(), max_length=MAX_NAMES, exclude_if=lambda v: not v
+    )
     edition_choices: EditionChoices | None = Field(default=None, exclude_if=lambda v: v is None)
     edition_printing: EditionPrinting | None = Field(default=None, exclude=True)
     credits: MetadataCredits | None = None

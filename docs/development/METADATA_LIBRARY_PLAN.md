@@ -271,6 +271,14 @@ single-line values with their own source and lock. Never derive them from
 series metadata, change tracked numbering or use the labels to infer which
 printing is owned.
 
+### M2 featured name and review
+
+Migration `b5d6789af012` projects accepted ComicInfo corrections into
+`issues.main_character_or_team` and `issues.review`. Do not infer the featured
+name from appearances, or review text from a synopsis, rating or scan credits.
+Only a reviewed file save projects these values to ComicInfo.xml. The library
+keeps each field's source and refresh protection independently.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

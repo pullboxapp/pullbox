@@ -19,6 +19,7 @@ from pullbox.core.comicinfo_text import (
     embedded_comicinfo_value,
     selectable_single_line,
 )
+from pullbox.core.featured_names import cast_names
 from pullbox.core.issue_barcodes import (
     BARCODE_HELP,
     NATIVE_BARCODES,
@@ -64,7 +65,7 @@ from pullbox.schemas.metadata_snapshot import (
     field_domain,
     selectable_imprint,
 )
-from pullbox.schemas.metadata_sources import EditorSource
+from pullbox.schemas.metadata_sources import EditorSource, FeaturedChoice
 from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError,
@@ -79,6 +80,7 @@ from pullbox.services.archive_metadata_preservation import (
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 from pullbox.services.metadata_editor_origins import (
     choice_proof,
+    featured_choices,
     retained_source,
     saved_field_sources,
     verified_selection,
@@ -882,9 +884,26 @@ def prepare_issue_editor(
                 arc_draft = right
             elif isinstance(left, tuple) and right is None:
                 arc_draft = left
+        suggestions: tuple[FeaturedChoice, ...] = ()
+        if review.library_revision and field == "main_character_or_team":
+            for index, (document_name, root) in enumerate(
+                (("ComicInfo.xml", ci), ("MetronInfo.xml", mi))
+            ):
+                names = cast_names(
+                    embedded_labels(root, LABEL_XML_PATHS["characters"][index]),
+                    embedded_labels(root, LABEL_XML_PATHS["teams"][index]),
+                )
+                suggestions += featured_choices(
+                    tuple(
+                        (kind, name) for kind, name in names if name != options.get(document_name)
+                    ),
+                    issue_state.local_id,
+                    cast("EmbeddedDocument", document_name),
+                )
         fields.append(
             IssueMetadataEditorField(
                 key=f"issue.{field}",
+                featured_choices=suggestions,
                 xml_conflict_key=EDITOR_XML_FIELDS.get(cast("EditorXmlField", field)),
                 label=label,
                 current=display_editor_value(current),

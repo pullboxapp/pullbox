@@ -1,0 +1,125 @@
+"""Appearances are editor suggestions, not evidence of the lead."""
+
+import sqlite3
+from contextlib import closing
+
+import httpx
+
+from pullbox.providers.metadata import gcd_api_normalization, metron_normalization
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.providers.metadata.gcd_local_database import validate_candidate
+from pullbox.services.issue_editor_sources import _values
+from tests.unit.test_comicvine_source_reads import issue_payload
+from tests.unit.test_gcd_local_credits import credited_dump
+from tests.unit.test_metadata_source_adapters import api_adapter
+
+ROW = {"id": 123, "series": {"id": 42}, "number": "1"}
+
+
+async def test_comicvine_cast_uses_one_existing_detail_request():
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "status_code": 1,
+                "results": issue_payload(
+                    character_credits=[{"id": 1, "name": "Robin, the Boy Wonder"}],
+                    team_credits=[{"id": 2, "name": "Titans"}],
+                ),
+            },
+        )
+
+    adapter = await api_adapter(handle)
+    try:
+        profile = (await adapter.issue("123")).data
+        assert len(calls) == 1
+        assert {"character_credits", "team_credits"} <= set(
+            calls[0].url.params["field_list"].split(",")
+        )
+        assert profile.featured_names == (
+            ("character", "Robin, the Boy Wonder"),
+            ("team", "Titans"),
+        )
+        assert "main_character_or_team" not in _values(profile)
+    finally:
+        await adapter.close()
+
+
+def test_metron_suggestions_are_bounded_valid_names_from_detail_only():
+    row = dict(
+        ROW,
+        characters=[
+            {"name": " Storm "},
+            {"name": "storm"},
+            {"name": "One\nTwo"},
+            {"name": "cv_issue_id: 17"},
+            {"name": "x" * 256},
+            {},
+            None,
+        ],
+        teams=[{"name": "X-Men"}],
+        rating={"name": "Teen"},
+    )
+    detail = metron_normalization.issue_detail(row)
+    assert detail.featured_names == (("character", "Storm"), ("team", "X-Men"))
+    assert not metron_normalization.issue(row).featured_names
+    assert not {"review", "main_character_or_team"} & _values(detail).keys()
+    huge = dict(ROW, characters=[{"name": str(n)} for n in range(5000)])
+    assert len(metron_normalization.issue_detail(huge).featured_names) <= 128
+
+
+def test_gcd_uses_only_plain_appearance_names_not_notes_or_nested_groups():
+    row = dict(
+        ROW,
+        stories=[
+            {
+                "characters": "Wolverine; Bruce Banner; Skaar; Romulus (cameo); "
+                "Victor Hudson (cameo)"
+            },
+            {"characters": "Wolverine; X-Men [Storm; Logan]; Hydra; ?"},
+            {"characters": "Skaar; cv_issue_id: 76", "notes": "Villain"},
+            {"characters": None},
+        ],
+    )
+    names = gcd_api_normalization.issue_detail(row).featured_names
+    assert names == (
+        ("appearance", "Wolverine"),
+        ("appearance", "Bruce Banner"),
+        ("appearance", "Skaar"),
+        ("appearance", "Hydra"),
+    )
+    assert not gcd_api_normalization.issue(row).featured_names
+
+
+async def test_gcd_local_cast_only_uses_active_stories_for_the_requested_issue(tmp_path):
+    path = credited_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_story ADD COLUMN characters TEXT;
+            UPDATE gcd_story SET characters='Stranger' WHERE id!=202;
+            UPDATE gcd_story SET characters='Skaar; Wolverine' WHERE id=202;
+            UPDATE gcd_story SET characters='' WHERE id=201;
+            CREATE TABLE gcd_character_name_detail (
+                id INTEGER PRIMARY KEY,name TEXT,deleted INTEGER);
+            CREATE TABLE gcd_story_character (
+                id INTEGER PRIMARY KEY,story_id INTEGER,character_id INTEGER,deleted INTEGER);
+            CREATE TABLE gcd_group_name_detail (id INTEGER PRIMARY KEY,name TEXT,deleted INTEGER);
+            CREATE TABLE gcd_group_character (
+                id INTEGER PRIMARY KEY,story_id INTEGER,group_name_id INTEGER,deleted INTEGER);
+            INSERT INTO gcd_character_name_detail VALUES(101,'Wolverine',0),(102,'Other',1);
+            INSERT INTO gcd_story_character VALUES(301,202,101,0),(302,202,102,0);
+            INSERT INTO gcd_group_name_detail VALUES(111,'X-Men',0),(112,'Hidden',0);
+            INSERT INTO gcd_group_character VALUES(311,202,111,0),(312,202,112,1),(313,203,112,0);
+        """)
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    detail = (await adapter.issue("10")).data
+    assert detail.featured_names == (
+        ("character", "Wolverine"),
+        ("team", "X-Men"),
+        ("appearance", "Skaar"),
+    )
+    assert "main_character_or_team" not in _values(detail)
+    assert not (await adapter.issues("2999")).data.results[0].featured_names

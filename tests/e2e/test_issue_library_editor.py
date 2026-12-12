@@ -72,6 +72,136 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_featured_names_are_individual_explicit_choices(authed_page, seeded_server):
+    page = authed_page
+    remote = []
+
+    def option(source, kind, name, proof):
+        return {"kind": kind, "value": name, "selection": {"source": source, "proof": proof * 64}}
+
+    def sources(route):
+        if route.request.method == "POST":
+            remote.append(True)
+            row = {
+                "source": "metron_api",
+                "label": "Metron",
+                "values": {},
+                "featured_choices": [option("metron_api", "character", "Wolverine", "b")],
+            }
+        else:
+            row = {
+                "source": "gcd_local",
+                "label": "GCD Local",
+                "values": {},
+                "featured_choices": [
+                    option("gcd_local", "appearance", "Wolverine", "a"),
+                    option("gcd_local", "appearance", "Skaar", "c"),
+                ],
+            }
+        route.fulfill(json={"sources": [row], "can_fetch": True})
+
+    page.route("**/issues/1/metadata-editor/sources", sources)
+    page.route(
+        "**/issues/1/metadata-editor/library",
+        lambda r: r.fulfill(
+            json={
+                "revision": "a" * 64,
+                "values": {},
+                "source_labels": {},
+                "protected_fields": [],
+            }
+        ),
+    )
+    page.route(
+        "**/issues/1/metadata-editor/preview",
+        lambda r: r.fulfill(
+            json={
+                "file_id": 1,
+                "ready": True,
+                "editor_fields": [
+                    {
+                        "key": "issue.main_character_or_team",
+                        "options": [
+                            {"source": "ComicInfo.xml", "value": "Saved lead", "proof": "f" * 64}
+                        ],
+                        "featured_choices": [
+                            option("ComicInfo.xml", "team", "X-Men", "d"),
+                            option("MetronInfo.xml", "character", "Logan", "e"),
+                        ],
+                    }
+                ],
+            }
+        ),
+    )
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    field = dialog.get_by_label("New Main character or team", exact=True)
+    compare = dialog.get_by_role("button", name="Compare Main character or team sources")
+    expect(field).to_have_value("")
+    compare.click()
+    expect(dialog.get_by_role("menuitem")).to_have_count(5)
+    expect(dialog.get_by_role("menuitem", name="ComicInfo.xml: Saved lead")).to_be_visible()
+    dialog.get_by_role("menuitem", name="ComicInfo.xml (team): X-Men").click()
+    expect(field).to_have_value("X-Men")
+    assert not remote
+    dialog.get_by_role("button", name="Fetch provider values").click()
+    expect(dialog.get_by_text("Provider comparison finished.")).to_be_visible()
+    expect(field).to_have_value("X-Men")
+    compare.click()
+    expect(dialog.get_by_role("menuitem")).to_have_count(6)
+    expect(dialog.get_by_role("menuitem", name="MetronInfo.xml (character): Logan")).to_be_visible()
+    expect(dialog.get_by_role("menuitem", name="GCD Local (appearance): Wolverine")).to_be_visible()
+    dialog.get_by_role("menuitem", name="Metron (character): Wolverine").click()
+    expect(field).to_have_value("Wolverine")
+    field.fill("Logan")
+    expect(dialog.get_by_text("Selected source: Metron (character)")).not_to_be_visible()
+    compare.click()
+    dialog.get_by_role("menuitem", name="GCD Local (appearance): Skaar").click()
+    with page.expect_request(
+        lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
+    ) as sent:
+        dialog.get_by_role("button", name="Save changes").click()
+    assert sent.value.post_data_json["edits"] == {
+        "main_character_or_team": {
+            "source": "custom",
+            "value": "Skaar",
+            "protect": False,
+            "selection": {"source": "gcd_local", "proof": "c" * 64},
+        }
+    }
+    assert remote == [True]
+
+
+def test_unowned_issue_feature_and_review_preserve_summary(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    summary = dialog.get_by_label("New Summary", exact=True)
+    original = summary.input_value()
+    name = dialog.get_by_label("New Main character or team", exact=True)
+    review = dialog.get_by_label("New Review", exact=True)
+    name.fill("Robin, the Boy Wonder")
+    review.fill("Fantastic art.\n\nA slow start.")
+    lock = dialog.get_by_role("button", name="Protect Review from refresh")
+    lock.click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(summary).to_have_value(original)
+    expect(name).to_have_value("Robin, the Boy Wonder")
+    expect(name).to_be_enabled()
+    expect(review).to_have_value("Fantastic art.\n\nA slow start.")
+    expect(review).to_be_disabled()
+    lock.click()
+    review.clear()
+    name.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+
+
 def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

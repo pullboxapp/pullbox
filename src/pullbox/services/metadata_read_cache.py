@@ -48,6 +48,11 @@ def _address(
         "page": page,
     }
     # Revalidate only after the cached detail includes all current editor choices.
+    if (
+        capability is SourceCapability.ISSUE_DETAILS
+        and source is not MetadataSource.COMICVINE_LOCAL
+    ):
+        request["featured_names"] = 1
     if source is MetadataSource.METRON_API and capability is SourceCapability.ISSUE_DETAILS:
         request["edition_choices"] = 1
         request["alternative_number"] = 1

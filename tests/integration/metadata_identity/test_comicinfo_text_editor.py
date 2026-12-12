@@ -6,12 +6,19 @@ from zipfile import ZipFile
 
 import pytest
 
+from pullbox.models import Issue
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
-from pullbox.services.issue_file_metadata import file_metadata_error, write_file_metadata
+from pullbox.services.issue_file_metadata import (
+    file_metadata_error,
+    prepare_file_metadata,
+    write_file_metadata,
+)
+from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_issue_metadata_editor import (
     edit,
     no_control,
@@ -24,6 +31,137 @@ def documents(path):
     with ZipFile(path) as archive:
         assert archive.read("page.jpg") == b"page bytes"
         return tuple(ET.fromstring(archive.read(n)) for n in ("ComicInfo.xml", "MetronInfo.xml"))
+
+
+async def test_embedded_cast_choices_preserve_source_without_replacing_lists(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Characters>Amanda, Claire</Characters><Teams>The Crossed</Teams>",
+            mi_extra='<Characters><Character id="21">Amanda</Character>'
+            '<Character id="22">Robin, the Boy Wonder</Character></Characters>'
+            '<Teams><Team id="23">Titans</Team></Teams>',
+        )
+        before = path.read_bytes()
+        initial = await read(factory, issue)
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=review(initial))).preview
+        row = next(r for r in report.editor_fields if r.key == "issue.main_character_or_team")
+        choices = {(o.selection.source, o.kind, o.value): o for o in row.featured_choices}
+        assert set(choices) == {
+            ("ComicInfo.xml", "character", "Amanda"),
+            ("ComicInfo.xml", "character", "Claire"),
+            ("ComicInfo.xml", "team", "The Crossed"),
+            ("MetronInfo.xml", "character", "Amanda"),
+            ("MetronInfo.xml", "character", "Robin, the Boy Wonder"),
+            ("MetronInfo.xml", "team", "Titans"),
+        }
+        assert not row.current and not row.proposed
+        selected = choices["MetronInfo.xml", "team", "Titans"]
+
+        def draft(value):
+            return review(
+                initial,
+                main_character_or_team=dict(
+                    source="custom", value=value, selection=selected.selection, protect=True
+                ),
+            )
+
+        with pytest.raises(IssueMetadataEditError, match="selected source"):
+            async with factory.begin() as session:
+                await save_issue_library(session, issue, draft("Amanda"))
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, draft("Titans"))
+        result = await read(factory, issue)
+        assert result.values["main_character_or_team"] == "Titans"
+        assert result.source_labels["main_character_or_team"] == "MetronInfo.xml"
+        assert "main_character_or_team" in result.protected_fields
+        assert path.read_bytes() == before
+
+
+async def test_library_feature_and_review_save_independently_of_cast_and_summary(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<MainCharacterOrTeam>Alpha &amp; Beta</MainCharacterOrTeam>"
+            "<Characters>Clara, Beth</Characters><Review>Original review</Review>"
+            "<ScanInformation>Scan A</ScanInformation>",
+        )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        initial = await read(factory, issue)
+        assert initial.values["main_character_or_team"] == initial.values["review"] == ""
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=review(initial))).preview
+        field = next(f for f in report.editor_fields if f.key == "issue.main_character_or_team")
+        choice = next(o for o in field.options if o.source == "ComicInfo.xml")
+        assert choice.value == "Alpha & Beta" and choice.proof
+        prose = "Bright opening.\n\nA quieter ending."
+        draft = review(
+            initial,
+            main_character_or_team=dict(
+                source="custom",
+                value=choice.value,
+                protect=True,
+                selection=dict(source=choice.source, proof=choice.proof),
+            ),
+            review=dict(source="custom", value=prose, protect=False),
+        )
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, draft)
+        saved = await read(factory, issue)
+        assert saved.source_labels["main_character_or_team"] == "ComicInfo.xml"
+        assert saved.source_labels["review"] == "Custom"
+        assert saved.values["description"] == initial.values["description"]
+        assert saved.values["review"] == prose
+        assert "main_character_or_team" in saved.protected_fields
+        assert "review" not in saved.protected_fields
+        async with factory() as session:
+            row = await session.get(Issue, issue)
+            assert (row.main_character_or_team, row.review) == (choice.value, prose)
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        file_edit = review(
+            saved,
+            main_character_or_team=dict(source="clear", protect=True),
+            review=dict(source="custom", value="Revised.\n\nStill good.", protect=False),
+        )
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=file_edit)).preview
+        assert report.ready
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=file_edit,
+        )
+        after = await read(factory, issue)
+        assert after.values["main_character_or_team"] == ""
+        assert "main_character_or_team" in after.protected_fields
+        ci, mi = documents(path)
+        assert ci.find("MainCharacterOrTeam") is None
+        assert ci.findtext("Review") == after.values["review"] == "Revised.\n\nStill good."
+        assert ci.findtext("Characters") == "Clara, Beth"
+        assert ci.findtext("ScanInformation") == "Scan A"
+        assert mi.find("MainCharacterOrTeam") is mi.find("Review") is None
 
 
 async def test_review_and_scan_information_are_independent_single_document_edits(
@@ -63,6 +201,8 @@ async def test_review_and_scan_information_are_independent_single_document_edits
         assert (await preview(factory, issue, actions)).ready
         assert (path.read_bytes(), path.stat().st_mtime_ns) == before
         await edit(factory, issue, actions)
+        async with factory() as session:
+            assert (await session.get(Issue, issue)).review == "A reader's review"
         ci, mi = documents(path)
         assert ci.findtext("Review") == "A reader's review"
         assert ci.findtext("ScanInformation") == "From Amazon\nScan <B> & Caf\u00e9"
