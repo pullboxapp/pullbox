@@ -270,11 +270,14 @@ def render_archive_metadata(
                 )
                 raise ArchiveMetadataRenderError(code, "Notes") from exc
             set_text(root, "Notes", replacement)
+    rating = issue.values.age_rating
+    ratings = rating.labels if rating else (None, None)
     if "age_rating" in reviewed_xml_fields:
-        for root in (ci, mi):
-            set_text(root, "AgeRating", issue.values.age_rating)
-    elif "age_rating" in protected and any(
-        root.findtext("AgeRating") != issue.values.age_rating for root in (ci, mi)
+        set_text(ci, "AgeRating", ratings[0])
+        set_text(mi, "AgeRating", ratings[1])
+    elif (
+        "age_rating" in protected
+        and (ci.findtext("AgeRating"), mi.findtext("AgeRating")) != ratings
     ):
         # A saved correction is not fresh approval to replace externally changed metadata.
         raise ArchiveMetadataRenderError("rating_override_changed", "AgeRating")
@@ -302,7 +305,13 @@ def render_archive_metadata(
         or (editor_arc_value(mi, comicinfo=False) or ()) != arcs
     ):
         raise ArchiveMetadataRenderError("label_override_changed", "StoryArc")
-    coordinate_preserved_fields(ci, mi, shared_choices)
+    coordinate_preserved_fields(
+        ci,
+        mi,
+        shared_choices,
+        preserve_rating=issue.values.content_rating is not None,
+        approved_rating=rating,
+    )
     return _validated_pair(
         ci,
         mi,

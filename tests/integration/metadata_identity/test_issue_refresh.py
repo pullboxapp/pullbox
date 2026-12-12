@@ -219,14 +219,7 @@ async def test_issue_refresh_never_applies_failed_or_contradictory_metadata(
         assert (await load_metadata_baseline(session, Kind.ISSUE, issue_id)).revision == 1
 
 
-@pytest.mark.parametrize(
-    "second_status",
-    [SourceStatus.OK, SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED, SourceStatus.TIMEOUT],
-)
-async def test_issue_refresh_uses_verified_secondary_provider_for_missing_fields(
-    identity_probe_db, second_status
-):
-    _, factory, _ = identity_probe_db
+async def seed_gcd_link(factory):
     series_id, issue_id, bundle = await seed(factory)
     async with factory.begin() as session:
         session.add(
@@ -247,12 +240,83 @@ async def test_issue_refresh_uses_verified_secondary_provider_for_missing_fields
                 evidence_kind="user_selection",
             )
         )
-    metron = IssueAdapter(bundle.issues[0].model_copy(update={"title": "Metron title"}))
+    return issue_id, bundle.issues[0]
+
+
+async def test_gcd_rating_decisions_follow_exact_label_and_lock(identity_probe_db):
+    from pullbox.services.metadata_editor_origins import choice_proof
+    from tests.integration.metadata_identity.test_issue_content_rating import (
+        read,
+        review,
+        save_issue_library,
+    )
+
+    _, factory, _ = identity_probe_db
+    issue_id, profile = await seed_gcd_link(factory)
+    label = "Parental Advisory"
+    source = Source.GCD_LOCAL
+    evidence = choice_proof(Kind.ISSUE, issue_id, "content_rating", label, source, "9000", "2999")
+    current = await read(factory, issue_id)
+    selection = {
+        "source": "custom",
+        "value": label,
+        "protect": False,
+        "classification": "Mature",
+        "selection": {"source": source, "proof": evidence},
+    }
+    async with factory.begin() as session:
+        await save_issue_library(session, issue_id, review(current, content_rating=selection))
+    saved = await read(factory, issue_id)
+    assert saved.source_labels["content_rating"] == "GCD Local"
+
+    async def refresh(value):
+        gcd = IssueAdapter(
+            profile.model_copy(
+                update={
+                    "source": source,
+                    "identity_namespace": Namespace.GCD,
+                    "external_id": "9000",
+                    "series_external_id": "2999",
+                    "content_rating": value,
+                }
+            )
+        )
+        async with factory() as session:
+            await refresh_issue_from_sources(
+                session, issue_id, gcd_api_enabled=False, registry=reader(gcd)
+            )
+            await session.commit()
+        return await read(factory, issue_id)
+
+    assert (await refresh(label)).age_classification == "Mature"
+    different = await refresh("Ages 15+")
+    assert different.values["content_rating"] == "Ages 15+"
+    assert different.age_classification is None
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue_id,
+            review(different, content_rating={"source": "clear", "protect": True}),
+        )
+    blank = await refresh("Teen")
+    assert not blank.values["content_rating"] and "content_rating" in blank.protected_fields
+
+
+@pytest.mark.parametrize(
+    "second_status",
+    [SourceStatus.OK, SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED, SourceStatus.TIMEOUT],
+)
+async def test_issue_refresh_uses_verified_secondary_provider_for_missing_fields(
+    identity_probe_db, second_status
+):
+    _, factory, _ = identity_probe_db
+    issue_id, profile = await seed_gcd_link(factory)
+    metron = IssueAdapter(profile.model_copy(update={"title": "Metron title"}))
     second_source = (
         Source.GCD_API_V2 if second_status is SourceStatus.FEATURE_DISABLED else Source.GCD_LOCAL
     )
     gcd = IssueAdapter(
-        bundle.issues[0].model_copy(
+        profile.model_copy(
             update={
                 "source": second_source,
                 "identity_namespace": Namespace.GCD,
@@ -260,6 +324,7 @@ async def test_issue_refresh_uses_verified_secondary_provider_for_missing_fields
                 "series_external_id": "2999",
                 "page_count": 64,
                 "title": "Lower priority title",
+                "content_rating": "Ages 15+",
             }
         ),
         status=SourceStatus.TIMEOUT if second_status is SourceStatus.TIMEOUT else SourceStatus.OK,
@@ -278,11 +343,14 @@ async def test_issue_refresh_uses_verified_secondary_provider_for_missing_fields
         issue = await session.get(Issue, issue_id)
         assert issue.title == "Metron title"
         assert issue.page_count == (64 if second_status is SourceStatus.OK else None)
+        assert issue.content_rating == ("Ages 15+" if second_status is SourceStatus.OK else None)
+        assert issue.age_classification is None
         panel = await read_issue_links(session, issue_id, gcd_api_enabled=False)
         origins = {item.field: item for item in panel.origins}
         assert origins["title"].source is Source.METRON_API
         if second_status is SourceStatus.OK:
             assert origins["page_count"].source is Source.GCD_LOCAL
+            assert origins["content_rating"].source is Source.GCD_LOCAL
     assert metron.calls == [("issue", "100")]
     assert gcd.calls == (
         []

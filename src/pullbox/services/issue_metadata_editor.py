@@ -52,6 +52,8 @@ from pullbox.schemas.metadata_issue_prices import IssuePriceEntry
 from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, selectable_labels
 from pullbox.schemas.metadata_snapshot import (
+    EXACT_XML_RATINGS,
+    ContentRating,
     EmbeddedDocument,
     FieldOrigin,
     MetadataSnapshot,
@@ -183,6 +185,8 @@ class IssueMetadataEditError(ValueError):
 def display_editor_value(value: object) -> str:
     if value is None:
         return ""
+    if isinstance(value, ContentRating):
+        return value.label
     if isinstance(value, tuple):
         if value and isinstance(value[0], (IssueUniverseEntry, IssuePriceEntry, IssueWebLink)):
             return "\n".join(e.label() for e in value)
@@ -221,7 +225,7 @@ def _selectable(field: str, value: object) -> bool:
         return not isinstance(value, str)
     if field == "imprint":
         return selectable_imprint(value)
-    return field != "age_rating" or value is None or value in tuple(SharedAgeRating)
+    return field != "age_rating" or value is None or value in EXACT_XML_RATINGS
 
 
 def _score_help(count: str, *, reviewed: bool, keeps_average: bool) -> str:
@@ -308,6 +312,15 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "age_rating" and text not in EXACT_XML_RATINGS:
+        raise IssueMetadataEditError("Use Edit metadata to choose a mapped age classification.")
+    if field == "content_rating":
+        try:
+            return ContentRating(label=text)
+        except ValidationError:
+            raise IssueMetadataEditError(
+                "Enter one printable rating of up to 128 characters."
+            ) from None
     if not text.strip():
         raise IssueMetadataEditError(
             f"Enter a {EDITABLE_FIELDS[field][0].lower()} or choose Clear value."
@@ -408,6 +421,46 @@ def custom_issue_value(field: str, text: str) -> object:
         ) from None
 
 
+def edited_content_rating(
+    metadata: SeriesRefreshState,
+    review: IssueMetadataEditorReview,
+    origins: dict[str, FieldOrigin],
+) -> ContentRating | None:
+    """Keep XML approval separate from the label and its refresh lock."""
+    saved = metadata.issues[0].values.content_rating
+    rating = saved
+    edit = review.edits.get("content_rating")
+    if edit:
+        if edit.source == "clear":
+            rating = None
+        elif edit.source == "custom" and isinstance(edit.value, str):
+            if not saved or saved.label != edit.value:
+                rating = cast("ContentRating", custom_issue_value("content_rating", edit.value))
+        elif edit.source not in {"library", "reset"}:
+            raise IssueMetadataEditError("Choose a library content rating.")
+        if edit.classification is not None:
+            if rating is None:
+                raise IssueMetadataEditError("Enter a content rating before classifying it.")
+            classification = None if edit.classification == "auto" else edit.classification
+            if classification != rating.classification:
+                rating = rating.model_copy(
+                    update={"classification": classification, "xml_choice": None}
+                )
+        origins["content_rating"] = FieldOrigin(
+            field="content_rating",
+            domain=field_domain(MetadataEntityKind.ISSUE, "content_rating"),
+            observed_at=datetime.now(UTC),
+            user_override=bool(edit.protect),
+            provider_managed=not edit.protect,
+            copied_from=issue_edit_source(
+                metadata, "content_rating", edit, origins.get("content_rating")
+            ),
+        )
+    if rating and "age_rating" in review.edits:
+        rating = rating.model_copy(update={"xml_choice": None})
+    return rating
+
+
 def _protected_archive_fields(ci: Element, mi: Element) -> list[IssueMetadataEditorField]:
     pages = sum(1 for _ in ci.iterfind("Pages/Page"))
     series = mi.find("Series")
@@ -472,8 +525,22 @@ def prepare_issue_editor(
     issue = assembled_issue.model_copy(update={"values": issue_state.values})
     origins = {origin.field: origin for origin in issue.origins}
     values = issue.values.model_dump()
+    rating = edited_content_rating(metadata, review, origins)
     fields: list[IssueMetadataEditorField] = []
     effective = dict(review.edits)
+    correction = review.edits.get("content_rating")
+    projection = None
+    if (
+        correction
+        and rating
+        and rating.normalized
+        and (correction.source == "custom" or correction.classification is not None)
+    ):
+        projection = rating.normalized.file_rating
+        if projection:
+            effective["age_rating"] = IssueMetadataEdit(source="custom", value=projection.value)
+            rating = rating.model_copy(update={"xml_choice": projection})
+    values["content_rating"] = rating
     native_barcodes: dict[str, object] = {}
     ci, mi = preserved_roots(files, allow_price_review=True)
     links: DocumentLinks | None = None
@@ -558,7 +625,7 @@ def prepare_issue_editor(
             if value is not None:
                 options[source] = value
         key = cast("EditableIssueField", field)
-        edit = review.edits.get(key)
+        edit = effective.get(key)
         if field == "gtin" and edit is None and not locked_reason:
             # Follow an existing mirror only. Never infer one from a blank or unrelated GTIN.
             saved = origins.get("gtin")
@@ -586,7 +653,9 @@ def prepare_issue_editor(
             del effective[key]
             edit = None
         if edit is not None:
-            if edit.source in ("isbn", "upc"):
+            if field == "age_rating" and projection:
+                values[field] = projection
+            elif edit.source in ("isbn", "upc"):
                 projected = _native_choice(edit.source, review, native_barcodes, values)
                 if not projected:
                     raise IssueMetadataEditError(
@@ -641,7 +710,7 @@ def prepare_issue_editor(
                 if (
                     field == "age_rating"
                     and options[edit.source] is not None
-                    and options[edit.source] not in tuple(SharedAgeRating)
+                    and options[edit.source] not in EXACT_XML_RATINGS
                 ):
                     raise IssueMetadataEditError(
                         "This rating has no exact equivalent in both formats. "
@@ -693,6 +762,8 @@ def prepare_issue_editor(
                 keeps_average=proposed.community_rating == options.get("MetronInfo.xml"),
             )
         differs = any(value != current for value in options.values())
+        if field == "age_rating" and isinstance(current, SharedAgeRating):
+            differs = (ci.findtext("AgeRating"), mi.findtext("AgeRating")) != current.labels
         arc_draft: tuple[IssueArcEntry, ...] = ()
         universe_draft: tuple[IssueUniverseEntry, ...] = ()
         price_draft: tuple[IssuePriceEntry, ...] = ()
@@ -764,7 +835,7 @@ def prepare_issue_editor(
                     )
                     for source, value in options.items()
                 ],
-                allowed_values=tuple(SharedAgeRating)
+                allowed_values=EXACT_XML_RATINGS
                 if field == "age_rating"
                 else FLAG_CHOICES.get(field, ()),
                 overridden=bool(previous and previous.user_override),

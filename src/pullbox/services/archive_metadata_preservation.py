@@ -23,6 +23,7 @@ from pullbox.schemas.metadata_issue_arcs import ARC_LIST, IssueArcEntry
 from pullbox.schemas.metadata_issue_prices import PRICE_LIST, IssuePriceEntry
 from pullbox.schemas.metadata_issue_universes import UNIVERSE_LIST, IssueUniverseEntry
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS
+from pullbox.schemas.metadata_snapshot import SharedAgeRating, paired_rating
 
 _SCHEMA_HINT = "{http://www.w3.org/2001/XMLSchema-instance}noNamespaceSchemaLocation"
 _CI_FIELDS = frozenset(
@@ -405,10 +406,22 @@ def shared_xml_choices(choices: FileMetadataChoices) -> SharedXmlChoices:
 
 
 def review_preserved_fields(
-    files: ArchiveMetadataFiles, choices: SharedXmlChoices, *, editor: bool = False
+    files: ArchiveMetadataFiles,
+    choices: SharedXmlChoices,
+    *,
+    editor: bool = False,
+    preserve_rating: bool = False,
+    approved_rating: SharedAgeRating | None = None,
 ) -> list[FileMetadataConflict]:
     ci, mi = preserved_roots(files, allow_price_review=editor)
-    return _resolve_shared_fields(ci, mi, choices, editor=editor)
+    return _resolve_shared_fields(
+        ci,
+        mi,
+        choices,
+        editor=editor,
+        preserve_rating=preserve_rating,
+        approved_rating=approved_rating,
+    )
 
 
 def _normalize_rating(ci: ET.Element, mi: ET.Element) -> None:
@@ -576,9 +589,16 @@ def apply_reviewed_arcs(ci: ET.Element, mi: ET.Element, entries: tuple[IssueArcE
 
 
 def _resolve_shared_fields(
-    ci: ET.Element, mi: ET.Element, choices: SharedXmlChoices, *, editor: bool = False
+    ci: ET.Element,
+    mi: ET.Element,
+    choices: SharedXmlChoices,
+    *,
+    editor: bool = False,
+    preserve_rating: bool = False,
+    approved_rating: SharedAgeRating | None = None,
 ) -> list[FileMetadataConflict]:
-    _normalize_rating(ci, mi)
+    if not preserve_rating:
+        _normalize_rating(ci, mi)
     conflicts: list[FileMetadataConflict] = []
 
     def review(field: str, left: str, right: str) -> str | None:
@@ -639,6 +659,8 @@ def _resolve_shared_fields(
                 set_text(ci, field, ", ".join(right))
     for field, path in _SCALAR_FIELDS:
         left_text, right_text = ci.findtext(field), mi.findtext(path)
+        if field == "AgeRating" and paired_rating(left_text, right_text, approved_rating):
+            continue
         if field == "AgeRating" and left_text and left_text not in _AGE_RATINGS and not right_text:
             if "xml.AgeRating" in choices:
                 raise ArchiveMetadataRenderError("invalid_choice", field)
@@ -710,10 +732,17 @@ def _resolve_shared_fields(
 
 
 def coordinate_preserved_fields(
-    ci: ET.Element, mi: ET.Element, choices: SharedXmlChoices | None = None
+    ci: ET.Element,
+    mi: ET.Element,
+    choices: SharedXmlChoices | None = None,
+    *,
+    preserve_rating: bool = False,
+    approved_rating: SharedAgeRating | None = None,
 ) -> None:
     """Build shared values from agreeing existing evidence, never attach identities."""
-    for conflict in _resolve_shared_fields(ci, mi, choices or {}):
+    for conflict in _resolve_shared_fields(
+        ci, mi, choices or {}, preserve_rating=preserve_rating, approved_rating=approved_rating
+    ):
         if conflict.selected is None:
             raise ArchiveMetadataRenderError("unreconciled_field", conflict.key.split(".")[1])
     for ci_tag, mi_path in _LIST_FIELDS:
@@ -735,6 +764,10 @@ def coordinate_preserved_fields(
                     ET.SubElement(parent, child_tag).text = value
     for ci_tag, mi_path in _SCALAR_FIELDS:
         left_text, right_text = ci.findtext(ci_tag), mi.findtext(mi_path)
+        if ci_tag == "AgeRating" and (
+            preserve_rating or paired_rating(left_text, right_text, approved_rating)
+        ):
+            continue  # Never mirror one format's native label into the other.
         if left_text and right_text and left_text != right_text:
             raise ArchiveMetadataRenderError("unreconciled_field", ci_tag)
         scalar = right_text or left_text

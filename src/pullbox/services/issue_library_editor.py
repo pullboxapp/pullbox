@@ -23,6 +23,7 @@ from pullbox.schemas.metadata_snapshot import (
 from pullbox.services.issue_metadata_editor import (
     custom_issue_value,
     display_editor_value,
+    edited_content_rating,
     issue_edit_source,
     issue_library_revision,
 )
@@ -76,7 +77,13 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
         field: display_editor_value(getattr(member.values, field)) for field in LIBRARY_ISSUE_FIELDS
     }
     values["description"] = plain_description(member.baseline, member.values.description) or ""
+    rating = member.values.content_rating
     return IssueLibraryRead(
+        age_classification=rating.normalized if rating else None,
+        confirmed_classification=rating.classification if rating else None,
+        xml_rating_choice=rating.xml_choice
+        if rating and rating.xml_choice == member.values.age_rating
+        else None,
         revision=issue_library_revision(state),
         values=values,
         protected_fields=locked,
@@ -106,7 +113,10 @@ async def save_issue_library(
         snapshot = _snapshot(state)
         origins = {o.field: o for o in snapshot.origins}
         values = member.values.model_dump()
+        values["content_rating"] = edited_content_rating(state, review, origins)
         for key, edit in review.edits.items():
+            if key == "content_rating":
+                continue
             if edit.source == "custom" and isinstance(edit.value, str):
                 values[key] = custom_issue_value(key, edit.value)
             elif edit.source == "clear":

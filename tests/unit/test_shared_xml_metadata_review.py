@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from pullbox.schemas.metadata_snapshot import ContentRating, SharedAgeRating
 from pullbox.services.archive_metadata_preservation import review_preserved_fields
 from pullbox.services.archive_metadata_rendering import (
     ArchiveMetadataRenderError,
@@ -24,6 +25,51 @@ def test_unspecified_rating_does_not_conflict_with_known_rating(left, right):
         pytest.fail(f"An unspecified rating blocked the known rating: {exc.code}/{exc.field}")
     assert ET.fromstring(pair.comicinfo).findtext("AgeRating") == "Teen"
     assert ET.fromstring(pair.metroninfo).findtext("AgeRating") == "Teen"
+
+
+def test_distinct_xml_ratings_require_the_correct_pair_and_adult_approval():
+    def embedded(left, right):
+        return files(
+            f"<ComicInfo><AgeRating>{left}</AgeRating></ComicInfo>",
+            metron(f"<AgeRating>{right}</AgeRating>"),
+        )
+
+    mature = embedded("Mature 17+", "Mature")
+    assert not review_preserved_fields(mature, {})
+    pair = render_archive_metadata(*snapshots(), mature)
+    assert ET.fromstring(pair.comicinfo).findtext("AgeRating") == "Mature 17+"
+    assert ET.fromstring(pair.metroninfo).findtext("AgeRating") == "Mature"
+
+    adult = embedded("Adults Only 18+", "Adult")
+    assert [c.key for c in review_preserved_fields(adult, {})] == ["xml.AgeRating"]
+    with pytest.raises(ArchiveMetadataRenderError, match="unreconciled_field"):
+        render_archive_metadata(*snapshots(), adult)
+    approved = SharedAgeRating.ADULTS_ONLY
+    assert not review_preserved_fields(adult, {}, approved_rating=approved)
+    changed = embedded("Adults Only 18+", "Teen")
+    conflicts = review_preserved_fields(changed, {}, approved_rating=approved)
+    assert [c.key for c in conflicts] == ["xml.AgeRating"]
+
+
+def test_library_content_rating_does_not_fill_or_replace_an_embedded_rating():
+    series, issue = snapshots()
+    issue = issue.model_copy(
+        update={
+            "values": issue.values.model_copy(
+                update={"content_rating": ContentRating(label="Ages 15+")}
+            )
+        }
+    )
+    ci = "<ComicInfo><AgeRating>Teen</AgeRating></ComicInfo>"
+    pair = render_archive_metadata(series, issue, files(ci, metron("")))
+    assert ET.fromstring(pair.comicinfo).findtext("AgeRating") == "Teen"
+    assert ET.fromstring(pair.metroninfo).find("AgeRating") is None
+    for label in ("Unknown", "Everyone"):
+        incoming = files(ci, metron(f"<AgeRating>{label}</AgeRating>"))
+        with pytest.raises(ArchiveMetadataRenderError) as captured:
+            render_archive_metadata(series, issue, incoming)
+        assert captured.value.field == "AgeRating"
+        assert captured.value.code == "unreconciled_field"
 
 
 SHARED_CASES = [

@@ -12,6 +12,7 @@ from pullbox.schemas.metadata_issue_universes import (
     IssueUniverseEntry,
     IssueUniverseList,
 )
+from pullbox.schemas.metadata_snapshot import AgeClassification, SharedAgeRating
 from pullbox.schemas.metadata_sources import EditorSelection
 
 type EditorConflictField = Literal[
@@ -75,6 +76,7 @@ type EditableIssueField = Literal[
     "cover_date",
     "store_date",
     "page_count",
+    "content_rating",
     "credits",
     "age_rating",
     "imprint",
@@ -152,11 +154,28 @@ EDITOR_XML_FIELDS: dict[EditorXmlField, EditorConflictField] = {
 }
 
 
-LIBRARY_ISSUE_FIELDS = ("title", "description", "cover_date", "store_date", "page_count", "credits")
+LIBRARY_ISSUE_FIELDS = (
+    "title",
+    "description",
+    "cover_date",
+    "store_date",
+    "page_count",
+    "credits",
+    "content_rating",
+)
 
 
 class IssueLibraryRead(BaseModel):
     revision: str
+    classification_labels: dict[AgeClassification, tuple[str, str] | None] = Field(
+        default_factory=lambda: {
+            entry: rating.labels if (rating := entry.file_rating) else None
+            for entry in AgeClassification
+        }
+    )
+    age_classification: AgeClassification | None = None
+    confirmed_classification: AgeClassification | None = None
+    xml_rating_choice: SharedAgeRating | None = None
     values: dict[str, str]
     source_labels: dict[str, str]
     protected_fields: list[str]
@@ -168,6 +187,9 @@ class IssueMetadataEdit(BaseModel):
     # Omission preserves both the legacy protection policy and saved review hashes.
     protect: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     selection: EditorSelection | None = Field(default=None, exclude_if=lambda v: v is None)
+    classification: AgeClassification | Literal["auto"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     source: Literal[
         "library", "ComicInfo.xml", "MetronInfo.xml", "custom", "clear", "reset", "isbn", "upc"
@@ -193,6 +215,10 @@ class IssueMetadataEdit(BaseModel):
 class IssueMetadataEditorReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    confirmed_rating: Literal["Adults Only"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
     library_revision: str | None = Field(
         default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None
     )
@@ -216,7 +242,17 @@ class IssueMetadataEditorReview(BaseModel):
 
     @model_validator(mode="after")
     def matching_input_types(self) -> Self:
+        if self.library_revision and "age_rating" in self.edits:
+            raise ValueError("Choose an age classification, not a separate XML rating.")
+        if self.confirmed_rating and "content_rating" not in self.edits:
+            raise ValueError("Confirm the mapping only with a content rating edit.")
         for field, edit in self.edits.items():
+            if field == "content_rating" and edit.protect is None:
+                raise ValueError("A library revision and protection choice are required.")
+            if edit.classification is not None and (
+                field != "content_rating" or edit.source == "clear"
+            ):
+                raise ValueError("Only a non-empty content rating can be classified.")
             if edit.protect is not None and (
                 field not in LIBRARY_ISSUE_FIELDS
                 or not self.library_revision

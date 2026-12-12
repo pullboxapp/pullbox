@@ -18,7 +18,7 @@ from pullbox.models.metadata_identity import (
 )
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState
-from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
 from pullbox.services.metadata_baselines import MetadataBaselineConflictError
 from pullbox.services.metadata_catalog_checkpoints import (
@@ -246,7 +246,18 @@ async def read_series_refresh_state(
     for issue, issue_revision, issue_payload in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
+        rating = previous.values.content_rating if previous else None
+        if not issue.content_rating:
+            rating = None
+        elif not rating or (rating.label, rating.normalized) != (
+            issue.content_rating,
+            issue.age_classification,
+        ):
+            rating = ContentRating.model_validate(
+                {"label": issue.content_rating, "classification": issue.age_classification}
+            )
         issue_values.update(
+            content_rating=rating,
             title=issue.title,
             description=issue.description,
             issue_number_text=issue.effective_issue_number_text,

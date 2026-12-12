@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import case, column, func, not_, or_, select
+from sqlalchemy import String, case, column, func, literal_column, not_, or_, select
 
 from pullbox.core.edition_evidence import (
     EditionConflictError,
@@ -135,7 +135,11 @@ def _issue(
     except ValueError:
         key = None
     pages = row["page_count"]
+    rating = row["rating"] if "rating" in row.keys() else None  # noqa: SIM118 - Row tests values
+    if not isinstance(rating, str) or not rating.isprintable() or not rating.strip():
+        rating = None
     return ProviderIssueRead(
+        content_rating=rating.strip() if rating else None,
         credits=credits,
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
@@ -406,11 +410,20 @@ class GcdLocalSource:
         identifier = int(source_id(SOURCE, MetadataEntityKind.ISSUE, external_id))
 
         def read(db: sqlite3.Connection) -> ProviderIssueRead | None:
+            query = issue_query()
+            # Rating is optional on older dumps. Bound it before loading external text.
+            if db.execute(
+                "SELECT 1 FROM pragma_table_info('gcd_issue') WHERE name = 'rating'"
+            ).fetchone():
+                rating = literal_column("gcd_issue.rating", type_=String())
+                query = query.add_columns(
+                    case((func.length(rating) <= 128, rating)).label("rating")
+                )
             found = rows(
                 db,
-                issue_query()
-                .join(SERIES, SERIES.c.id == ISSUE.c.series_id)
-                .where(ISSUE.c.id == identifier, PUBLIC),
+                query.join(SERIES, SERIES.c.id == ISSUE.c.series_id).where(
+                    ISSUE.c.id == identifier, PUBLIC
+                ),
             )
             if not found:
                 return None

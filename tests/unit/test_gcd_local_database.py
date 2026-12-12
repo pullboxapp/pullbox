@@ -60,6 +60,32 @@ async def test_validated_connection_cannot_write_and_new_columns_are_allowed(tmp
         assert db.execute("PRAGMA query_only").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize(
+    "label",
+    [
+        None,
+        "Parental Advisory",
+        "Ages 15+",
+        "Ages 13+",
+        "Suggested for Mature Readers",
+        "",
+        "x" * 129,
+        "Teen\nBad",
+    ],
+)
+async def test_issue_content_rating_is_optional_and_lossless(tmp_path, label):
+    path = gcd_dump(tmp_path / "gcd.db")
+    if label is not None:
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("ALTER TABLE gcd_issue ADD COLUMN rating TEXT")
+            db.execute("UPDATE gcd_issue SET rating = ? WHERE id = 10", (label,))
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    result = (await adapter.issue("10")).data
+    expected = label if label and label.isprintable() and len(label) <= 128 else None
+    assert result.content_rating == expected
+    assert result.issue_number_text == "13a"
+
+
 async def test_gcd_pages_are_complete_stable_and_search_input_is_bound(tmp_path):
     path = gcd_dump(tmp_path / "gcd.db")
     with closing(sqlite3.connect(path)) as db, db:

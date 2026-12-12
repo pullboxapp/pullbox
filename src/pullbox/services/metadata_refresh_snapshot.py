@@ -159,6 +159,7 @@ async def fetch_metadata_snapshot(
                     field != "image_url"
                     or source not in {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}
                 )
+                and (field != "content_rating" or source == MetadataSource.GCD_LOCAL)
                 and (winner is None or rank(source, field) < rank(winner, field))
             ]
             if eligible:

@@ -44,11 +44,72 @@ type EmbeddedDocument = Literal["ComicInfo.xml", "MetronInfo.xml"]
 
 
 class SharedAgeRating(StrEnum):
-    """Exact labels shared by ComicInfo 2.0 and MetronInfo 1.1."""
+    """Stored file decision, not necessarily the spelling used in either document."""
 
     UNKNOWN = "Unknown"
     EVERYONE = "Everyone"
     TEEN = "Teen"
+    MATURE = "Mature"
+    ADULTS_ONLY = "Adults Only"
+
+    @property
+    def labels(self) -> tuple[str, str]:
+        """ComicInfo 2.0 first, then MetronInfo 1.1."""
+        if self is SharedAgeRating.MATURE:
+            return "Mature 17+", "Mature"
+        if self is SharedAgeRating.ADULTS_ONLY:
+            return "Adults Only 18+", "Adult"
+        return self.value, self.value
+
+
+EXACT_XML_RATINGS = tuple(item for item in SharedAgeRating if item.labels[0] == item.labels[1])
+
+
+def paired_rating(
+    comicinfo: str | None, metroninfo: str | None, approved: SharedAgeRating | None
+) -> bool:
+    """Adult is not synonymous with an age threshold without an explicit choice."""
+    pair = comicinfo, metroninfo
+    return pair == SharedAgeRating.MATURE.labels or (
+        approved is SharedAgeRating.ADULTS_ONLY and pair == approved.labels
+    )
+
+
+class AgeClassification(StrEnum):
+    EVERYONE = "Everyone"
+    TEEN = "Teen"
+    TEEN_PLUS = "Teen Plus"
+    MATURE = "Mature"
+    ADULTS_ONLY = "Adults Only"
+    EXPLICIT = "Explicit"
+
+    @property
+    def file_rating(self) -> SharedAgeRating | None:
+        if self in (AgeClassification.TEEN_PLUS, AgeClassification.EXPLICIT):
+            return None
+        return SharedAgeRating(self.value)
+
+
+class ContentRating(BaseModel):
+    """Keep the original wording and bind both optional decisions to that wording."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    label: str = Field(min_length=1, max_length=128)
+    classification: AgeClassification | None = None
+    xml_choice: SharedAgeRating | None = None
+
+    @field_validator("label")
+    @classmethod
+    def single_line(cls, label: str) -> str:
+        if label != label.strip() or not label.isprintable():
+            raise ValueError("Use one printable content rating.")
+        return label
+
+    @property
+    def normalized(self) -> AgeClassification | None:
+        if self.classification is not None:
+            return self.classification
+        return next((item for item in AgeClassification if item == self.label), None)
 
 
 def field_domain(kind: MetadataEntityKind, field: str) -> MetadataDomain:
@@ -100,6 +161,7 @@ class MetadataValues(BaseModel):
     store_date: date | None = None
     page_count: int | None = Field(default=None, ge=0, le=1000000, strict=True)
     age_rating: SharedAgeRating | None = Field(default=None, exclude_if=lambda v: v is None)
+    content_rating: ContentRating | None = Field(default=None, exclude_if=lambda v: v is None)
     community_rating: str | None = Field(default=None, exclude_if=lambda v: v is None)
     tags: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     story_arcs: IssueArcList | None = Field(default=None, exclude_if=lambda v: v is None)

@@ -105,11 +105,11 @@ def run(db, major):
     return result.returncode, json.loads(result.stdout)
 
 
-@pytest.mark.parametrize("major", [16, 18])
-def test_complete_verified_rehearsal(backup, major):
+@pytest.mark.parametrize(("major", "old_layout"), [(16, True), (16, False), (18, False)])
+def test_complete_verified_rehearsal(backup, major, old_layout):
     if os.environ.get("PULLBOX_TEST_MIGRATION_TARGET_DOCKER") != "1":
         pytest.skip("opt in to disposable PostgreSQL containers")
-    if major == 16:
+    if old_layout:
         # An older schema with canonical issue labels still transfers without rewriting rows.
         subprocess.run(
             [
@@ -126,10 +126,16 @@ def test_complete_verified_rehearsal(backup, major):
             check=True,
             env={**os.environ, "PULLBOX_DB_URL": f"sqlite+aiosqlite:///{backup}"},
         )
+    else:
+        with closing(sqlite3.connect(backup)) as db, db:
+            db.execute(
+                "UPDATE issues SET content_rating='Parental Advisory', age_classification='Mature' "
+                "WHERE id=83"
+            )
     code, report = run(backup, major)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 69
+    assert len(report["verified_tables"]) == (69 if old_layout else 70)
     assert report["verified_tables"]["series"] == 2 and report["verified_tables"]["issues"] == 1
     assert report["next_ids"]["story_arcs"] == 877
     assert report["verified_tables"]["import_files"] == 140

@@ -58,6 +58,9 @@ class FileMetadataChange(BaseModel):
 
 
 class FileMetadataPreview(BaseModel):
+    rating_confirmation: Literal["Adults Only"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     file_id: int
     file_name: str
     documents: tuple[str, str] = ("ComicInfo.xml", "MetronInfo.xml")

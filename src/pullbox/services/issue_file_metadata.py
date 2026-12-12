@@ -35,6 +35,7 @@ from pullbox.schemas.issue_file_metadata import (
     SharedXmlChoices,
 )
 from pullbox.schemas.issue_metadata_editor import EDITOR_XML_FIELDS, LIBRARY_ISSUE_FIELDS
+from pullbox.schemas.metadata_snapshot import SharedAgeRating, paired_rating
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
     ArchiveMetadataTarget,
@@ -565,7 +566,13 @@ def review_metadata_pair(
         series, issue, conflicts = review_metadata_fields(metadata, archive, series, issue, choices)
     shared_choices = shared_xml_choices(choices)
     reviewed_xml_fields = editor.reviewed_xml_fields if editor else frozenset()
-    shared_conflicts = review_preserved_fields(files, shared_choices, editor=editor is not None)
+    shared_conflicts = review_preserved_fields(
+        files,
+        shared_choices,
+        editor=editor is not None,
+        preserve_rating=issue.values.content_rating is not None,
+        approved_rating=issue.values.age_rating,
+    )
     for editor_field, key in EDITOR_XML_FIELDS.items() if editor else ():
         if editor_field in reviewed_xml_fields:
             shared_conflicts = [c for c in shared_conflicts if c.key != key]
@@ -587,6 +594,14 @@ def review_metadata_pair(
             and editor_field not in SINGLE_DOCUMENT
             and any(not o.selectable for o in row.options)
             and (embedded.get("ComicInfo.xml") != embedded.get("MetronInfo.xml"))
+            and not (
+                editor_field == "age_rating"
+                and paired_rating(
+                    embedded.get("ComicInfo.xml"),
+                    embedded.get("MetronInfo.xml"),
+                    issue.values.age_rating,
+                )
+            )
         )
         if ((row.overridden and row.differs) or incompatible or missing_publisher) and not any(
             c.key == key for c in shared_conflicts
@@ -716,6 +731,8 @@ _EDITOR_XML_PATHS = {
     "ComicInfo/Day[1]": "cover_date",
     "MetronInfo/CoverDate[1]": "cover_date",
     "MetronInfo/StoreDate[1]": "store_date",
+    "ComicInfo/AgeRating[1]": "content_rating",
+    "MetronInfo/AgeRating[1]": "content_rating",
     **{f"ComicInfo/{role}[1]": "credits" for role in COMICINFO_ROLES},
 }
 
@@ -726,9 +743,16 @@ def _only_requested_changes(
     changes: list[FileMetadataChange],
 ) -> bool:
     """Unknown paths, document additions and incidental repairs need explicit review."""
-    if not editor.edits or not editor.edits.keys() <= set(LIBRARY_ISSUE_FIELDS):
+    allowed = set(LIBRARY_ISSUE_FIELDS)
+    if "content_rating" in editor.edits:
+        allowed.add("age_rating")  # Only derived on the server, never in a library request.
+    if not editor.edits or not editor.edits.keys() <= allowed:
         return False
     requested = {key for key, edit in editor.edits.items() if edit.source in {"custom", "clear"}}
+    if "age_rating" in editor.edits:
+        requested.add("content_rating")
+    else:
+        requested.discard("content_rating")
     edited = {f"issue.{key}" for key in editor.edits}
     if any(row.differs and row.key in edited for row in fields):
         return False
@@ -819,7 +843,10 @@ def _prepare(
         ).hexdigest()
     evidence += json.dumps(choices, sort_keys=True, separators=(",", ":")).encode()
     if editor is not None:
-        evidence += json.dumps(editor.model_dump(), sort_keys=True, separators=(",", ":")).encode()
+        # Confirmation authorizes the already-bound output; it cannot change that output.
+        evidence += json.dumps(
+            editor.model_dump(exclude={"confirmed_rating"}), sort_keys=True, separators=(",", ":")
+        ).encode()
     if rendered is None:
         return PreparedFileMetadata(
             target,
@@ -846,6 +873,16 @@ def _prepare(
             effective_editor=effective,
         )
     changes = _xml_changes(files, rendered)
+    confirm_adult = bool(
+        effective
+        and "age_rating" in effective.edits
+        and "content_rating" in effective.edits
+        and issue.values.age_rating is SharedAgeRating.ADULTS_ONLY
+        and (
+            binding.metadata.issues[0].values.content_rating != issue.values.content_rating
+            or any("AgeRating" in c.field for c in changes)
+        )
+    )
     review_key = hashlib.sha256(evidence + rendered.comicinfo + rendered.metroninfo).hexdigest()
     canonical_names = False
     if not converts:
@@ -881,8 +918,10 @@ def _prepare(
             file_name=target.path.name,
             changes=changes[:200],
             editor_file_revision=revision,
+            rating_confirmation="Adults Only" if confirm_adult else None,
             editor_direct_save=(
                 canonical_names
+                and not confirm_adult
                 and not conflicts
                 and not choices
                 and _only_requested_changes(effective, editor_fields, changes)
@@ -978,6 +1017,8 @@ async def write_file_metadata(
     if not prepared.preview.ready:
         raise ArchivePublicationError("unresolved_conflicts")
     if prepared.preview.review_key != review_key:
+        raise ArchivePublicationError("approval_changed")
+    if prepared.preview.rating_confirmation != (editor.confirmed_rating if editor else None):
         raise ArchivePublicationError("approval_changed")
     editor = prepared.effective_editor
     if prepared.preview.unchanged:

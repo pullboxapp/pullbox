@@ -1,17 +1,52 @@
 /* Both destinations use Save. Only a verified, expected XML plan can skip manual review. */
 function issueLibraryEditor(id, managed) {
   const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
+  const controls = metadataEditorControls(endpoint, "issue");
   const definitions = [
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "page_count", label: "Catalog page count", input_type: "number"},
     {key: "cover_date", label: "Cover date", input_type: "date"},
     {key: "store_date", label: "Store date", input_type: "date"},
+    {key: "content_rating", label: "Content rating", input_type: "text", max_length: 128},
     {key: "description", label: "Summary", input_type: "textarea", max_length: 200000},
     {key: "credits", label: "Creator credits", input_type: "textarea", max_length: 200000,
       reason: "Enter one creator per line as Name | Role."},
   ];
   return {
-    ...metadataEditorControls(endpoint, "issue"),
+    ...controls,
+    initialDraft(field) {
+      const draft = controls.initialDraft.call(this, field);
+      if (field.key === "content_rating") {
+        draft.classification = this.original.confirmed_classification || "auto";
+      }
+      return draft;
+    },
+    directEdit(field, badNumber = false) {
+      controls.directEdit.call(this, field, badNumber);
+      if (field.key === "content_rating") {
+        const draft = this.drafts.content_rating;
+        draft.classification = draft.value === field.current ? this.original.confirmed_classification || "auto" : "auto";
+      }
+    },
+    classificationOptions() {
+      const labels = Object.keys(this.original?.classification_labels || {});
+      const text = this.drafts.content_rating.value;
+      return [{value: "auto", label: labels.includes(text) ? "Automatic: " + text : "Unclassified"}]
+        .concat(labels.map(value => ({value, label: value})));
+    },
+    fileRatings() {
+      const draft = this.drafts.content_rating;
+      if (this.mode !== "file" || !draft?.value || draft.source === "unchanged") return null;
+      const key = draft.classification === "auto" ? draft.value : draft.classification;
+      const labels = this.original?.classification_labels?.[key];
+      return Array.isArray(labels) ? labels : null;
+    },
+    ratingChanged() {
+      const draft = this.drafts.content_rating;
+      if (draft.source === "custom" || draft.source === "clear") return;
+      const changed = draft.classification !== (this.original.confirmed_classification || "auto");
+      draft.source = changed ? "library" : "unchanged";
+    },
     original: null, saving: false, stale: false, mode: "library", file: null,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
@@ -68,6 +103,10 @@ function issueLibraryEditor(id, managed) {
         let source = draft.source;
         if (source === "unchanged") source = !protect ? "reset" : field.current ? "library" : "clear";
         edits[field.key] = {source, protect};
+        if (field.key === "content_rating" && draft.value) {
+          if (draft.classification !== (draft.value === field.current ? this.original.confirmed_classification || "auto" : "auto"))
+            edits.content_rating.classification = draft.classification;
+        }
         if (source === "custom") {
           edits[field.key].value = String(draft.value);
           if (draft.selection) edits[field.key].selection = draft.selection;
@@ -126,6 +165,7 @@ function issueLibraryEditor(id, managed) {
         return "The library and embedded metadata disagreed. Review the proposed values before applying.";
       if (this.preview.changes?.some(change => change.field === "Document"))
         return "This save will add missing XML metadata to the comic. Review the new document contents before applying.";
+      if (this.preview.rating_confirmation) return "";
       return "Check the proposed file changes before applying. They may affect more than the fields you edited.";
     },
     async save() {
@@ -148,7 +188,7 @@ function issueLibraryEditor(id, managed) {
           return;
         }
         this.preview = data; this.review = body;
-        if (data.editor_direct_save === true && data.ready && data.editor_changed
+        if (!data.rating_confirmation && data.editor_direct_save === true && data.ready && data.editor_changed
             && this.file?.ready && !data.converts_to_cbz && this.sameFile(data)
             && !this.file.conflicts?.length && !data.conflicts?.length) {
           this.submitFile();
@@ -167,6 +207,8 @@ function issueLibraryEditor(id, managed) {
     },
     apply() {
       if (this.busy || !this.preview?.ready || !this.preview.editor_changed || !this.review) return;
+      if (this.preview.rating_confirmation)
+        this.review = {...this.review, confirmed_rating: this.preview.rating_confirmation};
       this.submitFile();
     },
     submitFile() {

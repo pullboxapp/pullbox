@@ -113,7 +113,7 @@ def render_series_propagation(
             number
         ) != normalize_issue_number_text(issue.values.issue_number_text or ""):
             raise ArchiveMetadataRenderError("issue_number_conflict")
-    conflicts = review_preserved_fields(files, {})
+    conflicts = review_preserved_fields(files, {}, approved_rating=issue.values.age_rating)
     if conflicts:
         raise ArchiveMetadataRenderError("unreconciled_field", conflicts[0].key)
     ci, mi = preserved_roots(files)

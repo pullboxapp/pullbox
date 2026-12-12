@@ -372,6 +372,59 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_content_rating_backfills_only_accepted_values_and_preserves_xml(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "r5f67890bcde")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            for index, (value, locked) in enumerate(
+                [("Teen", True), (None, True), ("Everyone", False)]
+            ):
+                _, issue_id = _seed_reader_state_owner(conn, slug=f"rating-{index}")
+                data = {
+                    "schema_version": 1,
+                    "entity_kind": "issue",
+                    "identities": [],
+                    "values": {"age_rating": value} if value else {},
+                    "origins": [
+                        {
+                            "field": "age_rating",
+                            "domain": "core",
+                            "user_override": locked,
+                            "observed_at": "2026-10-01T00:00:00Z",
+                        }
+                    ],
+                }
+                conn.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines (issue_id, revision, snapshot_json) "
+                        "VALUES (:issue, 7, :payload)"
+                    ),
+                    {"issue": issue_id, "payload": json.dumps(data)},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT content_rating, age_classification FROM issues ORDER BY id")
+            ).all() == [("Teen", "Teen"), (None, None), (None, None)]
+            snapshots = [
+                json.loads(value)
+                for value in conn.scalars(
+                    text("SELECT snapshot_json FROM issue_metadata_baselines ORDER BY issue_id")
+                )
+            ]
+            assert snapshots[0]["values"]["age_rating"] == "Teen"
+            assert snapshots[0]["values"]["content_rating"]["label"] == "Teen"
+            assert snapshots[1]["origins"][-1]["field"] == "content_rating"
+            assert snapshots[1]["origins"][-1]["user_override"]
+            assert "content_rating" not in snapshots[2]["values"]
+        with pytest.raises(RuntimeError, match="content rating"):
+            command.downgrade(cfg, "r5f67890bcde")
+    finally:
+        engine.dispose()
+
+
 class TestMigrationChain:
     """Verify the full Alembic migration chain applies cleanly."""
 
@@ -1952,7 +2005,10 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["p3d456789abc"]
+        assert script.get_heads() == ["s6a78901cdef"]
+        assert script.get_revision("s6a78901cdef").down_revision == "r5f67890bcde"
+        assert script.get_revision("r5f67890bcde").down_revision == "q4e56789abcd"
+        assert script.get_revision("q4e56789abcd").down_revision == "p3d456789abc"
         assert script.get_revision("p3d456789abc").down_revision == "o2c3456789ab"
         assert script.get_revision("o2c3456789ab").down_revision == "n1b23456789a"
         assert script.get_revision("n1b23456789a").down_revision == "m0a123456789"

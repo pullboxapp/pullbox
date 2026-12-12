@@ -278,7 +278,11 @@ async def editor_write(
     session: DbSession,
     user: InteractiveOperatorUser,
 ) -> dict[str, str]:
-    review = IssueMetadataEditorReview(edits=body.edits, library_revision=body.library_revision)
+    review = IssueMetadataEditorReview(
+        edits=body.edits,
+        library_revision=body.library_revision,
+        confirmed_rating=body.confirmed_rating,
+    )
     job_id = _editor_job_id(user.id, issue_id, body.request_id) if body.request_id else None
     config = {
         "issue_id": issue_id,
@@ -299,6 +303,10 @@ async def editor_write(
             raise ArchivePublicationError("unresolved_conflicts")
         if not prepared.preview.editor_changed or prepared.preview.review_key != body.review_key:
             raise ArchivePublicationError("approval_changed")
+        if prepared.preview.rating_confirmation != review.confirmed_rating:
+            raise HTTPException(
+                409, "Review and confirm the proposed adult ratings before writing."
+            )
         await ensure_no_active_import_file_mutation(session)
         manager = _get_manager()
         job = await manager.create_job(

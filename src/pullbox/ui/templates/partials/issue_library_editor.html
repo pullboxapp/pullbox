@@ -1,4 +1,5 @@
 {% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison, helper_type, label_type %}
+{% from "components/dropdown_select.html" import dropdown_select %}
 <div x-data="issueLibraryEditor({{ issue.id }}, {{ 'true' if can_edit_file_metadata else 'false' }})" data-testid="issue-library-editor">
   <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="show()" @issue-editor-back.window="if ($event.detail === {{ issue.id }}) { $el.focus(); show() }">Edit metadata</button>
   {% set subtitle = issue.series.title ~ ' #' ~ issue.issue_number|issue_num(issue.issue_number_text|default(none)) %}
@@ -18,11 +19,38 @@
         <p class="{{ helper_type }}">Library only. A managed CBZ is needed to write file metadata.</p>
         {% endif %}
         {{ provider_comparison() }}
-        {{ editor_fields("issue") }}
+        {% call(place) editor_fields("issue") %}
+          {% if place == "extras" %}
+          <template x-if="field.key === 'content_rating' && drafts.content_rating?.value">
+            <div class="space-y-2">
+              <label class="{{ label_type }} block" for="issue-age-classification">Age classification</label>
+              {{ dropdown_select(name="issue-age-classification", trigger_id="issue-age-classification", local_model="drafts.content_rating.classification", options_expression="classificationOptions()", local_on_change="ratingChanged()", disabled_expression="busy || locked(field)") }}
+              {% if can_edit_file_metadata %}
+              <div class="{{ helper_type }}" aria-live="polite" x-show="mode === 'file' && drafts.content_rating?.source !== 'unchanged'">
+                <template x-if="screen === 'editor' && fileRatings()">
+                  <div>
+                    <p x-text="'ComicInfo.xml: ' + fileRatings()?.[0]"></p>
+                    <p x-text="'MetronInfo.xml: ' + fileRatings()?.[1]"></p>
+                  </div>
+                </template>
+                <p x-show="!fileRatings()">No matching rating in both formats. File ratings will stay unchanged.</p>
+              </div>
+              {% endif %}
+            </div>
+          </template>
+          {% endif %}
+        {% endcall %}
       </div>
       {% if can_edit_file_metadata %}
       <div x-show="screen === 'preview'" class="space-y-4">
         <h3 class="{{ label_type }} break-all" x-text="preview?.file_name"></h3>
+        <template x-if="preview?.rating_confirmation">
+          <div class="space-y-2 text-sm text-pb-text rounded-lg border border-pb-border p-4">
+            <p class="text-pb-warning">MetronInfo uses Adult for sexual content, not just an age limit. Confirm that both ratings fit this issue, or go back and choose Library only.</p>
+            <p x-text="'ComicInfo.xml: ' + fileRatings()?.[0]"></p>
+            <p x-text="'MetronInfo.xml: ' + fileRatings()?.[1]"></p>
+          </div>
+        </template>
         <p class="text-sm text-pb-warning" role="status" x-text="reviewReason()"></p>
         <template x-for="field in changes()" :key="field.key">
           <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + (drafts[field.key]?.value || 'Empty') + (locked(field) ? ' (protected)' : ' (unlocked)')"></p>
@@ -40,7 +68,7 @@
       <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : 'Save changes'"></button>
       {% if can_edit_file_metadata %}
       <button type="button" class="btn-ghost" x-show="screen === 'preview'" @click="showEditor()">Back</button>
-      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="busy || !preview?.ready || !preview?.editor_changed" @click="apply()">Apply selected changes</button>
+      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="busy || !preview?.ready || !preview?.editor_changed" @click="apply()" x-text="preview?.rating_confirmation ? 'Confirm adult ratings and apply' : 'Apply selected changes'"></button>
       {% endif %}
     {% endif %}
   {% endcall %}

@@ -244,6 +244,7 @@ class ProviderIssueRead(BaseModel):
     cover_date: date | None = None
     store_date: date | None = None
     page_count: int | None = None
+    content_rating: str | None = Field(default=None, max_length=128, exclude_if=lambda v: v is None)
     resource_url: str | None = None
     image_url: str | None = None
     cross_identities: list[ExternalIdentityRef] = Field(default_factory=list)

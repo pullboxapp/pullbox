@@ -71,7 +71,7 @@ async def refresh_issue_from_sources(
                 MetadataEntityKind.ISSUE,
                 member.identities,
                 now=datetime.now(UTC),
-                requested_fields=ISSUE_FIELDS,
+                requested_fields=ISSUE_FIELDS | {"content_rating"},
                 current=member.values,
                 previous=member.baseline,
                 overrides=member.overrides,

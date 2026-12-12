@@ -155,6 +155,8 @@ class Issue(Base, IdentityMixin, TimestampMixin):
 
     # Metadata
     page_count: Mapped[int | None] = mapped_column(Integer)
+    content_rating: Mapped[str | None] = mapped_column(String(128))
+    age_classification: Mapped[str | None] = mapped_column(String(32))
     store_date: Mapped[date | None] = mapped_column(Date)
     metadata_source: Mapped[str | None] = mapped_column(String(50))
 

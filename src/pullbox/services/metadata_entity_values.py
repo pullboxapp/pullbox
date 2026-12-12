@@ -34,3 +34,5 @@ def apply_issue_metadata_values(issue: Issue, values: MetadataValues) -> None:
     issue.title, issue.description = values.title, values.description
     issue.release_date, issue.store_date = values.cover_date, values.store_date
     issue.page_count, issue.cover_url = values.page_count, values.image_url
+    issue.content_rating = values.content_rating.label if values.content_rating else None
+    issue.age_classification = values.content_rating.normalized if values.content_rating else None

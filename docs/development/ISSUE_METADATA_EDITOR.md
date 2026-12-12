@@ -4,7 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. **Library only** is the default. Edit the title, summary, cover date,
-store date, catalog page count or creator credits. The lock protects a value
+store date, catalog page count, content rating or creator credits. The lock protects a value
 (including a blank) from refresh. Undo restores the saved value without changing
 the lock. Closing with unsaved changes asks whether to discard them.
 
@@ -16,6 +16,22 @@ choice; **Saved source** changes only after saving. Choose a source again
 to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
+
+**Content rating** keeps the publisher's label, including wording such as
+**Parental Advisory**. A verified GCD Local issue can supply it. The library
+automatically classifies labels that exactly match an age classification.
+Choose an **Age classification** to classify other labels without renaming them.
+Changing the label resets that decision. A community score is a different field.
+
+When you edit a rating and choose **Library and comic file**, the editor shows
+what each XML document will receive. For example, choosing **Teen** for
+**Parental Advisory** writes Teen to both documents without renaming the
+library label. Everyone also uses the same spelling in both documents.
+Mature writes Mature 17+ to ComicInfo.xml and Mature to MetronInfo.xml.
+Adults Only requires confirmation: Adults Only 18+ in ComicInfo.xml describes
+an age limit, while Adult in MetronInfo.xml denotes sexual content. If that
+doesn't fit, choose **Library only**. Unclassified, Teen Plus and Explicit
+have no agreed pair; keep the embedded ratings. Conflicts still require review.
 
 For a managed CBZ, the editor also compares eligible ComicInfo.xml and
 MetronInfo.xml values. Choose **Library and comic file** and **Save changes**.
@@ -161,7 +177,7 @@ or a stale link does not produce an issue shortcut.
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | Integer 0-1000000 | PageCount | PageCount | Editable, never changes physical pages |
 | Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
-| Age rating | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Editable even when both old values agree; a manual correction is saved with the issue |
+| Age rating (Advanced fields) | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Direct XML corrections use identical labels. For Mature and Adults Only use Age classification in Edit metadata. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Up to 128 distinct labels, one per line, maximum 255 characters each | Tags, comma-separated | Tags/Tag | Editable; retained labels keep their resource IDs, added labels have no ID |
 | Genres, characters, teams, locations | Same limits as tags, separately per list | Genre, Characters, Teams, Locations | Genres/Genre, Characters/Character, Teams/Team, Locations/Location | Editable; IDs are preserved within the selected list only |
@@ -259,12 +275,12 @@ If an external edit makes a previously saved link override unreadable, **Remove
 manual override** is still available. Used on its own, it releases the saved
 override without rewriting the comic.
 
-The age rating selector offers only identical labels from the
+The separate **Advanced fields** age rating selector offers only identical labels from the
 [ComicInfo 2.0 schema](https://raw.githubusercontent.com/anansi-project/comicinfo/main/schema/v2.0/ComicInfo.xsd)
 and the bundled MetronInfo 1.1 schema. A format-specific label is shown as
 evidence, not translated into a guessed audience. Explicitly clearing a rating
-removes both elements; selecting Unknown writes both elements. No provider is
-queried for a rating. A provider refresh preserves a manual correction.
+removes both elements; selecting Unknown writes both elements. This direct
+XML correction does not query a provider. A provider refresh preserves a manual correction.
 
 Genres, characters, teams, locations, and tags preserve the selected order.
 A comma inside one Metron name is not two ComicInfo entries: review the

@@ -515,6 +515,60 @@ async def test_issue_editor_receipt_tracks_only_the_submitted_edit(
         assert (path.read_bytes(), path.stat().st_mtime_ns) == after
 
 
+async def test_adult_pair_requires_separate_confirmation_bound_to_preview(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        before = path.read_bytes()
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue_id}/metadata-editor"
+        headers = csrf(authenticated_client)
+        library = (await authenticated_client.get(endpoint + "/library")).json()
+        draft = {
+            "library_revision": library["revision"],
+            "edits": {
+                "content_rating": {
+                    "source": "custom",
+                    "value": "Parental Advisory",
+                    "classification": "Adults Only",
+                    "protect": False,
+                }
+            },
+        }
+        response = await authenticated_client.post(
+            endpoint + "/preview", json=draft, headers=headers
+        )
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["rating_confirmation"] == "Adults Only" and not report["editor_direct_save"]
+        approval = {**draft, "review_key": report["review_key"]}
+        refused = await authenticated_client.post(
+            endpoint + "/write", json=approval, headers=headers
+        )
+        assert refused.status_code == 409
+        assert path.read_bytes() == before
+        approval["confirmed_rating"] = "Adults Only"
+        stale = await authenticated_client.post(
+            endpoint + "/write", json={**approval, "review_key": "0" * 64}, headers=headers
+        )
+        assert stale.status_code == 409
+        accepted = await authenticated_client.post(
+            endpoint + "/write", json=approval, headers=headers
+        )
+        assert accepted.status_code == 202, accepted.text
+        await manager.dispatch_next()
+        with ZipFile(path) as archive:
+            assert b"<AgeRating>Adults Only 18+</AgeRating>" in archive.read("ComicInfo.xml")
+            assert b"<AgeRating>Adult</AgeRating>" in archive.read("MetronInfo.xml")
+            assert archive.read("page.jpg") == b"page bytes"
+
+
 async def test_editor_can_correct_agreeing_ratings_and_explicitly_clear_both(
     authenticated_client, sec_db, tmp_path, monkeypatch
 ):

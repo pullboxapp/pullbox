@@ -159,12 +159,12 @@ catalog read into a detail request per issue during normal navigation.
    must not let hidden draft choices leak into an ordinary write. Import
    follow-up and recovery retain their existing confirmation steps.
 
-### M2 review gate (before any migration)
+### M2 content ratings
 
-The library must be able to keep a label such as `Ages 15+` even though the
-current paired writer accepts only Unknown, Everyone and Teen as shared labels.
-Review proposed column, origin, baseline compatibility, backfill, versioning and
-export behavior first. Never silently convert the label to Teen or Unknown.
+Keep the publisher's wording in `issues.content_rating` and the optional
+classification in `issues.age_classification`. Never silently convert a label
+such as `Ages 15+` to Teen or Unknown. The issue editor derives XML ratings
+from the classification only when an edit is meant for the file.
 Prove lossless database save/reload, protected blanks, stale rejection,
 unchanged unrelated fields and no implicit file write. A nonrepresentable
 value must not cause competing XML values or obstruct unrelated library edits.
@@ -175,14 +175,14 @@ and rollback evidence. Never infer provenance or fetch provider data during
 migration. Verify fresh and populated SQLite and PostgreSQL 16/18, including
 transfer checks for new tables, before applying any upgrade to a live library.
 
-Questions for the first review:
+Rating decisions:
 
-- Keep the exact accepted library label independently of the common XML enum.
-  Should a nullable issue column and a compatible baseline field represent it,
-  without treating every archived label as an accepted library value?
-- Backfill only unambiguous accepted values. Leave unknown provenance unknown,
-  preserve intentional clears, and report conflicts rather than guessing.
-  Which old snapshots are eligible, and how will rollback preserve richer labels?
+- Keep the accepted label and its source separate from file ratings. Do not
+  infer the library label from an archived string or invent a provider source.
+- Everyone and Teen have identical spellings. Mature uses Mature 17+ in
+  ComicInfo and Mature in MetronInfo. Adults Only 18+ and Adult require
+  explicit confirmation, bound to the reviewed file and edit. See the
+  [issue editor](ISSUE_METADATA_EDITOR.md) for details.
 - When no lossless representation exists, keep both embedded ratings intact,
   explain the exception and allow unrelated safe changes. Existing conflicts
   between the documents must still go through the paired review workflow.

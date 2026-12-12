@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_snapshot import (
+    ContentRating,
     EmbeddedDocument,
     FieldOrigin,
     MetadataSnapshot,
@@ -72,6 +73,8 @@ def _candidate_values(
         for key, value in candidate.model_dump().items()
         if key in MetadataValues.model_fields
     }
+    if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
+        values["content_rating"] = ContentRating(label=candidate.content_rating)
     if isinstance(candidate, ProviderSeriesRead):
         try:
             MetadataValues(issue_count=candidate.issue_count)
@@ -251,6 +254,12 @@ def assemble_metadata(
                     )
                 )
                 if missing_metadata_value(existing) or may_replace:
+                    if (
+                        isinstance(existing, ContentRating)
+                        and isinstance(value, ContentRating)
+                        and existing.label == value.label
+                    ):
+                        value = existing
                     values[field] = value
                     chosen = FieldOrigin(
                         field=field,
