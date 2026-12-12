@@ -215,7 +215,7 @@ or a stale link does not produce an issue shortcut.
 | Publication date | Printed wording and calendar precision | None | None | Library only. Never substitutes for the cover or on-sale date. |
 | Cover prices | Up to 128 country and amount pairs | No native equivalent | Prices/Price and its country attribute | Add, reorder, correct, or remove entries. Country codes can repeat. Zero and decimal precision are preserved; the format has no currency field. |
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
-| Catalog page count | Integer 0-1000000 | PageCount | PageCount | Editable, never changes physical pages |
+| Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | PageCount | PageCount | Exact whole counts only in XML. A fraction or uncertain count (for example `32.5?`) saves to the library without changing either XML count or the comic pages. |
 | Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
 | Age rating (Advanced fields) | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Direct XML corrections use identical labels. For Mature and Adults Only use Age classification in Edit metadata. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |

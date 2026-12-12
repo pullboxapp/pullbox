@@ -21,6 +21,12 @@
         {{ provider_comparison() }}
         {% call(place) editor_fields("issue") %}
           {% if place == "extras" %}
+          <template x-if="field.key === 'page_count' && libraryOnlyPages()">
+            <p class="{{ helper_type }}" aria-live="polite">
+              <span x-show="drafts.page_count.value.endsWith('?')">Uncertain count.</span>
+              Library only. XML page counts stay unchanged.
+            </p>
+          </template>
           <template x-if="field.key === 'content_rating' && drafts.content_rating?.value">
             <div class="space-y-2">
               <label class="{{ label_type }} block" for="issue-age-classification">Age classification</label>

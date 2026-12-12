@@ -703,7 +703,7 @@ class MetadataService:
             existing.release_date = _parse_date(meta.release_date)
             existing.store_date = _parse_date(meta.store_date)
             existing.cover_url = meta.cover_url
-            if meta.page_count and meta.page_count > 0:
+            if meta.page_count and meta.page_count > 0 and existing.page_count_milli is None:
                 existing.page_count = meta.page_count
             if meta.creators:
                 await self._sync_issue_creators(session, existing, meta.creators)

@@ -10,6 +10,7 @@ from pullbox.core.archive_metadata_fields import (
 )
 from pullbox.core.archive_metadata_fields import COMICINFO_ROLES, comicinfo_credits
 from pullbox.core.archive_metadata_fields import archive_format_label as _format_text
+from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.comicinfo_text import (
     COMICINFO_ONLY_TAGS,
     FLAG_CHOICES,
@@ -470,6 +471,9 @@ def _guard_values(
         ):
             for field in MetadataValues.model_fields:
                 old, new = getattr(existing, field), getattr(snapshot.values, field)
+                if isinstance(new, CatalogPageCount):
+                    # Neither XML format can represent this library-only count.
+                    continue
                 if old is None:
                     continue
                 if field == "issue_number_text":
@@ -608,6 +612,8 @@ def _render_core(
     set_text(ci, "Publisher", series.values.publisher)
     for field, (ci_tag, mi_tag) in _ISSUE_PATHS.items():
         value = getattr(issue.values, field)
+        if isinstance(value, CatalogPageCount):
+            continue
         if ci_tag is not None:
             set_text(ci, ci_tag, value)
         set_text(mi, mi_tag, value)

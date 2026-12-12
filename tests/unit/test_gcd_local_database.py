@@ -86,6 +86,28 @@ async def test_issue_content_rating_is_optional_and_lossless(tmp_path, label):
     assert result.issue_number_text == "13a"
 
 
+@pytest.mark.parametrize(
+    ("pages", "flag", "label"), [(32, 1, "32?"), (32.125, 0, "32.125"), (0, 0, "0")]
+)
+async def test_local_gcd_catalog_pages_preserve_precision_and_uncertainty(
+    tmp_path, pages, flag, label
+):
+    from pullbox.services.issue_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN page_count_uncertain INTEGER")
+        db.execute(
+            "UPDATE gcd_issue SET page_count=?, page_count_uncertain=? WHERE id=10",
+            (pages, flag),
+        )
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    profile = (await adapter.issue("10")).data
+    assert _values(profile)["page_count"] == label
+    if flag or pages != int(pages):
+        assert profile.page_count is None
+
+
 async def test_gcd_local_publication_date_preserves_printed_wording(tmp_path):
     from pullbox.services.issue_editor_sources import _values
 

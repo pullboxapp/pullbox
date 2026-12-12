@@ -131,7 +131,8 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     else:
         with closing(sqlite3.connect(backup)) as db, db:
             db.execute(
-                "UPDATE issues SET content_rating='Parental Advisory', "
+                "UPDATE issues SET page_count_milli=32125, page_count_uncertain=1, "
+                "content_rating='Parental Advisory', "
                 "age_classification='Mature', "
                 "publication_date='December 2009', publication_date_iso='2009-12', "
                 "publication_date_precision='month', publication_date_uncertain=0 "
@@ -163,7 +164,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "u8c90123efab"
+        assert report["upgrade"]["revision"] == "v9d01234fabc"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

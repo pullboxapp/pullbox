@@ -4,7 +4,8 @@ function issueLibraryEditor(id, managed) {
   const controls = metadataEditorControls(endpoint, "issue");
   const definitions = [
     {key: "title", label: "Title", input_type: "text", max_length: 500},
-    {key: "page_count", label: "Catalog page count", input_type: "number"},
+    {key: "page_count", label: "Catalog page count", input_type: "text", max_length: 12,
+      reason: "Use up to three decimal places. Add ? for an uncertain count, for example 32.5?."},
     {key: "cover_date", label: "Cover date", input_type: "date"},
     {key: "publication_date", label: "Publication date", input_type: "text", max_length: 255,
       reason: "Library only. Enter YYYY, YYYY-MM, YYYY-MM-DD or the printed wording, such as December 2009."},
@@ -97,6 +98,10 @@ function issueLibraryEditor(id, managed) {
       });
     },
     hasUnsavedChanges() { return this.changes().length > 0; },
+    libraryOnlyPages() {
+      const text = this.drafts.page_count?.value || "";
+      return text.endsWith("?") || /\.\d*[1-9]/.test(text);
+    },
     canSave() {
       return !this.busy && !this.stale && !this.confirmingDiscard && this.hasUnsavedChanges()
         && (this.mode === "library" || !!this.file)
@@ -179,7 +184,8 @@ function issueLibraryEditor(id, managed) {
       if (!this.canSave()) return;
       const body = this.payload();
       this.busy = true; this.error = "";
-      this.saving = this.mode === "library" || Object.keys(body.edits).every(key => key === "publication_date");
+      this.saving = this.mode === "library" || Object.keys(body.edits).every(key =>
+        key === "publication_date" || (key === "page_count" && this.libraryOnlyPages()));
       const generation = this.generation;
       const original = this.original;
       try {

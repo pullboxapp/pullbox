@@ -269,6 +269,9 @@ class ProviderIssueRead(BaseModel):
     )
     store_date: date | None = None
     page_count: int | None = None
+    page_count_choice: str | None = Field(
+        default=None, max_length=12, exclude_if=lambda v: v is None
+    )
     content_rating: str | None = Field(default=None, max_length=128, exclude_if=lambda v: v is None)
     resource_url: str | None = None
     image_url: str | None = None

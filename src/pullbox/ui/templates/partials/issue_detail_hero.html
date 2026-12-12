@@ -109,7 +109,10 @@
       </div>
       <div class="issue-domain-stat-box">
         <p class="issue-domain-stat-label">Pages</p>
-        <p class="issue-domain-stat-value">{{ issue.page_count or "Unknown" }}</p>
+        {% set pages = issue.catalog_pages|default(issue.page_count) %}
+        <p class="issue-domain-stat-value" data-testid="issue-catalog-pages">
+          {% if pages is none %}Unknown{% elif pages is number %}{{ pages }}{% else %}{{ pages.number }}{% if pages.uncertain %} (uncertain){% endif %}{% endif %}
+        </p>
       </div>
       <div class="issue-domain-stat-box">
         <p class="issue-domain-stat-label">ComicVine</p>

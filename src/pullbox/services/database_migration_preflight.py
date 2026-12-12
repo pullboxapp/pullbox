@@ -21,12 +21,13 @@ from pullbox.services.migration_upgrade import UpgradePlan, plan_upgrade
 if TYPE_CHECKING:
     from pathlib import Path
 
-SOURCE_REVISION = "u8c90123efab"
+SOURCE_REVISION = "v9d01234fabc"
 # Shape fingerprints from clean Alembic upgrades. Only the current revision
 # can pass preflight; historical fingerprints admit a copy-only upgrade plan.
 _PREVIOUS_LAYOUT = "e7cba84ac733597272281907576d8c689dc1db888b33f15e9c91f0112ebe0d66"
 _SQLITE_LAYOUTS = {
-    SOURCE_REVISION: "04d0228dd5404e6799958cd0e3b04324c3744424ef20d6996333160efca0feab",
+    SOURCE_REVISION: "939c739402c280036cced0ce4f5ea564d6228e838ec5166c02df2e9fbf7aebd2",
+    "u8c90123efab": "04d0228dd5404e6799958cd0e3b04324c3744424ef20d6996333160efca0feab",
     "t7b89012defa": "fbe6d05c28032f1e602dbbdcaa0e92b174f72617857a6028691284e64f3daff2",
     "s6a78901cdef": "8e5f88f006452f53b92e4b2b27b291f9c09b0fb6ca5551d89156389c77efad97",
     "r5f67890bcde": "476b38b1ea07d2b2b3e7c800ee4c38b45b8dfec992f403c7023373fa2c5247d5",

@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 from typing import cast
 
 from pullbox.core.archive_metadata_fields import canonical_archive_format, comicinfo_credits
+from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.schemas.issue_file_metadata import (
@@ -83,6 +84,10 @@ def review_metadata_fields(
                 if old is not None:
                     options[cast("FileMetadataSource", source)] = old
             proposed = getattr(snapshot.values, field)
+            if isinstance(proposed, CatalogPageCount):
+                embedded = {value for key, value in options.items() if key != "library"}
+                if len(embedded) <= 1:
+                    continue
             if kind == "issue" and field == "description":
                 if field not in current.overrides:
                     options["library"] = plain_description(
@@ -136,6 +141,8 @@ def review_metadata_fields(
             allowed = {
                 source for source in options if field != "issue_count" or source == "library"
             }
+            if isinstance(options["library"], CatalogPageCount):
+                allowed.discard("library")
             if kind == "series" and field in {"title", "sort_title"}:
                 allowed = {source for source in allowed if options[source]}
             if selected is not None and selected not in allowed:

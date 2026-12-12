@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import column, table
+from sqlalchemy import column, func, literal_column, select, table
 from sqlalchemy.dialects.sqlite import dialect
 
 from pullbox.schemas.metadata_sources import SourceStatus
@@ -90,6 +90,17 @@ _READ_SLOTS = threading.BoundedSemaphore(2)
 _VALIDATION_SLOT = threading.BoundedSemaphore(1)
 
 
+# Probe optional schema in the existing page-count query, not once per issue.
+_ISSUE_COLUMNS = func.pragma_table_info("gcd_issue").table_valued("name")
+HAS_PAGE_CERTAINTY = select(1).where(_ISSUE_COLUMNS.c.name == "page_count_uncertain").exists()
+
+
+def with_page_certainty(query: Select[Any], available: bool) -> Select[Any]:
+    if available:
+        return query.add_columns(literal_column("gcd_issue.page_count_uncertain"))
+    return query
+
+
 def optional_profile(db: sqlite3.Connection, tables: tuple[TableClause, ...]) -> bool:
     """Older minimal dumps remain readable; present enrichment tables must be real."""
     found = [
@@ -146,7 +157,7 @@ def open_readonly(
         db.close()
 
 
-def rows(db: sqlite3.Connection, query: Select[Any]) -> list[sqlite3.Row]:
+def rows(db: sqlite3.Connection, query: Select[*tuple[Any, ...]]) -> list[sqlite3.Row]:
     # SQLAlchemy Core owns the query and binds; sqlite3 is confined to the
     # off-loop, read-only external-file boundary rather than the app database.
     compiled = query.compile(

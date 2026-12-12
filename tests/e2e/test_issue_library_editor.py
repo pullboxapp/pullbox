@@ -72,6 +72,26 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_catalog_pages_display_uncertainty_and_reopen(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    field = dialog.get_by_label("New Catalog page count", exact=True)
+    field.fill("32.125?")
+    dialog.get_by_role("button", name="Protect Catalog page count from refresh").click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(page.get_by_test_id("issue-catalog-pages")).to_have_text("32.125 (uncertain)")
+    edit.click()
+    expect(field).to_have_value("32.125?")
+    expect(field).to_be_disabled()
+    dialog.get_by_role("button", name="Protect Catalog page count from refresh").click()
+    field.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(page.get_by_test_id("issue-catalog-pages")).to_have_text("Unknown")
+
+
 def test_publication_date_saved_label_survives_reopening(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
@@ -84,6 +104,9 @@ def test_publication_date_saved_label_survives_reopening(authed_page, seeded_ser
     expect(page.get_by_test_id("issue-publication-date")).to_have_text("Publication date: Dec 2009")
     edit.click()
     expect(printed).to_have_value("December 2009")
+    printed.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(page.get_by_test_id("issue-publication-date")).to_have_count(0)
 
 
 def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server):
@@ -109,6 +132,11 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     for name, value in values.items():
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
+    dialog.get_by_role("button", name="Protect UPC from refresh").click()
+    for name in values:
+        dialog.get_by_label("New " + name, exact=True).clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).to_be_hidden()
     assert not errors
 
 

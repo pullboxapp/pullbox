@@ -41,6 +41,8 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             if field == "publication_date"
             else getattr(fields, field)
         )
+        if field == "page_count" and profile.page_count_choice:
+            value = profile.page_count_choice
         text = display_editor_value(value)
         if not text:
             continue

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import String, case, column, func, literal_column, not_, or_, select
 
+from pullbox.core.catalog_page_count import gcd_catalog_pages
 from pullbox.core.edition_evidence import (
     EditionConflictError,
     EditionPrinting,
@@ -25,6 +26,7 @@ from pullbox.providers.metadata import gcd_local_arcs
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
+    HAS_PAGE_CERTAINTY,
     ISSUE,
     LANGUAGE,
     PUBLISHER,
@@ -35,6 +37,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     disk_read,
     open_readonly,
     rows,
+    with_page_certainty,
 )
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
@@ -137,7 +140,7 @@ def _issue(
         key = normalize_issue_number_text(number)
     except ValueError:
         key = None
-    pages = row["page_count"]
+    pages, choice = gcd_catalog_pages(row["page_count"], dict(row).get("page_count_uncertain"))
     rating = row["rating"] if "rating" in row.keys() else None  # noqa: SIM118 - Row tests values
     return ProviderIssueRead(
         content_rating=provider_content_rating(rating),
@@ -152,7 +155,8 @@ def _issue(
         description=html.escape(row["notes"][:20000]) if row["notes"] else None,
         cover_date=_date(row["key_date"]),
         store_date=_date(row["on_sale_date"]),
-        page_count=int(pages) if pages is not None and pages >= 0 and int(pages) == pages else None,
+        page_count=pages,
+        page_count_choice=choice,
         resource_url=f"https://www.comics.org/issue/{row['id']}/",
         source_updated_at=snapshot.validated_at,
     )
@@ -379,13 +383,18 @@ class GcdLocalSource:
         page_number(page)
 
         def read(db: sqlite3.Connection) -> MetadataFetch[MetadataPage[ProviderIssueRead]]:
-            profile = rows(db, series_query().where(SERIES.c.id == identifier))
+            profile = rows(
+                db,
+                series_query()
+                .add_columns(HAS_PAGE_CERTAINTY.label("has_certainty"))
+                .where(SERIES.c.id == identifier),
+            )
             if not profile:
                 return MetadataFetch(status=SourceStatus.NOT_FOUND)
             total = profile[0]["issue_count"]
             found = rows(
                 db,
-                issue_query()
+                with_page_certainty(issue_query(), profile[0]["has_certainty"])
                 .where(ISSUE.c.series_id == identifier)
                 .order_by(ISSUE.c.sort_code, ISSUE.c.id)
                 .limit(PAGE_SIZE)
@@ -426,7 +435,7 @@ class GcdLocalSource:
                     continue
                 value = literal_column(f"gcd_issue.{name}", type_=String())
                 query = query.add_columns(case((func.length(value) <= limit, value)).label(name))
-            for flag in ("no_isbn", "no_barcode"):
+            for flag in ("no_isbn", "no_barcode", "page_count_uncertain"):
                 if flag in columns:
                     query = query.add_columns(
                         (literal_column(f"gcd_issue.{flag}") != 0).label(flag)

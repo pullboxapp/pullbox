@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
 
+from pullbox.core.catalog_page_count import gcd_catalog_pages
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries, text_fact
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.issue_publication_date import gcd_publication_date
@@ -122,12 +123,11 @@ def issue(value: object) -> ProviderIssueRead:
         key = None
     pages = _text(row.get("page_count"), limit=32)
     decimal_pages = Decimal(pages) if pages is not None else None
-    page_count = None
-    if decimal_pages is not None:
-        if not decimal_pages.is_finite() or not 0 <= decimal_pages <= 1_000_000_000:
-            raise ValueError("Invalid GCD page count")
-        if decimal_pages == decimal_pages.to_integral_value():
-            page_count = int(decimal_pages)
+    if decimal_pages is not None and (
+        not decimal_pages.is_finite() or not 0 <= decimal_pages <= 1_000_000_000
+    ):
+        raise ValueError("Invalid GCD page count")
+    page_count, choice = gcd_catalog_pages(pages, row.get("page_count_uncertain"))
     return ProviderIssueRead(
         edition_printing=EditionPrinting.gcd(row),
         content_rating=provider_content_rating(row.get("rating")),
@@ -142,6 +142,7 @@ def issue(value: object) -> ProviderIssueRead:
         cover_date=_date(row.get("key_date")),
         store_date=_date(row.get("on_sale_date")),
         page_count=page_count,
+        page_count_choice=choice,
         resource_url=f"https://www.comics.org/issue/{identifier}/",
         source_updated_at=_updated(row.get("modified")),
     )

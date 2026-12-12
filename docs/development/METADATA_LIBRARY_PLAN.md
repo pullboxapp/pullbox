@@ -214,6 +214,15 @@ if absent, a partial key such as 2009-12-00 supplies 2009-12. A complete
 sort key alone is not evidence of a separate printed label. This is an
 explicit library selection, not an automatic refresh or XML field.
 
+### M2 catalog page counts
+
+Keep whole counts in `issues.page_count`. For a fraction or an uncertain
+count, store exact thousandths in `page_count_milli` with the uncertainty flag
+and leave the integer projection null. These are alternative representations
+of one library value, with one origin and refresh lock. Older rows need no
+conversion. Only an exact whole count can populate XML PageCount. Never use
+catalog counts as physical reader page counts or story offsets.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

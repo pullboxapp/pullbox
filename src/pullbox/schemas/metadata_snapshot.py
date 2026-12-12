@@ -2,7 +2,7 @@
 
 from datetime import date
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AwareDatetime,
@@ -14,6 +14,7 @@ from pydantic import (
     model_validator,
 )
 
+from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.comicinfo_text import (
     ColorFlag,
     MangaFlag,
@@ -163,7 +164,9 @@ class MetadataValues(BaseModel):
         default=None, max_length=255, exclude_if=lambda v: v is None
     )
     store_date: date | None = None
-    page_count: int | None = Field(default=None, ge=0, le=1000000, strict=True)
+    page_count: Annotated[int, Field(ge=0, le=1000000, strict=True)] | CatalogPageCount | None = (
+        None
+    )
     age_rating: SharedAgeRating | None = Field(default=None, exclude_if=lambda v: v is None)
     content_rating: ContentRating | None = Field(default=None, exclude_if=lambda v: v is None)
     community_rating: str | None = Field(default=None, exclude_if=lambda v: v is None)

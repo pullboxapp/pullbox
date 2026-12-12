@@ -2,6 +2,7 @@
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.models import Issue, Series
 from pullbox.models.series import SeriesStatus, SeriesType
@@ -39,6 +40,10 @@ def apply_issue_metadata_values(issue: Issue, values: MetadataValues) -> None:
     issue.publication_date_iso = printed.iso if printed else None
     issue.publication_date_precision = printed.precision if printed else None
     issue.publication_date_uncertain = printed.uncertain if printed else None
-    issue.page_count, issue.cover_url = values.page_count, values.image_url
+    pages = values.page_count
+    issue.page_count = pages if isinstance(pages, int) else None
+    issue.page_count_milli = pages.milli if isinstance(pages, CatalogPageCount) else None
+    issue.page_count_uncertain = pages.uncertain if isinstance(pages, CatalogPageCount) else None
+    issue.cover_url = values.image_url
     issue.content_rating = values.content_rating.label if values.content_rating else None
     issue.age_classification = values.content_rating.normalized if values.content_rating else None

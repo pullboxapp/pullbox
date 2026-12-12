@@ -20,6 +20,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
+from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.issue_numbers import (
     format_issue_number,
     issue_number_text_matches_numeric,
@@ -155,6 +156,9 @@ class Issue(Base, IdentityMixin, TimestampMixin):
 
     # Metadata
     page_count: Mapped[int | None] = mapped_column(Integer)
+    page_count_milli: Mapped[int | None] = mapped_column(Integer)
+    page_count_uncertain: Mapped[bool | None]
+
     content_rating: Mapped[str | None] = mapped_column(String(128))
     age_classification: Mapped[str | None] = mapped_column(String(32))
     store_date: Mapped[date | None] = mapped_column(Date)
@@ -212,6 +216,14 @@ class Issue(Base, IdentityMixin, TimestampMixin):
         ):
             raise ValueError("issue number text must match the numeric issue number")
         return normalized
+
+    @property
+    def catalog_pages(self) -> int | CatalogPageCount | None:
+        if self.page_count_milli is None:
+            return self.page_count
+        return CatalogPageCount(
+            milli=self.page_count_milli, uncertain=bool(self.page_count_uncertain)
+        )
 
     @property
     def effective_issue_number_text(self) -> str:

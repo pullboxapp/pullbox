@@ -9,6 +9,7 @@ from xml.etree.ElementTree import Element
 from pydantic import ValidationError
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.catalog_page_count import parse_catalog_pages
 from pullbox.core.comicinfo_text import (
     COMICINFO_ONLY_TAGS,
     FLAG_CHOICES,
@@ -379,11 +380,13 @@ def custom_issue_value(field: str, text: str) -> object:
         if shared_score(text) is None:
             raise IssueMetadataEditError(RATING_HELP)
     elif field == "page_count":
-        if not text.isascii() or not text.isdecimal() or len(text) > 7:
+        try:
+            return parse_catalog_pages(text)
+        except ValueError:
             raise IssueMetadataEditError(
-                "Catalog page count must be a whole number from 0 to 1000000."
-            )
-        value = int(text)
+                "Enter 0 to 1000000 pages with up to three decimal places. "
+                "Add ? for an uncertain count."
+            ) from None
     elif field in LABEL_XML_PATHS or field == "series_groups" or field in METRON_TITLE_LISTS:
         value = tuple(line.strip() for line in text.split("\n") if line.strip())
         if field in METRON_TITLE_LISTS:

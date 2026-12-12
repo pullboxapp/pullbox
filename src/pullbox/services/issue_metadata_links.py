@@ -107,7 +107,9 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
             issue_number_text=issue.values.issue_number_text or "",
             title=issue.values.title,
             cover_date=issue.values.cover_date,
-            page_count=issue.values.page_count,
+            page_count=issue.values.page_count
+            if isinstance(issue.values.page_count, int)
+            else None,
         ),
         state.series.values.year_start,
         state.series.claims,

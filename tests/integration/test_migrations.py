@@ -372,6 +372,36 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_catalog_pages_preserve_existing_counts_and_prevent_loss(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "u8c90123efab")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue_id = _seed_reader_state_owner(db, slug="pages")
+            db.execute(text("UPDATE issues SET page_count=32 WHERE id=:id"), {"id": issue_id})
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(
+                text(
+                    "SELECT page_count,page_count_milli,page_count_uncertain "
+                    "FROM issues WHERE id=:id"
+                ),
+                {"id": issue_id},
+            ).one() == (32, None, None)
+            db.execute(
+                text(
+                    "UPDATE issues SET page_count=NULL,page_count_milli=32500,"
+                    "page_count_uncertain=1 WHERE id=:id"
+                ),
+                {"id": issue_id},
+            )
+        with pytest.raises(RuntimeError, match="catalog page counts"):
+            command.downgrade(cfg, "u8c90123efab")
+    finally:
+        engine.dispose()
+
+
 def test_publication_date_upgrade_does_not_infer_from_existing_dates(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "t7b89012defa")
@@ -2079,7 +2109,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["u8c90123efab"]
+        assert script.get_heads() == ["v9d01234fabc"]
+        assert script.get_revision("v9d01234fabc").down_revision == "u8c90123efab"
         assert script.get_revision("u8c90123efab").down_revision == "t7b89012defa"
         assert script.get_revision("t7b89012defa").down_revision == "s6a78901cdef"
         assert script.get_revision("s6a78901cdef").down_revision == "r5f67890bcde"
