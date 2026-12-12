@@ -51,7 +51,8 @@
   disabled_expression="",
   on_change="",
   value_expression="",
-  panel_host="body"
+  panel_host="body",
+  search_label=""
 ) %}
 {%- set normalized_size = namespace(value=size) -%}
 {%- if normalized_size.value == "default" -%}
@@ -92,6 +93,7 @@
     disabled: {% if disabled_expression %}Boolean({{ disabled_expression }}){% else %}{{ "true" if disabled else "false" }}{% endif %},
     fitWidth: {{ "true" if fit_width else "false" }},
     wrapOptions: {{ "true" if wrap_options else "false" }},
+    {% if search_label %}searchable: true,{% endif %}
     changeExpression: {{ change_handler.value|trim|tojson }}
   })'
   x-init="init()"
@@ -188,17 +190,30 @@
       x-on:keydown.end.prevent="focusBoundary('end')"
       x-on:keydown.enter.prevent="selectActive()"
       x-on:keydown.space.prevent="selectActive()"
+      {% if not search_label %}
       role="listbox"
       aria-label="{{ name|replace('_', ' ')|replace('-', ' ')|title }}"
       aria-labelledby="{{ trigger_id if trigger_id else name ~ '-dropdown-trigger' }}"
       tabindex="0"
+      {% endif %}
       data-dropdown-select-panel
       x-bind:data-ready="panelReady ? 'true' : 'false'"
       {% if panel_testid %}data-testid="{{ panel_testid }}"{% endif %}
       class="dropdown-select-panel {{ panel_class_name }}"
     >
-      {% if options_expression %}
-      <template x-for="(option, index) in options" :key="option.value">
+      {% if search_label %}
+      <div class="sticky top-0 bg-pb-card px-2 pb-1">
+        <input type="search" class="input-pb w-full" x-ref="search" placeholder="{{ search_label }}"
+               aria-label="{{ search_label }}" autocomplete="off" @input.stop="filterOptions($event.target.value)"
+               @keydown.space.stop @keydown.home.stop @keydown.end.stop
+               @keydown.arrow-down.prevent.stop="focusBoundary('start')"
+               @keydown.arrow-up.prevent.stop="focusBoundary('end')">
+      </div>
+      <p x-show="!options.length" class="px-3 py-2 text-sm text-pb-text-sec" role="status">No matches</p>
+      <div role="listbox" :aria-labelledby="$refs.trigger.id">
+      {% endif %}
+      {% if options_expression or search_label %}
+      <template x-for="(option, index) in {{ 'open ? options : []' if search_label else 'options' }}" :key="option.value">
         <button type="button" role="option" tabindex="-1" data-dropdown-option
                 :data-value="option.value" :aria-disabled="option.disabled ? 'true' : 'false'"
                 :aria-selected="isSelected(index) ? 'true' : 'false'" :disabled="option.disabled"
@@ -257,6 +272,7 @@
       </button>
       {% endfor %}
       {% endif %}
+      {% if search_label %}</div>{% endif %}
     </div>
   </template>
 </div>

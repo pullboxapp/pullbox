@@ -6,6 +6,7 @@ from datetime import datetime  # noqa: TC003 - SQLAlchemy resolves mapped types 
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -97,6 +98,22 @@ class IssueExternalIdentity(Base, IdentityMixin, TimestampMixin, _OwnershipField
     issue_id: Mapped[int] = mapped_column(
         ForeignKey("issues.id", ondelete="CASCADE"), nullable=False
     )
+
+
+class SeriesProviderObservation(Base, IdentityMixin, TimestampMixin):
+    """Last successful editor comparison for the API associated with a verified link."""
+
+    __tablename__ = "series_provider_observations"
+    __table_args__ = (
+        UniqueConstraint("identity_id", name="uq_series_provider_observations_identity"),
+    )
+
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("series_external_identities.id", ondelete="CASCADE"), nullable=False
+    )
+    external_id: Mapped[str] = mapped_column(String(255))
+    values_json: Mapped[dict[str, str]] = mapped_column(JSON)
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
 class _EventFields(_ClaimFields):

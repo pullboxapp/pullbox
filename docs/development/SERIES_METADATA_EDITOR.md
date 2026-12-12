@@ -5,47 +5,79 @@ propagation and bulk editing remain separate. Anna verification is parked.
 
 ## User Workflow
 
-Open **Edit metadata** from series details. **Differences** shows saved-value
-disagreements; **All fields** also exposes unchanged, empty and protected fields.
-Select fields and choose a saved value, enter a correction, intentionally clear
-an optional value, or remove a manual override. Preview before applying.
-**Select all eligible** defaults empty library fields to **Leave unchanged**.
-They receive no new override. A provider can fill the gap later unless you
-explicitly choose **Clear value** to keep it empty.
+Open **Edit metadata** from series details and edit fields directly. A field's
+chevron compares values from verified linked sources and eligible `series.json`
+files. Each choice names its source; focus or hover a truncated option to read
+the full value. Choosing copies it into the editable draft, without changing
+the lock or priority. Untouched fields are not submitted as corrections.
+
+Opening reads available local catalogs and the last successful API comparison
+without contacting remote providers. **Fetch provider values** requests series
+details for the verified, enabled API links. It does not refresh the library,
+change issue catalogs or replace any draft. The floating dropdown lists each
+source on its own row, even when two sources offer the same value.
+Each verified `series.json` offers at most one choice per field. The public field
+takes precedence over legacy aliases. A missing field can use its value in the
+verified Pullbox snapshot; an explicitly blank or invalid public field cannot.
+Title uses only `name`, then `title`, then `series`, and alternate publication
+titles use only the verified snapshot. When several managed folders supply a
+file value, their choices remain separate and identify the folder.
+Failed requests show a source notice and do not overwrite the last successful
+comparison. These observations are bound to the verified link, have a checked
+timestamp and are independent of the temporary API response cache.
+
+Expand **Alternate publication titles** at the bottom of the editor to edit
+titles and their languages. Search by language name or two-letter code. Use the
+arrows to reorder titles or the trash icon to remove a row. Collapsing the
+section keeps the draft. These titles are separate from **Alternate Names**
+used for search and import.
+
+The lock to the right of each editable field disables value editing and protects
+the saved value from provider refresh, even when blank. Unlock before typing or
+choosing a file value. Editing or clearing the field never changes its lock;
+leave it unlocked to allow later provider updates, or lock explicitly before
+saving. Required fields cannot be cleared. Undo, beside the lock, restores the
+saved value without changing the lock. A lock-only change is undone by toggling
+the lock back. The footer counts each changed field once. **Save changes**
+validates and saves the draft in one action. If the
+library or selected destinations changed since the form loaded, nothing is
+saved. **Review latest values** reloads the saved values without discarding
+the draft. Saving still requires a fresh server check of the exact edits and destinations.
 
 For a numbered book collection such as the nine-book Scholastic edition of
-*Bone*, choose **All fields > Update Type > Enter correction > Volume**. If
-the series already says Volume, choose **Keep library value** instead. Check
-**Apply Volume to eligible issues**, then **Update preview** to see how many
-issue records will change. Saving the series type without the checkbox does
+*Bone*, choose **Volume** in the **Type** field (or leave it if already set). Check
+**Apply Volume to eligible issues**, then **Review issue changes** to see how many
+issue records will change. Only **Confirm and save** applies them.
+Saving the series type without the checkbox does
 not reclassify issues. The correction affects library search targets, not the
 comic files. For releases named `Cartoon.Books-Bone`, add `Cartoon Books-Bone`
 under **Alternate Names** on the series page. Publisher alone is not used to
 guess a book's type.
 
-The default destination is **Library and eligible series.json files**. **Library only** is an
-explicit choice, including for reference-only libraries. Preview lists actual
-sidecar destinations and blocked locations. No remote provider is queried, and
-the editor does not claim to have fetched new source values.
+The default destination is **Library and series.json**. Only eligible managed folders are written. **Library only** is an
+explicit choice, including for reference-only libraries. It allows copying
+eligible file values but never writes or approves a file destination. When
+files are destinations their existing preview and change guards still apply.
 
 **Saved source** beside a library value identifies where that particular value
 came from, not every provider linked to the series. It can name a provider,
 cached LOCG release data, embedded XML, or a value calculated by Pullbox (such
-as issue count). Manual corrections keep their own label. Empty fields and
-values without a recorded source do not get a source label. Previewing a new
-value does not change the source shown for the currently saved value.
+as issue count). Every editable field shows this line. Saved manual corrections
+show **Custom**, whether locked or unlocked. Blank fields and values without
+a recorded source show **None**. Editing or previewing a new value does not
+change the source shown for the currently saved value.
 
 GCD Local and GCD API notes are plain text in the editor, the compiled preview
 and the written `series.json`. For example, `R&D` stays `R&D` and a literal
-`&amp;` stays `&amp;`. **Keep library value** keeps the text shown. Existing
+`&amp;` stays `&amp;`. Existing
 sidecars are not rewritten on opening the editor. An approved write updates
 eligible managed folders only; custom JSON and keep-in-place folders are preserved.
 
 To change which linked provider supplies a series description, open
 **Settings > Metadata > Advanced domain priorities**, enable **Use a separate
 order for Core metadata**, move the preferred provider up, and save. On the
-series page, choose **Refresh metadata**, then **Edit metadata > All fields**.
-Under **Description**, compare **Library** with **Saved source**. The separate
+series page, choose **Refresh metadata**, then **Edit metadata**.
+Under **Description**, check the displayed value and its **Saved source**. The separate
 order changes core priority without editing the global setting or granting
 permission to rewrite comic files. Turn it off and save to use global priority again.
 
@@ -57,10 +89,10 @@ can supply a complete catalog, the refresh stops before changing the library
 or writing sidecars. Bring the source back or wait for its reported retry
 interval, then refresh again. A healthy refresh clears the source warning.
 
-Manual corrections and intentional clears survive provider refresh. Removing an
+Locked corrections and intentional locked clears survive provider refresh. Removing an
 override keeps the current value until configured refresh supplies a replacement.
-To return a corrected description to provider control, select **Update
-Description > Remove manual override**, preview and apply, then refresh the series.
+To return a corrected description to provider control, unlock Description,
+save the change, then refresh the series.
 Missing source values cannot silently erase data. Required values cannot be
 cleared. User choices remain available after validation errors.
 
@@ -135,10 +167,15 @@ are not one atomic transaction. Results must distinguish a saved library record
 from completed, blocked or still-pending sidecar writes. A retry must preserve
 completed output and never silently broaden the approved destinations.
 
-Reopening **Edit metadata** after a successful save starts a fresh preview.
-Ongoing work and incomplete results remain visible, including blocked folders
-that need a new preview rather than a retry. Closing and reopening an unsaved
-draft does not discard it.
+After Save, one outcome summarizes the library save and any unfinished or
+skipped files; folder rows give the reasons. **Back** returns to the editor,
+and **Close** dismisses the dialog. Reopening always shows the editor rather
+than the receipt. Completed saves have no shortcut back to the receipt.
+**View save progress** and **Review unfinished save** remain available only
+for active or retryable work. Active or paused writes block a new
+save. Closing with unsaved changes (Close, X, Escape, or backdrop) asks whether
+to **Keep editing** or **Discard changes**. Discarding closes without saving;
+the next open reads the saved values. Closing without changes needs no confirmation.
 
 The library update and retained sidecar job are committed together. Sidecar work
 uses the existing background utility queue. Closing the dialog does not cancel

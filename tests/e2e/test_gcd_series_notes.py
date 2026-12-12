@@ -84,9 +84,8 @@ def test_gcd_series_note_reaches_editor_and_only_managed_sidecars(
         assert refresh.value.ok, refresh.value.text()
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     editor = page.get_by_role("dialog", name="Edit series metadata")
-    editor.get_by_role("button", name="All fields", exact=True).click()
     field = editor.get_by_role("group", name="Description", exact=True)
-    expect(field.get_by_text(f"Library: {note}", exact=True)).to_be_visible()
+    expect(field.get_by_label("New Description", exact=True)).to_have_value(note)
     expect(field.get_by_text("Saved source: GCD Local", exact=True)).to_be_visible()
     editor.get_by_role("button", name="Close", exact=True).click()
 
@@ -121,12 +120,10 @@ def test_gcd_series_note_reaches_editor_and_only_managed_sidecars(
     dialog.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     editor.get_by_label("Library only", exact=True).check()
-    editor.get_by_role("button", name="All fields", exact=True).click()
-    field.get_by_label("Update Description", exact=True).check()
-    editor.get_by_role("button", name="Update preview", exact=True).click()
-    expect(field.get_by_text(f"Proposed: {note}", exact=True)).to_be_visible()
+    field.get_by_role("button", name="Protect Description from refresh", exact=True).click()
+    expect(field.get_by_label("New Description")).to_have_value(note)
     with page.expect_response("**/27/metadata-editor/write") as saved:
-        editor.get_by_role("button", name="Apply selected changes", exact=True).click()
+        editor.get_by_role("button", name="Save changes", exact=True).click()
     assert saved.value.ok, saved.value.text()
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute("SELECT description FROM series WHERE id=27").fetchone() == (note,)

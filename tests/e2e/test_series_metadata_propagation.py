@@ -103,7 +103,7 @@ def test_preview_selection_progress_and_modal_bounds(authed_page, live_server, t
     expect(protected).not_to_be_visible()
     page.keyboard.press("Enter")
     expect(protected).to_be_visible()
-    expect(blocked.get_by_text("In Edit metadata, open All fields", exact=False)).to_be_visible()
+    expect(blocked.get_by_text("In Edit metadata, keep these entries", exact=False)).to_be_visible()
     assert_no_axe_violations(
         page,
         name=f"protected-titles-{theme}",
@@ -165,10 +165,8 @@ def test_protected_title_opens_series_editor_without_writing_or_reusing_preview(
     expect(
         page.locator("#pb-confirm-dialog").get_by_role("button", name="Confirm")
     ).not_to_be_visible()
-    editor.get_by_role("button", name="All fields").click()
-    expect(
-        editor.get_by_role("checkbox", name="Update Alternate publication titles")
-    ).to_be_visible()
+    editor.get_by_role("button", name="Alternate publication titles", exact=True).click()
+    expect(editor.get_by_role("table", name="Alternate publication titles")).to_be_visible()
     editor.get_by_role("button", name="Close", exact=True).click()
     expect(page.get_by_role("button", name="Edit metadata", exact=True)).to_be_focused()
     opener.click()

@@ -12,7 +12,6 @@ from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.library import FileFormat, LibraryFileStorageMode
 from pullbox.services import series_sidecar
 from tests.e2e.conftest import _TEST_COVER_PNG, _run_async_blocking
-from tests.e2e.test_series_metadata_editor import _source
 from tests.e2e.test_series_sidecar_recovery import managed_series as managed_series
 
 pytestmark = pytest.mark.e2e
@@ -78,27 +77,35 @@ def test_retry_preserves_completed_and_reference_only_folder_receipts(
     trigger = page.get_by_role("button", name="Edit metadata", exact=True)
     trigger.click()
     dialog = page.get_by_role("dialog", name="Edit series metadata")
-    dialog.get_by_role("button", name="All fields", exact=True).click()
-    _source(page, dialog, "Description", "Enter correction")
     dialog.get_by_label("New Description", exact=True).fill("Reviewed split-folder description")
-    dialog.get_by_role("button", name="Update preview", exact=True).click()
     targets = dialog.get_by_test_id("series-editor-targets")
 
     def row(path):
         return targets.get_by_text(str(path.parent), exact=True).locator("..")
 
-    expect(row(primary)).to_contain_text("Update series.json")
-    expect(row(second)).to_contain_text("Create series.json")
-    expect(row(reference)).to_contain_text("kept in place")
+    expect(targets).to_be_hidden()
+    expect(dialog.get_by_role("group", name="Save to")).to_contain_text("kept in place")
     assert not attempts and not second.exists()
-    dialog.get_by_role("button", name="Apply selected changes", exact=True).click()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
     retry = dialog.get_by_role("button", name="Retry unfinished sidecars", exact=True)
     expect(retry).to_be_enabled(timeout=20000)
+    outcome = dialog.get_by_role("status")
+    expect(outcome).to_have_text(
+        "Library changes are saved. 1 file needs a retry. 1 folder was left unchanged."
+    )
+    expect(dialog.get_by_text("Unlock a field to edit it.", exact=False)).to_be_hidden()
+    expect(dialog.locator("footer").get_by_role("button")).to_have_text(["Back", "Close"])
     expect(row(primary)).to_contain_text("Written")
     expect(row(second)).to_contain_text("Needs attention")
     expect(row(reference)).to_contain_text("Left unchanged")
     completed = signature(primary)
     assert not second.exists()
+    page.reload()
+    trigger.click()
+    dialog.get_by_role("button", name="Review unfinished save").click()
+    expect(row(primary)).to_contain_text("Written")
+    expect(row(second)).to_contain_text("Needs attention")
+    expect(row(reference)).to_contain_text("kept in place")
     retry.click()
     expect(row(second)).to_contain_text("Written", timeout=20000)
     assert signature(primary) == completed
@@ -108,12 +115,21 @@ def test_retry_preserves_completed_and_reference_only_folder_receipts(
     a, b = (json.loads(p.read_bytes()) for p in (primary, second))
     assert a["custom"] == "keep me" and a["pullbox"] == b["pullbox"]
     assert b["pullbox"]["snapshot"]["values"]["description"] == "Reviewed split-folder description"
+    expect(outcome).to_have_text("Library changes are saved. 1 folder was left unchanged.")
+    back = dialog.locator("footer").get_by_role("button", name="Back")
+    back.click()
+    description = dialog.get_by_label("New Description", exact=True)
+    expect(description).to_have_value("Reviewed split-folder description")
+    expect(dialog.get_by_role("button", name="Save changes")).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Review unfinished save")).to_be_hidden()
+    dialog.locator("footer").get_by_role("button", name="Close").click()
+    trigger.click()
+    expect(description).to_be_visible()
+    expect(targets).to_be_hidden()
     page.reload()
     trigger.click()
-    expect(row(second)).to_contain_text("Written")
-    expect(row(primary)).to_contain_text("Written")
-    expect(row(reference)).to_contain_text("Left unchanged")
-    expect(row(reference)).to_contain_text("kept in place")
+    expect(description).to_be_visible()
+    expect(dialog.get_by_role("button", name="View last save")).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Review unfinished save")).to_be_hidden()
     expect(retry).to_be_hidden()
-    expect(dialog.get_by_role("status")).to_contain_text("folders were left unchanged")
-    expect(dialog.get_by_role("button", name="Preview again", exact=True)).to_be_enabled()
+    expect(back).to_be_hidden()

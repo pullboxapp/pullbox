@@ -39,6 +39,112 @@ def endpoint(series_id):
     return f"/api/v1/series/{series_id}/metadata-editor"
 
 
+async def test_comparison_retains_last_success_but_never_fetches_api_on_open(
+    authenticated_client, sidecar_target, monkeypatch, sec_db
+):
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.models.metadata_identity import SeriesProviderObservation
+    from pullbox.schemas.metadata_sources import MetadataFetch, ProviderSeriesRead, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+
+    series_id, folder, _ = sidecar_target
+    url = endpoint(series_id) + "/sources"
+    seen = []
+    failure = False
+
+    async def lookup(self, source, external_id):
+        seen.append(source)
+        if failure:
+            return MetadataFetch(status=SourceStatus.RATE_LIMITED)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderSeriesRead(
+                source=source,
+                external_id=external_id,
+                identity_namespace=source.identity_namespace,
+                title="Local title" if source is MetadataSource.COMICVINE_LOCAL else "API title",
+            ),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", lookup)
+    monkeypatch.setattr(MetadataSourceRegistry, "_unavailable", lambda *a, **kw: None)
+    read = await authenticated_client.get(url)
+    assert read.status_code == 200, read.text
+    assert seen == [MetadataSource.COMICVINE_LOCAL]
+    assert read.json()["sources"][0]["values"]["title"] == "Local title"
+    fetched = await authenticated_client.post(url, json={}, headers=csrf(authenticated_client))
+    assert fetched.status_code == 200, fetched.text
+    assert seen[-1] is MetadataSource.COMICVINE_API
+    row = fetched.json()["sources"][0]
+    assert row["values"] == {"title": "API title"} and row["checked_at"]
+    seen.clear()
+    reopened = (await authenticated_client.get(url)).json()
+    assert seen == [MetadataSource.COMICVINE_LOCAL]
+    assert row in reopened["sources"]
+    failure = True
+    retry = (
+        await authenticated_client.post(url, json={}, headers=csrf(authenticated_client))
+    ).json()
+    assert retry["sources"][0]["values"] == row["values"]
+    assert retry["sources"][0]["status"] == "rate_limited"
+    assert retry["sources"][0]["checked_at"] == row["checked_at"]
+    async with sec_db() as session:
+        assert (await session.get(Series, series_id)).title == "Test series"
+        saved = (await session.scalars(select(SeriesProviderObservation))).one()
+        assert saved.checked_at.isoformat() == row["checked_at"].replace("Z", "+00:00")
+        original = saved.id, saved.created_at
+        saved.updated_at = datetime(2000, 1, 1, tzinfo=UTC)
+        await session.commit()
+    failure = False
+    refreshed = await authenticated_client.post(url, json={}, headers=csrf(authenticated_client))
+    assert refreshed.status_code == 200, refreshed.text
+    async with sec_db() as session:
+        updated = (await session.scalars(select(SeriesProviderObservation))).one()
+        assert (updated.id, updated.created_at) == original
+        assert updated.updated_at >= updated.created_at
+    assert not (folder / "series.json").exists()
+
+
+async def test_comparison_rejects_wrong_identity_and_ignores_unverified_link(
+    authenticated_client, sidecar_target, monkeypatch, sec_db
+):
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.models.metadata_identity import SeriesExternalIdentity, SeriesProviderObservation
+    from pullbox.schemas.metadata_sources import MetadataFetch, ProviderSeriesRead, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+
+    sid, _, _ = sidecar_target
+    seen = []
+
+    async def wrong(self, source, external_id):
+        seen.append(source)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderSeriesRead(
+                source=source,
+                external_id="999",
+                identity_namespace=source.identity_namespace,
+                title="Wrong series",
+            ),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", wrong)
+    monkeypatch.setattr(MetadataSourceRegistry, "_unavailable", lambda *args, **kwargs: None)
+    url = endpoint(sid) + "/sources"
+    result = await authenticated_client.post(url, json={}, headers=csrf(authenticated_client))
+    row = result.json()["sources"][0]
+    assert row["status"] == "incompatible_response" and not row["values"]
+    async with sec_db.begin() as session:
+        assert await session.scalar(select(SeriesProviderObservation)) is None
+        link = await session.scalar(
+            select(SeriesExternalIdentity).where(SeriesExternalIdentity.series_id == sid)
+        )
+        link.verification_state = IdentityVerificationState.STALE
+    seen.clear()
+    assert (await authenticated_client.get(url)).json() == {"sources": [], "can_fetch": False}
+    assert not seen
+
+
 async def approve(client, series_id, body):
     preview = await client.post(endpoint(series_id) + "/preview", json=body, headers=csrf(client))
     assert preview.status_code == 200, preview.text
@@ -250,6 +356,35 @@ async def test_issue_volume_correction_requires_explicit_series_volume(
     assert "Select Volume" in response.text
 
 
+async def test_opening_snapshot_keys_ignore_edits_but_detect_library_and_sidecar_changes(
+    authenticated_client, sidecar_target, sec_db
+):
+    series_id, folder, _ = sidecar_target
+
+    async def preview(**body):
+        result = await authenticated_client.post(
+            endpoint(series_id) + "/preview", json=body, headers=csrf(authenticated_client)
+        )
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    opened = await preview()
+    edited = await preview(edits={"title": {"action": "library"}})
+    assert edited["library_key"] == opened["library_key"]
+    assert edited["destination_key"] == opened["destination_key"]
+    assert edited["review_key"] != opened["review_key"]
+    (folder / "series.json").write_text('{"custom":"changed while editing"}')
+    changed = await preview()
+    assert changed["library_key"] == opened["library_key"]
+    assert changed["destination_key"] != opened["destination_key"]
+    async with sec_db() as session:
+        (await session.get(Series, series_id)).title = "Refreshed elsewhere"
+        await session.commit()
+    library = await preview(mode="library_only")
+    assert library["library_key"] != opened["library_key"]
+    assert library["destination_key"] is None
+
+
 async def test_editor_stale_approval_and_csrf_fail_without_saving(
     authenticated_client, sidecar_target, sec_db, metadata_queue
 ):
@@ -372,7 +507,7 @@ async def test_partial_retry_retains_only_failed_destinations_without_resaving_l
     report = (await authenticated_client.get(endpoint(series_id) + "/job")).json()
     assert report["partial"] and report["retryable"]
     assert {target["state"] for target in report["targets"]} == {"COMPLETED", "FAILED"}
-    assert "attention" in report["job"]["message"]
+    assert report["job"]["message"] == "Library changes are saved. 1 file needs a retry."
     first_bytes, first_stat = (first / "series.json").read_bytes(), (first / "series.json").stat()
     async with sec_db() as session:
         items = list(
@@ -461,7 +596,8 @@ async def test_blocked_sidecar_is_visible_but_never_automatically_retryable(
     await metadata_queue.dispatch_next()
     report = (await authenticated_client.get(endpoint(series_id) + "/job")).json()
     assert report["partial"] and not report["retryable"]
-    assert report["warnings"] and report["targets"][0]["reason"]
+    assert not report["warnings"] and report["targets"][0]["reason"]
+    assert report["job"]["message"] == "Library changes are saved. 1 folder was left unchanged."
     assert report["targets"][0]["state"] == "SKIPPED"
     assert path.read_bytes() == b"Invalid sidecar, preserve exactly"
 
@@ -510,6 +646,42 @@ async def test_saved_sidecar_source_is_server_bound_and_never_provider_attribute
         assert snapshot.values.description == "Saved description"
         origin = next(origin for origin in snapshot.origins if origin.field == "description")
         assert origin.user_override and origin.source is None
+
+
+async def test_copy_json_to_library_only_does_not_bind_or_write_destination(
+    authenticated_client, sidecar_target, metadata_queue, sec_db
+):
+    sid, folder, _ = sidecar_target
+    file = folder / "series.json"
+    file.write_text('{"ComicID":42,"description":"Copy me"}')
+    response = await authenticated_client.post(
+        endpoint(sid) + "/preview?include_file_sources=true",
+        json={"mode": "library_only"},
+        headers=csrf(authenticated_client),
+    )
+    assert response.status_code == 200, response.text
+    metadata = response.json()
+    assert metadata["targets"] == [] and metadata["destination_key"] is None
+    field = next(f for f in metadata["editor_fields"] if f["key"] == "series.description")
+    selected = next(s["value"] for s in field["sources"] if s["token"] != "library")
+    assert selected == "Copy me"
+    file.write_text('{"ComicID":42,"description":"Changed after the selection"}')
+    before = file.stat(), file.read_bytes()
+    await approve(
+        authenticated_client,
+        sid,
+        {
+            "mode": "library_only",
+            "edits": {
+                "description": {"action": "set", "value": selected, "protect_from_refresh": False}
+            },
+        },
+    )
+    await metadata_queue.dispatch_next()
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).description == "Copy me"
+    assert file.stat().st_mtime_ns == before[0].st_mtime_ns
+    assert file.read_bytes() == before[1]
 
 
 async def test_job_creation_failure_rolls_back_canonical_save(

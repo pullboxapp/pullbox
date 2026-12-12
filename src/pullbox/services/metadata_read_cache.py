@@ -18,7 +18,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
-from pullbox.schemas.metadata_sources import MetadataFetch, SourceCapability, SourceStatus
+from pullbox.schemas.metadata_sources import (
+    MetadataFetch,
+    ProviderSeriesRead,
+    SourceCapability,
+    SourceStatus,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -29,6 +34,20 @@ logger = structlog.get_logger(__name__)
 _KIND = "source-read-v1"
 _MAX_BYTES = 256 * 1024
 _MAX_ENTRIES = 128
+
+
+def _address(
+    source: MetadataSource, revision: int, capability: SourceCapability, identifier: str, page: int
+) -> tuple[str, dict[str, object]]:
+    request: dict[str, object] = {
+        "source": source.value,
+        "revision": revision,
+        "operation": capability.value,
+        "external_id": identifier,
+        "page": page,
+    }
+    # A public cache identity, not an authentication or password digest.
+    return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest(), request
 
 
 @dataclass
@@ -87,6 +106,29 @@ class MetadataReadCache:
         except (SQLAlchemyError, TimeoutError):
             logger.warning("metadata_read_cache_unavailable", source=source.value)
             return None
+
+    async def peek_series(
+        self, source: MetadataSource, revision: int, identifier: str
+    ) -> tuple[datetime, ProviderSeriesRead] | None:
+        """Show a retained detail response without refreshing it or extending its lifetime."""
+        key, _ = _address(source, revision, SourceCapability.SERIES_DETAILS, identifier, 1)
+        stored = await self._load(source, key)
+        if stored is None:
+            return None
+        try:
+            result = MetadataFetch[ProviderSeriesRead].model_validate(stored[1])
+        except ValueError:
+            return None
+        row = result.data
+        if (
+            result.status is not SourceStatus.OK
+            or row is None
+            or row.external_id != identifier
+            or row.source != source
+            or row.identity_namespace != source.identity_namespace
+        ):
+            return None
+        return stored[0], row
 
     async def _store(
         self,
@@ -206,15 +248,7 @@ class MetadataReadCache:
         conditional: bool,
         revalidate: bool = False,
     ) -> MetadataFetch[T]:
-        request: dict[str, object] = {
-            "source": source.value,
-            "revision": revision,
-            "operation": capability.value,
-            "external_id": identifier,
-            "page": page,
-        }
-        # A public cache identity, not an authentication or password digest.
-        key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        key, request = _address(source, revision, capability, identifier, page)
         flight_key = (key, revalidate)
         flight = self.coordinator.pending.get(flight_key)
         if flight is not None and flight.task.cancelling():

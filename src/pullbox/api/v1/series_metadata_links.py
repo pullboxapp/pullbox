@@ -35,6 +35,7 @@ from pullbox.schemas.series_sidecar import (
 )
 from pullbox.services import series_metadata_propagation as propagation
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
+from pullbox.services.series_editor_sources import Comparison, compare_series_sources
 from pullbox.services.series_metadata_editor import (
     PLAN,
     editor_job_details,
@@ -131,15 +132,44 @@ async def propagation_job(
     }
 
 
+@router.get("/{series_id}/metadata-editor/sources")
+async def editor_sources(
+    series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+) -> Comparison:
+    try:
+        return await compare_series_sources(
+            session, series_id, remote=False, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/{series_id}/metadata-editor/sources")
+async def fetch_editor_sources(
+    series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+) -> Comparison:
+    try:
+        return await compare_series_sources(
+            session, series_id, remote=True, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
 @router.post("/{series_id}/metadata-editor/preview", response_model=SeriesMetadataEditorPreview)
 async def editor_preview(
     series_id: LocalId,
     body: SeriesMetadataEditorReview,
     session: DbSession,
     _user: InteractiveOperatorUser,
+    include_file_sources: bool = False,
 ) -> SeriesMetadataEditorPreview:
     try:
-        return (await prepare_series_editor(session, series_id, body)).preview
+        return (
+            await prepare_series_editor(
+                session, series_id, body, include_file_sources=include_file_sources
+            )
+        ).preview
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from None
 
@@ -201,17 +231,7 @@ async def editor_job(
     details = await editor_job_details(session, job)
     projected = result["job"]
     if isinstance(projected, dict):
-        projected["message"] = (
-            "Library metadata saved. Series.json and comic files were left unchanged."
-            if details["mode"] == "library_only"
-            else "Library saved; some folders were left unchanged."
-            if details["partial"] and not details["retryable"] and job.is_terminal
-            else "Library saved; unfinished sidecars need attention."
-            if details["partial"] and job.is_terminal
-            else "Library saved; writing approved sidecars."
-            if not job.is_terminal
-            else "Library saved; approved sidecar work finished."
-        )
+        projected["message"] = details.pop("outcome")
     return {**result, **details}
 
 

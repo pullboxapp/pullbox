@@ -39,7 +39,7 @@ async def test_review_shows_the_saved_field_source_not_the_linked_provider(ident
         assert fields["series.title"].current == data.series.title
         assert fields["series.title"].proposed == "Proposed title"
         assert fields["series.description"].overridden
-        assert fields["series.description"].current_source_label is None
+        assert fields["series.description"].current_source_label == "Custom"
         assert fields["series.issue_count"].current_source_label == "Pullbox (issue catalog)"
         assert not fields["series.issue_count"].editable
         assert fields["series.language"].current_source_label is None

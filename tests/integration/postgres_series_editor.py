@@ -51,24 +51,26 @@ async def exercise(page, library, sql, db):
     async def review(destination):
         await trigger.click()
         await dialog.get_by_label(destination, exact=True).check()
-        await dialog.get_by_role("button", name="All fields", exact=True).click()
-        await dialog.get_by_label("Update Description", exact=True).check()
+        lock = dialog.get_by_role("button", name="Protect Description from refresh", exact=True)
         if destination == "Library only":
-            await dialog.get_by_role("button", name="Value source for Description").click()
-            await page.get_by_role("option", name="Enter correction", exact=True).click()
             await dialog.get_by_label("New Description", exact=True).fill(SUMMARY)
-        async with page.expect_response("**/1001/metadata-editor/preview") as pending:
-            await dialog.get_by_role("button", name="Update preview", exact=True).click()
-        result = await pending.value
-        assert result.ok, await result.text()
-        preview = await result.json()
-        assert preview["ready"] and not preview["warnings"], preview
+        else:
+            await lock.click()
+            await dialog.get_by_role("button", name="Compare Description sources").click()
+            await (
+                dialog.get_by_role("group", name="Description", exact=True)
+                .get_by_role("menuitem", name="Library: " + SUMMARY, exact=True)
+                .click()
+            )
+        await lock.click()
         assert signature(path) == original_json and members() == originals
-        return preview["targets"]
 
     async def apply(message):
-        async with page.expect_response("**/1001/metadata-editor/write") as pending:
-            await dialog.get_by_role("button", name="Apply selected changes", exact=True).click()
+        async with (
+            page.expect_response("**/1001/metadata-editor/preview") as checked,
+            page.expect_response("**/1001/metadata-editor/write") as pending,
+        ):
+            await dialog.get_by_role("button", name="Save changes", exact=True).click()
         result = await pending.value
         assert result.ok, await result.text()
         await expect(dialog.get_by_role("progressbar")).to_have_attribute(
@@ -77,7 +79,11 @@ async def exercise(page, library, sql, db):
         await expect(dialog.get_by_role("status").filter(has_text=message)).to_be_visible()
         await dialog.get_by_role("button", name="Close", exact=True).click()
 
-    assert not await review("Library only")
+        preview = await (await checked.value).json()
+        assert preview["ready"] and not preview["warnings"], preview
+        return preview["targets"]
+
+    await review("Library only")
     description = "SELECT description FROM series WHERE id=1001"
     baseline = "SELECT snapshot_json FROM series_metadata_baselines WHERE series_id=1001"
     jobs = (
@@ -86,7 +92,7 @@ async def exercise(page, library, sql, db):
     )
     old_value, old_baseline, old_jobs = (sql(db, query) for query in (description, baseline, jobs))
     assert old_value != SUMMARY
-    submit = dialog.get_by_role("button", name="Apply selected changes", exact=True)
+    submit = dialog.get_by_role("button", name="Save changes", exact=True)
     check = dialog.get_by_role("button", name="Check saved values", exact=True)
     # Interrupt only this editor's disposable PostgreSQL session, at commit after
     # the description, provenance, and job have all been written in the transaction.
@@ -168,9 +174,7 @@ async def exercise(page, library, sql, db):
             assert report["library_saved"] and report["job"]["id"] == acknowledgements[0][1]
             if report["job"]["state"] == "COMPLETED":
                 assert report["job"]["percent"] == 100
-                assert (
-                    "Series.json and comic files were left unchanged." in report["job"]["message"]
-                )
+                assert report["job"]["message"] == "Library changes are saved."
                 break
             assert report["job"]["state"] in {"RUNNING", "QUEUED"}
             await asyncio.sleep(0.15)
@@ -178,10 +182,10 @@ async def exercise(page, library, sql, db):
     await page.reload()
     assert sql(db, "SELECT description FROM series WHERE id=1001") == SUMMARY
     assert signature(path) == original_json and members() == originals
-    targets = await review("Library and eligible series.json files")
+    await review("Library and series.json")
+    targets = await apply("All eligible series.json files are up to date.")
     assert [(t["directory"], t["action"]) for t in targets] == [
         (str(Path("/comics") / DIRECTORY), "update")
     ]
-    await apply("approved sidecar work finished")
     verify(sql, db, library)
     assert members() == originals

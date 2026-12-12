@@ -190,17 +190,19 @@ async def _correct_titles(page, library, signatures):
     editor = page.get_by_role("dialog", name="Edit series metadata", exact=True)
     await expect(dialog).to_be_hidden()
     await editor.get_by_label("Library only", exact=True).check()
-    await editor.get_by_role("button", name="All fields").click()
-    await editor.get_by_label("Update Alternate publication titles", exact=True).check()
-    await editor.get_by_role("button", name="Value source for Alternate publication titles").click()
-    await page.get_by_role("option", name="Enter correction", exact=True).click()
+    await editor.get_by_role("button", name="Alternate publication titles", exact=True).click()
     for index, (name, language) in enumerate(PUBLICATION_TITLES, 1):
         if index != 1:
             await editor.get_by_role("button", name="Add publication title").click()
         await editor.get_by_label(f"Publication title {index}", exact=True).fill(name)
-        await editor.get_by_label(f"Title language {index}", exact=True).fill(language)
-    await editor.get_by_role("button", name="Update preview").click()
-    await editor.get_by_role("button", name="Apply selected changes").click()
+        await editor.get_by_role("button", name=f"Title language {index}", exact=True).click()
+        search = page.get_by_role("searchbox", name="Search languages")
+        await search.fill(language)
+        await search.press("Enter")
+    await editor.get_by_role(
+        "button", name="Protect Alternate publication titles from refresh", exact=True
+    ).click()
+    await editor.get_by_role("button", name="Save changes").click()
     await expect(editor.get_by_role("progressbar")).to_have_attribute(
         "aria-valuenow", "100", timeout=20000
     )

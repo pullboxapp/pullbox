@@ -118,12 +118,16 @@ def test_series_refresh_uses_saved_core_priority(
             assert result.value.ok, result.value.text()
         page.get_by_role("button", name="Edit metadata", exact=True).click()
         editor = page.get_by_role("dialog", name="Edit series metadata")
-        editor.get_by_role("button", name="All fields", exact=True).click()
         field = editor.get_by_role("group", name="Description", exact=True)
-        expect(field.get_by_text(f"Library: {value}", exact=True)).to_be_visible()
-        expect(field.get_by_text(source, exact=True)).to_be_visible()
-        if source == "Manual correction":
-            expect(field.get_by_text("Saved source:", exact=False)).not_to_be_visible()
+        expect(field.get_by_label("New Description", exact=True)).to_have_value(value)
+        lock = field.get_by_role("button", name="Protect Description from refresh", exact=True)
+        if source is None:
+            expect(lock).to_have_attribute("aria-pressed", "true")
+            expect(field.get_by_label("New Description", exact=True)).to_be_disabled()
+            expect(field.get_by_text("Saved source: Custom", exact=True)).to_be_visible()
+        else:
+            expect(lock).to_have_attribute("aria-pressed", "false")
+            expect(field.get_by_text(source, exact=True)).to_be_visible()
         editor.get_by_role("button", name="Close", exact=True).click()
         assert legacy_snapshot(db_path, folder) == original
 
@@ -134,7 +138,7 @@ def test_series_refresh_uses_saved_core_priority(
     refresh_and_check("ComicVine series notes", "Saved source: ComicVine API")
     _save_library_description(page, "My own series notes")
     change_priority(True)
-    refresh_and_check("My own series notes", "Manual correction")
+    refresh_and_check("My own series notes", None)
     _save_library_description(page, None)
     with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as db:
         assert db.execute("SELECT description FROM series WHERE id=27").fetchone() == (

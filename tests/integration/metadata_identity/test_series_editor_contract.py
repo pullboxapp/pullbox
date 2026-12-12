@@ -32,6 +32,103 @@ async def save(factory, series_id, review):
     return plan
 
 
+@pytest.mark.parametrize(
+    ("public_fields", "expected"),
+    [
+        ({"name": "Verified multi-provider series"}, ["Verified multi-provider series"]),
+        ({"name": "Public name", "title": "Old title", "series": "Alias"}, ["Public name"]),
+        ({"Title": "Legacy title", "series": "Legacy series"}, ["Legacy title"]),
+        ({"metadata": {"Series": "Legacy series"}}, ["Legacy series"]),
+        ({"name": "", "title": "Old title"}, []),
+        ({}, []),
+    ],
+)
+async def test_one_public_sidecar_title_per_file(managed_series, public_fields, expected):
+    factory, series_id, _, folder, _ = managed_series
+    review = SeriesMetadataEditorReview()
+    async with factory() as session:
+        base = await prepare_series_editor(session, series_id, review)
+    sidecar = folder / "series.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "comicid": 42,
+                "pullbox": {"schema_version": 1, "snapshot": base.snapshot.model_dump(mode="json")},
+                **public_fields,
+            }
+        )
+    )
+    before = sidecar.read_bytes()
+    async with factory() as session:
+        editor = await prepare_series_editor(session, series_id, review)
+    field = next(f for f in editor.preview.editor_fields if f.key == "series.title")
+    assert [s.value for s in field.sources if s.token != "library"] == expected
+    assert sidecar.read_bytes() == before
+
+
+async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
+    factory, series_id, _, folder, _ = managed_series
+    review = SeriesMetadataEditorReview()
+    async with factory() as session:
+        base = await prepare_series_editor(session, series_id, review)
+    snapshot = base.snapshot.model_dump(mode="json")
+    snapshot["values"].update(
+        publisher="Earlier publisher",
+        language="en",
+        year_end=2025,
+        publication_titles=[{"name": "Le Port", "language": "fr"}],
+    )
+    sidecar = folder / "series.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "comicid": 42,
+                "name": "Public title",
+                "sort_title": "Public sorting title",
+                "Publisher": "Earlier publisher",
+                "metadata": {"publisher": "Current publisher"},
+                "year": 2020,
+                "year_start": 2000,
+                "year_end": None,
+                "status": "ended",
+                "series_status": "unknown",
+                "booktype": "Print",
+                "type": "annual",
+                "summary": "Legacy description",
+                "volume": "1",
+                "VolumeCount": 4,
+                "archive_format": "Limited Series",
+                "publication_titles": "Unrelated user key",
+                "pullbox": {"schema_version": 1, "snapshot": snapshot},
+            }
+        )
+    )
+    before = sidecar.read_bytes()
+    async with factory() as session:
+        editor = await prepare_series_editor(session, series_id, review)
+    choices = {
+        f.key.removeprefix("series."): [s.value for s in f.sources if s.token != "library"]
+        for f in editor.preview.editor_fields
+        if f.editable
+    }
+    assert choices == {
+        "title": ["Public title"],
+        "sort_title": ["Public sorting title"],
+        "publisher": ["Current publisher"],
+        "year_start": ["2020"],
+        "year_end": [],
+        "description": ["Legacy description"],
+        "status": ["ended"],
+        "series_type": ["standard"],
+        "language": ["en"],
+        "volume": ["1"],
+        "volume_count": ["4"],
+        "archive_format": ["Limited Series"],
+        "publication_titles": ["Le Port (fr)"],
+    }
+    assert sidecar.read_bytes() == before
+
+
 async def test_publication_titles_do_not_become_matching_aliases(managed_series):
     factory, series_id, _, folder, comic = managed_series
     sidecar = folder / "series.json"
@@ -102,7 +199,7 @@ async def test_publication_titles_can_be_restored_from_a_verified_sidecar(manage
         )
         assert not field.current and field.overridden
         source = next(s for s in field.sources if s.value == "The Harbor (en)\nLe Port (fr)")
-        assert "Pullbox snapshot" in source.label
+        assert source.label == f"series.json ({folder.name})"
     restored = await save(factory, series_id, edit({"action": "sidecar", "source": source.token}))
     assert restored.snapshot.values.publication_titles == plan.snapshot.values.publication_titles
     async with factory() as session:
@@ -289,6 +386,31 @@ async def test_clear_and_override_reset_survive_database_round_trip(managed_seri
     refreshed = await assembled()
     assert refreshed.values.title == "My title"
     assert refreshed.values.description == "Provider summary"
+    await save(
+        factory,
+        series_id,
+        SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {
+                    "title": {
+                        "action": "set",
+                        "value": "My unlocked title",
+                        "protect_from_refresh": False,
+                    }
+                },
+            }
+        ),
+    )
+    async with factory() as session:
+        assert (await session.get(Series, series_id)).title == "My unlocked title"
+        review = SeriesMetadataEditorReview(mode="library_only")
+        preview = (await prepare_series_editor(session, series_id, review)).preview
+        fields = {field.key: field for field in preview.editor_fields}
+        assert fields["series.title"].current_source_label == "Custom"
+        assert not fields["series.title"].overridden
+        assert fields["series.description"].current_source_label is None
+    assert (await assembled()).values.title == "Provider title"
     assert not (folder / "series.json").exists()
     assert (comic.read_bytes(), comic.stat()) == original
 

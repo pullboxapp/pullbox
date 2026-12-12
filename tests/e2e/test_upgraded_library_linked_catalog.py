@@ -8,7 +8,6 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.api.test_gcd_local import gcd_dump
-from tests.e2e.test_series_metadata_editor import _source
 from tests.e2e.whats_new_upgrade import legacy_snapshot
 from tests.e2e.whats_new_upgrade import seeded_server as seeded_server
 from tests.e2e.whats_new_upgrade import upgraded_library as upgraded_library
@@ -20,15 +19,15 @@ def _save_library_description(page, correction):
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit series metadata")
     dialog.get_by_label("Library only", exact=True).check()
-    dialog.get_by_role("button", name="All fields", exact=True).click()
-    if correction is None:
-        _source(page, dialog, "Description", "Remove manual override")
-    else:
-        _source(page, dialog, "Description", "Enter correction")
+    lock = dialog.get_by_role("button", name="Protect Description from refresh", exact=True)
+    expect(lock).to_be_visible()
+    if lock.get_attribute("aria-pressed") == "true":
+        lock.click()
+    if correction is not None:
         dialog.get_by_label("New Description", exact=True).fill(correction)
-    dialog.get_by_role("button", name="Update preview", exact=True).click()
+        lock.click()
     with page.expect_response("**/27/metadata-editor/write") as write:
-        dialog.get_by_role("button", name="Apply selected changes", exact=True).click()
+        dialog.get_by_role("button", name="Save changes", exact=True).click()
     assert write.value.ok, write.value.text()
     expect(dialog.get_by_role("progressbar")).to_have_attribute(
         "aria-valuenow", "100", timeout=20000

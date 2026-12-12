@@ -1,0 +1,205 @@
+"""Read comparison choices without refreshing canonical series metadata."""
+
+import asyncio
+from datetime import UTC, datetime
+from html import unescape
+
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.exceptions import NotFoundError
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models import Series
+from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
+from pullbox.models.metadata_identity import SeriesProviderObservation as Observation
+from pullbox.schemas.metadata_sources import (
+    ProviderSeriesRead,
+    SourceCapability,
+    SourceOutcome,
+    SourceStatus,
+)
+from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_read_cache import source_read_cache
+from pullbox.services.metadata_source_notices import source_access_detail
+from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.series_metadata_editor import FIELDS, _validated
+from pullbox.services.series_metadata_links import SOURCE_LABELS
+
+LOCAL = {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}
+type Links = dict[IdentityNamespace, tuple[int, str, int]]
+
+
+class ComparisonSource(BaseModel):
+    source: MetadataSource
+    label: str
+    status: SourceStatus
+    notice: str | None = None
+    checked_at: datetime | None = None
+    values: dict[str, str] = Field(default_factory=dict)
+
+
+class Comparison(BaseModel):
+    sources: list[ComparisonSource]
+    can_fetch: bool
+
+
+def _values(profile: ProviderSeriesRead) -> dict[str, str]:
+    values = {}
+    for field in FIELDS:
+        value = getattr(profile, field, None)
+        if value in (None, ""):
+            continue
+        if field == "description" and profile.identity_namespace is IdentityNamespace.GCD:
+            value = unescape(value)
+        try:
+            values[field] = str(_validated(field, value))
+        except ValueError:
+            continue
+    return values
+
+
+def _matches(
+    profile: ProviderSeriesRead, source: MetadataSource, external_id: str, links: Links
+) -> bool:
+    return (
+        profile.source == source
+        and profile.external_id == external_id
+        and profile.identity_namespace == source.identity_namespace
+        and all(
+            ref.entity_kind == MetadataEntityKind.SERIES
+            and (ref.namespace not in links or links[ref.namespace][1] == ref.external_id)
+            for ref in profile.cross_identities
+        )
+    )
+
+
+async def _links(session: AsyncSession, series_id: int) -> Links:
+    rows = await session.execute(
+        select(Link.identity_namespace, Link.id, Link.external_id, Link.revision).where(
+            Link.series_id == series_id,
+            Link.verification_state == IdentityVerificationState.VERIFIED,
+        )
+    )
+    return {namespace: (pk, external_id, rev) for namespace, pk, external_id, rev in rows}
+
+
+async def compare_series_sources(
+    session: AsyncSession, series_id: int, *, remote: bool, gcd_api_enabled: bool
+) -> Comparison:
+    if await session.scalar(select(Series.id).where(Series.id == series_id)) is None:
+        raise NotFoundError("Series", series_id)
+    links = await _links(session, series_id)
+    runtime = await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled)
+    reader = MetadataSourceRegistry(
+        runtime,
+        gcd_api_enabled=gcd_api_enabled,
+        read_cache=source_read_cache(session),
+        revalidate_reads=remote,
+    )
+    retained = {
+        row.identity_id: (row.external_id, row.values_json, row.checked_at)
+        for row in await session.scalars(
+            select(Observation).where(
+                Observation.identity_id.in_([pk for pk, _, _ in links.values()])
+            )
+        )
+    }
+    await session.rollback()
+    rows = []
+    requests = []
+    can_fetch = False
+    for item in sorted(runtime, key=lambda r: r.policy.priority):
+        source = item.policy.source
+        link = links.get(source.identity_namespace)
+        if link is None or (remote and source in LOCAL):
+            continue
+        pk, external_id, _ = link
+        access = reader.source_availability(source, SourceCapability.SERIES_DETAILS)
+        can_fetch |= source not in LOCAL and access is None
+        row = ComparisonSource(
+            source=source, label=SOURCE_LABELS[source], status=access or SourceStatus.NOT_QUERIED
+        )
+        old = retained.get(pk)
+        if (
+            source not in LOCAL
+            and old
+            and old[0] == external_id
+            and access is not SourceStatus.FEATURE_DISABLED
+        ):
+            row.values, row.checked_at = old[1], old[2]
+            if not access:
+                row.status = SourceStatus.OK
+        if source not in LOCAL and access is None and reader.read_cache:
+            cached = await reader.read_cache.peek_series(source, item.policy.revision, external_id)
+            if (
+                cached
+                and (row.checked_at is None or cached[0] > row.checked_at)
+                and _matches(cached[1], source, external_id, links)
+            ):
+                row.checked_at, row.values, row.status = (
+                    cached[0],
+                    _values(cached[1]),
+                    SourceStatus.OK,
+                )
+        if access is None and (remote or source in LOCAL):
+            requests.append((row, pk, external_id))
+        elif access:
+            row.notice = source_access_detail(SourceOutcome(source=source, status=access))
+        rows.append(row)
+
+    started = datetime.now(UTC)
+    results = await asyncio.gather(
+        *(reader.series(row.source, external_id) for row, _, external_id in requests)
+    )
+    if await _links(session, series_id) != links:
+        raise ValueError("The linked series changed. Reopen the editor to compare its sources.")
+    for (row, pk, external_id), result in zip(requests, results, strict=True):
+        profile = result.data
+        row.status = result.status
+        if row.status is SourceStatus.OK:
+            if profile is None or not _matches(profile, row.source, external_id, links):
+                row.status = SourceStatus.INCOMPATIBLE_RESPONSE
+            else:
+                row.values, row.checked_at = _values(profile), started
+                if remote:
+                    insert = (
+                        pg_insert
+                        if session.get_bind().dialect.name == "postgresql"
+                        else sqlite_insert
+                    )
+                    stmt = insert(Observation).values(
+                        identity_id=pk,
+                        external_id=external_id,
+                        values_json=row.values,
+                        checked_at=started,
+                    )
+                    await session.execute(
+                        stmt.on_conflict_do_update(
+                            index_elements=[Observation.identity_id],
+                            set_={
+                                "external_id": external_id,
+                                "values_json": row.values,
+                                "checked_at": started,
+                                "updated_at": func.now(),
+                            },
+                            where=Observation.checked_at <= started,
+                        )
+                    )
+        if row.status is not SourceStatus.OK:
+            row.notice = (
+                source_access_detail(
+                    SourceOutcome(
+                        source=row.source,
+                        status=row.status,
+                        retry_after_seconds=result.retry_after_seconds,
+                    )
+                )
+                or "No values returned for this series."
+            )
+    if remote:
+        await session.commit()
+    return Comparison(sources=rows, can_fetch=can_fetch)

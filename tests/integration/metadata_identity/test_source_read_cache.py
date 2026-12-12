@@ -78,6 +78,25 @@ async def test_restart_reuses_snapshot_then_revalidates_outside_transactions(ide
         assert row.provider_name == "metron_api"
 
 
+async def test_editor_peek_only_returns_an_existing_exact_series_response(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    now = datetime.now(UTC)
+    cache = MetadataReadCache(factory, now=lambda: now)
+    assert await cache.peek_series(Source.METRON_API, 1, "42") is None
+
+    async def load(_validator):
+        return response()
+
+    await read(cache, load)
+    checked, profile = await cache.peek_series(Source.METRON_API, 1, "42")
+    assert checked == now and profile.title == "Remote series"
+    assert await cache.peek_series(Source.GCD_API_V2, 1, "42") is None
+    assert await cache.peek_series(Source.METRON_API, 2, "42") is None
+    assert await cache.peek_series(Source.METRON_API, 1, "43") is None
+    now += timedelta(days=2)
+    assert await cache.peek_series(Source.METRON_API, 1, "42") is None
+
+
 async def test_revision_source_and_page_are_separate_cache_keys(identity_probe_db):
     _, factory, _ = identity_probe_db
     cache = MetadataReadCache(factory)

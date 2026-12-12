@@ -1,0 +1,56 @@
+<fieldset class="min-w-0 space-y-2 px-1 pb-1" :disabled="busy || locked(field)" :class="locked(field) && 'opacity-60'">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <p class="{{ helper_type }}" x-text="field.reason"></p>
+    <button type="button" class="btn-ghost btn-sm ml-auto gap-2" :disabled="drafts[field.key].value.length >= 128"
+            @click="addTitle(field)">
+      <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+      Add publication title
+    </button>
+  </div>
+  <div x-show="drafts[field.key].value.length" class="table-shell">
+    <table class="table-base table-fixed max-sm:block" aria-label="Alternate publication titles">
+      <thead class="table-head max-sm:sr-only">
+        <tr class="table-head-row">
+          <th scope="col" class="table-head-cell-tight">Title</th>
+          <th scope="col" class="table-head-cell-tight w-48">Language</th>
+          <th scope="col" class="table-head-cell-tight table-head-cell-right w-40">Actions</th>
+        </tr>
+      </thead>
+      <tbody class="table-body table-row-hover max-sm:block">
+        <template x-for="(row, index) in drafts[field.key].value" :key="row.key">
+          <tr class="table-row max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-2 max-sm:p-2">
+            <td class="table-cell-tight max-sm:col-span-2 max-sm:!p-0">
+              <input type="text" class="input-pb w-full" data-publication-title placeholder="Publication title"
+                     :aria-label="'Publication title ' + (index + 1)" x-model="row.name" maxlength="500"
+                     @input="directEdit(field)">
+            </td>
+            <td class="table-cell-tight max-sm:!p-0">
+              <label class="sr-only" :for="'title-language-' + row.key" x-text="'Title language ' + (index + 1)"></label>
+              {{ dropdown_select(name="title-language", trigger_id_expression="'title-language-' + row.key",
+                  local_model="row.language", options_expression="titleLanguages(row.language)",
+                  search_label="Search languages", local_on_change="directEdit(field)",
+                  disabled_expression="busy || locked(field)") }}
+            </td>
+            <td class="table-cell-tight table-cell-right max-sm:!p-0">
+              <div class="flex justify-end gap-1">
+                {% for direction, step, path in [('up', -1, 'M12 19V5m-7 7 7-7 7 7'), ('down', 1, 'M12 5v14m-7-7 7 7 7-7')] %}
+                <button type="button" class="icon-btn icon-btn-sm" data-tip="Move {{ direction }}"
+                        :aria-label="'Move publication title ' + (index + 1) + ' {{ direction }}'"
+                        :disabled="index === {{ '0' if step == -1 else 'drafts[field.key].value.length - 1' }}"
+                        @click="moveTitle(field, index, {{ step }})">
+                  <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{{ path }}"/></svg>
+                </button>
+                {% endfor %}
+                <button type="button" class="icon-btn icon-btn-sm hover:text-pb-error" data-tip="Remove title" data-tip-pos="left"
+                        :aria-label="'Remove publication title ' + (index + 1)"
+                        @click="drafts[field.key].value.splice(index, 1); directEdit(field)">
+                  <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>
+                </button>
+              </div>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+  </div>
+</fieldset>

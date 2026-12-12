@@ -43,7 +43,7 @@ from pullbox.services.library_mutation_coordination import (
     finish_short_mutation,
     lock_file_mutation_admission,
 )
-from pullbox.services.metadata_assembly import assemble_metadata
+from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_editor_origins import saved_field_sources
 from pullbox.services.metadata_entity_values import apply_series_metadata_values
@@ -60,7 +60,7 @@ from pullbox.services.series_sidecar import (
     read_series_sidecar_binding,
     write_editor_sidecar_target,
 )
-from pullbox.utilities.models import ItemState, JobType, UtilityJob, UtilityJobItem
+from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 FIELDS = {
     "title": ("Title", "text"),
@@ -78,6 +78,15 @@ FIELDS = {
     "language": ("Language", "text"),
 }
 REQUIRED = frozenset({"title", "sort_title", "status", "series_type"})
+_PUBLIC_SIDECAR_KEYS = {
+    "title": ("name", "title", "series"),
+    "year_start": ("year", "year_start"),
+    "volume_count": ("volume_count", "volumecount"),
+    "description": ("description", "summary"),
+    "series_type": ("booktype", "series_type", "type"),
+    "status": ("status", "series_status"),
+    "publication_titles": (),  # Only the verified snapshot defines localized titles.
+}
 _MAX_PLAN_BYTES = 4 * 1024 * 1024
 
 
@@ -169,7 +178,7 @@ def _validated(field: str, value: object) -> object:
     label = FIELDS[field][0]
     if isinstance(value, str):
         if not value.strip() or any(ord(c) < 32 and c not in "\n\r\t" for c in value):
-            raise ValueError(f"Enter a valid {label.lower()} or choose Clear value.")
+            raise ValueError(f"Enter a valid {label.lower()}.")
         if field != "description":
             value = value.strip()
     if value is None and field in REQUIRED:
@@ -199,63 +208,35 @@ def _saved_sources(
             continue
         data = read_series_sidecar(target.previous)
         legacy = parse_source_sidecar(target.previous.decode())
-        layers: list[tuple[str, dict[str, object]]] = []
+        saved: dict[str, object] = {}
         prior = data.get("pullbox")
         if isinstance(prior, dict):
             snapshot = MetadataSnapshot.model_validate(prior["snapshot"])
             if snapshot.identities and set(snapshot.identities) <= set(binding.snapshot.identities):
-                layers.append(("Pullbox snapshot", snapshot.values.model_dump()))
-        if legacy.get("comicid") is not None and any(
+                saved = snapshot.values.model_dump(exclude={"title"})
+        verified_legacy = legacy.get("comicid") is not None and any(
             ref.namespace.value == "comicvine" and ref.external_id == str(legacy["comicid"])
             for ref in binding.snapshot.identities
-        ):
-            for name, layer in [
-                ("saved fields", data),
-                *[
-                    (key, item)
-                    for key, item in data.items()
-                    if key.casefold() == "metadata" and isinstance(item, dict)
-                ],
-            ]:
-                mapped: dict[str, object] = {}
-                aliases = {
-                    "title": {"name", "series", "title"},
-                    "year_start": {"year", "year_start"},
-                    "volume_count": {"volume_count", "volumecount"},
-                    "description": {"summary", "description"},
-                    "series_type": {"type", "booktype", "series_type"},
-                    "status": {"status", "series_status"},
-                }
-                for field in FIELDS:
-                    # Only a verified Pullbox snapshot defines localized titles.
-                    if field == "publication_titles":
-                        continue
-                    found = [
-                        value
-                        for key, value in layer.items()
-                        if key.casefold() in aliases.get(field, {field})
-                    ]
-                    if found and all(value == found[0] for value in found):
-                        mapped[field] = (
-                            "standard"
-                            if field == "series_type" and found[0] == "Print"
-                            else found[0]
-                        )
-                layers.append((name, mapped))
-        for name, values in layers:
-            valid = {}
-            for field in FIELDS:
-                if field not in values or values[field] is None:
-                    continue
-                try:
-                    valid[field] = _validated(field, values[field])
-                except ValueError:
-                    continue
-            token = hashlib.sha256(f"{target.location.directory}\0{name}".encode()).hexdigest()
-            sources[token] = (
-                f"series.json ({Path(target.location.directory).name}, {name})",
-                valid,
+        )
+        if not (saved or verified_legacy):
+            continue
+        valid = {}
+        for field in FIELDS:
+            # A present but empty/invalid public value must not resurrect the snapshot.
+            value = next(
+                (legacy[k] for k in _PUBLIC_SIDECAR_KEYS.get(field, (field,)) if k in legacy),
+                saved.get(field),
             )
+            if value is None:
+                continue
+            if field == "series_type" and value == "Print":
+                value = "standard"
+            try:
+                valid[field] = _validated(field, value)
+            except ValueError:
+                continue
+        token = hashlib.sha256(str(target.location.directory).encode()).hexdigest()
+        sources[token] = (f"series.json ({Path(target.location.directory).name})", valid)
     return sources
 
 
@@ -332,7 +313,11 @@ async def _volume_candidates(
 
 
 async def prepare_series_editor(
-    session: AsyncSession, series_id: int, review: SeriesMetadataEditorReview
+    session: AsyncSession,
+    series_id: int,
+    review: SeriesMetadataEditorReview,
+    *,
+    include_file_sources: bool = False,
 ) -> PreparedSeriesEditor:
     if session.new or session.dirty or session.deleted:
         raise ValueError("Finish pending changes before editing series metadata.")
@@ -361,6 +346,15 @@ async def prepare_series_editor(
                 "Library metadata can still be saved."
             )
     sources = _saved_sources(binding, targets)
+    display_sources = sources
+    if include_file_sources and review.mode == "library_only" and not unsupported_artwork:
+        try:
+            read_binding = await read_series_sidecar_binding(session, series_id)
+            display_sources = _saved_sources(
+                read_binding, await inspect_series_sidecar_binding(read_binding)
+            )
+        except ArchiveMetadataBindingError:
+            pass
     edited_fields = frozenset(
         key
         for key, edit in review.edits.items()
@@ -380,6 +374,12 @@ async def prepare_series_editor(
         if field == "description" and field not in state.series.overrides:
             current = plain_description(state.series.baseline, state.series.values.description)
         previous = origins.get(field)
+        source_label = field_sources.get(field)
+        if missing_metadata_value(current):
+            source_label = None
+        elif previous and (previous.user_override or previous.provider_managed):
+            # Unlocked editor values remain custom until a provider replaces them.
+            source_label = "Custom"
         edit = review.edits.get(type_cast("EditableSeriesField", field))
         if edit is not None and field in edited_fields:
             if edit.action == "reset":
@@ -394,7 +394,8 @@ async def prepare_series_editor(
                     edit.source not in sources or field not in sources[edit.source][1]
                 ):
                     raise ValueError(
-                        f"The saved source for {label.lower()} is unavailable. Preview again."
+                        f"The saved source for {label.lower()} is unavailable. "
+                        "Review the latest values and choose a source again."
                     )
                 selected = (
                     current
@@ -404,15 +405,16 @@ async def prepare_series_editor(
                 if selected is None or selected == "":
                     raise ValueError(
                         f"{label} has no value in that saved source. Leave it unchanged "
-                        "or choose Clear value to keep it empty."
+                        "or clear it explicitly if the field is optional."
                     )
                 values[field] = _validated(field, selected)
+            protected_value = edit.action != "reset" and edit.protect_from_refresh is not False
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(snapshot.entity_kind, field),
                 observed_at=series.updated_at,
-                user_override=edit.action != "reset",
-                provider_managed=edit.action == "reset",
+                user_override=protected_value,
+                provider_managed=not protected_value,
             )
         choices = (
             [item.value for item in SeriesStatus]
@@ -428,7 +430,7 @@ async def prepare_series_editor(
                 key=f"series.{field}",
                 label=label,
                 current=_display(current),
-                current_source_label=field_sources.get(field),
+                current_source_label=source_label,
                 proposed=_display(
                     plain_description(snapshot, snapshot.values.description)
                     if field == "description" and field not in edited_fields
@@ -455,9 +457,14 @@ async def prepare_series_editor(
                     ),
                     *[
                         SeriesMetadataEditorSource(
-                            token=token, label=name, value=_display(source[field])
+                            token=token,
+                            label=name,
+                            value=_display(source[field]),
+                            titles=type_cast("tuple[SeriesPublicationTitle, ...]", source[field])
+                            if field == "publication_titles"
+                            else (),
                         )
-                        for token, (name, source) in sources.items()
+                        for token, (name, source) in display_sources.items()
                         if field in source
                     ],
                 ],
@@ -510,9 +517,11 @@ async def prepare_series_editor(
         )
         for field, label, value in protected
     )
-    evidence = TypeAdapter(SeriesRefreshState).dump_json(state) + review.model_dump_json().encode()
-    evidence += TypeAdapter(SidecarBinding | None).dump_json(binding)
-    evidence += TypeAdapter(tuple[SidecarTarget, ...]).dump_json(original)
+    library_evidence = TypeAdapter(SeriesRefreshState).dump_json(state)
+    destination_evidence = TypeAdapter(SidecarBinding | None).dump_json(binding) + TypeAdapter(
+        tuple[SidecarTarget, ...]
+    ).dump_json(original)
+    evidence = library_evidence + review.model_dump_json().encode() + destination_evidence
     if review.apply_volume_to_issues:
         evidence += TypeAdapter(tuple[int, ...]).dump_json(volume_issue_ids)
     if len(evidence) > _MAX_PLAN_BYTES:
@@ -527,6 +536,12 @@ async def prepare_series_editor(
         volume_issue_count=len(volume_issue_ids) if review.apply_volume_to_issues else None,
         targets=[target.read for target in targets],
         ready=bool(edited_fields),
+        library_key=hashlib.sha256(library_evidence).hexdigest(),
+        destination_key=(
+            hashlib.sha256(destination_evidence).hexdigest()
+            if review.mode != "library_only"
+            else None
+        ),
         review_key=hashlib.sha256(evidence).hexdigest(),
         warnings=warnings,
     )
@@ -541,7 +556,8 @@ async def save_series_editor(
     prepared = await prepare_series_editor(session, series_id, review)
     if not prepared.preview.ready or prepared.preview.review_key != review_key:
         raise ValueError(
-            "The selected values, library metadata or sidecars changed. Preview again."
+            "The selected values, library metadata or sidecars changed. "
+            "Review the latest values before saving."
         )
     # Release the read snapshot before entering SQLite's writer admission path.
     await session.rollback()
@@ -553,12 +569,14 @@ async def save_series_editor(
     )
     await session.execute(select(Series.id).where(Series.id == series_id).with_for_update())
     if await read_series_refresh_state(session, series_id, include_issues=False) != prepared.state:
-        raise ValueError("Library metadata changed. Preview again.")
+        raise ValueError("Library metadata changed. Review the latest values before saving.")
     if (
         prepared.binding is not None
         and await read_series_sidecar_binding(session, series_id) != prepared.binding
     ):
-        raise ValueError("Series folder ownership changed. Preview again.")
+        raise ValueError(
+            "Series folder ownership changed. Review the latest destinations before saving."
+        )
     now = datetime.now(UTC)
     snapshot = prepared.snapshot.model_copy(
         update={
@@ -576,7 +594,9 @@ async def save_series_editor(
         if review.apply_volume_to_issues:
             issues = await _volume_candidates(session, series_id, lock=True)
             if tuple(issue.id for issue in issues) != prepared.volume_issue_ids:
-                raise ValueError("The eligible issues changed. Preview again.")
+                raise ValueError(
+                    "The eligible issues changed. Check the new count before confirming."
+                )
             for issue in issues:
                 issue.issue_type = IssueType.VOLUME
         if {"status", "year_end"} & prepared.edited_fields:
@@ -722,17 +742,50 @@ async def editor_job_details(session: AsyncSession, job: UtilityJob) -> dict[str
     plan = read_editor_plan(json.loads(job.config))
     current = await _current_folder_results(session, job, plan)
     targets = [*plan.previous_results, *current]
-    unfinished = any(row["state"] not in _SETTLED for row in current)
-    blocked = any(row["state"] == ItemState.SKIPPED for row in targets)
+    unfinished = sum(row["state"] not in _SETTLED for row in current)
+    blocked = sum(row["state"] == ItemState.SKIPPED for row in targets)
     warnings = list(plan.warnings)
-    if blocked:
-        warnings.append("Some folders were not written. Review their reasons before a new preview.")
+    outcome = ["Library changes are saved."]
+    if plan.mode != "library_only":
+        if not job.is_terminal:
+            outcome.append(
+                {
+                    JobState.QUEUED.value: "File updates are queued.",
+                    JobState.PAUSING.value: "Pausing file updates.",
+                    JobState.PAUSED.value: "File updates are paused.",
+                    JobState.CANCELLING.value: "Stopping file updates.",
+                }.get(job.state, "Updating series.json files.")
+            )
+        else:
+            if unfinished:
+                outcome.append(
+                    f"{unfinished} files need a retry."
+                    if unfinished != 1
+                    else "1 file needs a retry."
+                )
+            if blocked:
+                outcome.append(
+                    f"{blocked} folders were left unchanged."
+                    if blocked != 1
+                    else "1 folder was left unchanged."
+                )
+            if (
+                not unfinished
+                and not blocked
+                and targets
+                and not warnings
+                and job.state == JobState.COMPLETED
+            ):
+                outcome.append("All eligible series.json files are up to date.")
+            elif not targets and not warnings:
+                outcome.append("No eligible series.json files.")
     return {
         "library_saved": True,
         "mode": plan.mode,
         "targets": targets,
-        "partial": unfinished or blocked or bool(warnings),
-        "retryable": unfinished and job.is_terminal,
+        "outcome": " ".join(outcome),
+        "partial": bool(unfinished or blocked or warnings),
+        "retryable": bool(unfinished and job.is_terminal),
         "warnings": warnings,
     }
 

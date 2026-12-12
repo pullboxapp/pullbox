@@ -42,8 +42,9 @@ for a file that needs attention.
   volume, total volumes and alternate publication titles. Start year and volume use the existing Metron series mappings, not
   issue dates or issue numbering.
 - **Total volumes** writes only MetronInfo's series volume count. A missing library
-  value does not erase an embedded count. To remove it, first choose **Clear value**
-  for **Total volumes** in the series editor, then preview and approve the affected comics.
+  value does not erase an embedded count. To remove it, erase **Total volumes**
+  and explicitly lock the empty field, save the series
+  change, then preview and approve the affected comics.
 - **Alternate publication titles** writes the ordered titles and their languages under
   `MetronInfo.xml`'s `Series/AlternativeNames`. The same title in different languages
   is distinct; an omitted embedded language means English. An exact match keeps its

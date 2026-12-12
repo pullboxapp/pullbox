@@ -32,11 +32,14 @@ class SeriesMetadataEdit(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     action: Literal["set", "clear", "reset", "library", "sidecar"]
+    protect_from_refresh: StrictBool | None = Field(default=None, exclude_if=lambda v: v is None)
     value: StrictStr | StrictInt | SeriesPublicationTitles | None = None
     source: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def action_payload(self) -> Self:
+        if self.action == "reset" and self.protect_from_refresh is not None:
+            raise ValueError("Reset already removes refresh protection.")
         if self.action == "set":
             if self.value is None or self.source is not None:
                 raise ValueError("Set requires a custom value, not a saved source.")
@@ -69,6 +72,7 @@ class SeriesMetadataEditorSource(BaseModel):
     token: str
     label: str
     value: str
+    titles: tuple[SeriesPublicationTitle, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
 class SeriesMetadataEditorOption(BaseModel):
@@ -102,5 +106,7 @@ class SeriesMetadataEditorPreview(BaseModel):
     volume_issue_count: int | None = None
     targets: list[SeriesSidecarTargetRead]
     ready: bool
+    library_key: str
+    destination_key: str | None
     review_key: str
     warnings: list[str] = Field(default_factory=list)

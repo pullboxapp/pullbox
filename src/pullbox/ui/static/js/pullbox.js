@@ -14916,6 +14916,18 @@ function dropdownSelectData(config) {
       }
     },
 
+    filterOptions: function (query) {
+      var term = query.trim().toLowerCase();
+      this.options = normalizedOptions.filter(function (option) {
+        return option.value.toLowerCase() === term || option.label.toLowerCase().includes(term);
+      });
+      this.selectedIndex = this.options.findIndex(option => option.value === this.value);
+      var exact = this.options.findIndex(option => !option.disabled && option.value.toLowerCase() === term);
+      this.activeIndex = exact >= 0 ? exact : this.options.findIndex(option => !option.disabled);
+      this.$refs.panel.scrollTop = 0;
+      this.schedulePanelPositionUpdate();
+    },
+
     runChangeExpression: function () {
       if (!this.changeExpression || !this.$el) {
         return;
@@ -14956,6 +14968,11 @@ function dropdownSelectData(config) {
 
     applyFitWidth: function () {
       if (!this.$el || !this.$refs || !this.$refs.trigger) {
+        return;
+      }
+      // Avoid measuring a whole searchable catalog for each closed row.
+      if (cfg.searchable) {
+        this.fitPanelWidth = 240;
         return;
       }
 
@@ -15234,7 +15251,9 @@ function dropdownSelectData(config) {
           self.updatePanelPosition();
           // Apply data-ready before focusing: hidden panels reject focus.
           self.$nextTick(function () {
-            if (self.open) self.focusOption(self.activeIndex);
+            if (!self.open) return;
+            if (cfg.searchable) self.$refs.search.focus({ preventScroll: true });
+            else self.focusOption(self.activeIndex);
           });
         });
       });
@@ -15255,6 +15274,11 @@ function dropdownSelectData(config) {
       this.open = false;
       this.panelReady = false;
       this.unbindOpenListeners();
+      if (cfg.searchable) {
+        this.$refs.search.value = "";
+        this.options = normalizedOptions;
+        this.syncFromValue();
+      }
 
       if (focusTrigger === false) {
         return;
