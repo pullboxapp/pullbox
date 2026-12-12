@@ -8,9 +8,11 @@ import pytest
 
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
-from pullbox.services.issue_file_metadata import write_file_metadata
+from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_issue_metadata_editor import (
     edit,
     no_control,
@@ -25,6 +27,69 @@ def notes(path):
         return tuple(
             ET.fromstring(archive.read(doc)).findtext("Notes")
             for doc in ("ComicInfo.xml", "MetronInfo.xml")
+        )
+
+
+async def test_library_notes_do_not_touch_the_comic_or_summary(identity_probe_db, tmp_path):
+    from pullbox.models import Issue
+
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        original = await read(factory, issue)
+        value = "Issue is a flip book.\n\nSee the back cover."
+        async with factory.begin() as session:
+            await save_issue_library(
+                session,
+                issue,
+                review(original, notes=dict(source="custom", value=value, protect=False)),
+            )
+        saved = await read(factory, issue)
+        assert saved.values["notes"] == value
+        assert saved.values["description"] == original.values["description"]
+        assert saved.source_labels["notes"] == "Custom"
+        async with factory() as session:
+            assert (await session.get(Issue, issue)).notes == value
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+async def test_unlocked_library_and_file_notes_keep_each_marker(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Notes>[CVDB0014]</Notes>",
+            mi_extra="<Notes>[cv_issue_id:0016]</Notes>",
+        )
+        draft = review(
+            await read(factory, issue),
+            notes=dict(source="custom", value="On-sale date from DC Releases #28.", protect=False),
+        )
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=draft)).preview
+        assert report.ready
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=draft,
+        )
+        saved = await read(factory, issue)
+        assert "notes" not in saved.protected_fields
+        assert saved.values["notes"] == "On-sale date from DC Releases #28."
+        assert notes(path) == (
+            "On-sale date from DC Releases #28. [CVDB0014]",
+            "On-sale date from DC Releases #28. [cv_issue_id:0016]",
         )
 
 

@@ -72,6 +72,31 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_issue_notes_save_and_lock_without_changing_summary(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    summary = dialog.get_by_label("New Summary", exact=True)
+    before = summary.input_value()
+    notes = dialog.get_by_label("New Notes", exact=True)
+    text = "Issue is a flip book.\n\nSee the back cover."
+    notes.fill(text)
+    lock = dialog.get_by_role("button", name="Protect Notes from refresh")
+    lock.click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(notes).to_have_value(text)
+    expect(notes).to_be_disabled()
+    expect(summary).to_have_value(before)
+    lock.click()
+    notes.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+
+
 def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

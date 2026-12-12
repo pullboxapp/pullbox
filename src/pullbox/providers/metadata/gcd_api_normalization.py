@@ -139,7 +139,6 @@ def issue(value: object) -> ProviderIssueRead:
         issue_number_text=number,
         issue_number_key=key,
         title=_text(row.get("title")),
-        description=_description(row.get("notes")),
         cover_date=_date(row.get("key_date")),
         store_date=_date(row.get("on_sale_date")),
         page_count=page_count,

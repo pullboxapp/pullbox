@@ -301,6 +301,7 @@ async def read_series_refresh_state(
             content_rating=rating,
             title=issue.title,
             description=issue.description,
+            notes=issue.notes,
             issue_number_text=issue.effective_issue_number_text,
             cover_date=issue.release_date,
             publication_date=issue.publication_date,

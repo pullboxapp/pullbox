@@ -135,7 +135,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
             db.execute("INSERT INTO imprints(id,publisher_id,name) VALUES(7,91,'Night Line')")
             db.execute(
                 "UPDATE issues SET page_count_milli=32125, page_count_uncertain=1, "
-                "imprint_id=7, publication_frequency='monthly', "
+                "imprint_id=7, publication_frequency='monthly', notes='Source: DC Releases #28.', "
                 "indicia_publisher='Marvel Publishing Inc.', "
                 "content_rating='Parental Advisory', "
                 "age_classification='Mature', "
@@ -175,7 +175,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "x1f23456bcde"
+        assert report["upgrade"]["revision"] == "y2a34567cdef"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

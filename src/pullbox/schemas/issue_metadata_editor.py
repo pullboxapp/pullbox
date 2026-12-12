@@ -168,6 +168,7 @@ LIBRARY_ONLY_FIELDS = (
 LIBRARY_ISSUE_FIELDS = (
     "title",
     "description",
+    "notes",
     "cover_date",
     *LIBRARY_ONLY_FIELDS,
     "imprint",

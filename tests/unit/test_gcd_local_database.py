@@ -136,6 +136,30 @@ async def test_issue_frequency_from_indicia_only(tmp_path, frequency, flag, expe
     assert "imprint" not in values
 
 
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("On-sale date from DC Releases #28.", "On-sale date from DC Releases #28."),
+        ("  A & B\r\n\r\n<Second>  ", "A & B\n\n<Second>"),
+        ("Claim [CVDB12]", None),
+        ("x" * 4097, None),
+    ],
+)
+async def test_gcd_issue_notes_are_optional_prose_not_a_summary(tmp_path, raw, expected):
+    from pullbox.providers.metadata import gcd_api_normalization
+    from pullbox.services.issue_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET notes=? WHERE id=10", (raw,))
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    row = {"id": 10, "series": {"id": 2999}, "number": "13a", "notes": raw}
+    for profile in ((await adapter.issue("10")).data, gcd_api_normalization.issue_detail(row)):
+        assert profile.description is None
+        assert _values(profile).get("notes") == expected
+    assert gcd_api_normalization.issue(row).description is None
+
+
 async def test_gcd_indicia_uses_exact_issue_active_names_and_all_brands(tmp_path):
     from pullbox.services.issue_editor_sources import _values
 

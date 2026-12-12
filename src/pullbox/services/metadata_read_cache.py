@@ -50,6 +50,13 @@ def _address(
     # A 304 against a pre-edition Metron snapshot would keep omitting price and barcodes.
     if source is MetadataSource.METRON_API and capability is SourceCapability.ISSUE_DETAILS:
         request["edition_choices"] = 1
+    # Older GCD issue responses put editorial notes in the summary, even on a 304.
+    if source in {MetadataSource.GCD_API_V2, MetadataSource.GCD_LOCAL} and capability in {
+        SourceCapability.ISSUE_LIST,
+        SourceCapability.ISSUE_DETAILS,
+        SourceCapability.STORY_ARC_ISSUES,
+    }:
+        request["issue_notes"] = 1
     # A public cache identity, not an authentication or password digest.
     return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest(), request
 

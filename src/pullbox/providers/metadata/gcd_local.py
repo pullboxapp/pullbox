@@ -153,7 +153,6 @@ def _issue(
         issue_number_text=number,
         issue_number_key=key,
         title=row["title"] or None,
-        description=html.escape(row["notes"][:20000]) if row["notes"] else None,
         cover_date=_date(row["key_date"]),
         store_date=_date(row["on_sale_date"]),
         page_count=pages,

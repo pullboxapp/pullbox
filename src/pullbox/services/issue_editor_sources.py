@@ -2,12 +2,11 @@
 
 import asyncio
 from datetime import UTC, datetime
-from html import unescape
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
 from pullbox.schemas.metadata_sources import (
     Comparison,
@@ -36,18 +35,17 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         fields = profile.edition_choices if field in EDITION_FIELDS else profile
         if fields is None:
             continue
-        value = (
-            profile.publication_date_choice
-            if field == "publication_date"
-            else getattr(fields, field)
-        )
+        if field == "publication_date":
+            value = profile.publication_date_choice
+        elif field == "notes":
+            value = profile.notes_choice
+        else:
+            value = getattr(fields, field)
         if field == "page_count" and profile.page_count_choice:
             value = profile.page_count_choice
         text = display_editor_value(value)
         if not text:
             continue
-        if field == "description" and profile.identity_namespace is IdentityNamespace.GCD:
-            text = unescape(text)
         try:
             values[field] = display_editor_value(custom_issue_value(field, text))
         except ValueError:

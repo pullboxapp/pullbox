@@ -265,6 +265,7 @@ class ProviderIssueRead(BaseModel):
     description: str | None = None
     cover_date: date | None = None
     # An editor choice only; do not include it in automatic issue assembly.
+    notes_choice: str | None = Field(default=None, max_length=4096, exclude_if=lambda v: v is None)
     publication_date_choice: str | None = Field(
         default=None, max_length=255, exclude_if=lambda v: v is None
     )

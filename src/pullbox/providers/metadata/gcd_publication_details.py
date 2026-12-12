@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import case, column, func, select, table
 
+from pullbox.core.issue_notes import safe_notes_prose
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
 
 if TYPE_CHECKING:
@@ -48,9 +49,18 @@ def _reference(value: object) -> str | None:
     return _name(value.get("name"))
 
 
-def api_publication_details(profile: ProviderIssueRead, row: dict[str, object]) -> None:
+def _issue_text(profile: ProviderIssueRead, row: dict[str, object]) -> None:
+    raw = row.get("notes")
+    if isinstance(raw, str):
+        notes = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if notes and safe_notes_prose(notes):
+            profile.notes_choice = notes
     if not row.get("no_indicia_frequency"):
         profile.publication_frequency = _name(row.get("indicia_frequency"))
+
+
+def api_publication_details(profile: ProviderIssueRead, row: dict[str, object]) -> None:
+    _issue_text(profile, row)
     profile.indicia_publisher = _reference(row.get("indicia_publisher"))
     emblems = row.get("brand_emblems")
     if isinstance(emblems, list) and len(emblems) <= 128:
@@ -60,8 +70,7 @@ def api_publication_details(profile: ProviderIssueRead, row: dict[str, object]) 
 def local_publication_details(
     db: sqlite3.Connection, profile: ProviderIssueRead, row: dict[str, object]
 ) -> None:
-    if not row.get("no_indicia_frequency"):
-        profile.publication_frequency = _name(row.get("indicia_frequency"))
+    _issue_text(profile, row)
     publisher_id = row.get("indicia_publisher_id")
     if (
         type(publisher_id) is int

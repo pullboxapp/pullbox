@@ -152,6 +152,7 @@ class Issue(Base, IdentityMixin, TimestampMixin):
     issue_number_text: Mapped[str | None] = mapped_column(String(320), nullable=True)
     title: Mapped[str | None] = mapped_column(String(500))
     description: Mapped[str | None] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
     release_date: Mapped[date | None] = mapped_column(Date)
     cover_path: Mapped[str | None] = mapped_column(String(500))
     cover_url: Mapped[str | None] = mapped_column(String(500))

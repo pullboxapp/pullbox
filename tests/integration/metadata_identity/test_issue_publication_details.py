@@ -34,6 +34,7 @@ ROW = {
     "number": "1",
     "indicia_publisher": {"id": 16, "name": "Marvel Publishing Inc."},
     "indicia_frequency": "monthly",
+    "notes": "On-sale date from DC Releases #28.",
     "brand_emblems": [
         {"id": 5218, "name": "Marvel [in horizontal box]"},
         {"id": 2, "name": "B, Inc."},
@@ -83,7 +84,9 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
                 session, issue_id, remote=source == MetadataSource.GCD_API_V2, gcd_api_enabled=True
             )
     row = comparison.sources[0]
+    assert "description" not in row.values
     choices = {
+        "notes": ROW["notes"],
         "indicia_publisher": "Marvel Publishing Inc.",
         "publication_frequency": "monthly",
         "cover_brands": "Marvel [in horizontal box]\nB, Inc.",
@@ -114,14 +117,25 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
     query = text("SELECT name FROM issue_cover_brands WHERE issue_id=:id ORDER BY position")
     async with factory.begin() as session:
         issue = await session.get(Issue, issue_id)
+        assert issue.notes == choices["notes"]
+        assert result.values["description"] == original.values["description"]
         assert issue.indicia_publisher == choices["indicia_publisher"]
         assert (await session.scalars(query, {"id": issue_id})).all() == choices[
             "cover_brands"
         ].splitlines()
         await save_issue_library(
-            session, issue_id, review(result, cover_brands=dict(source="clear", protect=True))
+            session,
+            issue_id,
+            review(
+                result,
+                cover_brands=dict(source="clear", protect=True),
+                notes=dict(source="clear", protect=True),
+            ),
         )
     after = await read(factory, issue_id)
+    assert not after.values["notes"] and "notes" in after.protected_fields
+    async with factory() as session:
+        assert (await session.get(Issue, issue_id)).notes is None
     assert after.values["indicia_publisher"] == choices["indicia_publisher"]
     assert after.values["cover_brands"] == "" and "cover_brands" in after.protected_fields
     async with factory() as session:

@@ -132,6 +132,34 @@ async def test_metron_issue_refresh_upgrades_pre_edition_snapshot_once(identity_
     assert cached[1].edition_choices.prices == "2.99 USD"
 
 
+async def test_editor_does_not_replay_gcd_notes_in_summary(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    cache = MetadataReadCache(factory)
+    source = Source.GCD_API_V2
+    request = {
+        "source": source.value,
+        "revision": 1,
+        "operation": SourceCapability.ISSUE_DETAILS.value,
+        "external_id": "41815",
+        "page": 1,
+    }
+    key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    old = MetadataFetch[ProviderIssueRead](
+        status=SourceStatus.OK,
+        validator=MODIFIED,
+        data=ProviderIssueRead(
+            source=source,
+            identity_namespace=source.identity_namespace,
+            external_id="41815",
+            series_external_id="1",
+            issue_number_text="1",
+            description="On-sale date from DC Releases #28.",
+        ),
+    )
+    await cache._store(source, key, request, old.model_dump_json().encode(), datetime.now(UTC))
+    assert await cache.peek_issue(source, 1, "41815") is None
+
+
 async def test_editor_peek_only_returns_an_existing_exact_series_response(identity_probe_db):
     _, factory, _ = identity_probe_db
     now = datetime.now(UTC)

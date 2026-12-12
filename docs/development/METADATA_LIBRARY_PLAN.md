@@ -247,6 +247,14 @@ Use GCD issue detail when available; missing or explicitly absent frequency
 is not a suggestion to clear a value. This field does not affect scheduling,
 series metadata, publication dates or either XML document.
 
+### M2 issue notes
+
+Migration `y2a34567cdef` adds nullable `issues.notes` and projects only
+previously accepted Notes corrections. Existing summaries and their sources
+are not reclassified. GCD issue notes are explicit editor choices, not plot
+summaries or automatic enrichment. Both XML projections preserve each
+document's identity markers. Series and arc descriptions are unaffected.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

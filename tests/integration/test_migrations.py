@@ -372,6 +372,53 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_issue_notes_upgrade_keeps_summaries_and_only_projects_accepted_prose(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "x1f23456bcde")
+    engine = create_engine(sync_url)
+    summary = "On-sale date from copyright registration."
+    try:
+        with engine.begin() as db:
+            for index, origin in enumerate(
+                [{"user_override": True}, {"provider_managed": True}, {}]
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"notes{index}")
+                db.execute(
+                    text("UPDATE issues SET description=:value WHERE id=:id"),
+                    {"value": summary, "id": issue},
+                )
+                payload = json.dumps(
+                    {
+                        "values": {"description": summary, "notes": "Separate note"},
+                        "origins": [
+                            {"field": "description", "source": "gcd_local"},
+                            {"field": "notes", **origin},
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(text("SELECT description,notes FROM issues ORDER BY id")).all() == [
+                (summary, "Separate note"),
+                (summary, "Separate note"),
+                (summary, None),
+            ]
+            assert db.execute(
+                text("SELECT DISTINCT revision FROM issue_metadata_baselines")
+            ).all() == [(3,)]
+        with pytest.raises(RuntimeError, match="notes"):
+            command.downgrade(cfg, "x1f23456bcde")
+    finally:
+        engine.dispose()
+
+
 def test_issue_imprints_migrate_only_accepted_names_under_their_publisher(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "w0e12345abcd")
@@ -2187,7 +2234,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["x1f23456bcde"]
+        assert script.get_heads() == ["y2a34567cdef"]
+        assert script.get_revision("y2a34567cdef").down_revision == "x1f23456bcde"
         assert script.get_revision("x1f23456bcde").down_revision == "w0e12345abcd"
         assert script.get_revision("w0e12345abcd").down_revision == "v9d01234fabc"
         assert script.get_revision("v9d01234fabc").down_revision == "u8c90123efab"

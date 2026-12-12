@@ -25,6 +25,8 @@ function issueLibraryEditor(id, managed) {
     {key: "prices", label: "Cover prices", input_type: "textarea", max_length: 200000,
       reason: "One price per line, for example US 3.99 USD or 4.99 CAD. MetronInfo requires a country and stores only country and amount."},
     {key: "description", label: "Summary", input_type: "textarea", max_length: 200000},
+    {key: "notes", label: "Notes", input_type: "textarea", max_length: 4096,
+      reason: "Publication notes, not the story summary. File identity markers stay in their original XML document."},
     {key: "credits", label: "Creator credits", input_type: "textarea", max_length: 200000,
       reason: "Enter one creator per line as Name | Role."},
   ];

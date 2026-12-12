@@ -3,7 +3,7 @@
 ## User Workflow
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
-a file. **Library only** is the default. Edit the title, summary, cover date,
+a file. **Library only** is the default. Edit the title, summary, notes, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
 cover prices, ISBN, UPC or GTIN. The lock protects a value
@@ -258,7 +258,13 @@ position list; MetronInfo retains each known position on the correct arc.
 Ambiguous or malformed source values cannot be chosen as corrections. Review
 the other XML source, enter explicit pairs, or choose **Clear value**.
 
-Notes are not the issue summary. For example, copying a scan note from ComicInfo
+**Notes** is independent of **Summary**. GCD Local and GCD API offer publication
+notes such as on-sale date citations here, not as plot summaries. Selecting a
+note records its source. Saving to the library alone does not change the comic.
+Upgrading does not move old summaries. If you want to move one, choose the
+note and edit the summary separately.
+
+For example, copying a scan note from ComicInfo
 to MetronInfo does not copy a trailing `[CVDB1234]` marker. Clearing Notes
 removes the prose, not the markers. If a note contains ambiguous identity text,
 it stays read-only; other fields can still be edited unless an earlier saved
