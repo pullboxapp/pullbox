@@ -38,7 +38,7 @@ from pullbox.schemas.metadata_issue_arcs import IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLinks
 from pullbox.schemas.metadata_issue_prices import IssuePriceList
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
-from pullbox.schemas.metadata_labels import IssueLabels, MetronTitleList
+from pullbox.schemas.metadata_labels import CoverBrands, IssueLabels, MetronTitleList
 from pullbox.schemas.metadata_sources import EditorSource, MetadataDomain
 from pullbox.schemas.series_publication_titles import SeriesPublicationTitles
 
@@ -164,6 +164,10 @@ class MetadataValues(BaseModel):
         default=None, max_length=255, exclude_if=lambda v: v is None
     )
     store_date: date | None = None
+    indicia_publisher: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
+    cover_brands: CoverBrands | None = Field(default=None, exclude_if=lambda v: v is None)
     page_count: Annotated[int, Field(ge=0, le=1000000, strict=True)] | CatalogPageCount | None = (
         None
     )
@@ -202,6 +206,13 @@ class MetadataValues(BaseModel):
     locations: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
+
+    @field_validator("indicia_publisher")
+    @classmethod
+    def printed_publisher(cls, value: str | None) -> str | None:
+        if value is not None and (not value.isprintable() or not value or value != value.strip()):
+            raise ValueError("Use one printable indicia publisher name")
+        return value
 
     @field_validator("publication_date")
     @classmethod

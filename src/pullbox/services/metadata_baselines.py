@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pydantic import ValidationError
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Base, Issue, Series, StoryArc, StoryArcExternalIdentity
+from pullbox.models.issue import IssueCoverBrand
 from pullbox.models.metadata_baseline import (
     IssueMetadataBaseline,
     SeriesMetadataBaseline,
@@ -232,6 +233,7 @@ async def _save_group(
     additions = []
     results = []
     edition_changes = {}
+    brand_changes: dict[int, tuple[str, ...]] = {}
     for item, payload in group:
         row = saved.get(item.local_id)
         if (row.revision if row else 0) != item.expected_revision or set(
@@ -243,8 +245,15 @@ async def _save_group(
         if kind is MetadataEntityKind.ISSUE:
             new = accepted_edition(item.snapshot)
             old = {}
-            if row and any(f'"{field}"' in row.snapshot_json for field in EDITION_FIELDS):
-                old = accepted_edition(MetadataSnapshot.model_validate_json(row.snapshot_json))
+            previous_brands = None
+            if row and any(
+                f'"{field}"' in row.snapshot_json for field in (*EDITION_FIELDS, "cover_brands")
+            ):
+                previous = MetadataSnapshot.model_validate_json(row.snapshot_json)
+                old = accepted_edition(previous)
+                previous_brands = previous.values.cover_brands
+            if previous_brands != item.snapshot.values.cover_brands:
+                brand_changes[item.local_id] = item.snapshot.values.cover_brands or ()
             if old != new:
                 edition_changes[item.local_id] = old, new
         values = {
@@ -266,4 +275,15 @@ async def _save_group(
     if additions:
         await session.execute(insert(table), additions)
     await write_editions(session, edition_changes)
+    if brand_changes:
+        await session.execute(
+            delete(IssueCoverBrand).where(IssueCoverBrand.issue_id.in_(list(brand_changes)))
+        )
+        brands = [
+            {"issue_id": issue_id, "position": position, "name": name}
+            for issue_id, names in brand_changes.items()
+            for position, name in enumerate(names)
+        ]
+        if brands:
+            await session.execute(insert(IssueCoverBrand), brands)
     return results

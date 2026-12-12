@@ -372,6 +372,29 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_indicia_upgrade_does_not_infer_from_series_or_lose_choices(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "v9d01234fabc")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue_id = _seed_reader_state_owner(db, slug="indicia")
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(
+                text("SELECT indicia_publisher FROM issues WHERE id=:id"), {"id": issue_id}
+            ).one() == (None,)
+            assert not db.execute(text("SELECT 1 FROM issue_cover_brands")).first()
+            db.execute(
+                text("INSERT INTO issue_cover_brands(issue_id, position, name) VALUES (:id,0,'A')"),
+                {"id": issue_id},
+            )
+        with pytest.raises(RuntimeError, match="cover brands"):
+            command.downgrade(cfg, "v9d01234fabc")
+    finally:
+        engine.dispose()
+
+
 def test_catalog_pages_preserve_existing_counts_and_prevent_loss(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "u8c90123efab")
@@ -2109,7 +2132,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["v9d01234fabc"]
+        assert script.get_heads() == ["w0e12345abcd"]
+        assert script.get_revision("w0e12345abcd").down_revision == "v9d01234fabc"
         assert script.get_revision("v9d01234fabc").down_revision == "u8c90123efab"
         assert script.get_revision("u8c90123efab").down_revision == "t7b89012defa"
         assert script.get_revision("t7b89012defa").down_revision == "s6a78901cdef"

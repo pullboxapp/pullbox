@@ -1,0 +1,168 @@
+"""The issue's printed publisher and logos must never replace series or XML values."""
+
+from uuid import uuid4
+from zipfile import ZipFile
+
+import pytest
+from sqlalchemy import text
+
+from pullbox.core.metadata_identity import MetadataSource
+from pullbox.models import Issue
+from pullbox.providers.metadata import gcd_api_normalization
+from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+from pullbox.services import issue_editor_sources
+from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import save_issue_library
+from pullbox.services.issue_metadata_editor import IssueMetadataEditError, custom_issue_value
+from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
+from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
+from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
+from tests.integration.metadata_identity.test_issue_refresh import (
+    IssueAdapter,
+    reader,
+    seed_gcd_link,
+)
+from tests.integration.metadata_identity.test_series_adoption import (
+    configured_sources,  # noqa: F401
+)
+from tests.unit.test_metadata_discovery import runtime
+
+ROW = {
+    "id": 9000,
+    "series": {"id": 2999},
+    "number": "1",
+    "indicia_publisher": {"id": 16, "name": "Marvel Publishing Inc."},
+    "brand_emblems": [
+        {"id": 5218, "name": "Marvel [in horizontal box]"},
+        {"id": 2, "name": "B, Inc."},
+    ],
+}
+
+
+@pytest.mark.parametrize("value", ["A\na", "A\n\nB", "A\tB", "A" * 256])
+def test_no_lossy_labels(value):
+    with pytest.raises(IssueMetadataEditError):
+        custom_issue_value("cover_brands", value)
+    with pytest.raises(IssueMetadataEditError):
+        custom_issue_value("indicia_publisher", value)
+
+
+def test_bad_brand_reference_never_offers_half_a_list():
+    profile = gcd_api_normalization.issue_detail(
+        {**ROW, "brand_emblems": [ROW["brand_emblems"][0], {"id": 2}]}
+    )
+    choices = issue_editor_sources._values(profile)
+    assert "cover_brands" not in choices
+    assert choices["indicia_publisher"] == "Marvel Publishing Inc."
+    assert "indicia_publisher" not in issue_editor_sources._values(gcd_api_normalization.issue(ROW))
+
+
+@pytest.mark.parametrize("source", [MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2])
+async def test_verified_fields_survive_refresh_and_clear_independently(
+    identity_probe_db, monkeypatch, source
+):
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    profile = gcd_api_normalization.issue_detail(ROW).model_copy(update={"source": source})
+
+    async def runtimes(*args, **kwargs):
+        return [runtime(source, revision=1)]
+
+    async def detail(self, requested, external_id):
+        assert requested == source and external_id == profile.external_id
+        return MetadataFetch(status=SourceStatus.OK, data=profile)
+
+    original = await read(factory, issue_id)
+    with monkeypatch.context() as patch:
+        patch.setattr(issue_editor_sources, "load_source_runtime", runtimes)
+        patch.setattr(issue_editor_sources.MetadataSourceRegistry, "issue", detail)
+        async with factory() as session:
+            comparison = await issue_editor_sources.compare_issue_sources(
+                session, issue_id, remote=source == MetadataSource.GCD_API_V2, gcd_api_enabled=True
+            )
+    row = comparison.sources[0]
+    choices = {
+        "indicia_publisher": "Marvel Publishing Inc.",
+        "cover_brands": "Marvel [in horizontal box]\nB, Inc.",
+    }
+    edits = {}
+    for key, label in choices.items():
+        assert row.values[key] == label
+        edits[key] = dict(
+            source="custom",
+            protect=True,
+            value=label,
+            selection={"source": source.value, "proof": row.proofs[key]},
+        )
+    async with factory.begin() as session:
+        await save_issue_library(session, issue_id, review(original, **edits))
+    async with factory() as session:
+        await refresh_issue_from_sources(
+            session,
+            issue_id,
+            gcd_api_enabled=True,
+            registry=reader(IssueAdapter(profile), gcd_api_enabled=True),
+        )
+        await session.commit()
+    result = await read(factory, issue_id)
+    for key, label in choices.items():
+        assert result.source_labels[key] == row.label
+        assert key in result.protected_fields and result.values[key] == label
+    query = text("SELECT name FROM issue_cover_brands WHERE issue_id=:id ORDER BY position")
+    async with factory.begin() as session:
+        issue = await session.get(Issue, issue_id)
+        assert issue.indicia_publisher == choices["indicia_publisher"]
+        assert (await session.scalars(query, {"id": issue_id})).all() == choices[
+            "cover_brands"
+        ].splitlines()
+        await save_issue_library(
+            session, issue_id, review(result, cover_brands=dict(source="clear", protect=True))
+        )
+    after = await read(factory, issue_id)
+    assert after.values["indicia_publisher"] == choices["indicia_publisher"]
+    assert after.values["cover_brands"] == "" and "cover_brands" in after.protected_fields
+    async with factory() as session:
+        assert not (await session.scalars(query, {"id": issue_id})).all()
+
+
+async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        original = await read(factory, issue_id)
+        edits = {
+            "title": "New title",
+            "indicia_publisher": "Printed Corp.",
+            "cover_brands": "Logo A\nLogo B",
+        }
+        draft = review(
+            original,
+            **{
+                key: dict(source="custom", value=value, protect=True)
+                for key, value in edits.items()
+            },
+        )
+        async with factory() as session:
+            preview = (await prepare_file_metadata(session, issue_id, editor=draft)).preview
+        assert preview.ready
+        await write_file_metadata(
+            factory,
+            issue_id,
+            preview.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=draft,
+        )
+        result = await read(factory, issue_id)
+        assert edits.items() <= result.values.items()
+        with ZipFile(path) as archive:
+            for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                data = archive.read(name)
+                assert (
+                    b"New title" in data and b"Printed Corp." not in data and b"Logo A" not in data
+                )

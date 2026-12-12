@@ -7,6 +7,7 @@ from datetime import date  # noqa: TC003 - SQLAlchemy needs this at runtime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     Float,
     ForeignKey,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy import (
     Enum as SQLAlchemyEnum,
@@ -108,6 +110,20 @@ class IssueStatus(enum.StrEnum):
     SKIPPED = "skipped"
 
 
+class IssueCoverBrand(Base, IdentityMixin, TimestampMixin):
+    """An ordered label on this issue's cover, not a publisher or imprint."""
+
+    __tablename__ = "issue_cover_brands"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "position", name="uq_issue_cover_brand_position"),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_cover_brand_position"),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    position: Mapped[int]
+    name: Mapped[str] = mapped_column(String(255))
+
+
 class Issue(Base, IdentityMixin, TimestampMixin):
     __tablename__ = "issues"
     __table_args__ = (
@@ -158,6 +174,7 @@ class Issue(Base, IdentityMixin, TimestampMixin):
     page_count: Mapped[int | None] = mapped_column(Integer)
     page_count_milli: Mapped[int | None] = mapped_column(Integer)
     page_count_uncertain: Mapped[bool | None]
+    indicia_publisher: Mapped[str | None] = mapped_column(String(255))
 
     content_rating: Mapped[str | None] = mapped_column(String(128))
     age_classification: Mapped[str | None] = mapped_column(String(32))

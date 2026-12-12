@@ -108,6 +108,37 @@ async def test_local_gcd_catalog_pages_preserve_precision_and_uncertainty(
         assert profile.page_count is None
 
 
+async def test_gcd_indicia_uses_exact_issue_active_names_and_all_brands(tmp_path):
+    from pullbox.services.issue_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_issue ADD COLUMN indicia_publisher_id INTEGER;
+            ALTER TABLE gcd_issue ADD COLUMN no_brand INTEGER;
+            ALTER TABLE gcd_issue ADD COLUMN indicia_pub_not_printed INTEGER;
+            CREATE TABLE gcd_indicia_publisher(id INTEGER PRIMARY KEY, name TEXT, deleted INTEGER);
+            CREATE TABLE gcd_issue_brand_emblem(
+                id INTEGER PRIMARY KEY, issue_id INTEGER, brand_id INTEGER);
+            CREATE TABLE gcd_brand(id INTEGER PRIMARY KEY, name TEXT, deleted INTEGER);
+            INSERT INTO gcd_indicia_publisher VALUES (16, 'Marvel Publishing Inc.', 0);
+            INSERT INTO gcd_brand VALUES (5218, 'Marvel [in horizontal box]', 0),
+                (10, 'Second, Inc.', 0), (2, 'Deleted', 1), (3, 'Other issue', 0);
+            INSERT INTO gcd_issue_brand_emblem VALUES (2, 10, 10), (1, 10, 5218),
+                (3, 10, 2), (4, 11, 3);
+            UPDATE gcd_issue SET indicia_publisher_id=16, no_brand=0 WHERE id=10;
+        """)
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    values = _values((await adapter.issue("10")).data)
+    assert values["indicia_publisher"] == "Marvel Publishing Inc."
+    assert values["cover_brands"] == "Marvel [in horizontal box]\nSecond, Inc."
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET no_brand=1, indicia_pub_not_printed=1 WHERE id=10")
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    values = _values((await adapter.issue("10")).data)
+    assert "cover_brands" not in values and "indicia_publisher" not in values
+
+
 async def test_gcd_local_publication_date_preserves_printed_wording(tmp_path):
     from pullbox.services.issue_editor_sources import _values
 

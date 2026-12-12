@@ -39,6 +39,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     rows,
     with_page_certainty,
 )
+from pullbox.providers.metadata.gcd_publication_details import local_publication_details
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
     MetadataPage,
@@ -435,7 +436,17 @@ class GcdLocalSource:
                     continue
                 value = literal_column(f"gcd_issue.{name}", type_=String())
                 query = query.add_columns(case((func.length(value) <= limit, value)).label(name))
-            for flag in ("no_isbn", "no_barcode", "page_count_uncertain"):
+            if "indicia_publisher_id" in columns:
+                query = query.add_columns(
+                    literal_column("gcd_issue.indicia_publisher_id").label("indicia_publisher_id")
+                )
+            for flag in (
+                "no_isbn",
+                "no_barcode",
+                "page_count_uncertain",
+                "indicia_pub_not_printed",
+                "no_brand",
+            ):
                 if flag in columns:
                     query = query.add_columns(
                         (literal_column(f"gcd_issue.{flag}") != 0).label(flag)
@@ -452,6 +463,7 @@ class GcdLocalSource:
             profile = _issue(found[0], self.snapshot, credits.get(identifier))
             row = dict(found[0])
             profile.edition_choices = gcd_choices(row)
+            local_publication_details(db, profile, row)
             profile.publication_date_choice = gcd_publication_date(
                 row.get("publication_date"), row.get("key_date")
             )

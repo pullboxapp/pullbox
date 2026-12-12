@@ -11,6 +11,10 @@ function issueLibraryEditor(id, managed) {
       reason: "Library only. Enter YYYY, YYYY-MM, YYYY-MM-DD or the printed wording, such as December 2009."},
     {key: "store_date", label: "Store date", input_type: "date"},
     {key: "content_rating", label: "Content rating", input_type: "text", max_length: 128},
+    {key: "indicia_publisher", label: "Indicia publisher", input_type: "text", max_length: 255,
+      reason: "Library only. The publisher named in the legal notice inside this issue, not the series publisher."},
+    {key: "cover_brands", label: "Cover brands", input_type: "textarea", max_length: 32767,
+      reason: "Library only. Enter one brand or logo per line, in cover order."},
     {key: "isbn", label: "ISBN", input_type: "text", max_length: 40},
     {key: "upc", label: "UPC", input_type: "text", max_length: 40},
     {key: "gtin", label: "GTIN", input_type: "text", max_length: 40},
@@ -185,7 +189,8 @@ function issueLibraryEditor(id, managed) {
       const body = this.payload();
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || Object.keys(body.edits).every(key =>
-        key === "publication_date" || (key === "page_count" && this.libraryOnlyPages()));
+        ["publication_date", "indicia_publisher", "cover_brands"].includes(key)
+        || (key === "page_count" && this.libraryOnlyPages()));
       const generation = this.generation;
       const original = this.original;
       try {

@@ -132,11 +132,16 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
         with closing(sqlite3.connect(backup)) as db, db:
             db.execute(
                 "UPDATE issues SET page_count_milli=32125, page_count_uncertain=1, "
+                "indicia_publisher='Marvel Publishing Inc.', "
                 "content_rating='Parental Advisory', "
                 "age_classification='Mature', "
                 "publication_date='December 2009', publication_date_iso='2009-12', "
                 "publication_date_precision='month', publication_date_uncertain=0 "
                 "WHERE id=83"
+            )
+            db.execute(
+                "INSERT INTO issue_cover_brands(issue_id,position,name) "
+                "VALUES(83,0,'Marvel [in horizontal box]'),(83,1,'Second, Inc.')"
             )
             db.execute(
                 "INSERT INTO issue_editions(id,issue_id,edition_key) VALUES (1,83,'library')"
@@ -160,11 +165,12 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 73
+    assert len(report["verified_tables"]) == 74
+    assert report["verified_tables"]["issue_cover_brands"] == (0 if old_layout else 2)
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "v9d01234fabc"
+        assert report["upgrade"]["revision"] == "w0e12345abcd"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

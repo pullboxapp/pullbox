@@ -9,6 +9,7 @@ from pullbox.core.exceptions import NotFoundError
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueCoverBrand
 from pullbox.models.metadata_baseline import IssueMetadataBaseline, SeriesMetadataBaseline
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
@@ -251,11 +252,25 @@ async def read_series_refresh_state(
             if payload and any(f'"{key}"' in payload for key in EDITION_FIELDS)
         ],
     )
+    branded = [issue.id for issue, _, payload in members if payload and '"cover_brands"' in payload]
+    brands: dict[int, list[str]] = {}
+    if branded:
+        brand_rows = await session.execute(
+            select(IssueCoverBrand.issue_id, IssueCoverBrand.name)
+            .where(IssueCoverBrand.issue_id.in_(branded))
+            .order_by(IssueCoverBrand.issue_id, IssueCoverBrand.position)
+        )
+        for owner, label in brand_rows:
+            brands.setdefault(owner, []).append(label)
     issues = []
     for issue, issue_revision, issue_payload in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
         if previous:
+            if (tuple(brands.get(issue.id, ())) or None) != previous.values.cover_brands:
+                raise ValueError(
+                    "Cover brands no longer match the saved issue. Review before saving."
+                )
             selected = editions.get(issue.id, {})
             if selected != accepted_edition(previous):
                 raise ValueError(
@@ -281,6 +296,8 @@ async def read_series_refresh_state(
             issue_number_text=issue.effective_issue_number_text,
             cover_date=issue.release_date,
             publication_date=issue.publication_date,
+            indicia_publisher=issue.indicia_publisher,
+            cover_brands=brands.get(issue.id),
             store_date=issue.store_date,
             page_count=issue.catalog_pages,
             image_url=issue.cover_url,

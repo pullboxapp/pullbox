@@ -223,6 +223,15 @@ of one library value, with one origin and refresh lock. Older rows need no
 conversion. Only an exact whole count can populate XML PageCount. Never use
 catalog counts as physical reader page counts or story offsets.
 
+### M2 indicia publisher and cover brands
+
+`issues.indicia_publisher` holds the accepted publisher named inside the issue.
+`issue_cover_brands` holds the issue's ordered cover labels, one per position.
+Neither field changes the series publisher, an imprint, or an archive. Their
+source and refresh protection are independent. Migration `w0e12345abcd` leaves
+existing issues unset. Only exact issue detail comparisons offer GCD Local
+and GCD API choices; an absent field is not a reason to clear a selection.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

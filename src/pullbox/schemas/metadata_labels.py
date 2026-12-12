@@ -21,6 +21,13 @@ def _labels(values: tuple[str, ...]) -> tuple[str, ...]:
     return _distinct_lines(values)
 
 
+type CoverBrands = Annotated[
+    tuple[Annotated[str, Field(min_length=1, max_length=255)], ...],
+    Field(min_length=1, max_length=128),
+    AfterValidator(_distinct_lines),
+]
+
+
 type IssueLabels = Annotated[
     tuple[Annotated[str, Field(min_length=1, max_length=255)], ...],
     Field(min_length=1, max_length=128),

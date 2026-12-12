@@ -197,6 +197,8 @@ or a stale link does not produce an issue shortcut.
 | --- | --- | --- | --- | --- |
 | Issue title | Bounded text | Title | Single Stories/Story when not separately reviewed | Editing the issue title does not replace an anthology's contents. |
 | Story titles | Up to 128 distinct titles, one per line | No native equivalent | Stories/Story | Reorder or correct the contents without renaming the issue. Retained titles keep their IDs. New or renamed titles receive no ID. |
+| Indicia publisher | One printable name, up to 255 characters | None | None | Library only. The legal publisher printed inside this issue is independent of the series publisher and imprint. |
+| Cover brands | Up to 128 distinct names, one per line, up to 255 characters each | None | None | Library only. Keeps the list in the selected order, with a single saved source and lock. Commas are part of a name. |
 | Summary | Bounded text | Summary | Summary | Editable |
 | Review, scan information | Separate multiline text fields, up to 20,000 characters each | Review, ScanInformation | No native equivalent | Choose a library or ComicInfo value, enter text, or explicitly clear. Neither field changes the summary, Notes, or MetronInfo. |
 | Main character or team | One printable name, up to 255 characters | MainCharacterOrTeam | No native equivalent | A comma can be part of the name. Does not change the character/team lists or their IDs. |

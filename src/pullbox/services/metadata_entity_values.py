@@ -37,6 +37,7 @@ def apply_issue_metadata_values(issue: Issue, values: MetadataValues) -> None:
     issue.release_date, issue.store_date = values.cover_date, values.store_date
     printed = parse_publication_date(values.publication_date) if values.publication_date else None
     issue.publication_date = values.publication_date
+    issue.indicia_publisher = values.indicia_publisher
     issue.publication_date_iso = printed.iso if printed else None
     issue.publication_date_precision = printed.precision if printed else None
     issue.publication_date_uncertain = printed.uncertain if printed else None

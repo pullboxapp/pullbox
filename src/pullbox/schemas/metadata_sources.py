@@ -14,6 +14,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.schemas.metadata_credits import MetadataCredits
+from pullbox.schemas.metadata_labels import CoverBrands
 
 
 class MetadataDomain(enum.StrEnum):
@@ -267,6 +268,10 @@ class ProviderIssueRead(BaseModel):
     publication_date_choice: str | None = Field(
         default=None, max_length=255, exclude_if=lambda v: v is None
     )
+    indicia_publisher: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
+    cover_brands: CoverBrands | None = Field(default=None, exclude_if=lambda v: v is None)
     store_date: date | None = None
     page_count: int | None = None
     page_count_choice: str | None = Field(

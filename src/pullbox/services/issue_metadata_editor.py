@@ -40,6 +40,7 @@ from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
     LIBRARY_ISSUE_FIELDS,
+    LIBRARY_ONLY_FIELDS,
     EditableIssueField,
     EditorXmlField,
     IssueMetadataEdit,
@@ -313,6 +314,21 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "indicia_publisher":
+        try:
+            return MetadataValues(indicia_publisher=text).indicia_publisher
+        except ValidationError:
+            raise IssueMetadataEditError(
+                "Enter one indicia publisher of up to 255 printable characters."
+            ) from None
+    if field == "cover_brands":
+        try:
+            return MetadataValues(cover_brands=tuple(text.split("\n"))).cover_brands
+        except ValidationError:
+            raise IssueMetadataEditError(
+                "Enter up to 128 distinct cover brands, one per line. "
+                "Use up to 255 printable characters per name."
+            ) from None
     if field == "publication_date":
         try:
             return MetadataValues(publication_date=text).publication_date
@@ -587,8 +603,9 @@ def prepare_issue_editor(
             effective["age_rating"] = IssueMetadataEdit(source="custom", value=projection.value)
             rating = rating.model_copy(update={"xml_choice": projection})
     values["content_rating"] = rating
-    if publication := review.edits.get("publication_date"):
-        apply_library_field(metadata, "publication_date", publication, values, origins)
+    for key, library_edit in review.edits.items():
+        if key in LIBRARY_ONLY_FIELDS:
+            apply_library_field(metadata, key, library_edit, values, origins)
     native_barcodes: dict[str, object] = {}
     ci, mi = preserved_roots(files, allow_price_review=True)
     links: DocumentLinks | None = None

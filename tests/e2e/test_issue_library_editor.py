@@ -72,6 +72,31 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_indicia_and_brands_reopen_as_independent_library_fields(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    publisher = dialog.get_by_label("New Indicia publisher", exact=True)
+    brands = dialog.get_by_label("New Cover brands", exact=True)
+    publisher.fill("Marvel Publishing Inc.")
+    brands.fill("Marvel [in horizontal box]\nSecond, Inc.")
+    protect = dialog.get_by_role("button", name="Protect Cover brands from refresh")
+    protect.click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(publisher).to_have_value("Marvel Publishing Inc.")
+    expect(brands).to_have_value("Marvel [in horizontal box]\nSecond, Inc.")
+    expect(brands).to_be_disabled()
+    protect.click()
+    brands.clear()
+    publisher.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+
+
 def test_catalog_pages_display_uncertainty_and_reopen(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
@@ -220,8 +245,16 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "prices": "2.99 USD",
                             "upc": "75960605963804111",
                             "content_rating": "Parental Advisory",
+                            "indicia_publisher": "Marvel Publishing Inc.",
+                            "cover_brands": "Marvel [in horizontal box]",
                         },
-                        "proofs": {"prices": proof, "upc": "b" * 64, "content_rating": "d" * 64},
+                        "proofs": {
+                            "prices": proof,
+                            "upc": "b" * 64,
+                            "content_rating": "d" * 64,
+                            "indicia_publisher": "e" * 64,
+                            "cover_brands": "f" * 64,
+                        },
                     }
                 ],
                 "can_fetch": False,
@@ -239,6 +272,8 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     for name, prefix, value in (
         ("Content rating", "GCD Local", "Parental Advisory"),
+        ("Indicia publisher", "GCD Local", "Marvel Publishing Inc."),
+        ("Cover brands", "GCD Local", "Marvel [in horizontal box]"),
         ("UPC", label, "75960605963804111"),
         ("Cover prices", label, "2.99 USD"),
     ):
@@ -254,6 +289,8 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
         dialog.get_by_role("button", name="Save changes").click()
     edits = sent.value.post_data_json["edits"]
     assert edits["prices"]["selection"] == {"source": "gcd_local", "proof": proof}
+    assert edits["indicia_publisher"]["selection"] == {"source": "gcd_local", "proof": "e" * 64}
+    assert edits["cover_brands"]["selection"] == {"source": "gcd_local", "proof": "f" * 64}
     assert "selection" not in edits["upc"]
 
 
