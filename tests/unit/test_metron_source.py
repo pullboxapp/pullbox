@@ -320,6 +320,40 @@ async def test_metron_content_rating_uses_only_the_label_not_community_scores(ra
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        (
+            {"upc": "036000291452 00111", "price": "3.990", "price_currency": "USD"},
+            {"prices": "3.990 USD", "upc": "036000291452 00111", "gtin": "036000291452"},
+        ),
+        (
+            {"isbn": "0-306-40615-2", "price": "0.00", "price_currency": "CAD"},
+            {"isbn": "0-306-40615-2", "gtin": "9780306406157", "prices": "0.00 CAD"},
+        ),
+        (
+            {"isbn": "0-306-40615-2", "upc": "036000291452"},
+            {"isbn": "0-306-40615-2", "upc": "036000291452"},
+        ),
+        ({"variants": [{"upc": "036000291452", "price": "3.99", "price_currency": "USD"}]}, {}),
+        ({"price": "2.99", "upc": "036000291453", "isbn": "bad"}, {}),
+        ({"price": "3.99", "price_currency": "US", "upc": False}, {}),
+    ],
+)
+async def test_metron_edition_choices_preserve_decimals_and_ignore_other_printings(extra, expected):
+    from pullbox.services.issue_editor_sources import _values
+    from pullbox.services.metadata_editions import EDITION_FIELDS
+
+    client = source(lambda _: httpx.Response(200, json={**issue_row(7), **extra}))
+    try:
+        result = await client.issue("7")
+        assert result.status is SourceStatus.OK
+        values = _values(result.data)
+        assert {k: v for k, v in values.items() if k in EDITION_FIELDS} == expected
+    finally:
+        await client.close()
+
+
 async def test_story_arc_search_details_and_members_are_not_claimed_as_reading_order():
     def handle(request):
         if request.url.path.endswith("issue_list/"):

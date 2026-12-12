@@ -72,6 +72,88 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server):
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    values = {
+        "Cover prices": "US 3.99 USD\n4.99 CAD",
+        "ISBN": "0-306-40615-2",
+        "UPC": "036000291452 00111",
+        "GTIN": "036000291452",
+    }
+    for name, value in values.items():
+        dialog.get_by_label("New " + name, exact=True).fill(value)
+    dialog.get_by_role("button", name="Protect UPC from refresh").click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    for name, value in values.items():
+        expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
+    expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
+    assert not errors
+
+
+def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
+    authed_page, seeded_server
+):
+    page = authed_page
+    label = "GCD Local (Direct Edition)"
+    proof = "c" * 64
+    page.route(
+        "**/issues/2/metadata-editor/sources",
+        lambda route: route.fulfill(
+            json={
+                "sources": [
+                    {
+                        "source": "gcd_local",
+                        "label": "GCD Local",
+                        "field_labels": {"prices": label, "upc": label},
+                        "values": {
+                            "prices": "2.99 USD",
+                            "upc": "75960605963804111",
+                            "content_rating": "Parental Advisory",
+                        },
+                        "proofs": {"prices": proof, "upc": "b" * 64, "content_rating": "d" * 64},
+                    }
+                ],
+                "can_fetch": False,
+            }
+        ),
+    )
+    page.route(
+        "**/issues/2/metadata-editor/library",
+        lambda route: route.fulfill(
+            json={"revision": "a" * 64, "values": {}, "source_labels": {}, "protected_fields": []}
+        ),
+    )
+    page.goto(f"{seeded_server}/issues/2")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    for name, prefix, value in (
+        ("Content rating", "GCD Local", "Parental Advisory"),
+        ("UPC", label, "75960605963804111"),
+        ("Cover prices", label, "2.99 USD"),
+    ):
+        dialog.get_by_role("button", name=f"Compare {name} sources").click()
+        option = dialog.get_by_role("menuitem", name=f"{prefix}: {value}", exact=True)
+        expect(option).to_be_visible()
+        option.click()
+        expect(dialog.get_by_label(f"New {name}", exact=True)).to_have_value(value)
+    dialog.get_by_label("New UPC", exact=True).fill("036000291452")
+    with page.expect_request(
+        lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
+    ) as sent:
+        dialog.get_by_role("button", name="Save changes").click()
+    edits = sent.value.post_data_json["edits"]
+    assert edits["prices"]["selection"] == {"source": "gcd_local", "proof": proof}
+    assert "selection" not in edits["upc"]
+
+
 def test_reselecting_identical_locked_credits_corrects_the_source(authed_page, seeded_server):
     page = authed_page
     saves = []

@@ -1,0 +1,254 @@
+"""Edition facts are library metadata, not file identity."""
+
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from pullbox.models import Base
+from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import save_issue_library
+from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
+from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
+from tests.integration.metadata_identity.test_series_adoption import (
+    configured_sources,  # noqa: F401
+)
+from tests.integration.metadata_identity.test_series_refresh import seed
+
+
+def custom(value):
+    return {"source": "custom", "value": value, "protect": True}
+
+
+@pytest.mark.parametrize(
+    "origin,label",
+    [("gcd_local", "GCD Local"), ("gcd_api_v2", "GCD API"), ("metron_api", "Metron")],
+)
+async def test_edition_choices_are_signed_and_never_auto_applied(
+    identity_probe_db, monkeypatch, origin, label
+):
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.providers.metadata import gcd_api_normalization, metron_normalization
+    from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
+    from pullbox.services import issue_editor_sources
+    from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
+    from tests.integration.metadata_identity.test_issue_refresh import (
+        IssueAdapter,
+        reader,
+        seed_gcd_link,
+    )
+    from tests.unit.test_metadata_discovery import runtime
+
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    source = MetadataSource(origin)
+    if origin == "metron_api":
+        profile = metron_normalization.issue_detail(
+            {
+                "id": 100,
+                "series": {"id": 42},
+                "number": "1",
+                "price": "2.99",
+                "price_currency": "USD",
+                "upc": "75960605963804111",
+                "variants": [],
+            }
+        )
+    else:
+        profile = gcd_api_normalization.issue_detail(
+            {
+                "id": 9000,
+                "series": {"id": 2999},
+                "number": "1",
+                "price": "2.99 USD",
+                "barcode": "75960605963804111",
+                "variant_name": "Direct Edition",
+                "variant_of": None,
+            }
+        )
+        profile = profile.model_copy(update={"source": source})
+    profile = ProviderIssueRead.model_validate_json(profile.model_dump_json())
+    adapter = IssueAdapter(profile)
+
+    async def refresh():
+        async with factory() as session:
+            await refresh_issue_from_sources(
+                session,
+                issue_id,
+                gcd_api_enabled=True,
+                registry=reader(adapter, gcd_api_enabled=True),
+            )
+            await session.commit()
+        return await read(factory, issue_id)
+
+    original = await refresh()
+    assert not original.values["upc"] and not original.values["prices"]
+
+    async def runtimes(*args, **kwargs):
+        return [runtime(source, revision=1)]
+
+    async def detail(self, requested, external_id):
+        assert requested == source and external_id == profile.external_id
+        return MetadataFetch(status=SourceStatus.OK, data=profile)
+
+    monkeypatch.setattr(issue_editor_sources, "load_source_runtime", runtimes)
+    monkeypatch.setattr(issue_editor_sources.MetadataSourceRegistry, "issue", detail)
+    async with factory() as session:
+        comparison = await issue_editor_sources.compare_issue_sources(
+            session, issue_id, remote=origin != "gcd_local", gcd_api_enabled=True
+        )
+    row = comparison.sources[0]
+    assert row.values["prices"] == "2.99 USD"
+    assert row.values["upc"] == "75960605963804111"
+    if origin.startswith("gcd"):
+        assert row.field_labels["upc"] == f"{label} (Direct Edition)"
+        assert row.field_labels["prices"] == f"{label} (Direct Edition)"
+    selected = {
+        key: {
+            "source": "custom",
+            "value": row.values[key],
+            "protect": False,
+            "selection": {"source": origin, "proof": row.proofs[key]},
+        }
+        for key in ("prices", "upc", "gtin")
+    }
+    with pytest.raises(ValueError, match="selected source"):
+        async with factory.begin() as session:
+            await save_issue_library(
+                session,
+                issue_id,
+                review(original, prices={**selected["prices"], "value": "3.99 USD"}),
+            )
+    async with factory.begin() as session:
+        await save_issue_library(session, issue_id, review(original, **selected))
+    reopened = await refresh()
+    for key in selected:
+        assert reopened.source_labels[key] == label and reopened.values[key] == row.values[key]
+    async with factory.begin() as session:
+        manual = await save_issue_library(
+            session, issue_id, review(reopened, prices=custom("3.99 USD"))
+        )
+    assert manual.source_labels["prices"] == "Custom"
+
+
+async def test_edition_without_a_file(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    _, issue_id, _ = await seed(factory)
+    before = await read(factory, issue_id)
+    edits = dict(
+        isbn=custom("0-306-40615-2"),
+        upc=custom("036000291452 00111"),
+        gtin=custom("0036000291452"),
+        prices=custom("US 0.00 USD\nUS 1.50 USD\n2.10 CAD"),
+    )
+    draft = review(before, **edits)
+    async with factory.begin() as session:
+        await save_issue_library(session, issue_id, draft)
+    stored = await read(factory, issue_id)
+    for key, edit in edits.items():
+        assert stored.values[key] == edit["value"]
+        assert stored.source_labels[key] == "Custom" and key in stored.protected_fields
+    editions = Base.metadata.tables["issue_editions"].c
+    codes = Base.metadata.tables["issue_edition_identifiers"].c
+    prices = Base.metadata.tables["issue_edition_prices"].c
+    async with factory() as session:
+        edition = await session.scalar(select(editions.id).where(editions.issue_id == issue_id))
+        assert (
+            await session.execute(
+                select(codes.scheme, codes.literal, codes.normalized, codes.supplement)
+                .where(codes.issue_edition_id == edition)
+                .order_by(codes.scheme)
+            )
+        ).all() == [
+            ("gtin", "0036000291452", "0036000291452", None),
+            ("isbn", "0-306-40615-2", "9780306406157", None),
+            ("upc", "036000291452 00111", "036000291452", "00111"),
+        ]
+        assert (
+            await session.execute(
+                select(prices.country, prices.amount, prices.currency)
+                .where(prices.issue_edition_id == edition)
+                .order_by(prices.position)
+            )
+        ).all() == [("US", "0.00", "USD"), ("US", "1.50", "USD"), (None, "2.10", "CAD")]
+    with pytest.raises(ValueError, match="changed"):
+        async with factory.begin() as session:
+            await save_issue_library(session, issue_id, draft)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session, issue_id, review(stored, prices={"source": "clear", "protect": True})
+        )
+    async with factory() as session:
+        assert not (await session.scalars(select(prices.id))).all()
+        assert len((await session.scalars(select(codes.id))).all()) == 3
+    after = await read(factory, issue_id)
+    assert not after.values["prices"] and "prices" in after.protected_fields
+
+
+async def test_invalid_edition_is_atomic_and_file_safe(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        original = await read(factory, issue_id)
+        before = path.read_bytes()
+        for edits in (
+            dict(upc=custom("036000291452"), gtin=custom("042100005264")),
+            dict(isbn=custom("0-306-40615-3")),
+            dict(prices=custom("USD 1.50")),
+            dict(prices=custom("US 1.20\nUS NaN")),
+        ):
+            with pytest.raises(ValueError):
+                async with factory.begin() as session:
+                    await save_issue_library(session, issue_id, review(original, **edits))
+        assert (await read(factory, issue_id)).revision == original.revision
+        request = review(original, prices=custom("3.99 USD"))
+        async with factory() as session:
+            with pytest.raises(ValueError, match="country"):
+                await prepare_file_metadata(session, issue_id, editor=request)
+        assert path.read_bytes() == before
+
+
+async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        before = await read(factory, issue_id)
+        request = review(
+            before,
+            prices=custom("US 3.990 USD\nCA 0 CAD"),
+            isbn=custom("0-306-40615-2"),
+            upc=custom("036000291452 00111"),
+            gtin=custom("036000291452"),
+        )
+        async with factory() as session:
+            preview = (await prepare_file_metadata(session, issue_id, editor=request)).preview
+        assert preview.ready
+        await write_file_metadata(
+            factory,
+            issue_id,
+            preview.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=request,
+        )
+        ci, mi = documents(path)
+        assert ci.findtext("GTIN") == "036000291452"
+        assert (
+            mi.findtext("GTIN/ISBN") == "0-306-40615-2"
+            and mi.findtext("GTIN/UPC") == "036000291452 00111"
+        )
+        assert [(n.attrib, n.text) for n in mi.findall("Prices/Price")] == [
+            ({"country": "US"}, "3.990"),
+            ({"country": "CA"}, "0"),
+        ]
+        stored = await read(factory, issue_id)
+        assert stored.values["prices"] == "US 3.990 USD\nCA 0 CAD"
+        async with factory() as session:
+            reopened = (
+                await prepare_file_metadata(session, issue_id, editor=review(stored))
+            ).preview
+            assert reopened.ready and not reopened.conflicts

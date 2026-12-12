@@ -34,12 +34,20 @@ def _expand_upce(symbol: str) -> str:
     return body + symbol[-1]
 
 
+_UPC = re.compile(r"([0-9]{12}|0[0-9]{7})(?:[ +\-]?([0-9]{2}|[0-9]{5}))?")
+
+
+def upc_supplement(value: str) -> str | None:
+    match = _UPC.fullmatch(value)
+    return match[2] if match else None
+
+
 def barcode_gtin(field: str, value: object) -> str | None:
     """Return the comparable retail number, without altering the original display text."""
     if not isinstance(value, str) or len(value) > 40 or value != value.strip():
         return None
     if field == "upc":
-        match = re.fullmatch(r"([0-9]{12}|0[0-9]{7})(?:[ +\-]?(?:[0-9]{2}|[0-9]{5}))?", value)
+        match = _UPC.fullmatch(value)
         code = match[1] if match else ""
         if len(code) == 8:
             code = _expand_upce(code)

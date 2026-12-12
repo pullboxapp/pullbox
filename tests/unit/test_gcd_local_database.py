@@ -86,6 +86,35 @@ async def test_issue_content_rating_is_optional_and_lossless(tmp_path, label):
     assert result.issue_number_text == "13a"
 
 
+async def test_gcd_edition_choices_use_only_the_linked_wolverine_printing(tmp_path):
+    from pullbox.services.issue_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        for column in ("price", "variant_name", "barcode", "isbn", "rating"):
+            db.execute(f"ALTER TABLE gcd_issue ADD COLUMN {column} TEXT")
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN no_isbn INTEGER DEFAULT 0")
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN no_barcode INTEGER DEFAULT 0")
+        db.execute("UPDATE gcd_issue SET isbn='0-306-40615-2', no_isbn=1 WHERE id=10")
+        db.execute(
+            "UPDATE gcd_issue SET price='2.99 USD', variant_name='Direct Edition', "
+            "barcode='75960605963804111', rating='Parental Advisory' WHERE id=10"
+        )
+        db.execute(
+            "UPDATE gcd_issue SET price='3.99 USD; 3.99 CAD', variant_name='Newsstand', "
+            "barcode='07480803238912' WHERE id=13"
+        )
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    row = (await adapter.issue("10")).data
+    choices = _values(row)
+    assert choices["prices"] == "2.99 USD"
+    assert choices["upc"] == "75960605963804111"
+    assert choices["gtin"] == "759606059638"
+    assert "isbn" not in choices and choices["content_rating"] == "Parental Advisory"
+    assert row.edition_choices.label == "Direct Edition"
+    assert (await adapter.issue("13")).data is None
+
+
 async def test_gcd_pages_are_complete_stable_and_search_input_is_bound(tmp_path):
     path = gcd_dump(tmp_path / "gcd.db")
     with closing(sqlite3.connect(path)) as db, db:

@@ -350,7 +350,7 @@ class GcdApiV2Source:
     async def issue(
         self, external_id: str, *, validator: str | None = None
     ) -> MetadataFetch[ProviderIssueRead]:
-        return await self._detail("issues", external_id, normalize.issue)
+        return await self._detail("issues", external_id, normalize.issue_detail)
 
     async def story_arc(
         self, external_id: str, *, validator: str | None = None

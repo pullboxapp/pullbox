@@ -15,6 +15,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
     MetadataSource,
 )
+from pullbox.providers.metadata.edition_choices import metron_choices
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
@@ -245,6 +246,12 @@ def issue(value: object) -> ProviderIssueRead:
         cross_identities=_crosswalks(row, MetadataEntityKind.ISSUE),
         source_updated_at=_updated(row.get("modified")),
     )
+
+
+def issue_detail(value: object) -> ProviderIssueRead:
+    result = issue(value)
+    result.edition_choices = metron_choices(object_row(value))
+    return result
 
 
 def story_arc(value: object) -> ProviderStoryArcRead:

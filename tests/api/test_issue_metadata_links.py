@@ -404,6 +404,11 @@ async def test_verified_metron_content_rating_selection_preserves_source_and_cla
                     "series": {"id": 42},
                     "number": "50-X",
                     "rating": {"id": 4, "name": "Mature"},
+                    "isbn": "0-306-40615-2",
+                    "variants": [{"id": 456}],
+                    "upc": "036000291452",
+                    "price": "3.99",
+                    "price_currency": "USD",
                     "average_rating": "4.5",
                 }
             ),
@@ -416,6 +421,7 @@ async def test_verified_metron_content_rating_selection_preserves_source_and_cla
     fetched = await client.post(editor + "/sources", json={}, headers=csrf(client))
     row = fetched.json()["sources"][0]
     assert row["values"]["content_rating"] == "Mature"
+    assert not (row["values"].keys() & {"isbn", "upc", "gtin", "prices"})
     edit = {
         "source": "custom",
         "value": "Mature",

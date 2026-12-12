@@ -10,6 +10,7 @@ from typing import cast
 from pullbox.core.edition_evidence import EditionPrinting, GcdEditionSeries, text_fact
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
+from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     ProviderSeriesRead,
@@ -143,6 +144,12 @@ def issue(value: object) -> ProviderIssueRead:
         resource_url=f"https://www.comics.org/issue/{identifier}/",
         source_updated_at=_updated(row.get("modified")),
     )
+
+
+def issue_detail(value: object) -> ProviderIssueRead:
+    result = issue(value)
+    result.edition_choices = gcd_choices(object_row(value))
+    return result
 
 
 def story_arc(value: object) -> ProviderStoryArcRead:

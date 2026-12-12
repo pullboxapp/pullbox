@@ -74,6 +74,7 @@ class ComparisonSource(BaseModel):
     notice: str | None = None
     checked_at: datetime | None = None
     values: dict[str, str] = Field(default_factory=dict)
+    field_labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     proofs: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
 
@@ -237,7 +238,20 @@ def provider_content_rating(value: object) -> str | None:
     return value.strip() or None
 
 
+class EditionChoices(BaseModel):
+    """Comparison evidence only, deliberately not fields on MetadataValues."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    label: str | None = Field(default=None, max_length=120)
+    prices: str | None = Field(default=None, max_length=512)
+    isbn: str | None = Field(default=None, max_length=40)
+    upc: str | None = Field(default=None, max_length=40)
+    gtin: str | None = Field(default=None, max_length=14)
+    gtin_from: Literal["ISBN", "UPC"] | None = None
+
+
 class ProviderIssueRead(BaseModel):
+    edition_choices: EditionChoices | None = Field(default=None, exclude_if=lambda v: v is None)
     edition_printing: EditionPrinting | None = Field(default=None, exclude=True)
     credits: MetadataCredits | None = None
     source: MetadataSource

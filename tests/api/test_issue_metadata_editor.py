@@ -369,6 +369,10 @@ async def test_shared_editor_direct_save_is_limited_to_requested_changes(
             "store_date": {**title, "value": "2006-04-12"},
             "page_count": {**title, "value": "32"},
             "credits": {**title, "value": "New Writer | Writer"},
+            "isbn": {**title, "value": "0-306-40615-2"},
+            "upc": {**title, "value": "036000291452 00111"},
+            "gtin": {**title, "value": "036000291452"},
+            "prices": {**title, "value": "US 3.99 USD\nCA 4.99 CAD"},
         }
         body, clean = await preview(edits)
         assert clean["editor_file_revision"] == opened["editor_file_revision"]

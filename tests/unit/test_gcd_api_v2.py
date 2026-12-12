@@ -147,6 +147,47 @@ async def test_gcd_api_content_rating_keeps_only_bounded_printable_text(rating, 
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        (
+            {"barcode": "75960605963804111", "price": "2.99 USD", "variant_name": "Direct Edition"},
+            {"prices": "2.99 USD", "upc": "75960605963804111", "gtin": "759606059638"},
+        ),
+        (
+            {"price": "3.99 USD; 3.99 CAD", "isbn": "0-306-40615-2"},
+            {"prices": "3.99 USD\n3.99 CAD", "isbn": "0-306-40615-2", "gtin": "9780306406157"},
+        ),
+        ({"barcode": "0036000291452"}, {"gtin": "0036000291452"}),
+        (
+            {
+                "barcode": "036000291452",
+                "no_barcode": True,
+                "isbn": "0-306-40615-2",
+                "no_isbn": True,
+            },
+            {},
+        ),
+        ({"barcode": "75960605963804112"}, {"upc": "75960605963804112", "gtin": "759606059638"}),
+        ({"price": "2.99 USD; ?", "barcode": "75960605963904111", "isbn": "bad"}, {}),
+        ({"price": "$2.99", "barcode": 759606059638, "isbn": False}, {}),
+        ({"variant_of": 12, "barcode": "07480803238912", "price": "3.99 USD"}, {}),
+    ],
+)
+async def test_gcd_api_edition_choices_are_exact_and_optional(extra, expected):
+    from pullbox.services.issue_editor_sources import _values
+    from pullbox.services.metadata_editions import EDITION_FIELDS
+
+    client = source(lambda _: httpx.Response(200, json={**issue_row(), **extra}))
+    try:
+        result = await client.issue("765609")
+        assert result.status is SourceStatus.OK
+        values = _values(result.data)
+        assert {k: v for k, v in values.items() if k in EDITION_FIELDS} == expected
+    finally:
+        await client.close()
+
+
 async def test_full_dates_are_distinct_and_fractional_page_counts_stay_unknown():
     row = {
         **issue_row(),

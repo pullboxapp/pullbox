@@ -21,6 +21,7 @@ from pullbox.core.edition_evidence import (
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
+from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
     ISSUE,
@@ -410,14 +411,24 @@ class GcdLocalSource:
 
         def read(db: sqlite3.Connection) -> ProviderIssueRead | None:
             query = issue_query()
-            # Rating is optional on older dumps. Bound it before loading external text.
-            if db.execute(
-                "SELECT 1 FROM pragma_table_info('gcd_issue') WHERE name = 'rating'"
-            ).fetchone():
-                rating = literal_column("gcd_issue.rating", type_=String())
-                query = query.add_columns(
-                    case((func.length(rating) <= 128, rating)).label("rating")
-                )
+            # Only the exact issue lookup needs these optional columns from newer dumps.
+            columns = {r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")}
+            for name, limit in (
+                ("rating", 128),
+                ("variant_name", 120),
+                ("price", 512),
+                ("isbn", 40),
+                ("barcode", 40),
+            ):
+                if name not in columns:
+                    continue
+                value = literal_column(f"gcd_issue.{name}", type_=String())
+                query = query.add_columns(case((func.length(value) <= limit, value)).label(name))
+            for flag in ("no_isbn", "no_barcode"):
+                if flag in columns:
+                    query = query.add_columns(
+                        (literal_column(f"gcd_issue.{flag}") != 0).label(flag)
+                    )
             found = rows(
                 db,
                 query.join(SERIES, SERIES.c.id == ISSUE.c.series_id).where(
@@ -427,7 +438,9 @@ class GcdLocalSource:
             if not found:
                 return None
             credits = read_credits(db, [identifier])
-            return _issue(found[0], self.snapshot, credits.get(identifier))
+            profile = _issue(found[0], self.snapshot, credits.get(identifier))
+            profile.edition_choices = gcd_choices(dict(found[0]))
+            return profile
 
         result = await self._read(read)
         return MetadataFetch(

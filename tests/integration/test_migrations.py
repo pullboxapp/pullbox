@@ -372,6 +372,53 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_edition_migration_projects_only_accepted_snapshot_fields(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "s6a78901cdef")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            _, issue_id = _seed_reader_state_owner(conn, slug="edition")
+            data = {
+                "entity_kind": "issue",
+                "values": {
+                    "isbn": "0-306-40615-2",
+                    "upc": "036000291452 00111",
+                    "prices": [
+                        {"amount": "0.00", "country": "US"},
+                        {"amount": "4.50", "country": "US"},
+                    ],
+                },
+                "origins": [
+                    {"field": "isbn"},
+                    {"field": "upc", "user_override": True},
+                    {"field": "prices", "provider_managed": True},
+                ],
+            }
+            payload = json.dumps(data)
+            conn.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines (issue_id,revision,snapshot_json) "
+                    "VALUES (:issue,7,:payload)"
+                ),
+                {"issue": issue_id, "payload": payload},
+            )
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            assert conn.execute(
+                text("SELECT scheme,normalized,supplement FROM issue_edition_identifiers")
+            ).all() == [("upc", "036000291452", "00111")]
+            assert conn.execute(
+                text("SELECT country,amount,currency FROM issue_edition_prices ORDER BY position")
+            ).all() == [("US", "0.00", None), ("US", "4.50", None)]
+            assert conn.execute(
+                text("SELECT revision,snapshot_json FROM issue_metadata_baselines")
+            ).one() == (7, payload)
+            assert conn.scalar(text("SELECT issue_id FROM issue_editions")) == issue_id
+    finally:
+        engine.dispose()
+
+
 def test_content_rating_backfills_only_accepted_values_and_preserves_xml(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "r5f67890bcde")
@@ -2005,7 +2052,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["s6a78901cdef"]
+        assert script.get_heads() == ["t7b89012defa"]
+        assert script.get_revision("t7b89012defa").down_revision == "s6a78901cdef"
         assert script.get_revision("s6a78901cdef").down_revision == "r5f67890bcde"
         assert script.get_revision("r5f67890bcde").down_revision == "q4e56789abcd"
         assert script.get_revision("q4e56789abcd").down_revision == "p3d456789abc"

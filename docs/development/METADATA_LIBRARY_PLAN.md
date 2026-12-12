@@ -187,6 +187,22 @@ Rating decisions:
   explain the exception and allow unrelated safe changes. Existing conflicts
   between the documents must still go through the paired review workflow.
 
+### M2 edition fields
+
+The `library` row in `issue_editions` identifies an accepted selection, not
+an owned variant or an assertion that the file is the base printing. Store
+ISBN, UPC and GTIN in `issue_edition_identifiers` with the literal, searchable
+retail number and optional UPC supplement. The lookup index is not unique.
+Keep ordered `issue_edition_prices` as exact decimal text with independent
+country and currency columns. Do not compare decimal strings lexically.
+Each scheme and the ordered price list have their own baseline origin and
+lock. The shared baseline transaction writes only changed selections.
+
+Migration `t7b89012defa` projects accepted baseline values, not incidental
+file observations. It does not visit files, change evidence or contact
+providers. Restore the pre-upgrade backup to roll back populated edition data.
+Provider printing resolution and price parsing from provider text are separate.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

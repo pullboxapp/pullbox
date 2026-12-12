@@ -132,10 +132,27 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "UPDATE issues SET content_rating='Parental Advisory', age_classification='Mature' "
                 "WHERE id=83"
             )
+            db.execute(
+                "INSERT INTO issue_editions(id,issue_id,edition_key) VALUES (1,83,'library')"
+            )
+            db.execute(
+                "INSERT INTO issue_edition_identifiers"
+                "(issue_edition_id,scheme,literal,normalized,supplement) "
+                "VALUES(1,'upc','036000291452 00111','036000291452','00111')"
+            )
+            db.execute(
+                "INSERT INTO issue_edition_prices"
+                "(issue_edition_id,position,country,amount,currency) "
+                "VALUES(1,0,'US','3.990','USD'),(1,1,NULL,'0.00','CAD')"
+            )
     code, report = run(backup, major)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == (69 if old_layout else 70)
+    assert len(report["verified_tables"]) == (69 if old_layout else 73)
+    if not old_layout:
+        assert report["verified_tables"]["issue_editions"] == 1
+        assert report["verified_tables"]["issue_edition_identifiers"] == 1
+        assert report["verified_tables"]["issue_edition_prices"] == 2
     assert report["verified_tables"]["series"] == 2 and report["verified_tables"]["issues"] == 1
     assert report["next_ids"]["story_arcs"] == 877
     assert report["verified_tables"]["import_files"] == 140

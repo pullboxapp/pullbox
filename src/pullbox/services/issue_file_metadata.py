@@ -733,6 +733,9 @@ _EDITOR_XML_PATHS = {
     "MetronInfo/StoreDate[1]": "store_date",
     "ComicInfo/AgeRating[1]": "content_rating",
     "MetronInfo/AgeRating[1]": "content_rating",
+    "ComicInfo/GTIN[1]": "gtin",
+    "MetronInfo/GTIN[1]/ISBN[1]": "isbn",
+    "MetronInfo/GTIN[1]/UPC[1]": "upc",
     **{f"ComicInfo/{role}[1]": "credits" for role in COMICINFO_ROLES},
 }
 
@@ -758,6 +761,8 @@ def _only_requested_changes(
         return False
     for change in changes:
         field = _EDITOR_XML_PATHS.get(change.field)
+        if re.fullmatch(r"MetronInfo/Prices\[1\]/Price\[\d+\](?:/@country)?", change.field):
+            field = "prices"
         if re.fullmatch(
             r"MetronInfo/Credits\[1\]/Credit\[\d+\]/(?:Creator\[1\]|Roles\[1\]/Role\[\d+\])",
             change.field,

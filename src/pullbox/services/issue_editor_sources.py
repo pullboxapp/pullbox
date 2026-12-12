@@ -22,6 +22,7 @@ from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered
 from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_editor_origins import sign_comparison
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
@@ -32,7 +33,10 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 def _values(profile: ProviderIssueRead) -> dict[str, str]:
     values = {}
     for field in LIBRARY_ISSUE_FIELDS:
-        text = display_editor_value(getattr(profile, field))
+        fields = profile.edition_choices if field in EDITION_FIELDS else profile
+        if fields is None:
+            continue
+        text = display_editor_value(getattr(fields, field))
         if not text:
             continue
         if field == "description" and profile.identity_namespace is IdentityNamespace.GCD:
@@ -42,6 +46,19 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         except ValueError:
             continue
     return values
+
+
+def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead) -> None:
+    row.values = _values(profile)
+    edition = profile.edition_choices
+    if edition is None:
+        return
+    for field in EDITION_FIELDS.intersection(row.values):
+        details = [edition.label] if edition.label else []
+        if field == "gtin" and edition.gtin_from:
+            details.append(f"from {edition.gtin_from}")
+        if details:
+            row.field_labels[field] = f"{row.label} ({', '.join(details)})"
 
 
 async def compare_issue_sources(
@@ -118,7 +135,7 @@ async def compare_issue_sources(
             retry = result.retry_after_seconds
             if row.status == SourceStatus.OK:
                 if result.data and await matches(source, result.data):
-                    row.values = _values(result.data)
+                    _apply_choices(row, result.data)
                     row.checked_at = datetime.now(UTC)
                 else:
                     row.status = SourceStatus.INCOMPATIBLE_RESPONSE
@@ -127,11 +144,8 @@ async def compare_issue_sources(
                 source, reader.runtime[source].policy.revision, external_id
             )
             if cached and await matches(source, cached[1]):
-                row.checked_at, row.values, row.status = (
-                    cached[0],
-                    _values(cached[1]),
-                    SourceStatus.OK,
-                )
+                row.checked_at, row.status = cached[0], SourceStatus.OK
+                _apply_choices(row, cached[1])
         if row.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
             row.notice = (
                 source_access_detail(

@@ -317,6 +317,8 @@ def apply_prices(mi: ET.Element, entries: tuple[IssuePriceEntry, ...]) -> None:
         retained[node.get("country"), (node.text or "").strip(" \t\r\n")].append(node)
         parent.remove(node)
     for entry in entries:
+        if not entry.country:
+            raise ArchiveMetadataRenderError("invalid_choice", "Prices")
         matches = retained[entry.country, entry.amount]
         if matches:
             parent.append(matches.popleft())

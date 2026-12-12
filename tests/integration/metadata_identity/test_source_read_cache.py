@@ -1,6 +1,8 @@
 """Durable source response reuse never stands in for identity verification."""
 
 import asyncio
+import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,7 +11,9 @@ from sqlalchemy import func, select, update
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.schemas.metadata_sources import (
+    EditionChoices,
     MetadataFetch,
+    ProviderIssueRead,
     ProviderSeriesRead,
     SourceCapability,
     SourceStatus,
@@ -76,6 +80,56 @@ async def test_restart_reuses_snapshot_then_revalidates_outside_transactions(ide
         row = await session.scalar(select(Entry))
         assert row.fetched_at == now
         assert row.provider_name == "metron_api"
+
+
+async def test_metron_issue_refresh_upgrades_pre_edition_snapshot_once(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    cache = MetadataReadCache(factory)
+    source = Source.METRON_API
+    operation = SourceCapability.ISSUE_DETAILS
+    model = MetadataFetch[ProviderIssueRead]
+    profile = ProviderIssueRead(
+        source=source,
+        identity_namespace=source.identity_namespace,
+        external_id="42",
+        series_external_id="1",
+        issue_number_text="41",
+    )
+    old = model(status=SourceStatus.OK, validator=MODIFIED, data=profile)
+    request = {
+        "source": source.value,
+        "revision": 1,
+        "operation": operation.value,
+        "external_id": "42",
+        "page": 1,
+    }
+    key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    await cache._store(source, key, request, old.model_dump_json().encode(), datetime.now(UTC))
+    calls = []
+
+    async def load(validator):
+        calls.append(validator)
+        if validator:
+            return model(status=SourceStatus.NOT_MODIFIED, validator=validator)
+        profile.edition_choices = EditionChoices(prices="2.99 USD")
+        return model(status=SourceStatus.OK, validator=MODIFIED, data=profile)
+
+    for _ in range(2):
+        await cache.get(
+            source,
+            1,
+            operation,
+            "42",
+            1,
+            model,
+            load,
+            lambda row: None,
+            conditional=True,
+            revalidate=True,
+        )
+    assert calls == [None, MODIFIED]
+    cached = await cache.peek_issue(source, 1, "42")
+    assert cached[1].edition_choices.prices == "2.99 USD"
 
 
 async def test_editor_peek_only_returns_an_existing_exact_series_response(identity_probe_db):

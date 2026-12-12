@@ -22,6 +22,7 @@ from pullbox.models.metadata_baseline import (
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, write_editions
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
 _MODELS: dict[
@@ -230,6 +231,7 @@ async def _save_group(
             )
     additions = []
     results = []
+    edition_changes = {}
     for item, payload in group:
         row = saved.get(item.local_id)
         if (row.revision if row else 0) != item.expected_revision or set(
@@ -238,6 +240,13 @@ async def _save_group(
             raise MetadataBaselineConflictError(
                 "Metadata baseline or verified identities changed. Reload before retrying."
             )
+        if kind is MetadataEntityKind.ISSUE:
+            new = accepted_edition(item.snapshot)
+            old = {}
+            if row and any(f'"{field}"' in row.snapshot_json for field in EDITION_FIELDS):
+                old = accepted_edition(MetadataSnapshot.model_validate_json(row.snapshot_json))
+            if old != new:
+                edition_changes[item.local_id] = old, new
         values = {
             key: item.local_id,
             "revision": item.expected_revision + 1,
@@ -256,4 +265,5 @@ async def _save_group(
         )
     if additions:
         await session.execute(insert(table), additions)
+    await write_editions(session, edition_changes)
     return results

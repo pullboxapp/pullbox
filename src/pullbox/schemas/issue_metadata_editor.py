@@ -162,6 +162,10 @@ LIBRARY_ISSUE_FIELDS = (
     "page_count",
     "credits",
     "content_rating",
+    "isbn",
+    "upc",
+    "gtin",
+    "prices",
 )
 
 
@@ -268,8 +272,13 @@ class IssueMetadataEditorReview(BaseModel):
                 if not isinstance(edit.value, tuple) or not isinstance(edit.value[0], IssueWebLink):
                     raise ValueError("Enter reference links and an optional primary designation.")
             elif field == "prices":
-                if not isinstance(edit.value, tuple) or not isinstance(
-                    edit.value[0], IssuePriceEntry
+                if edit.protect is not None and isinstance(edit.value, str):
+                    continue
+                if (
+                    not isinstance(edit.value, tuple)
+                    or not isinstance(edit.value[0], IssuePriceEntry)
+                    or edit.protect is not None
+                    or any(not p.country or p.currency for p in edit.value)
                 ):
                     raise ValueError(
                         "Enter the two-letter country code and decimal amount for each price"

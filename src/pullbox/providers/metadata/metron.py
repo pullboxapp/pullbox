@@ -480,7 +480,7 @@ class MetronSource:
     async def issue(
         self, external_id: str, *, validator: str | None = None
     ) -> MetadataFetch[ProviderIssueRead]:
-        return await self._detail("issue", external_id, normalize.issue, validator)
+        return await self._detail("issue", external_id, normalize.issue_detail, validator)
 
     async def story_arc(
         self, external_id: str, *, validator: str | None = None

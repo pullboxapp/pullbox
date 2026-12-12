@@ -83,7 +83,7 @@ function metadataEditorControls(endpoint, entity) {
     },
     providerChoices(name) {
       return this.compared.map(row => ({
-        key: row.source, label: row.label, value: row.values[name],
+        key: row.source, label: row.field_labels?.[name] || row.label, value: row.values[name],
         selection: row.proofs?.[name] ? {source: row.source, proof: row.proofs[name]} : null,
       }))
         .filter(option => option.value != null && option.value !== "");

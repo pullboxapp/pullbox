@@ -215,15 +215,16 @@ def render_archive_metadata(
             if not reviewed:
                 raise ArchiveMetadataRenderError("label_override_changed", tag)
             set_text(mi, tag, desired)
-    if "prices" in protected:
+    if "prices" in protected and all(p.country for p in issue.values.prices or ()):
+        xml_prices = tuple(p.xml_price() for p in issue.values.prices or ()) or None
         try:
             prices = embedded_prices(mi)
         except ValueError as exc:
             raise ArchiveMetadataRenderError("label_override_changed", "Prices") from exc
         if "prices" in reviewed_xml_fields:
-            if prices != issue.values.prices or not prices:
-                apply_prices(mi, issue.values.prices or ())
-        elif prices != issue.values.prices:
+            if prices != xml_prices or not prices:
+                apply_prices(mi, xml_prices or ())
+        elif prices != xml_prices:
             raise ArchiveMetadataRenderError("label_override_changed", "Prices")
     if "universes" in protected:
         try:

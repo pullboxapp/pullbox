@@ -26,6 +26,7 @@ from pullbox.services.metadata_catalog_checkpoints import (
     read_catalog_checkpoints,
 )
 from pullbox.services.metadata_credits import read_issue_credits
+from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, read_editions
 from pullbox.services.metadata_sources import read_source_policies
 
 SERIES_FIELDS = frozenset(
@@ -242,10 +243,27 @@ async def read_series_refresh_state(
         .all()
     )
     credits = await read_issue_credits(session, [issue.id for issue, _, _ in members])
+    editions = await read_editions(
+        session,
+        [
+            issue.id
+            for issue, _, payload in members
+            if payload and any(f'"{key}"' in payload for key in EDITION_FIELDS)
+        ],
+    )
     issues = []
     for issue, issue_revision, issue_payload in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
+        if previous:
+            selected = editions.get(issue.id, {})
+            if selected != accepted_edition(previous):
+                raise ValueError(
+                    "Edition records no longer match the saved issue. Review before saving."
+                )
+            for key in EDITION_FIELDS:
+                issue_values.pop(key, None)
+            issue_values.update(selected)
         rating = previous.values.content_rating if previous else None
         if not issue.content_rating:
             rating = None

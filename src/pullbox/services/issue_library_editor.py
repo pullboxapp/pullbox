@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.issue_barcodes import barcode_gtin, native_kind
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.models import Issue, Series
@@ -134,6 +135,14 @@ async def save_issue_library(
                 provider_managed=not edit.protect,
                 copied_from=issue_edit_source(state, key, edit, origins.get(key)),
             )
+        if review.edits.keys() & {"gtin", "isbn", "upc"}:
+            gtin = barcode_gtin("gtin", values.get("gtin"))
+            if gtin and (kind := native_kind(gtin)):
+                retail = barcode_gtin(kind, values.get(kind))
+                if retail and gtin.zfill(14) != retail.zfill(14):
+                    raise ValueError(
+                        f"The GTIN and {kind.upper()} disagree. Correct or clear one before saving."
+                    )
         updated = snapshot.model_copy(
             update={
                 "values": MetadataValues.model_validate(values),

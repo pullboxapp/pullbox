@@ -17,6 +17,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
@@ -29,8 +30,6 @@ from pullbox.schemas.metadata_sources import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-
-    from pullbox.core.metadata_identity import MetadataSource
 
 logger = structlog.get_logger(__name__)
 _KIND = "source-read-v1"
@@ -48,6 +47,9 @@ def _address(
         "external_id": identifier,
         "page": page,
     }
+    # A 304 against a pre-edition Metron snapshot would keep omitting price and barcodes.
+    if source is MetadataSource.METRON_API and capability is SourceCapability.ISSUE_DETAILS:
+        request["edition_choices"] = 1
     # A public cache identity, not an authentication or password digest.
     return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest(), request
 

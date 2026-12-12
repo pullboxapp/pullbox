@@ -4,7 +4,8 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. **Library only** is the default. Edit the title, summary, cover date,
-store date, catalog page count, content rating or creator credits. The lock protects a value
+store date, catalog page count, content rating, creator credits, cover prices,
+ISBN, UPC or GTIN. The lock protects a value
 (including a blank) from refresh. Undo restores the saved value without changing
 the lock. Closing with unsaved changes asks whether to discard them.
 
@@ -34,6 +35,34 @@ Adults Only requires confirmation: Adults Only 18+ in ComicInfo.xml describes
 an age limit, while Adult in MetronInfo.xml denotes sexual content. If that
 doesn't fit, choose **Library only**. Unclassified, Teen Plus and Explicit
 have no agreed pair; keep the embedded ratings. Conflicts still require review.
+
+**Cover prices** uses one price per line. Enter a two-letter country before
+the amount, a three-letter currency after it, or both. For example:
+
+```text
+US 3.99 USD
+CA 4.99 CAD
+GB 0.00
+```
+
+For a price without a known country, such as `2.99 USD`, choose **Library only**.
+Pullbox never guesses a country from a currency. A file write needs a country
+on every price and keeps the currency in the library. Repeated countries,
+zero amounts, decimal spelling and order are preserved.
+
+**ISBN**, **UPC** and **GTIN** are text, not issue numbers. Enter the codes
+for the printing you want to record. Pullbox validates the check digits
+and keeps punctuation, leading zeros and UPC supplements. If a GTIN and
+the corresponding ISBN or UPC disagree, correct or clear one before saving.
+An issue link alone does not establish your printing. Pullbox does not
+automatically import a linked provider's barcode or price.
+
+Open the field's dropdown to see choices from the linked GCD Local issue
+and cached provider details. **Fetch provider values** checks GCD API and
+Metron. Check the edition label against your copy before selecting a value.
+Pullbox does not mix in alternate printings. A **GTIN** labeled **from UPC**
+omits the add-on; choosing it does not change **UPC**. Selecting a provider
+value keeps its source, while typing your own value records **Custom**.
 
 For a managed CBZ, the editor also compares eligible ComicInfo.xml and
 MetronInfo.xml values. Choose **Library and comic file** and **Save changes**.
