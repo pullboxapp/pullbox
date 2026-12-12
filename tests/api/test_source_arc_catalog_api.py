@@ -164,16 +164,22 @@ async def test_arc_preview_recovers_one_local_admission_stall(
     def guarded(session, *, gcd_api_enabled):
         gate = admission(session, gcd_api_enabled=gcd_api_enabled)
         begin = gate.factory.begin
+        admit_once = gate._admit_once
+
+        # Quota saves share the transaction factory but are not admission attempts.
+        async def counted_admission(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            return await admit_once(*args, **kwargs)
 
         @asynccontextmanager
         async def stalled_once():
-            nonlocal attempts
-            attempts += 1
             async with begin() as account_session:
                 if attempts == 1:
                     await asyncio.sleep(3)
                 yield account_session
 
+        monkeypatch.setattr(gate, "_admit_once", counted_admission)
         monkeypatch.setattr(gate.factory, "begin", stalled_once)
         return gate
 
