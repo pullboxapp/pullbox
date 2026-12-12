@@ -6,7 +6,7 @@ from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 
-def _label(origin: FieldOrigin) -> str | None:
+def origin_label(origin: FieldOrigin) -> str | None:
     if origin.source is not None:
         return SOURCE_LABELS[origin.source]
     if origin.passive_release is not None:
@@ -37,6 +37,6 @@ def saved_field_sources(state: RefreshEntityState) -> dict[str, str]:
             or current != getattr(baseline.values, origin.field)
         ):
             continue
-        if label := _label(origin):
+        if label := origin_label(origin):
             labels[origin.field] = label
     return labels

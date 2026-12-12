@@ -15,6 +15,7 @@ from pullbox.ui import standalone_shell
         "story-arc-detail.js",
         "series-rescan.js",
         "metadata-sources.js",
+        "metadata-editor.js",
         "series-metadata-links.js",
         "issue-file-metadata.js",
         "series-metadata-editor.js",

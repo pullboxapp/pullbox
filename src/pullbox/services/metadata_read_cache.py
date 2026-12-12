@@ -21,6 +21,7 @@ from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
     ProviderSeriesRead,
+    ProviderStoryArcRead,
     SourceCapability,
     SourceStatus,
 )
@@ -110,13 +111,40 @@ class MetadataReadCache:
     async def peek_series(
         self, source: MetadataSource, revision: int, identifier: str
     ) -> tuple[datetime, ProviderSeriesRead] | None:
+        return await self._peek_detail(
+            source,
+            revision,
+            identifier,
+            SourceCapability.SERIES_DETAILS,
+            MetadataFetch[ProviderSeriesRead],
+        )
+
+    async def peek_story_arc(
+        self, source: MetadataSource, revision: int, identifier: str
+    ) -> tuple[datetime, ProviderStoryArcRead] | None:
+        return await self._peek_detail(
+            source,
+            revision,
+            identifier,
+            SourceCapability.STORY_ARC_DETAILS,
+            MetadataFetch[ProviderStoryArcRead],
+        )
+
+    async def _peek_detail[T: (ProviderSeriesRead, ProviderStoryArcRead)](
+        self,
+        source: MetadataSource,
+        revision: int,
+        identifier: str,
+        capability: SourceCapability,
+        model: type[MetadataFetch[T]],
+    ) -> tuple[datetime, T] | None:
         """Show a retained detail response without refreshing it or extending its lifetime."""
-        key, _ = _address(source, revision, SourceCapability.SERIES_DETAILS, identifier, 1)
+        key, _ = _address(source, revision, capability, identifier, 1)
         stored = await self._load(source, key)
         if stored is None:
             return None
         try:
-            result = MetadataFetch[ProviderSeriesRead].model_validate(stored[1])
+            result = model.model_validate(stored[1])
         except ValueError:
             return None
         row = result.data

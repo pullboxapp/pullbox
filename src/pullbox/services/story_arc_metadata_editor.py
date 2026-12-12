@@ -16,13 +16,14 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataValues,
     field_domain,
 )
-from pullbox.schemas.story_arc_editor import ArcEditorPatch, ArcEditorState
+from pullbox.schemas.story_arc_editor import ArcEditorField, ArcEditorPatch, ArcEditorState
 from pullbox.services.metadata_arc_baselines import verified_arc_identities
 from pullbox.services.metadata_baselines import (
     MetadataBaselineWrite,
     load_metadata_baseline,
     save_metadata_baselines,
 )
+from pullbox.services.metadata_editor_origins import origin_label
 from pullbox.services.story_arc_catalog_persistence import publisher_id
 from pullbox.services.story_arc_service import (
     StoryArcConflictError,
@@ -31,7 +32,7 @@ from pullbox.services.story_arc_service import (
 )
 
 KIND = MetadataEntityKind.STORY_ARC
-FIELDS = ("title", "description", "publisher")
+FIELDS: tuple[ArcEditorField, ...] = ("title", "publisher", "description")
 
 
 async def arc_metadata_editor(
@@ -59,17 +60,34 @@ async def arc_metadata_editor(
     if arc.lifecycle != StoryArcLifecycle.ACTIVE:
         raise StoryArcConflictError("Archived Story Arcs cannot be edited.")
     publisher = await session.scalar(select(Publisher.name).where(Publisher.id == arc.publisher_id))
-    current = {"title": arc.name, "description": arc.description, "publisher": publisher}
+    current: dict[ArcEditorField, str | None] = {
+        "title": arc.name,
+        "description": arc.description,
+        "publisher": publisher,
+    }
     locked = await StoryArcService._has_managed_placements(session, story_arc_id=arc_id)
     saved = await load_metadata_baseline(session, KIND, arc_id)
     previous = saved.snapshot if saved else None
     origins = {o.field: o for o in previous.origins} if previous else {}
+    # Refresh also preserves values changed outside the editor since the baseline.
+    protected = {
+        key
+        for key in FIELDS
+        if (key in origins and origins[key].user_override)
+        or (previous and getattr(previous.values, key) != current[key])
+    }
+    protection = patch.protection if patch else {}
     changed = {
         key: getattr(patch, key)
         for key in FIELDS
         if patch and key in patch.model_fields_set and getattr(patch, key) != current[key]
     }
-    if changed:
+    if (protected & changed.keys()) - protection.keys():
+        raise StoryArcConflictError("Unlock protected fields before changing their values.")
+    edited = set(changed) | {
+        key for key, value in protection.items() if value != (key in protected)
+    }
+    if edited:
         identities = await verified_arc_identities(session, arc_id)
         if previous and not set(previous.identities).issubset(identities):
             raise StoryArcConflictError(
@@ -93,9 +111,19 @@ async def arc_metadata_editor(
             else MetadataValues.model_validate({**current, "image_url": arc.cover_url})
         )
         now = datetime.now(UTC)
-        for key in changed:
+        current.update(changed)
+        for key in sorted(edited):
+            protect = protection.get(key, False)
+            if protect:
+                protected.add(key)
+            else:
+                protected.discard(key)
             origins[key] = FieldOrigin(
-                field=key, domain=field_domain(KIND, key), observed_at=now, user_override=True
+                field=key,
+                domain=field_domain(KIND, key),
+                observed_at=now,
+                user_override=protect,
+                provider_managed=not protect,
             )
         snapshot = MetadataSnapshot(
             **(
@@ -104,20 +132,29 @@ async def arc_metadata_editor(
                 else {"entity_kind": KIND}
             ),
             identities=identities,
-            values=values.model_copy(update=changed),
+            values=values.model_copy(update={key: current[key] for key in edited}),
             origins=tuple(origins.values()),
         )
         await save_metadata_baselines(
             session, [MetadataBaselineWrite(arc_id, snapshot, saved.revision if saved else 0)]
         )
         arc.revision += 1
-        current.update(changed)
         await session.flush()
+    labels: dict[str, str | None] = {}
+    for key in FIELDS:
+        origin = origins.get(key)
+        if not current[key]:
+            labels[key] = None
+        elif key in protected or (origin and origin.provider_managed):
+            labels[key] = "Custom"
+        else:
+            labels[key] = origin_label(origin) if origin else None
     return ArcEditorState(
         revision=arc.revision,
         title=arc.name,
         description=arc.description,
         publisher=current["publisher"],
         title_locked=locked,
-        protected_fields=[f for f in FIELDS if f in origins and origins[f].user_override],
+        protected_fields=[f for f in FIELDS if f in protected],
+        source_labels=labels,
     )

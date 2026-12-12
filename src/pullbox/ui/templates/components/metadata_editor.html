@@ -1,0 +1,117 @@
+{% from "components/dropdown_select.html" import dropdown_select %}
+{% set label_type = "text-sm font-medium text-pb-text" %}
+{% set helper_type = "text-sm text-pb-text-sec" %}
+
+{% macro editor_dialog(prefix, heading, subtitle, busy_when="busy", close_disabled="false") %}
+<template x-teleport="body">
+  {# Make each panel visible before the next-tick focus transfer, including in Firefox. #}
+  <div class="modal-shell items-center p-2 sm:p-4" x-show.immediate="open" x-cloak @keydown.escape.window.capture="escape($event)" @keydown.tab.window="trapFocus($event)">
+    <div class="modal-backdrop" @click="close()"></div>
+    <section x-show.immediate="confirmingDiscard" x-cloak class="modal-panel max-w-sm font-sans text-pb-text" role="alertdialog" aria-modal="true" aria-labelledby="{{ prefix }}-discard-title" aria-describedby="{{ prefix }}-discard-description" x-ref="discardDialog">
+      <header class="modal-header"><h2 id="{{ prefix }}-discard-title" class="library-browser-modal__title">Discard unsaved changes?</h2></header>
+      <div class="modal-body px-5 py-4"><p id="{{ prefix }}-discard-description" class="{{ helper_type }}">Your changes will not be saved.</p></div>
+      <footer class="modal-footer gap-2">
+        <button type="button" class="btn-ghost ml-auto" @click="keepEditing()" x-ref="keepEditing">Keep editing</button>
+        <button type="button" class="btn-danger" @click="discardChanges()">Discard changes</button>
+      </footer>
+    </section>
+    <section x-show.immediate="!confirmingDiscard" class="modal-panel max-w-7xl h-[calc(100dvh-2rem)] min-h-0 font-sans text-pb-text" role="dialog" aria-modal="true" aria-labelledby="{{ prefix }}-editor-title" tabindex="-1" x-ref="dialog">
+      <header class="modal-header shrink-0 gap-3">
+        <div class="min-w-0"><h2 id="{{ prefix }}-editor-title" class="library-browser-modal__title">{{ heading }}</h2><p class="library-browser-modal__subtitle truncate">{{ subtitle }}</p></div>
+        <button type="button" class="library-browser-modal__close" aria-label="Close editor" :disabled="{{ close_disabled }}" @click="close()">
+          <svg aria-hidden="true" class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="{{ busy_when }}" @scroll="positionSources()" @resize.window="positionSources()">
+        {{ caller("body") }}
+      </div>
+      <footer class="modal-footer shrink-0 flex-wrap gap-2">
+        {{ caller("footer") }}
+      </footer>
+    </section>
+  </div>
+</template>
+{% endmacro %}
+
+{% macro provider_comparison() %}
+<div class="flex items-start gap-3">
+  <button type="button" class="btn-ghost btn-sm shrink-0" :disabled="loadingSources || !canFetch || busy"
+          @click="loadSources(true)">Fetch provider values</button>
+  <div aria-live="polite" class="min-w-0 flex-1 break-words {{ helper_type }} space-y-1">
+    <template x-for="row in compared.filter(r => r.checked_at || r.notice)" :key="row.source">
+      <p x-text="row.label + ': ' + [row.notice, row.checked_at && ('Checked ' + window._pb.formatFull(row.checked_at))].filter(Boolean).join(' · ')"></p>
+    </template>
+    <p x-show="loadingSources || sourceMessage" x-text="loadingSources ? 'Checking source values…' : sourceMessage"></p>
+  </div>
+</div>
+{% endmacro %}
+
+{% macro editor_fields(prefix) %}
+<div class="grid items-start gap-4 md:grid-cols-2">
+  <template x-for="field in fields()" :key="field.key">
+    <fieldset class="rounded-lg border border-pb-border min-w-0" :class="[field.input_type === 'titles' ? 'p-2 md:col-span-2' : 'px-4 pb-4 pt-2 space-y-2', field.input_type === 'textarea' && 'md:col-span-2']">
+      <legend class="{{ label_type }} px-1" :class="field.input_type === 'titles' && 'sr-only'" x-text="field.label"></legend>
+      <p class="{{ helper_type }}" :class="field.input_type === 'titles' && 'px-2 pb-2'"
+         x-text="'Saved source: ' + (field.current_source_label || 'None')"></p>
+      <p class="{{ helper_type }}" x-show="field.input_type !== 'titles' && field.reason" :id="'editor-reason-' + field.key" x-text="field.reason"></p>
+      <template x-if="field.editable && drafts[field.key]">
+        <div class="space-y-2">
+          <div class="flex gap-2" :class="field.input_type === 'titles' ? 'items-center' : 'items-start'">
+            {% if caller is defined %}{{ caller("toggle") }}{% endif %}
+            <fieldset x-show="field.input_type !== 'titles'" :disabled="busy || locked(field) || field.read_only === true" :class="(locked(field) || field.read_only === true) && 'opacity-60'" class="min-w-0 flex-1 space-y-2" @input="if ($event.target.matches('textarea,input:not([type=hidden])')) directEdit(field, $event.target.validity.badInput)">
+              <label class="sr-only" :for="'{{ prefix }}-editor-value-' + field.key" x-text="'New ' + field.label"></label>
+              <template x-if="field.options.length">
+                <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
+              </template>
+              <template x-if="!field.options.length && field.input_type === 'textarea'">
+                <textarea class="input-pb w-full min-h-32" :id="'{{ prefix }}-editor-value-' + field.key" rows="5" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy"></textarea>
+              </template>
+              <template x-if="!field.options.length && !['textarea', 'titles'].includes(field.input_type)">
+                <input class="input-pb w-full" :id="'{{ prefix }}-editor-value-' + field.key" :aria-describedby="field.reason ? 'editor-reason-' + field.key : null" :type="field.input_type === 'number' ? 'number' : 'text'" :step="field.input_type === 'number' ? '1' : null" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy">
+              </template>
+            </fieldset>
+            <button type="button" class="icon-btn shrink-0" x-show="choices(field).length" :id="'compare-' + field.key"
+                    :aria-label="'Compare ' + field.label + ' sources'" :aria-expanded="expandedField === field.key ? 'true' : 'false'"
+                    :aria-controls="'source-choices-' + field.key" aria-haspopup="menu" data-tip="Compare source values" data-editor-source-trigger
+                    @click="toggleSources(field)" @keydown.arrow-down.prevent="toggleSources(field)" @keydown.arrow-up.prevent="toggleSources(field, true)">
+              <svg class="h-4 w-4" :class="expandedField === field.key && 'rotate-180'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <button type="button" class="icon-btn ml-auto shrink-0 aria-pressed:text-pb-interactive"
+                    :aria-label="'Protect ' + field.label + ' from refresh'" :aria-pressed="locked(field) ? 'true' : 'false'"
+                    :data-tip="locked(field) ? 'Locked: unlock to allow provider updates' : 'Unlocked: lock to keep this value on refresh'" data-tip-pos="left"
+                    :disabled="busy || (!field.can_clear && !field.current && !drafts[field.key].value && !locked(field))" @click="toggleProtection(field)">
+              <svg aria-hidden="true" focusable="false" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="10" width="16" height="11" rx="2"/>
+                <path :d="locked(field) ? 'M8 10V7a4 4 0 0 1 8 0v3' : 'M14 10V6a4 4 0 0 1 8 0v1'"/>
+              </svg>
+            </button>
+            <button type="button" class="icon-btn shrink-0"
+                    :aria-label="'Undo ' + field.label + ' value change'" data-tip="Restore the saved value without changing the lock" data-tip-pos="left"
+                    :disabled="busy || drafts[field.key].source === 'unchanged'" @click="undoValue(field)">
+              <svg aria-hidden="true" focusable="false" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 4v6h6M3 10l3-3a8 8 0 1 1 0 11"/>
+              </svg>
+            </button>
+          </div>
+          <div x-show="expandedField === field.key" :id="'source-choices-' + field.key" x-cloak
+               class="dropdown-select-panel control-size-sm !m-0" role="menu" :aria-label="field.label + ' sources'"
+               @keydown="navigateSources($event)"
+               @click.outside="if (expandedField === field.key && !$event.target.closest('[data-editor-source-trigger]')) expandedField = null">
+            <template x-if="expandedField === field.key"><div>
+              <template x-for="option in choices(field)" :key="option.key">
+                <button type="button" role="menuitem" tabindex="-1" class="dropdown-select-option"
+                        :disabled="busy || locked(field) || field.read_only === true" @click="choose(field, option)"
+                        data-tooltip-auto :data-tooltip="option.value" data-tip-size="wide"
+                        :aria-label="option.label + ': ' + option.value">
+                  <span class="dropdown-select-option-label truncate" data-tooltip-measure><strong x-text="option.label + ': '"></strong><span x-text="option.value"></span></span>
+                </button>
+              </template>
+            </div></template>
+          </div>
+          {% if caller is defined %}{{ caller("extras") }}{% endif %}
+        </div>
+      </template>
+    </fieldset>
+  </template>
+</div>
+{% endmacro %}

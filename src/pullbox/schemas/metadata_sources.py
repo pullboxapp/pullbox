@@ -57,6 +57,20 @@ class SourceStatus(enum.StrEnum):
     NOT_MODIFIED = "not_modified"
 
 
+class ComparisonSource(BaseModel):
+    source: MetadataSource
+    label: str
+    status: SourceStatus
+    notice: str | None = None
+    checked_at: datetime | None = None
+    values: dict[str, str] = Field(default_factory=dict)
+
+
+class Comparison(BaseModel):
+    sources: list[ComparisonSource]
+    can_fetch: bool
+
+
 GcdCatalogFileState = Literal["matches", "changed", "missing", "unavailable", "not_checked"]
 
 

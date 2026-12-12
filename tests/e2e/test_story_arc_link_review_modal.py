@@ -185,22 +185,99 @@ def test_edit_arc_metadata_cancels_draft_and_saves_only_changed_fields(
     )
     opener.click()
     dialog = page.get_by_role("dialog", name="Edit Story Arc metadata")
-    title = dialog.get_by_label("Title", exact=True)
+    title = dialog.get_by_label("New Title", exact=True)
     save = dialog.get_by_role("button", name="Save changes")
+    lock = dialog.get_by_role("button", name="Protect Title from refresh")
+    undo = dialog.get_by_role("button", name="Undo Title value change")
+    status = dialog.locator("footer").get_by_role("status")
     expect(title).to_have_value("Long provider review")
+    expect(dialog.get_by_text("Saved source:", exact=False)).to_have_count(3)
     expect(save).to_be_disabled()
     title.fill("Unsaved change")
-    dialog.get_by_role("button", name="Cancel").click()
+    lock.click()
+    expect(title).to_be_disabled()
+    expect(status).to_have_text("1 unsaved change")
+    undo.click()
+    expect(title).to_have_value("Long provider review")
+    expect(title).to_be_disabled()
+    expect(undo).to_be_disabled()
+    page.keyboard.press("Escape")
+    prompt = page.get_by_role("alertdialog", name="Discard unsaved changes?")
+    expect(prompt.get_by_role("button", name="Keep editing")).to_be_focused()
+    prompt.get_by_role("button", name="Keep editing").click()
+    expect(title).to_be_disabled()
+    expect(undo).to_be_disabled()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    prompt.get_by_role("button", name="Discard changes").click()
     expect(opener).to_be_focused()
     opener.click()
     expect(title).to_have_value("Long provider review")
-    dialog.get_by_label("Publisher", exact=True).fill("Lab imprint")
+    expect(title).to_be_enabled()
+    publisher = dialog.get_by_label("New Publisher", exact=True)
+    publisher.fill("Lab imprint")
+    protect = dialog.get_by_role("button", name="Protect Description from refresh")
+    protect.click()
+    expect(status).to_have_text("2 unsaved changes")
     save.click()
     expect(page.get_by_text("Story Arc metadata saved.", exact=True)).to_be_visible()
     opener.click()
-    expect(dialog.get_by_label("Publisher", exact=True)).to_have_value("Lab imprint")
-    expect(dialog.get_by_text("Protected from refresh", exact=True)).to_have_count(1)
+    expect(publisher).to_have_value("Lab imprint")
+    expect(publisher).to_be_enabled()
+    expect(dialog.get_by_text("Saved source: Custom")).to_be_visible()
+    expect(dialog.get_by_label("New Description", exact=True)).to_be_disabled()
+    expect(protect).to_have_attribute("aria-pressed", "true")
     expect(save).to_be_disabled()
+    protect.click()
+    expect(dialog.get_by_label("New Description", exact=True)).to_be_enabled()
+    expect(status).to_have_text("1 unsaved change")
+
+
+@pytest.mark.parametrize("width", [1200, 360])
+def test_arc_editor_comparison_copies_only_the_selected_field(
+    authed_page, seeded_server, review_arc, width
+):
+    page = authed_page
+    page.set_viewport_size({"width": width, "height": 640})
+    arc_id, _, _ = review_arc
+    methods = []
+
+    def sources(route):
+        methods.append(route.request.method)
+        rows = (
+            [{"source": "gcd_local", "label": "GCD Local", "values": {"title": "Local title"}}]
+            if route.request.method == "GET"
+            else [{"source": "metron_api", "label": "Metron", "values": {"title": "Other title"}}]
+        )
+        route.fulfill(json={"can_fetch": True, "sources": rows})
+
+    page.route(f"**/story-arcs/{arc_id}/metadata-editor/sources", sources)
+    page.goto(f"{seeded_server}/story-arcs/{arc_id}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit Story Arc metadata")
+    title = dialog.get_by_label("New Title")
+    title.fill("Draft")
+    description = dialog.get_by_label("New Description")
+    description.fill("Keep my draft")
+    compare = dialog.get_by_role("button", name="Compare Title sources")
+    expect(compare).to_be_visible()
+    assert methods == ["GET"]
+    dialog.get_by_role("button", name="Fetch provider values").click()
+    expect(dialog.get_by_text("Provider comparison finished.")).to_be_visible()
+    expect(title).to_have_value("Draft")
+    compare.click()
+    expect(dialog.get_by_role("menuitem", name="GCD Local: Local title")).to_be_visible()
+    dialog.get_by_role("menuitem", name="Metron: Other title").click()
+    expect(title).to_have_value("Other title")
+    expect(description).to_have_value("Keep my draft")
+    expect(dialog.get_by_role("button", name="Protect Title from refresh")).to_have_attribute(
+        "aria-pressed", "false"
+    )
+    assert methods == ["GET", "POST"]
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert dialog.locator("footer").bounding_box()["y"] < 640
+    page.mouse.click(1, 1)
+    page.get_by_role("button", name="Discard changes").click()
+    expect(dialog).to_be_hidden()
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])

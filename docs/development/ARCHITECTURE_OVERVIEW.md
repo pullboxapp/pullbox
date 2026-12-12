@@ -390,9 +390,15 @@ remain in Library File. Arc provider search and chapter preview are read-only
 with respect to the library. Confirmation rechecks the
 selected catalog and ownership before recording the exact provider link; it
 does not adopt a catalog, update chapter membership, reorder, or write files.
-The operator-only Story Arc editor saves changes to Title, Description and
-Publisher as per-field overrides in the arc's existing metadata baseline. A
-cleared value stays cleared on refresh. Saving claims the active arc revision,
+Series and Story Arcs share the metadata editor dialog, field controls, saved
+source labels, provider comparisons and discard prompt. The operator-only
+Story Arc editor saves Title, Description and Publisher to the library only.
+Opening compares local and cached details; **Fetch provider values** requests
+verified arc details, not chapters. Picking a value changes only the draft.
+Existing protected fields start locked. Edits and clears stay open to provider
+refresh unless explicitly locked. Undo restores the saved value without
+changing its lock. Unlocking leaves the value in place until a later edit or
+refresh and cannot authorize a managed folder rename. Saving claims the active arc revision,
 rechecks the managed-placement title guard, and never updates provider claims,
 chapters or files. This narrow editor does not enable general membership editing.
 

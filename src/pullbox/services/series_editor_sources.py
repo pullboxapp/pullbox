@@ -4,7 +4,6 @@ import asyncio
 from datetime import UTC, datetime
 from html import unescape
 
-from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -17,6 +16,8 @@ from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesProviderObservation as Observation
 from pullbox.schemas.metadata_sources import (
+    Comparison,
+    ComparisonSource,
     ProviderSeriesRead,
     SourceCapability,
     SourceOutcome,
@@ -31,20 +32,6 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 LOCAL = {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}
 type Links = dict[IdentityNamespace, tuple[int, str, int]]
-
-
-class ComparisonSource(BaseModel):
-    source: MetadataSource
-    label: str
-    status: SourceStatus
-    notice: str | None = None
-    checked_at: datetime | None = None
-    values: dict[str, str] = Field(default_factory=dict)
-
-
-class Comparison(BaseModel):
-    sources: list[ComparisonSource]
-    can_fetch: bool
 
 
 def _values(profile: ProviderSeriesRead) -> dict[str, str]:

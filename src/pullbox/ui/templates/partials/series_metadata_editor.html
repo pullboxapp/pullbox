@@ -1,199 +1,111 @@
+{% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison %}
 {% from "components/dropdown_select.html" import dropdown_select %}
 {% set label_type = "text-sm font-medium text-pb-text" %}
 {% set helper_type = "text-sm text-pb-text-sec" %}
 {% set warning_type = "text-sm text-pb-warning" %}
 <div x-data="seriesMetadataEditor({{ series.id }})" data-testid="series-metadata-editor">
   <button type="button" id="series-metadata-edit-{{ series.id }}" class="btn-ghost btn-sm" @click="show()" :disabled="checkingJob">Edit metadata</button>
-  <template x-teleport="body">
-    <div class="modal-shell items-center p-2 sm:p-4" x-show="open" x-cloak @keydown.escape.window.capture="escape($event)" @keydown.tab.window="trapFocus($event)">
-      <div class="modal-backdrop" @click="close()"></div>
-      <section x-show="confirmingDiscard" x-cloak class="modal-panel max-w-sm font-sans text-pb-text" role="alertdialog" aria-modal="true" aria-labelledby="series-discard-title" aria-describedby="series-discard-description" x-ref="discardDialog">
-        <header class="modal-header"><h2 id="series-discard-title" class="library-browser-modal__title">Discard unsaved changes?</h2></header>
-        <div class="modal-body px-5 py-4"><p id="series-discard-description" class="{{ helper_type }}">Your changes will not be saved.</p></div>
-        <footer class="modal-footer gap-2">
-          <button type="button" class="btn-ghost ml-auto" @click="keepEditing()" x-ref="keepEditing">Keep editing</button>
-          <button type="button" class="btn-danger" @click="discardChanges()">Discard changes</button>
-        </footer>
+  {% call(slot) editor_dialog("series", "Edit series metadata", series.title, busy_when="busy || checkingJob") %}
+    {% if slot == "body" %}
+      <p class="text-sm text-pb-text-sec" x-show="screen === 'editor'">Unlock a field to edit it. Lock it to keep its value on refresh, even when blank. Comic files and folder names stay unchanged.</p>
+      <p class="text-sm text-pb-text-sec" role="status" x-show="busy && screen !== 'results'" x-cloak x-text="unconfirmed ? 'Checking saved values...' : 'Checking series metadata...'"></p>
+      <section x-show="screen === 'unconfirmed'" x-cloak aria-label="Saved values" class="space-y-3">
+        <p class="text-sm text-pb-text-sec">Check what is in the library now. This does not apply your draft or read or write any files.</p>
+        <template x-if="savedValues">
+          <h3 tabindex="-1" class="text-base font-semibold" x-init="$nextTick(() => { if (open) $el.focus() })">Current library values</h3>
+        </template>
+        <template x-for="field in savedValues || []" :key="field.key">
+          <div class="rounded-lg border border-pb-border p-3 space-y-1">
+            <h3 class="{{ label_type }}" x-text="field.label"></h3>
+            <p class="text-sm whitespace-pre-wrap break-words" x-text="'Reviewed: ' + (field.proposed || 'Not set')"></p>
+            <p class="text-sm whitespace-pre-wrap break-words" x-text="'Saved: ' + (field.current || 'Not set')"></p>
+            <p class="{{ helper_type }}" x-text="field.overridden ? 'Manual correction' : 'No manual correction'"></p>
+          </div>
+        </template>
+        <a x-show="mode === 'library_and_sidecars'" class="btn-ghost btn-sm" href="/utilities?tab=queue">View sidecar jobs</a>
       </section>
-      <section x-show="!confirmingDiscard" class="modal-panel max-w-7xl h-[calc(100dvh-2rem)] min-h-0 font-sans text-pb-text" role="dialog" aria-modal="true" aria-labelledby="series-editor-title" tabindex="-1" x-ref="dialog">
-        <header class="modal-header shrink-0 gap-3">
-          <div class="min-w-0"><h2 id="series-editor-title" class="library-browser-modal__title">Edit series metadata</h2><p class="library-browser-modal__subtitle truncate">{{ series.title }}</p></div>
-          <button type="button" class="library-browser-modal__close" aria-label="Close editor" @click="close()">
-            <svg aria-hidden="true" class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"/></svg>
-          </button>
-        </header>
-        <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy || checkingJob" @scroll="positionSources()" @resize.window="positionSources()">
-          <p class="text-sm text-pb-text-sec" x-show="screen === 'editor'">Unlock a field to edit it. Lock it to keep its value on refresh, even when blank. Comic files and folder names stay unchanged.</p>
-          <p class="text-sm text-pb-text-sec" role="status" x-show="busy && screen !== 'results'" x-cloak x-text="unconfirmed ? 'Checking saved values...' : 'Checking series metadata...'"></p>
-          <section x-show="screen === 'unconfirmed'" x-cloak aria-label="Saved values" class="space-y-3">
-            <p class="text-sm text-pb-text-sec">Check what is in the library now. This does not apply your draft or read or write any files.</p>
-            <template x-if="savedValues">
-              <h3 tabindex="-1" class="text-base font-semibold" x-init="$nextTick(() => { if (open) $el.focus() })">Current library values</h3>
-            </template>
-            <template x-for="field in savedValues || []" :key="field.key">
-              <div class="rounded-lg border border-pb-border p-3 space-y-1">
-                <h3 class="{{ label_type }}" x-text="field.label"></h3>
-                <p class="text-sm whitespace-pre-wrap break-words" x-text="'Reviewed: ' + (field.proposed || 'Not set')"></p>
-                <p class="text-sm whitespace-pre-wrap break-words" x-text="'Saved: ' + (field.current || 'Not set')"></p>
-                <p class="{{ helper_type }}" x-text="field.overridden ? 'Manual correction' : 'No manual correction'"></p>
-              </div>
-            </template>
-            <a x-show="mode === 'library_and_sidecars'" class="btn-ghost btn-sm" href="/utilities?tab=queue">View sidecar jobs</a>
-          </section>
-          <div x-show="screen === 'editor'" class="space-y-4">
-            <div class="flex items-start gap-3">
-              <button type="button" class="btn-ghost btn-sm shrink-0" :disabled="loadingSources || !canFetch || busy"
-                      @click="loadSources(true)">Fetch provider values</button>
-              <div aria-live="polite" class="min-w-0 flex-1 break-words {{ helper_type }} space-y-1">
-                <template x-for="row in compared.filter(r => r.checked_at || r.notice)" :key="row.source">
-                  <p x-text="row.label + ': ' + [row.notice, row.checked_at && ('Checked ' + window._pb.formatFull(row.checked_at))].filter(Boolean).join(' · ')"></p>
-                </template>
-                <p x-show="loadingSources || sourceMessage" x-text="loadingSources ? 'Checking source values…' : sourceMessage"></p>
-              </div>
-            </div>
-            <button type="button" class="btn-ghost btn-sm" x-show="job && !unconfirmed && (jobBlocksSave() || retryable)" :disabled="busy"
-                    @click="navigate('results'); if (job?.state === 'PAUSED') loadJob()" x-text="jobBlocksSave() ? 'View save progress' : 'Review unfinished save'"></button>
-            <button type="button" class="btn-ghost btn-sm" x-show="unconfirmed" :disabled="busy"
-                    @click="navigate('unconfirmed')">Review unconfirmed save</button>
-            <fieldset class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-pb-border px-4 pb-3 pt-1" :disabled="busy || checkingJob">
-              <legend class="{{ label_type }} px-1">Save to</legend>
-              <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="series-editor-mode" value="library_and_sidecars" x-model="mode" @change="$nextTick(() => changeDestination())">Library and series.json</label>
-              <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="series-editor-mode" value="library_only" x-model="mode" @change="$nextTick(() => changeDestination())">Library only</label>
-              <template x-for="folder in blockedFolders()" :key="folder.directory">
-                <p class="w-full min-w-0 break-words {{ warning_type }}">The folder <span class="font-mono break-all" x-text="folder.directory"></span> <span x-text="folderWarningDetail(folder.reason)"></span></p>
-              </template>
-              <p class="w-full {{ warning_type }}" x-show="mode === 'library_and_sidecars' && preview?.mode === mode && reviewedInputs && !preview.targets.length">No eligible series.json files. Library changes can still be saved.</p>
-            </fieldset>
-            <div x-show="preview" class="space-y-3">
-              <div class="grid items-start gap-4 md:grid-cols-2">
-                <template x-for="field in fields()" :key="field.key">
-                  <fieldset class="rounded-lg border border-pb-border min-w-0" :class="[field.input_type === 'titles' ? 'p-2 md:col-span-2' : 'px-4 pb-4 pt-2 space-y-2', field.input_type === 'textarea' && 'md:col-span-2']">
-                    <legend class="{{ label_type }} px-1" :class="field.input_type === 'titles' && 'sr-only'" x-text="field.label"></legend>
-                    <p class="{{ helper_type }}" :class="field.input_type === 'titles' && 'px-2 pb-2'"
-                       x-text="'Saved source: ' + (field.current_source_label || 'None')"></p>
-                    <p class="{{ helper_type }}" x-show="field.input_type !== 'titles' && field.reason" x-text="field.reason"></p>
-                    <template x-if="field.editable && drafts[field.key]">
-                      <div class="space-y-2">
-                        <div class="flex gap-2" :class="field.input_type === 'titles' ? 'items-center' : 'items-start'">
-                          <template x-if="field.input_type === 'titles'">
-                            <button type="button" class="btn-ghost btn-sm min-w-0 flex-1 !justify-start gap-2 whitespace-normal text-left"
-                                    :aria-expanded="titlesOpen" aria-controls="series-publication-titles"
-                                    @click="showTitles(!titlesOpen)">
-                              <svg class="h-4 w-4 shrink-0" :class="titlesOpen && 'rotate-180'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-                              <span x-text="titleLabel(field)"></span>
-                            </button>
-                          </template>
-                          <fieldset x-show="field.input_type !== 'titles'" :disabled="busy || locked(field)" :class="locked(field) && 'opacity-60'" class="min-w-0 flex-1 space-y-2" @input="if ($event.target.matches('textarea,input:not([type=hidden])')) directEdit(field, $event.target.validity.badInput)">
-                            <label class="sr-only" :for="'series-editor-value-' + field.key" x-text="'New ' + field.label"></label>
-                            <template x-if="field.options.length">
-                              <div>{{ dropdown_select(name="series-editor-value", trigger_id_expression="'series-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field)") }}</div>
-                            </template>
-                            <template x-if="!field.options.length && field.input_type === 'textarea'">
-                              <textarea class="input-pb w-full min-h-32" :id="'series-editor-value-' + field.key" rows="5" x-model="drafts[field.key].value" :disabled="busy"></textarea>
-                            </template>
-                            <template x-if="!field.options.length && !['textarea', 'titles'].includes(field.input_type)">
-                              <input class="input-pb w-full" :id="'series-editor-value-' + field.key" :type="field.input_type === 'number' ? 'number' : 'text'" :step="field.input_type === 'number' ? '1' : null" x-model="drafts[field.key].value" :disabled="busy">
-                            </template>
-                          </fieldset>
-                          <button type="button" class="icon-btn shrink-0" x-show="choices(field).length" :id="'compare-' + field.key"
-                                  :aria-label="'Compare ' + field.label + ' sources'" :aria-expanded="expandedField === field.key ? 'true' : 'false'"
-                                  :aria-controls="'source-choices-' + field.key" aria-haspopup="menu" data-tip="Compare source values" data-series-source-trigger
-                                  @click="toggleSources(field)" @keydown.arrow-down.prevent="toggleSources(field)" @keydown.arrow-up.prevent="toggleSources(field, true)">
-                            <svg class="h-4 w-4" :class="expandedField === field.key && 'rotate-180'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-                          </button>
-                          <button type="button" class="icon-btn ml-auto shrink-0 aria-pressed:text-pb-interactive"
-                                  :aria-label="'Protect ' + field.label + ' from refresh'" :aria-pressed="locked(field) ? 'true' : 'false'"
-                                  :data-tip="locked(field) ? 'Locked: unlock to allow provider updates' : 'Unlocked: lock to keep this value on refresh'" data-tip-pos="left"
-                                  :disabled="busy || (!field.can_clear && !field.current && !drafts[field.key].value && !locked(field))" @click="toggleProtection(field)">
-                            <svg aria-hidden="true" focusable="false" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                              <rect x="4" y="10" width="16" height="11" rx="2"/>
-                              <path :d="locked(field) ? 'M8 10V7a4 4 0 0 1 8 0v3' : 'M14 10V6a4 4 0 0 1 8 0v1'"/>
-                            </svg>
-                          </button>
-                          <button type="button" class="icon-btn shrink-0"
-                                  :aria-label="'Undo ' + field.label + ' value change'" data-tip="Restore the saved value without changing the lock" data-tip-pos="left"
-                                  :disabled="busy || drafts[field.key].source === 'unchanged'" @click="undoValue(field)">
-                            <svg aria-hidden="true" focusable="false" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                              <path d="M3 4v6h6M3 10l3-3a8 8 0 1 1 0 11"/>
-                            </svg>
-                          </button>
-                        </div>
-                        <div x-show="expandedField === field.key" :id="'source-choices-' + field.key" x-cloak
-                             class="dropdown-select-panel control-size-sm !m-0" role="menu" :aria-label="field.label + ' sources'"
-                             @keydown="navigateSources($event)"
-                             @click.outside="if (expandedField === field.key && !$event.target.closest('[data-series-source-trigger]')) expandedField = null">
-                          <template x-if="expandedField === field.key"><div>
-                            <template x-for="option in choices(field)" :key="option.key">
-                              <button type="button" role="menuitem" tabindex="-1" class="dropdown-select-option"
-                                      :disabled="busy || locked(field)" @click="choose(field, option)"
-                                      data-tooltip-auto :data-tooltip="option.value" data-tip-size="wide"
-                                      :aria-label="option.label + ': ' + option.value">
-                                <span class="dropdown-select-option-label truncate" data-tooltip-measure><strong x-text="option.label + ': '"></strong><span x-text="option.value"></span></span>
-                              </button>
-                            </template>
-                          </div></template>
-                        </div>
-                        <template x-if="field.input_type === 'titles'">
-                          <div id="series-publication-titles" x-ref="titlesSection" :hidden="!titlesOpen">
-                            <template x-if="titlesOpen">
-                              {% include "partials/series_publication_titles.html" %}
-                            </template>
-                          </div>
-                        </template>
-                        <template x-if="field.key === 'series.series_type' && volumeSelected()">
-                          <div class="space-y-1">
-                            <label class="flex items-center gap-2 text-sm text-pb-text">
-                              <input type="checkbox" class="checkbox-pb" x-model="applyVolume" @change="invalidate()" :disabled="busy">
-                              Apply Volume to eligible issues
-                            </label>
-                            <p class="{{ helper_type }}">Changes library records used for search. Annuals, specials, other explicit types, and comic files stay unchanged.</p>
-                          </div>
-                        </template>
-                      </div>
-                    </template>
-                  </fieldset>
-                </template>
-              </div>
-              <template x-for="warning in (preview ? preview.warnings || [] : [])" :key="warning"><p class="text-sm text-pb-warning" x-text="warning"></p></template>
-            </div>
-          </div>
-          <div x-show="screen === 'results' && job" class="space-y-3">
-            <p class="text-base font-medium text-pb-text" role="status" x-text="job && job.message"></p>
-            <template x-for="warning in jobWarnings" :key="warning"><p class="text-sm text-pb-warning" x-text="warning"></p></template>
-            <div class="app-progress">
-              <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{ 'is-indeterminate': job && job.percent === null }" :style="job && job.percent !== null ? 'width: ' + job.percent + '%' : ''" role="progressbar" aria-label="Series metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="job ? job.percent : null"></div></div>
-              <span class="app-progress-value" x-text="job && job.percent !== null ? Math.round(job.percent) + '%' : ''"></span>
-            </div>
-            <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="job && job.state === 'PAUSED'">Resume in Utilities</a>
-            <button type="button" class="btn-ghost btn-sm" @click="cancel()" x-show="active()" :disabled="busy || job?.state === 'CANCELLING'">Cancel sidecar write</button>
-            <button type="button" class="btn-ghost btn-sm" @click="retry()" x-show="retryable && !active()" :disabled="busy">Retry unfinished sidecars</button>
-          </div>
-          <div class="space-y-2" x-show="screen === 'results' && jobTargets.length" data-testid="series-editor-targets">
-            <h3 class="text-base font-semibold text-pb-text">Series.json files</h3>
-            <template x-for="target in jobTargets" :key="target.directory">
-              <article class="rounded-lg border border-pb-border p-3 space-y-1 min-w-0">
-                <p class="text-sm font-mono break-all" x-text="target.directory"></p>
-                <p class="{{ label_type }}" x-text="targetLabel(target)"></p>
-                <p class="break-words" :class="targetNeedsAttention(target) ? '{{ warning_type }}' : '{{ helper_type }}'" x-show="target.reason" x-text="target.reason"></p>
-                <template x-for="(change, index) in target.changes || []" :key="index"><p class="{{ helper_type }} break-words" x-text="change"></p></template>
-              </article>
-            </template>
-          </div>
-        </div>
-        <footer class="modal-footer shrink-0 flex-wrap gap-2">
-          <p class="w-full text-sm text-pb-error" role="alert" x-show="error || (screen === 'results' && job?.error)" x-text="error || job?.error" x-cloak></p>
-          <p class="{{ helper_type }} grow" role="status" x-ref="confirmation" tabindex="-1" x-show="preview && screen === 'editor'" x-text="jobBlocksSave() ? 'Another save cannot start until file updates finish.' : saveStatus()"></p>
-          <button type="button" class="btn-ghost ml-auto" @click="showEditor()" x-show="screen === 'results'">Back</button>
-          <button type="button" class="btn-ghost" @click="close()">Close</button>
-          <button type="button" class="btn-ghost" @click="loadPreview({ reset: true })" x-show="screen === 'editor' && !preview && !unconfirmed" :disabled="busy || checkingJob">Reload editor</button>
-          <template x-if="screen === 'unconfirmed' && unconfirmed">
-            <button type="button" class="btn-ghost" @click="checkSavedValues()" :disabled="busy" x-init="$nextTick(() => { if (open) $el.focus() })">Check saved values</button>
+      <div x-show="screen === 'editor'" class="space-y-4">
+        {{ provider_comparison() }}
+        <button type="button" class="btn-ghost btn-sm" x-show="job && !unconfirmed && (jobBlocksSave() || retryable)" :disabled="busy"
+                @click="navigate('results'); if (job?.state === 'PAUSED') loadJob()" x-text="jobBlocksSave() ? 'View save progress' : 'Review unfinished save'"></button>
+        <button type="button" class="btn-ghost btn-sm" x-show="unconfirmed" :disabled="busy"
+                @click="navigate('unconfirmed')">Review unconfirmed save</button>
+        <fieldset class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-pb-border px-4 pb-3 pt-1" :disabled="busy || checkingJob">
+          <legend class="{{ label_type }} px-1">Save to</legend>
+          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="series-editor-mode" value="library_and_sidecars" x-model="mode" @change="$nextTick(() => changeDestination())">Library and series.json</label>
+          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="series-editor-mode" value="library_only" x-model="mode" @change="$nextTick(() => changeDestination())">Library only</label>
+          <template x-for="folder in blockedFolders()" :key="folder.directory">
+            <p class="w-full min-w-0 break-words {{ warning_type }}">The folder <span class="font-mono break-all" x-text="folder.directory"></span> <span x-text="folderWarningDetail(folder.reason)"></span></p>
           </template>
-          <button type="button" class="btn-primary" @click="reviewAfterCheck()" x-show="screen === 'unconfirmed' && savedValues" :disabled="busy">Review changes again</button>
-          <button type="button" class="btn-ghost" @click="loadPreview({ reset: true, keepDraft: true })" x-show="(needsLatest || offerReload) && !unconfirmed && screen === 'editor'" :disabled="busy">Review latest values</button>
-          <button type="button" class="btn-primary" @click="save()" x-show="preview && screen === 'editor'" :disabled="!canSave()" x-text="confirmVolume ? 'Confirm and save' : (applyVolume ? 'Review issue changes' : 'Save changes')"></button>
-        </footer>
-      </section>
-    </div>
-  </template>
+          <p class="w-full {{ warning_type }}" x-show="mode === 'library_and_sidecars' && preview?.mode === mode && reviewedInputs && !preview.targets.length">No eligible series.json files. Library changes can still be saved.</p>
+        </fieldset>
+        <div x-show="preview" class="space-y-3">
+          {% call(part) editor_fields("series") %}
+            {% if part == "toggle" %}
+              <template x-if="field.input_type === 'titles'">
+                <button type="button" class="btn-ghost btn-sm min-w-0 flex-1 !justify-start gap-2 whitespace-normal text-left"
+                        :aria-expanded="titlesOpen" aria-controls="series-publication-titles"
+                        @click="showTitles(!titlesOpen)">
+                  <svg class="h-4 w-4 shrink-0" :class="titlesOpen && 'rotate-180'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                  <span x-text="titleLabel(field)"></span>
+                </button>
+              </template>
+            {% else %}
+              <template x-if="field.input_type === 'titles'">
+                <div id="series-publication-titles" x-ref="titlesSection" :hidden="!titlesOpen">
+                  <template x-if="titlesOpen">
+                    {% include "partials/series_publication_titles.html" %}
+                  </template>
+                </div>
+              </template>
+              <template x-if="field.key === 'series.series_type' && volumeSelected()">
+                <div class="space-y-1">
+                  <label class="flex items-center gap-2 text-sm text-pb-text">
+                    <input type="checkbox" class="checkbox-pb" x-model="applyVolume" @change="invalidate()" :disabled="busy">
+                    Apply Volume to eligible issues
+                  </label>
+                  <p class="{{ helper_type }}">Changes library records used for search. Annuals, specials, other explicit types, and comic files stay unchanged.</p>
+                </div>
+              </template>
+            {% endif %}
+          {% endcall %}
+          <template x-for="warning in (preview ? preview.warnings || [] : [])" :key="warning"><p class="text-sm text-pb-warning" x-text="warning"></p></template>
+        </div>
+      </div>
+      <div x-show="screen === 'results' && job" class="space-y-3">
+        <p class="text-base font-medium text-pb-text" role="status" x-text="job && job.message"></p>
+        <template x-for="warning in jobWarnings" :key="warning"><p class="text-sm text-pb-warning" x-text="warning"></p></template>
+        <div class="app-progress">
+          <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{ 'is-indeterminate': job && job.percent === null }" :style="job && job.percent !== null ? 'width: ' + job.percent + '%' : ''" role="progressbar" aria-label="Series metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="job ? job.percent : null"></div></div>
+          <span class="app-progress-value" x-text="job && job.percent !== null ? Math.round(job.percent) + '%' : ''"></span>
+        </div>
+        <a class="btn-ghost btn-sm" href="/utilities?tab=queue" x-show="job && job.state === 'PAUSED'">Resume in Utilities</a>
+        <button type="button" class="btn-ghost btn-sm" @click="cancel()" x-show="active()" :disabled="busy || job?.state === 'CANCELLING'">Cancel sidecar write</button>
+        <button type="button" class="btn-ghost btn-sm" @click="retry()" x-show="retryable && !active()" :disabled="busy">Retry unfinished sidecars</button>
+      </div>
+      <div class="space-y-2" x-show="screen === 'results' && jobTargets.length" data-testid="series-editor-targets">
+        <h3 class="text-base font-semibold text-pb-text">Series.json files</h3>
+        <template x-for="target in jobTargets" :key="target.directory">
+          <article class="rounded-lg border border-pb-border p-3 space-y-1 min-w-0">
+            <p class="text-sm font-mono break-all" x-text="target.directory"></p>
+            <p class="{{ label_type }}" x-text="targetLabel(target)"></p>
+            <p class="break-words" :class="targetNeedsAttention(target) ? '{{ warning_type }}' : '{{ helper_type }}'" x-show="target.reason" x-text="target.reason"></p>
+            <template x-for="(change, index) in target.changes || []" :key="index"><p class="{{ helper_type }} break-words" x-text="change"></p></template>
+          </article>
+        </template>
+      </div>
+    {% else %}
+      <p class="w-full text-sm text-pb-error" role="alert" x-show="error || (screen === 'results' && job?.error)" x-text="error || job?.error" x-cloak></p>
+      <p class="{{ helper_type }} grow" role="status" x-ref="confirmation" tabindex="-1" x-show="preview && screen === 'editor'" x-text="jobBlocksSave() ? 'Another save cannot start until file updates finish.' : saveStatus()"></p>
+      <button type="button" class="btn-ghost ml-auto" @click="showEditor()" x-show="screen === 'results'">Back</button>
+      <button type="button" class="btn-ghost" @click="close()">Close</button>
+      <button type="button" class="btn-ghost" @click="loadPreview({ reset: true })" x-show="screen === 'editor' && !preview && !unconfirmed" :disabled="busy || checkingJob">Reload editor</button>
+      <template x-if="screen === 'unconfirmed' && unconfirmed">
+        <button type="button" class="btn-ghost" @click="checkSavedValues()" :disabled="busy" x-init="$nextTick(() => { if (open) $el.focus() })">Check saved values</button>
+      </template>
+      <button type="button" class="btn-primary" @click="reviewAfterCheck()" x-show="screen === 'unconfirmed' && savedValues" :disabled="busy">Review changes again</button>
+      <button type="button" class="btn-ghost" @click="loadPreview({ reset: true, keepDraft: true })" x-show="(needsLatest || offerReload) && !unconfirmed && screen === 'editor'" :disabled="busy">Review latest values</button>
+      <button type="button" class="btn-primary" @click="save()" x-show="preview && screen === 'editor'" :disabled="!canSave()" x-text="confirmVolume ? 'Confirm and save' : (applyVolume ? 'Review issue changes' : 'Save changes')"></button>
+    {% endif %}
+  {% endcall %}
 </div>

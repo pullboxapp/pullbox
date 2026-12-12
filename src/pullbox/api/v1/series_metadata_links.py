@@ -10,7 +10,7 @@ from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
 from pullbox.core.exceptions import PullboxError, ValidationError
 from pullbox.models.user import User
 from pullbox.schemas.metadata_identity_review import IdentityReviewReceiptRead
-from pullbox.schemas.metadata_sources import SeriesPreviewQuery
+from pullbox.schemas.metadata_sources import Comparison, SeriesPreviewQuery
 from pullbox.schemas.series_metadata_editor import (
     SeriesMetadataEditorApproval,
     SeriesMetadataEditorPreview,
@@ -35,7 +35,7 @@ from pullbox.schemas.series_sidecar import (
 )
 from pullbox.services import series_metadata_propagation as propagation
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
-from pullbox.services.series_editor_sources import Comparison, compare_series_sources
+from pullbox.services.series_editor_sources import compare_series_sources
 from pullbox.services.series_metadata_editor import (
     PLAN,
     editor_job_details,

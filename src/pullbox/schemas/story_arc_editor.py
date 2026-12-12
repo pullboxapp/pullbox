@@ -1,6 +1,10 @@
 """Only descriptive fields may be overridden by the local Story Arc editor."""
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+
+type ArcEditorField = Literal["title", "description", "publisher"]
 
 
 class ArcEditorPatch(BaseModel):
@@ -10,6 +14,7 @@ class ArcEditorPatch(BaseModel):
     title: str | None = Field(default=None, max_length=500)
     description: str | None = Field(default=None, max_length=200000)
     publisher: str | None = Field(default=None, max_length=255)
+    protection: dict[ArcEditorField, StrictBool] = Field(default_factory=dict)
 
     @field_validator("title", "publisher", "description")
     @classmethod
@@ -33,3 +38,4 @@ class ArcEditorState(BaseModel):
     publisher: str | None
     title_locked: bool
     protected_fields: list[str]
+    source_labels: dict[str, str | None]

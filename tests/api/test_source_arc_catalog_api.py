@@ -747,6 +747,7 @@ async def test_editor_overrides_survive_provider_refresh_without_locking_chapter
         "title": "My arc",
         "description": "",
         "publisher": "My imprint",
+        "protection": {"title": True, "description": True, "publisher": True},
     }
     assert (await unauthenticated_client.patch(url, json=body)).status_code in (401, 403)
     assert (await client.patch(url, json=body)).status_code == 403
@@ -793,6 +794,135 @@ async def test_editor_overrides_survive_provider_refresh_without_locking_chapter
     ).status_code == 403
 
 
+async def test_arc_editor_explicit_locks_preserve_other_overrides_and_release_on_refresh(
+    authenticated_client, arc_command_setup
+):
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    arc_id = added.json()["id"]
+    url = f"/story-arcs/{arc_id}/metadata-editor"
+    before = (await client.get(url)).json()
+    assert before["source_labels"]["title"] == "Metron"
+    original = {"expected_revision": before["revision"]}
+    for invalid in ({"chapters": True}, {"title": "false"}):
+        assert (
+            await client.patch(url, json={**original, "protection": invalid}, headers=headers)
+        ).status_code == 422
+    locked = await client.patch(
+        url,
+        json={**original, "protection": {"description": True, "title": True}},
+        headers=headers,
+    )
+    assert locked.status_code == 200, locked.text
+    assert locked.json()["revision"] == before["revision"] + 1
+    assert locked.json()["protected_fields"] == ["title", "description"]
+    assert locked.json()["source_labels"]["description"] is None
+    body = {"expected_revision": locked.json()["revision"]}
+    assert (
+        await client.patch(url, json={**body, "title": "Oops"}, headers=headers)
+    ).status_code == 409
+    saved = await client.patch(url, json={**body, "publisher": "Imprint"}, headers=headers)
+    assert saved.json()["protected_fields"] == ["title", "description"]
+    assert saved.json()["source_labels"]["publisher"] == "Custom"
+    assert saved.json()["title"] == before["title"]
+    unlocked = await client.patch(
+        url,
+        json={"expected_revision": saved.json()["revision"], "protection": {"title": False}},
+        headers=headers,
+    )
+    assert unlocked.json()["protected_fields"] == ["description"]
+    assert unlocked.json()["title"] == before["title"]
+    edited = await client.patch(
+        url,
+        json={"expected_revision": unlocked.json()["revision"], "title": "Temporary"},
+        headers=headers,
+    )
+    assert edited.json()["protected_fields"] == ["description"]
+    fixture["arc_links"] = {"name": "Provider title", "desc": "Provider description"}
+    review = (
+        await client.post(f"{BASE}/{arc_id}/preview", json=fixture["selection"], headers=headers)
+    ).json()
+    refreshed = await client.post(
+        f"{BASE}/{arc_id}",
+        headers=headers,
+        json={
+            **fixture["selection"],
+            "fingerprint": review["fingerprint"],
+            "expected_revision": review["changes"]["revision"],
+        },
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    after = (await client.get(url)).json()
+    assert after["title"] == "Provider title"
+    assert not after["description"]
+    assert after["protected_fields"] == ["description"]
+
+
+async def test_arc_editor_compares_verified_details_only_on_request(
+    authenticated_client, arc_command_setup
+):
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    fixture["arc_links"] = {"cv_id": 7002}
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    url = f"/story-arcs/{added.json()['id']}/metadata-editor"
+    before = (await client.get(url)).json()
+    fixture["calls"].clear()
+    local = await client.get(url + "/sources")
+    assert local.status_code == 200, local.text
+    assert local.json()["can_fetch"]
+    assert [row["source"] for row in local.json()["sources"]] == ["metron_api"]
+    assert local.json()["sources"][0]["values"]["title"] == "Native arc"
+    assert (await client.post(url + "/sources", json={})).status_code == 403
+    assert not fixture["calls"]
+    fixture["arc_links"] = {"name": "New title"}
+    result = await client.post(url + "/sources", json={}, headers=headers)
+    assert result.status_code == 200, result.text
+    assert result.json()["sources"][0]["values"] == {"title": "New title"}
+    assert (await client.get(url)).json() == before
+    cached = (await client.get(url + "/sources")).json()
+    assert cached["sources"][0]["values"]["title"] == "New title"
+    assert [call.url.path for call in fixture["calls"]] == ["/api/arc/4/"]
+
+
+async def test_arc_editor_omits_unsupported_catalogs_and_conflicting_provider_details(
+    authenticated_client, arc_command_setup, sec_db
+):
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    arc_id = added.json()["id"]
+    async with sec_db.begin() as session:
+        session.add(
+            StoryArcExternalIdentity(
+                story_arc_id=arc_id,
+                source="comicvine",
+                namespace="story_arc",
+                external_id="7002",
+                verification_state=IdentityVerificationState.VERIFIED,
+            )
+        )
+    fixture["calls"].clear()
+    url = f"/story-arcs/{arc_id}/metadata-editor/sources"
+    rows = (await client.get(url)).json()["sources"]
+    assert {row["source"] for row in rows} == {"comicvine_api", "metron_api"}
+    assert not fixture["calls"]
+    fixture["arc_links"] = {"cv_id": 7003, "name": "Different arc"}
+    rows = (await client.post(url, json={}, headers=headers)).json()["sources"]
+    metron = next(row for row in rows if row["source"] == "metron_api")
+    assert metron["status"] == "incompatible_response" and not metron["values"]
+    assert [call.url.path for call in fixture["calls"]] == ["/api/arc/4/"]
+
+
 async def test_arc_editor_rechecks_managed_title_and_leaves_untouched_fields_refreshable(
     authenticated_client, arc_command_setup, sec_db
 ):
@@ -830,7 +960,11 @@ async def test_arc_editor_rechecks_managed_title_and_leaves_untouched_fields_ref
     assert blocked.status_code == 409
     state = (await client.get(url)).json()
     assert state == {**before, "title_locked": True}
-    edited = await client.patch(url, json={**revision, "publisher": "My imprint"}, headers=headers)
+    edited = await client.patch(
+        url,
+        json={**revision, "publisher": "My imprint", "protection": {"publisher": True}},
+        headers=headers,
+    )
     assert edited.status_code == 200 and edited.json()["protected_fields"] == ["publisher"]
     fixture["arc_links"] = {"desc": "New from provider"}
     review = (
