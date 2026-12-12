@@ -263,6 +263,14 @@ previously accepted MetronInfo corrections. Exact Metron issue details can offer
 legacy numbering, use this value for matching or sorting, or copy the ComicInfo
 crossover position. The existing issue number and file paths remain unchanged.
 
+### M2 collection title and manga volume
+
+Migration `a4c56789ef01` projects accepted MetronInfo labels into nullable
+`issues.collection_title` and `issues.manga_volume`. Both are independent
+single-line values with their own source and lock. Never derive them from
+series metadata, change tracked numbering or use the labels to infer which
+printing is owned.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

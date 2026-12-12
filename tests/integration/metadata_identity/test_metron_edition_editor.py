@@ -1,16 +1,105 @@
 """Collection titles and manga volume labels describe one edition, not its parent."""
 
+from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
 from sqlalchemy import select
 
 from pullbox.models import Issue, Series
+from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
-from tests.integration.metadata_identity.test_issue_metadata_editor import edit
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
+from tests.integration.metadata_identity.test_issue_metadata_editor import (
+    edit,
+    no_control,
+    no_progress,
+)
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
+
+
+async def test_library_edition_labels_preserve_xml_choice_and_custom_volume(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<SeriesGroup>City</SeriesGroup><Manga>YesAndRightToLeft</Manga>",
+            mi_extra="<CollectionTitle>The City &amp; Beyond</CollectionTitle>"
+            "<MangaVolume>006-A</MangaVolume>",
+        )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        initial = await read(factory, issue)
+        assert initial.values["collection_title"] == initial.values["manga_volume"] == ""
+        async with factory() as session:
+            previewed = (
+                await prepare_file_metadata(session, issue, editor=review(initial))
+            ).preview
+        field = next(f for f in previewed.editor_fields if f.key == "issue.collection_title")
+        option = next(o for o in field.options if o.source == "MetronInfo.xml")
+        assert option.value == "The City & Beyond" and option.proof
+        draft = review(
+            initial,
+            collection_title=dict(
+                source="custom",
+                value=option.value,
+                protect=True,
+                selection=dict(source=option.source, proof=option.proof),
+            ),
+            manga_volume=dict(source="custom", value="007-B", protect=False),
+        )
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, draft)
+        saved = await read(factory, issue)
+        assert saved.source_labels["collection_title"] == "MetronInfo.xml"
+        assert saved.source_labels["manga_volume"] == "Custom"
+        assert (
+            "collection_title" in saved.protected_fields
+            and "manga_volume" not in saved.protected_fields
+        )
+        async with factory() as session:
+            row = await session.get(Issue, issue)
+            assert (row.collection_title, row.manga_volume) == (option.value, "007-B")
+            assert row.issue_number_text == "50-X"
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        file_edit = review(
+            saved,
+            collection_title=dict(source="clear", protect=True),
+            manga_volume=dict(source="custom", value="008.5", protect=False),
+        )
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=file_edit)).preview
+        assert report.ready
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=file_edit,
+        )
+        after = await read(factory, issue)
+        assert (
+            after.values["collection_title"] == "" and "collection_title" in after.protected_fields
+        )
+        assert (
+            after.values["manga_volume"] == "008.5" and "manga_volume" not in after.protected_fields
+        )
+        ci, mi = documents(path)
+        assert mi.find("CollectionTitle") is None and mi.findtext("MangaVolume") == "008.5"
+        assert ci.findtext("Manga") == "YesAndRightToLeft" and ci.findtext("SeriesGroup") == "City"
+        assert ci.findtext("Number") == mi.findtext("Number") == "50-X"
 
 
 async def test_edition_labels_are_independent_and_metron_only(identity_probe_db, tmp_path):
@@ -59,6 +148,8 @@ async def test_edition_labels_are_independent_and_metron_only(identity_probe_db,
         assert mi.findtext("Series/Name") == "Example" and mi.find("Series").get("id") == "12"
         assert mi.findtext("IDS/ID") == "42"
         async with factory() as session:
+            stored = await session.get(Issue, issue)
+            assert (stored.collection_title, stored.manga_volume) == ("The City & Beyond", "007-B")
             assert (
                 await session.execute(select(Series.title, Issue.issue_number_text).join(Issue))
             ).one() == ("Example", "50-X")

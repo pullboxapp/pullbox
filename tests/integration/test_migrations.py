@@ -372,6 +372,44 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_edition_label_upgrade_only_projects_individually_accepted_fields(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "z3b45678def0")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            for index, field in enumerate(["collection_title", "manga_volume", "title"]):
+                _, issue = _seed_reader_state_owner(db, slug=f"labels{index}")
+                payload = json.dumps(
+                    {
+                        "values": {"collection_title": "City & Beyond", "manga_volume": "007-A"},
+                        "origins": [
+                            {
+                                "field": field,
+                                "user_override": index == 0,
+                                "provider_managed": index != 0,
+                            }
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text("SELECT collection_title,manga_volume FROM issues ORDER BY id")
+            ).all() == [("City & Beyond", None), (None, "007-A"), (None, None)]
+        with pytest.raises(RuntimeError, match="edition labels"):
+            command.downgrade(cfg, "z3b45678def0")
+    finally:
+        engine.dispose()
+
+
 def test_alternative_number_upgrade_projects_only_accepted_metron_numbers(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "y2a34567cdef")
@@ -2278,7 +2316,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["z3b45678def0"]
+        assert script.get_heads() == ["a4c56789ef01"]
+        assert script.get_revision("a4c56789ef01").down_revision == "z3b45678def0"
         assert script.get_revision("z3b45678def0").down_revision == "y2a34567cdef"
         assert script.get_revision("y2a34567cdef").down_revision == "x1f23456bcde"
         assert script.get_revision("x1f23456bcde").down_revision == "w0e12345abcd"

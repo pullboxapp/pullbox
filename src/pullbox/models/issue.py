@@ -151,6 +151,8 @@ class Issue(Base, IdentityMixin, TimestampMixin):
     issue_number: Mapped[float] = mapped_column(Float, nullable=False)
     issue_number_text: Mapped[str | None] = mapped_column(String(320), nullable=True)
     alternative_number: Mapped[str | None] = mapped_column(String(255))
+    collection_title: Mapped[str | None] = mapped_column(String(4096))
+    manga_volume: Mapped[str | None] = mapped_column(String(4096))
     title: Mapped[str | None] = mapped_column(String(500))
     description: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)

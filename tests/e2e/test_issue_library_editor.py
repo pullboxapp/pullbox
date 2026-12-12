@@ -72,6 +72,35 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    title = dialog.get_by_label("New Title", exact=True)
+    original = title.input_value()
+    collection = dialog.get_by_label("New Collection title", exact=True)
+    volume = dialog.get_by_label("New Manga volume", exact=True)
+    collection.fill("The City & Beyond")
+    volume.fill("007-B")
+    lock = dialog.get_by_role("button", name="Protect Manga volume from refresh")
+    lock.click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(title).to_have_value(original)
+    expect(collection).to_have_value("The City & Beyond")
+    expect(collection).to_be_enabled()
+    expect(volume).to_have_value("007-B")
+    expect(volume).to_be_disabled()
+    lock.click()
+    volume.clear()
+    collection.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+
+
 def test_alternative_issue_number_keeps_suffix_and_zeros(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

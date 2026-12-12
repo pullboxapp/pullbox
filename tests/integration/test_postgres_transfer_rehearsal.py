@@ -137,6 +137,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "UPDATE issues SET page_count_milli=32125, page_count_uncertain=1, "
                 "imprint_id=7, publication_frequency='monthly', notes='Source: DC Releases #28.', "
                 "alternative_number='0150-X', "
+                "collection_title='City & Beyond', manga_volume='007-A', "
                 "indicia_publisher='Marvel Publishing Inc.', "
                 "content_rating='Parental Advisory', "
                 "age_classification='Mature', "
@@ -176,7 +177,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "z3b45678def0"
+        assert report["upgrade"]["revision"] == "a4c56789ef01"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

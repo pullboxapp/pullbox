@@ -168,6 +168,8 @@ LIBRARY_ONLY_FIELDS = (
 LIBRARY_ISSUE_FIELDS = (
     "title",
     "alternative_number",
+    "collection_title",
+    "manga_volume",
     "description",
     "notes",
     "cover_date",

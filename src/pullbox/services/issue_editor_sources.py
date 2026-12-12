@@ -32,6 +32,9 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 def _values(profile: ProviderIssueRead) -> dict[str, str]:
     values = {}
     for field in LIBRARY_ISSUE_FIELDS:
+        if field in {"collection_title", "manga_volume"}:
+            # MetronInfo labels are not provider series titles or volume numbers.
+            continue
         fields = profile.edition_choices if field in EDITION_FIELDS else profile
         if fields is None:
             continue

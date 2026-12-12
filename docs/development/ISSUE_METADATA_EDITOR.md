@@ -4,7 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. **Library only** is the default. Edit the title, alternative issue number,
-summary, notes, cover date,
+collection title, manga volume, summary, notes, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
 cover prices, ISBN, UPC or GTIN. The lock protects a value
@@ -19,6 +19,12 @@ choice; **Saved source** changes only after saving. Choose a source again
 to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
+
+**Collection title** and **Manga volume** are issue labels. Type them directly
+or select a value from MetronInfo.xml on a managed comic. Neither is inferred
+from the series title, series volume or issue number. A file save updates these
+labels in MetronInfo.xml only. ComicInfo series groups and reading direction
+are independent.
 
 **Publication date** preserves the printed wording separately from **Cover date**
 and **Store date**. Use the dropdown for a linked GCD Local or GCD API issue,
