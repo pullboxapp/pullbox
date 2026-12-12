@@ -33,6 +33,7 @@ ROW = {
     "series": {"id": 2999},
     "number": "1",
     "indicia_publisher": {"id": 16, "name": "Marvel Publishing Inc."},
+    "indicia_frequency": "monthly",
     "brand_emblems": [
         {"id": 5218, "name": "Marvel [in horizontal box]"},
         {"id": 2, "name": "B, Inc."},
@@ -84,6 +85,7 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
     row = comparison.sources[0]
     choices = {
         "indicia_publisher": "Marvel Publishing Inc.",
+        "publication_frequency": "monthly",
         "cover_brands": "Marvel [in horizontal box]\nB, Inc.",
     }
     edits = {}
@@ -126,6 +128,52 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
         assert not (await session.scalars(query, {"id": issue_id})).all()
 
 
+async def test_metron_issue_imprint_keeps_its_saved_source(identity_probe_db):
+    from pullbox.core.metadata_identity import MetadataEntityKind
+    from pullbox.models import Publisher, Series
+    from pullbox.services.metadata_editor_origins import choice_proof
+    from tests.integration.metadata_identity.test_series_refresh import seed
+
+    _, factory, _ = identity_probe_db
+    series_id, issue_id, bundle = await seed(factory)
+    async with factory.begin() as session:
+        series = await session.get(Series, series_id)
+        publisher = Publisher(name="Example Press")
+        session.add(publisher)
+        await session.flush()
+        series.publisher_id = publisher.id
+    profile = bundle.issues[0]
+    source = MetadataSource.METRON_API
+    proof = choice_proof(
+        MetadataEntityKind.ISSUE,
+        issue_id,
+        "imprint",
+        "Night Line",
+        source,
+        profile.external_id,
+        profile.series_external_id,
+    )
+    original = await read(factory, issue_id)
+    choice = dict(
+        source="custom",
+        value="Night Line",
+        protect=True,
+        selection={"source": source, "proof": proof},
+    )
+    async with factory.begin() as session:
+        await save_issue_library(session, issue_id, review(original, imprint=choice))
+    saved = await read(factory, issue_id)
+    assert saved.source_labels["imprint"] == "Metron"
+    assert "imprint" in saved.protected_fields
+    async with factory.begin() as session:
+        await save_issue_library(
+            session, issue_id, review(saved, imprint=dict(source="reset", protect=False))
+        )
+    unlocked = await read(factory, issue_id)
+    assert unlocked.source_labels["imprint"] == "Metron"
+    assert unlocked.values["imprint"] == "Night Line"
+
+
 async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
     identity_probe_db, tmp_path
 ):
@@ -136,6 +184,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
         edits = {
             "title": "New title",
             "indicia_publisher": "Printed Corp.",
+            "publication_frequency": "Quarterly except October",
             "cover_brands": "Logo A\nLogo B",
         }
         draft = review(
@@ -163,6 +212,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
         with ZipFile(path) as archive:
             for name in ("ComicInfo.xml", "MetronInfo.xml"):
                 data = archive.read(name)
+                assert b"Quarterly except October" not in data
                 assert (
                     b"New title" in data and b"Printed Corp." not in data and b"Logo A" not in data
                 )

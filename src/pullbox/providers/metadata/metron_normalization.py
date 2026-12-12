@@ -250,7 +250,18 @@ def issue(value: object) -> ProviderIssueRead:
 
 def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value)
-    result.edition_choices = metron_choices(object_row(value))
+    row = object_row(value)
+    result.edition_choices = metron_choices(row)
+    imprint = row.get("imprint")
+    if isinstance(imprint, dict):
+        name = imprint.get("name")
+        if (
+            isinstance(name, str)
+            and 0 < len(name) <= 255
+            and name.isprintable()
+            and name == name.strip()
+        ):
+            result.imprint = name
     return result
 
 

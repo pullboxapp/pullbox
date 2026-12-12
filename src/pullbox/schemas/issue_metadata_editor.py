@@ -76,6 +76,7 @@ type EditableIssueField = Literal[
     "cover_date",
     "publication_date",
     "indicia_publisher",
+    "publication_frequency",
     "cover_brands",
     "store_date",
     "page_count",
@@ -157,13 +158,19 @@ EDITOR_XML_FIELDS: dict[EditorXmlField, EditorConflictField] = {
 }
 
 
-LIBRARY_ONLY_FIELDS = ("publication_date", "indicia_publisher", "cover_brands")
+LIBRARY_ONLY_FIELDS = (
+    "publication_date",
+    "indicia_publisher",
+    "cover_brands",
+    "publication_frequency",
+)
 
 LIBRARY_ISSUE_FIELDS = (
     "title",
     "description",
     "cover_date",
     *LIBRARY_ONLY_FIELDS,
+    "imprint",
     "store_date",
     "page_count",
     "credits",

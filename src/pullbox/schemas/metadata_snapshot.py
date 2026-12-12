@@ -168,6 +168,9 @@ class MetadataValues(BaseModel):
         default=None, max_length=255, exclude_if=lambda v: v is None
     )
     cover_brands: CoverBrands | None = Field(default=None, exclude_if=lambda v: v is None)
+    publication_frequency: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
     page_count: Annotated[int, Field(ge=0, le=1000000, strict=True)] | CatalogPageCount | None = (
         None
     )
@@ -207,11 +210,11 @@ class MetadataValues(BaseModel):
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
 
-    @field_validator("indicia_publisher")
+    @field_validator("indicia_publisher", "publication_frequency")
     @classmethod
-    def printed_publisher(cls, value: str | None) -> str | None:
+    def printed_issue_label(cls, value: str | None) -> str | None:
         if value is not None and (not value.isprintable() or not value or value != value.strip()):
-            raise ValueError("Use one printable indicia publisher name")
+            raise ValueError("Use one printable label without surrounding spaces")
         return value
 
     @field_validator("publication_date")

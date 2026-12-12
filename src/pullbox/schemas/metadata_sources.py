@@ -272,6 +272,10 @@ class ProviderIssueRead(BaseModel):
         default=None, max_length=255, exclude_if=lambda v: v is None
     )
     cover_brands: CoverBrands | None = Field(default=None, exclude_if=lambda v: v is None)
+    publication_frequency: str | None = Field(
+        default=None, max_length=255, exclude_if=lambda v: v is None
+    )
+    imprint: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     store_date: date | None = None
     page_count: int | None = None
     page_count_choice: str | None = Field(

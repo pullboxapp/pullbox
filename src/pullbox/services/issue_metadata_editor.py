@@ -304,6 +304,7 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
     payload = (
         state.series.local_id,
         state.series.event_id,
+        state.series.values.publisher,
         member.local_id,
         member.baseline_revision,
         member.event_id,
@@ -314,6 +315,13 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "publication_frequency":
+        try:
+            return MetadataValues(publication_frequency=text).publication_frequency
+        except ValidationError:
+            raise IssueMetadataEditError(
+                "Enter a publication frequency of up to 255 printable characters on one line."
+            ) from None
     if field == "indicia_publisher":
         try:
             return MetadataValues(indicia_publisher=text).indicia_publisher
@@ -473,6 +481,8 @@ def apply_library_field(
             values[key] = plain_description(member.baseline, member.values.description)
     else:
         raise IssueMetadataEditError("Only local corrections can be saved to the library.")
+    if key == "imprint" and values[key] and not state.series.values.publisher:
+        raise IssueMetadataEditError("Set the series publisher before assigning an imprint.")
     origins[key] = FieldOrigin(
         field=key,
         domain=field_domain(MetadataEntityKind.ISSUE, key),

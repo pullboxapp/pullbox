@@ -175,6 +175,10 @@ class Issue(Base, IdentityMixin, TimestampMixin):
     page_count_milli: Mapped[int | None] = mapped_column(Integer)
     page_count_uncertain: Mapped[bool | None]
     indicia_publisher: Mapped[str | None] = mapped_column(String(255))
+    imprint_id: Mapped[int | None] = mapped_column(
+        ForeignKey("imprints.id", ondelete="SET NULL"), index=True
+    )
+    publication_frequency: Mapped[str | None] = mapped_column(String(255))
 
     content_rating: Mapped[str | None] = mapped_column(String(128))
     age_classification: Mapped[str | None] = mapped_column(String(32))

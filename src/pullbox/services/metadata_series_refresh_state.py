@@ -17,7 +17,7 @@ from pullbox.models.metadata_identity import (
     SeriesExternalIdentity,
     SeriesIdentityEvent,
 )
-from pullbox.models.publisher import Publisher
+from pullbox.models.publisher import Imprint, Publisher
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
@@ -202,8 +202,14 @@ async def read_series_refresh_state(
         )
     members = (
         await session.execute(
-            select(Issue, IssueMetadataBaseline.revision, IssueMetadataBaseline.snapshot_json)
+            select(
+                Issue,
+                IssueMetadataBaseline.revision,
+                IssueMetadataBaseline.snapshot_json,
+                Imprint.name,
+            )
             .outerjoin(IssueMetadataBaseline, IssueMetadataBaseline.issue_id == Issue.id)
+            .outerjoin(Imprint, Issue.imprint_id == Imprint.id)
             .where(issue_filter)
             .order_by(Issue.id)
             .limit(10001)
@@ -212,7 +218,7 @@ async def read_series_refresh_state(
     ).all()
     if len(members) > 10000:
         raise ValueError("This series exceeds the bounded refresh limit of 10,000 issues.")
-    if issue_ids is not None and {issue.id for issue, _, _ in members} != set(issue_ids):
+    if issue_ids is not None and {issue.id for issue, _, _, _ in members} != set(issue_ids):
         raise ValueError("Requested issues no longer belong to this series.")
     issue_claims: dict[int, list[tuple[ExternalIdentityRef, IdentityVerificationState, int]]] = {}
     for claim in await session.scalars(
@@ -243,16 +249,18 @@ async def read_series_refresh_state(
         .tuples()
         .all()
     )
-    credits = await read_issue_credits(session, [issue.id for issue, _, _ in members])
+    credits = await read_issue_credits(session, [issue.id for issue, _, _, _ in members])
     editions = await read_editions(
         session,
         [
             issue.id
-            for issue, _, payload in members
+            for issue, _, payload, _ in members
             if payload and any(f'"{key}"' in payload for key in EDITION_FIELDS)
         ],
     )
-    branded = [issue.id for issue, _, payload in members if payload and '"cover_brands"' in payload]
+    branded = [
+        issue.id for issue, _, payload, _ in members if payload and '"cover_brands"' in payload
+    ]
     brands: dict[int, list[str]] = {}
     if branded:
         brand_rows = await session.execute(
@@ -263,7 +271,7 @@ async def read_series_refresh_state(
         for owner, label in brand_rows:
             brands.setdefault(owner, []).append(label)
     issues = []
-    for issue, issue_revision, issue_payload in members:
+    for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
         if previous:
@@ -297,6 +305,8 @@ async def read_series_refresh_state(
             cover_date=issue.release_date,
             publication_date=issue.publication_date,
             indicia_publisher=issue.indicia_publisher,
+            imprint=imprint if imprint is not None else issue_values.get("imprint"),
+            publication_frequency=issue.publication_frequency,
             cover_brands=brands.get(issue.id),
             store_date=issue.store_date,
             page_count=issue.catalog_pages,

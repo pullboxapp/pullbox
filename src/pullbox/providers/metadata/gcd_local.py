@@ -427,6 +427,7 @@ class GcdLocalSource:
             for name, limit in (
                 ("rating", 128),
                 ("publication_date", 255),
+                ("indicia_frequency", 255),
                 ("variant_name", 120),
                 ("price", 512),
                 ("isbn", 40),
@@ -445,6 +446,7 @@ class GcdLocalSource:
                 "no_barcode",
                 "page_count_uncertain",
                 "indicia_pub_not_printed",
+                "no_indicia_frequency",
                 "no_brand",
             ):
                 if flag in columns:

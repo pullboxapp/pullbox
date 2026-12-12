@@ -372,6 +372,61 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_issue_imprints_migrate_only_accepted_names_under_their_publisher(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "w0e12345abcd")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            for p in [1, 2]:
+                db.execute(
+                    text("INSERT INTO publishers(id,name) VALUES(:id,:name)"),
+                    {"id": p, "name": f"Press {p}"},
+                )
+            for index, publisher in enumerate([1, 1, 2, 1]):
+                _, issue = _seed_reader_state_owner(db, slug=f"imprint{index}")
+                db.execute(
+                    text(
+                        "UPDATE series SET publisher_id=:publisher "
+                        "WHERE id=(SELECT series_id FROM issues WHERE id=:issue)"
+                    ),
+                    {"issue": issue, "publisher": publisher},
+                )
+                payload = json.dumps(
+                    {
+                        "entity_kind": "issue",
+                        "values": {"imprint": "Night Line"},
+                        "origins": [{"field": "imprint", "user_override": index != 3}],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text("SELECT publisher_id,name FROM imprints ORDER BY publisher_id")
+            ).all() == [(1, "Night Line"), (2, "Night Line")]
+            rows = db.execute(
+                text("SELECT imprint_id,publication_frequency FROM issues ORDER BY id")
+            ).all()
+            assert (
+                rows[0][0]
+                and rows[0] == rows[1]
+                and rows[2][0] != rows[0][0]
+                and rows[3][0] is None
+            )
+            assert all(row[1] is None for row in rows)
+        with pytest.raises(RuntimeError, match="imprint"):
+            command.downgrade(cfg, "w0e12345abcd")
+    finally:
+        engine.dispose()
+
+
 def test_indicia_upgrade_does_not_infer_from_series_or_lose_choices(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "v9d01234fabc")
@@ -2132,7 +2187,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["w0e12345abcd"]
+        assert script.get_heads() == ["x1f23456bcde"]
+        assert script.get_revision("x1f23456bcde").down_revision == "w0e12345abcd"
         assert script.get_revision("w0e12345abcd").down_revision == "v9d01234fabc"
         assert script.get_revision("v9d01234fabc").down_revision == "u8c90123efab"
         assert script.get_revision("u8c90123efab").down_revision == "t7b89012defa"

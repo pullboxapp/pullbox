@@ -9,8 +9,93 @@ from pullbox.models import Issue, Publisher, Series
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.issue_file_metadata import file_metadata_error
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_issue_metadata_editor import edit
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
+
+
+async def test_imprint_frequency_library_save_clear_and_file_safety(identity_probe_db, tmp_path):
+    from sqlalchemy import text
+
+    from pullbox.services.issue_library_editor import save_issue_library
+
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        binding = plan.target.binding.metadata
+        issue_id = binding.issues[0].local_id
+        current = await read(factory, issue_id)
+        original = path.read_bytes(), path.stat().st_mtime_ns
+        imprint = dict(source="custom", value="Night Line", protect=True)
+        with pytest.raises(ValueError, match="publisher"):
+            async with factory.begin() as session:
+                await save_issue_library(session, issue_id, review(current, imprint=imprint))
+        async with factory.begin() as session:
+            publisher = Publisher(name="Example Press")
+            session.add(publisher)
+            await session.flush()
+            series = await session.get(Series, binding.series.local_id)
+            series.publisher_id = publisher.id
+            sibling = Issue(series_id=series.id, issue_number=51)
+            session.add(sibling)
+            await session.flush()
+            sibling_id = sibling.id
+        for key in (issue_id, sibling_id):
+            current = await read(factory, key)
+            async with factory.begin() as session:
+                await save_issue_library(
+                    session,
+                    key,
+                    review(
+                        current,
+                        imprint=imprint,
+                        publication_frequency=dict(
+                            source="custom", value="Every other month", protect=False
+                        ),
+                    ),
+                )
+        stored = await read(factory, issue_id)
+        assert (
+            stored.values["imprint"] == "Night Line"
+            and stored.values["publication_frequency"] == "Every other month"
+        )
+        assert (
+            "imprint" in stored.protected_fields
+            and "publication_frequency" not in stored.protected_fields
+        )
+        async with factory.begin() as session:
+            issue = await session.get(Issue, issue_id)
+            sibling = await session.get(Issue, sibling_id)
+            assert issue.imprint_id and issue.imprint_id == sibling.imprint_id
+            assert issue.publication_frequency == "Every other month"
+            assert (
+                await session.scalar(text("SELECT count(*) FROM imprints WHERE name='Night Line'"))
+                == 1
+            )
+            await save_issue_library(
+                session, issue_id, review(stored, imprint=dict(source="clear", protect=True))
+            )
+        assert (await read(factory, sibling_id)).values["imprint"] == "Night Line"
+        assert (await read(factory, issue_id)).values["imprint"] == ""
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == original
+
+
+def test_imprint_frequency_choices_are_explicit_issue_details_only():
+    from pullbox.providers.metadata import gcd_api_normalization, metron_normalization
+    from pullbox.services.issue_editor_sources import _values
+
+    row = {
+        "id": 123,
+        "number": "1",
+        "series": {"id": 456, "imprint": {"id": 6, "name": "Series"}},
+        "publisher": {"name": "Press"},
+    }
+    assert "imprint" not in _values(metron_normalization.issue_detail(row))
+    exact = {**row, "imprint": {"id": 7, "name": "Night Line"}}
+    assert _values(metron_normalization.issue_detail(exact))["imprint"] == "Night Line"
+    assert "imprint" not in _values(metron_normalization.issue(exact))
+    gcd = {**row, "indicia_frequency": "monthly"}
+    assert _values(gcd_api_normalization.issue_detail(gcd))["publication_frequency"] == "monthly"
+    assert "publication_frequency" not in _values(gcd_api_normalization.issue(gcd))
 
 
 async def test_issue_imprint_keeps_publisher_and_does_not_transfer_imprint_id(
@@ -68,6 +153,9 @@ async def test_issue_imprint_keeps_publisher_and_does_not_transfer_imprint_id(
         assert (await preview(factory, issue, keep)).ready and path.read_bytes() == before
         await edit(factory, issue, keep)
         check("Legacy", "9")
+        assert (await read(factory, issue)).source_labels["imprint"] == "MetronInfo.xml"
+        async with factory() as session:
+            assert (await session.get(Issue, issue)).imprint_id is not None
         await edit(factory, issue, {"imprint": {"source": "custom", "value": "New Line"}})
         check("New Line", None)
         stored = next(
@@ -81,6 +169,8 @@ async def test_issue_imprint_keeps_publisher_and_does_not_transfer_imprint_id(
         assert path.read_bytes() == before
         await edit(factory, issue, {"imprint": {"source": "clear"}})
         check(None, None)
+        async with factory() as session:
+            assert (await session.get(Issue, issue)).imprint_id is None
         signature = path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
         assert await edit(factory, issue, {"imprint": {"source": "reset"}}) == "override_released"
         assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == signature

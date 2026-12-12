@@ -232,6 +232,21 @@ source and refresh protection are independent. Migration `w0e12345abcd` leaves
 existing issues unset. Only exact issue detail comparisons offer GCD Local
 and GCD API choices; an absent field is not a reason to clear a selection.
 
+### M2 issue imprint and publication frequency
+
+Migration `x1f23456bcde` adds publisher-scoped `imprints` and a nullable
+`issues.imprint_id`. Project only accepted baseline imprints with a known
+publisher. Preserve old baseline information if the publisher is missing.
+Selecting another name changes just that issue's reference, never the shared
+name. Metron's explicit issue imprint is a comparison choice. Do not infer
+an imprint from the publisher, a logo or a series default. Only reviewed
+imprint changes can replace embedded values.
+
+`issues.publication_frequency` preserves the issue's printed wording.
+Use GCD issue detail when available; missing or explicitly absent frequency
+is not a suggestion to clear a value. This field does not affect scheduling,
+series metadata, publication dates or either XML document.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

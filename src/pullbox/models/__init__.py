@@ -89,7 +89,7 @@ from pullbox.models.operation_progress import (
 )
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
-from pullbox.models.publisher import Publisher
+from pullbox.models.publisher import Imprint, Publisher
 from pullbox.models.reader import IssueReaderState, SeriesReaderBookmark, StoryArcReaderBookmark
 from pullbox.models.scheduler_task_stat import ScheduledTaskStat
 from pullbox.models.search_log import SearchLog, SearchType
@@ -185,6 +185,7 @@ __all__ = [
     "ImportedStoryArc",
     "ImportedStoryArcEntry",
     "ImportedStoryArcStatus",
+    "Imprint",
     "IndexerConfig",
     "IndexerSource",
     "IndexerType",

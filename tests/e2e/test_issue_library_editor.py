@@ -72,6 +72,32 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+def test_issue_imprint_and_frequency_save_separately(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    imprint = dialog.get_by_label("New Imprint", exact=True)
+    frequency = dialog.get_by_label("New Publication frequency", exact=True)
+    imprint.fill("Night Line")
+    frequency.fill("Monthly except July")
+    lock = dialog.get_by_role("button", name="Protect Imprint from refresh")
+    lock.click()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(imprint).to_have_value("Night Line")
+    expect(imprint).to_be_disabled()
+    expect(frequency).to_have_value("Monthly except July")
+    expect(frequency).to_be_enabled()
+    lock.click()
+    imprint.clear()
+    frequency.clear()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).not_to_be_visible()
+
+
 def test_indicia_and_brands_reopen_as_independent_library_fields(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
@@ -246,6 +272,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "upc": "75960605963804111",
                             "content_rating": "Parental Advisory",
                             "indicia_publisher": "Marvel Publishing Inc.",
+                            "publication_frequency": "monthly",
                             "cover_brands": "Marvel [in horizontal box]",
                         },
                         "proofs": {
@@ -253,6 +280,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "upc": "b" * 64,
                             "content_rating": "d" * 64,
                             "indicia_publisher": "e" * 64,
+                            "publication_frequency": "a" * 64,
                             "cover_brands": "f" * 64,
                         },
                     }
@@ -273,6 +301,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     for name, prefix, value in (
         ("Content rating", "GCD Local", "Parental Advisory"),
         ("Indicia publisher", "GCD Local", "Marvel Publishing Inc."),
+        ("Publication frequency", "GCD Local", "monthly"),
         ("Cover brands", "GCD Local", "Marvel [in horizontal box]"),
         ("UPC", label, "75960605963804111"),
         ("Cover prices", label, "2.99 USD"),
@@ -290,6 +319,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     edits = sent.value.post_data_json["edits"]
     assert edits["prices"]["selection"] == {"source": "gcd_local", "proof": proof}
     assert edits["indicia_publisher"]["selection"] == {"source": "gcd_local", "proof": "e" * 64}
+    assert edits["publication_frequency"]["selection"] == {"source": "gcd_local", "proof": "a" * 64}
     assert edits["cover_brands"]["selection"] == {"source": "gcd_local", "proof": "f" * 64}
     assert "selection" not in edits["upc"]
 

@@ -24,6 +24,7 @@ from pullbox.models.metadata_baseline import (
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, write_editions
+from pullbox.services.metadata_imprints import accepted_imprint, write_imprints
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
 _MODELS: dict[
@@ -234,6 +235,7 @@ async def _save_group(
     results = []
     edition_changes = {}
     brand_changes: dict[int, tuple[str, ...]] = {}
+    imprint_changes: dict[int, str | None] = {}
     for item, payload in group:
         row = saved.get(item.local_id)
         if (row.revision if row else 0) != item.expected_revision or set(
@@ -246,12 +248,18 @@ async def _save_group(
             new = accepted_edition(item.snapshot)
             old = {}
             previous_brands = None
+            previous_imprint = None
             if row and any(
-                f'"{field}"' in row.snapshot_json for field in (*EDITION_FIELDS, "cover_brands")
+                f'"{field}"' in row.snapshot_json
+                for field in (*EDITION_FIELDS, "cover_brands", "imprint")
             ):
                 previous = MetadataSnapshot.model_validate_json(row.snapshot_json)
                 old = accepted_edition(previous)
                 previous_brands = previous.values.cover_brands
+                previous_imprint = accepted_imprint(previous)
+            imprint = accepted_imprint(item.snapshot)
+            if previous_imprint != imprint:
+                imprint_changes[item.local_id] = imprint
             if previous_brands != item.snapshot.values.cover_brands:
                 brand_changes[item.local_id] = item.snapshot.values.cover_brands or ()
             if old != new:
@@ -275,6 +283,7 @@ async def _save_group(
     if additions:
         await session.execute(insert(table), additions)
     await write_editions(session, edition_changes)
+    await write_imprints(session, imprint_changes)
     if brand_changes:
         await session.execute(
             delete(IssueCoverBrand).where(IssueCoverBrand.issue_id.in_(list(brand_changes)))

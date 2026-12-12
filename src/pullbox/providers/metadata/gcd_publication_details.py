@@ -49,6 +49,8 @@ def _reference(value: object) -> str | None:
 
 
 def api_publication_details(profile: ProviderIssueRead, row: dict[str, object]) -> None:
+    if not row.get("no_indicia_frequency"):
+        profile.publication_frequency = _name(row.get("indicia_frequency"))
     profile.indicia_publisher = _reference(row.get("indicia_publisher"))
     emblems = row.get("brand_emblems")
     if isinstance(emblems, list) and len(emblems) <= 128:
@@ -58,6 +60,8 @@ def api_publication_details(profile: ProviderIssueRead, row: dict[str, object]) 
 def local_publication_details(
     db: sqlite3.Connection, profile: ProviderIssueRead, row: dict[str, object]
 ) -> None:
+    if not row.get("no_indicia_frequency"):
+        profile.publication_frequency = _name(row.get("indicia_frequency"))
     publisher_id = row.get("indicia_publisher_id")
     if (
         type(publisher_id) is int

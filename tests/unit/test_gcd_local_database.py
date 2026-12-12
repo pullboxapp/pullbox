@@ -108,6 +108,34 @@ async def test_local_gcd_catalog_pages_preserve_precision_and_uncertainty(
         assert profile.page_count is None
 
 
+@pytest.mark.parametrize(
+    ("frequency", "flag", "expected"),
+    [
+        ("monthly", 0, "monthly"),
+        ("Eight times a year", 0, "Eight times a year"),
+        ("monthly", 1, None),
+        ("", 0, None),
+        ("bad\nvalue", 0, None),
+        ("x" * 256, 0, None),
+    ],
+)
+async def test_issue_frequency_from_indicia_only(tmp_path, frequency, flag, expected):
+    from pullbox.services.issue_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN indicia_frequency TEXT")
+        db.execute("ALTER TABLE gcd_issue ADD COLUMN no_indicia_frequency INTEGER")
+        db.execute(
+            "UPDATE gcd_issue SET indicia_frequency=?,no_indicia_frequency=? WHERE id=10",
+            (frequency, flag),
+        )
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    values = _values((await adapter.issue("10")).data)
+    assert values.get("publication_frequency") == expected
+    assert "imprint" not in values
+
+
 async def test_gcd_indicia_uses_exact_issue_active_names_and_all_brands(tmp_path):
     from pullbox.services.issue_editor_sources import _values
 
