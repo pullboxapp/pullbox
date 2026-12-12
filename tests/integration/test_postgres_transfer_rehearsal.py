@@ -139,6 +139,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "alternative_number='0150-X', "
                 "collection_title='City & Beyond', manga_volume='007-A', "
                 "black_and_white='No', manga='YesAndRightToLeft', "
+                "alternate_series='Event', alternate_number='003-B', alternate_count=0, "
                 "main_character_or_team='Robin', review='Good.\n\nGreat ending.', "
                 "indicia_publisher='Marvel Publishing Inc.', "
                 "content_rating='Parental Advisory', "
@@ -179,7 +180,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "c6e789ab0123"
+        assert report["upgrade"]["revision"] == "d7f89abc1234"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

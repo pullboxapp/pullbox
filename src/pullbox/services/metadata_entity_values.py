@@ -36,6 +36,9 @@ def apply_issue_metadata_values(issue: Issue, values: MetadataValues) -> None:
     issue.title, issue.description = values.title, values.description
     issue.notes = values.notes
     issue.alternative_number = values.alternative_number
+    issue.alternate_series = values.alternate_series
+    issue.alternate_number = values.alternate_number
+    issue.alternate_count = values.alternate_count
     issue.collection_title = values.collection_title
     issue.manga_volume = values.manga_volume
     issue.black_and_white = values.black_and_white

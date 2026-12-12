@@ -169,6 +169,9 @@ LIBRARY_ONLY_FIELDS = (
 LIBRARY_ISSUE_FIELDS = (
     "title",
     "alternative_number",
+    "alternate_series",
+    "alternate_number",
+    "alternate_count",
     "collection_title",
     "manga_volume",
     "black_and_white",

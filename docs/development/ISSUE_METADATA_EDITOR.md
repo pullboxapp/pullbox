@@ -3,7 +3,7 @@
 ## User Workflow
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
-a file. **Library only** is the default. Edit the title, alternative issue number,
+a file. **Library only** is the default. Edit the title, alternative issue number, crossover details,
 collection title, black and white, manga, manga volume, main character or team,
 summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
@@ -20,6 +20,15 @@ choice; **Saved source** changes only after saving. Choose a source again
 to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
+
+**Crossover series**, **Crossover position** and **Crossover total** describe a
+second series or event. For example, an issue can be number 41 in its series,
+have the alternative number 0150-X and be 003-B in an 18-part crossover.
+The position preserves leading zeros and suffixes. A blank total removes the
+value, -1 means unknown, and 0 remains zero. Each field can be copied from
+ComicInfo.xml, edited or protected separately. A file save changes only the
+corresponding AlternateSeries, AlternateNumber or AlternateCount tag. It does
+not link a series, update Story Arc membership or change reading order.
 
 **Collection title** and **Manga volume** are issue labels. Type them directly
 or select a value from MetronInfo.xml on a managed comic. Neither is inferred

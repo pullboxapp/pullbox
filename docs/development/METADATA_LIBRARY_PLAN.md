@@ -287,6 +287,15 @@ nullable `issues.black_and_white` and `issues.manga` columns. Preserve explicit
 from an unset value. Never infer flags from an edition label, read a comic
 during migration or change the reader's direction.
 
+### M2 issue crossover details
+
+Migration `d7f89abc1234` projects individually accepted ComicInfo values into
+nullable `issues.alternate_series`, `issues.alternate_number` and
+`issues.alternate_count`. Keep positions as text. Preserve zero, unknown
+(-1) and missing totals separately. Never infer these values from Metron's
+`alternative_number`, the tracked issue number or a reading list. Editing
+these fields cannot change membership, acquisition or reading order.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

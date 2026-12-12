@@ -303,6 +303,47 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     expect(dialog).not_to_be_visible()
 
 
+def test_library_crossover_is_independent_of_alternative_issue_number(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    alternative = dialog.get_by_label("New Alternative issue number", exact=True)
+    series = dialog.get_by_label("New Crossover series", exact=True)
+    position = dialog.get_by_label("New Crossover position", exact=True)
+    total = dialog.get_by_label("New Crossover total", exact=True)
+    save = dialog.get_by_role("button", name="Save changes")
+    alternative.fill("0150-X")
+    series.fill("Example event")
+    position.fill("003-B")
+    lock = dialog.get_by_role("button", name="Protect Crossover position from refresh")
+    lock.click()
+    total.fill("-2")
+    save.click()
+    expect(dialog.get_by_text("Enter a whole number from 0", exact=False)).to_be_visible()
+    total.fill("-1")
+    save.click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(series).to_have_value("Example event")
+    expect(position).to_have_value("003-B")
+    expect(position).to_be_disabled()
+    expect(total).to_have_value("-1")
+    expect(alternative).to_have_value("0150-X")
+    lock.click()
+    total.fill("0")
+    save.click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(total).to_have_value("0")
+    expect(position).to_be_enabled()
+    for field in (series, position, total, alternative):
+        field.clear()
+    save.click()
+    expect(dialog).not_to_be_visible()
+
+
 def test_alternative_issue_number_keeps_suffix_and_zeros(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

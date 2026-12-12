@@ -87,6 +87,105 @@ async def test_library_alternative_is_explicit_and_keeps_exact_number(identity_p
     assert "alternative_number" in cleared.protected_fields
 
 
+async def test_library_crossover_preserves_identity_and_metron_number(identity_probe_db, tmp_path):
+    from uuid import uuid4
+
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from tests.integration.metadata_identity.test_issue_metadata_editor import (
+        no_control,
+        no_progress,
+    )
+
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<AlternateSeries>Event</AlternateSeries>"
+            "<AlternateNumber>003-b</AlternateNumber><AlternateCount>+0018</AlternateCount>",
+            mi_extra="<AlternativeNumber>0150-X</AlternativeNumber>",
+        )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        initial = await read(factory, issue)
+        fields = ("alternate_series", "alternate_number", "alternate_count")
+        assert all(initial.values[key] == "" for key in fields)
+        async with factory() as session:
+            row = await session.get(Issue, issue)
+            identity = (row.series_id, row.issue_number_text, row.issue_number)
+            report = (await prepare_file_metadata(session, issue, editor=review(initial))).preview
+        edits = {}
+        for key in (*fields, "alternative_number"):
+            field = next(f for f in report.editor_fields if f.key == "issue." + key)
+            choice = next(o for o in field.options if o.source.endswith(".xml"))
+            assert choice.proof
+            edits[key] = dict(
+                source="custom",
+                value=choice.value,
+                protect=key == "alternate_number",
+                selection=dict(source=choice.source, proof=choice.proof),
+            )
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, review(initial, **edits))
+        saved = await read(factory, issue)
+        assert [saved.values[key] for key in fields] == ["Event", "003-b", "18"]
+        assert all(saved.source_labels[key] == "ComicInfo.xml" for key in fields)
+        assert saved.source_labels["alternative_number"] == "MetronInfo.xml"
+        assert "alternate_number" in saved.protected_fields
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        async with factory() as session:
+            row = await session.get(Issue, issue)
+            assert (row.alternate_series, row.alternate_number, row.alternate_count) == (
+                "Event",
+                "003-b",
+                18,
+            )
+        draft = review(
+            saved,
+            alternate_series=dict(source="custom", value="Second event", protect=False),
+            alternate_number=dict(source="custom", value="0004-A", protect=True),
+            alternate_count=dict(source="custom", value="0", protect=False),
+        )
+        async with factory() as session:
+            report = (await prepare_file_metadata(session, issue, editor=draft)).preview
+        assert report.ready
+        await write_file_metadata(
+            factory,
+            issue,
+            report.review_key,
+            uuid4(),
+            limit=1000000,
+            check_control=no_control,
+            progress=no_progress,
+            editor=draft,
+        )
+        ci, mi = documents(path)
+        assert [
+            ci.findtext(k) for k in ("AlternateSeries", "AlternateNumber", "AlternateCount")
+        ] == ["Second event", "0004-A", "0"]
+        assert ci.findtext("Number") == mi.findtext("Number") == "50-X"
+        assert mi.findtext("AlternativeNumber") == "0150-X"
+        updated = await read(factory, issue)
+        assert updated.values["alternate_count"] == "0"
+        async with factory.begin() as session:
+            row = await session.get(Issue, issue)
+            assert (row.series_id, row.issue_number_text, row.issue_number) == identity
+            assert row.alternative_number == "0150-X" and row.alternate_count == 0
+            await save_issue_library(
+                session, issue, review(updated, alternate_count=dict(source="clear", protect=True))
+            )
+        cleared = await read(factory, issue)
+        assert (
+            cleared.values["alternate_count"] == ""
+            and "alternate_count" in cleared.protected_fields
+        )
+        assert cleared.values["alternate_number"] == "0004-A"
+        assert documents(path)[0].findtext("AlternateCount") == "0"
+
+
 async def test_file_save_only_changes_metron_alternative_number(identity_probe_db, tmp_path):
     from uuid import uuid4
 

@@ -372,6 +372,64 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_crossover_upgrade_preserves_only_accepted_fields(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "c6e789ab0123")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            for index, fields in enumerate(
+                [
+                    ("alternate_series", "alternate_number"),
+                    ("alternate_count",),
+                    ("alternate_count",),
+                    ("alternative_number",),
+                ]
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"crossover{index}")
+                payload = json.dumps(
+                    {
+                        "values": {
+                            "alternate_series": "Event",
+                            "alternate_number": "003-A",
+                            "alternate_count": -1 if index == 2 else 0,
+                        },
+                        "origins": [
+                            {
+                                "field": field,
+                                "user_override": index == 0,
+                                "provider_managed": index != 0,
+                            }
+                            for field in fields
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT alternate_series, alternate_number, alternate_count "
+                    "FROM issues ORDER BY id"
+                )
+            ).all() == [
+                ("Event", "003-A", None),
+                (None, None, 0),
+                (None, None, -1),
+                (None, None, None),
+            ]
+        with pytest.raises(RuntimeError, match="crossover"):
+            command.downgrade(cfg, "c6e789ab0123")
+    finally:
+        engine.dispose()
+
+
 def test_comicinfo_flag_upgrade_preserves_only_accepted_states(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "b5d6789af012")
@@ -527,6 +585,15 @@ def test_alternative_number_upgrade_projects_only_accepted_metron_numbers(alembi
                     "FROM issues ORDER BY id"
                 )
             ).all() == [(1, "1", "0150-X"), (1, "1", "0150-X"), (1, "1", None)]
+            assert (
+                db.execute(text("SELECT alternate_number FROM issues ORDER BY id")).scalars().all()
+                == ["003-A"] * 3
+            )
+        with pytest.raises(RuntimeError, match="crossover"):
+            command.downgrade(cfg, "c6e789ab0123")
+        # Isolate the older Metron downgrade guard after checking the newer ComicInfo guard.
+        with engine.begin() as db:
+            db.execute(text("UPDATE issues SET alternate_number=NULL"))
         with pytest.raises(RuntimeError, match="alternative"):
             command.downgrade(cfg, "y2a34567cdef")
     finally:
@@ -2395,7 +2462,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["c6e789ab0123"]
+        assert script.get_heads() == ["d7f89abc1234"]
+        assert script.get_revision("d7f89abc1234").down_revision == "c6e789ab0123"
         assert script.get_revision("c6e789ab0123").down_revision == "b5d6789af012"
         assert script.get_revision("b5d6789af012").down_revision == "a4c56789ef01"
         assert script.get_revision("a4c56789ef01").down_revision == "z3b45678def0"
