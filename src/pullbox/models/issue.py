@@ -137,13 +137,13 @@ class IssueLabelName(Base, IdentityMixin, TimestampMixin):
 
 
 class IssueLabel(Base, IdentityMixin, TimestampMixin):
-    """Independent ordered lists of tags and genres on an issue."""
+    """Independent ordered lists of tags, genres and library keywords on an issue."""
 
     __tablename__ = "issue_labels"
     __table_args__ = (
         UniqueConstraint("issue_id", "kind", "position", name="uq_issue_label_position"),
         UniqueConstraint("issue_id", "kind", "label_id", name="uq_issue_label_name"),
-        CheckConstraint("kind IN ('tags', 'genres')", name="ck_issue_label_kind"),
+        CheckConstraint("kind IN ('tags', 'genres', 'keywords')", name="ck_issue_label_kind"),
         CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_label_position"),
         Index("ix_issue_labels_label_kind", "label_id", "kind"),
     )

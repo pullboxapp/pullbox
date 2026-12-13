@@ -52,12 +52,15 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         fields = profile.edition_choices if field in EDITION_FIELDS else profile
         if fields is None:
             continue
+        value: object
         if field == "publication_date":
             value = profile.publication_date_choice
         elif field == "alternative_number":
             value = profile.alternative_number_choice
         elif field == "notes":
             value = profile.notes_choice
+        elif field == "keywords":
+            value = profile.keyword_choices
         else:
             value = getattr(fields, field)
         if field == "page_count" and profile.page_count_choice:

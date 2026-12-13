@@ -854,6 +854,57 @@ def test_issue_appearances_upgrade_only_projects_accepted_names(alembic_cfg):
         engine.dispose()
 
 
+def test_issue_keywords_expand_only_the_label_kind_and_refuse_loss(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    old = "l5162349abcd"
+    command.upgrade(cfg, old)
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="keywords")
+            db.execute(text("INSERT INTO issue_label_names(id,name) VALUES (8,'Noir')"))
+            insert = text(
+                "INSERT INTO issue_labels(issue_id,kind,label_id,position) VALUES (:id,:kind,8,0)"
+            )
+            for kind in ("tags", "genres"):
+                db.execute(insert, {"id": issue, "kind": kind})
+            original = db.execute(text("SELECT * FROM issue_labels ORDER BY id")).all()
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(text("SELECT * FROM issue_labels ORDER BY id")).all() == original
+            db.execute(insert, {"id": issue, "kind": "keywords"})
+        for kind in ("keywords", "story_keywords"):
+            with pytest.raises(IntegrityError), engine.begin() as db:
+                db.execute(insert, {"id": issue, "kind": kind})
+        with pytest.raises(RuntimeError, match="keywords"):
+            command.downgrade(cfg, old)
+        with engine.begin() as db:
+            assert db.execute(text("DELETE FROM issue_labels WHERE kind='keywords'")).rowcount == 1
+        command.downgrade(cfg, old)
+        with engine.connect() as db:
+            assert db.execute(text("SELECT * FROM issue_labels ORDER BY id")).all() == original
+        with pytest.raises(IntegrityError), engine.begin() as db:
+            db.execute(insert, {"id": issue, "kind": "keywords"})
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,2,:payload)"
+                ),
+                {
+                    "id": issue,
+                    "payload": json.dumps(
+                        {"origins": [{"field": "keywords", "user_override": True}]}
+                    ),
+                },
+            )
+        with pytest.raises(RuntimeError, match="keywords"):
+            command.downgrade(cfg, old)
+    finally:
+        engine.dispose()
+
+
 def test_issue_labels_upgrade_shares_names_not_ownership(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "e8a9bcde2345")
@@ -3026,7 +3077,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["l5162349abcd"]
+        assert script.get_heads() == ["m627345abcde"]
+        assert script.get_revision("m627345abcde").down_revision == "l5162349abcd"
         assert script.get_revision("l5162349abcd").down_revision == "k40512389abc"
         assert script.get_revision("k40512389abc").down_revision == "j3f4012789ab"
         assert script.get_revision("j3f4012789ab").down_revision == "i2e3f016789a"

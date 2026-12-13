@@ -39,7 +39,7 @@ from pullbox.schemas.metadata_issue_arcs import IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLinks
 from pullbox.schemas.metadata_issue_prices import IssuePriceList
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
-from pullbox.schemas.metadata_labels import CoverBrands, IssueLabels, MetronTitleList
+from pullbox.schemas.metadata_labels import IssueLabels, IssueTextList, MetronTitleList
 from pullbox.schemas.metadata_sources import (
     AppearanceIds,
     EditorSource,
@@ -173,7 +173,8 @@ class MetadataValues(BaseModel):
     indicia_publisher: str | None = Field(
         default=None, max_length=255, exclude_if=lambda v: v is None
     )
-    cover_brands: CoverBrands | None = Field(default=None, exclude_if=lambda v: v is None)
+    cover_brands: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
+    keywords: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_frequency: str | None = Field(
         default=None, max_length=255, exclude_if=lambda v: v is None
     )

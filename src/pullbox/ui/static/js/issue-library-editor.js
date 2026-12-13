@@ -21,6 +21,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "One genre per line, without commas."},
     {key: "tags", label: "Tags", input_type: "textarea", max_length: 32767,
       reason: "One tag per line, without commas."},
+    {key: "keywords", label: "Keywords", input_type: "textarea", max_length: 32767,
+      reason: "Library only. Enter one keyword per line. Commas stay part of the keyword."},
     {key: "collection_title", label: "Collection title", input_type: "text", max_length: 4096,
       reason: "The collection this issue belongs to. This does not rename the issue or series."},
     {key: "black_and_white", label: "Black and white", input_type: "select"},
@@ -511,7 +513,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       try { body = this.payload(); } catch (error) { this.error = error.message; return; }
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
-        ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency"].includes(key)
+        ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency", "keywords"].includes(key)
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;
       const original = this.original;

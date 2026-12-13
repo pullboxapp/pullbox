@@ -34,6 +34,7 @@ ROW = {
     "number": "1",
     "indicia_publisher": {"id": 16, "name": "Marvel Publishing Inc."},
     "indicia_frequency": "monthly",
+    "keywords": ["Signed", "New York, NY"],
     "notes": "On-sale date from DC Releases #28.",
     "brand_emblems": [
         {"id": 5218, "name": "Marvel [in horizontal box]"},
@@ -44,10 +45,34 @@ ROW = {
 
 @pytest.mark.parametrize("value", ["A\na", "A\n\nB", "A\tB", "A" * 256])
 def test_no_lossy_labels(value):
+    with pytest.raises(IssueMetadataEditError, match="keywords"):
+        custom_issue_value("keywords", value)
     with pytest.raises(IssueMetadataEditError):
         custom_issue_value("cover_brands", value)
     with pytest.raises(IssueMetadataEditError):
         custom_issue_value("indicia_publisher", value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        "one; two",
+        [],
+        ["A", "a"],
+        ["A", ""],
+        ["A", 1],
+        ["a\nb"],
+        ["A" * 256],
+        [str(i) for i in range(129)],
+    ],
+)
+def test_incomplete_gcd_keywords_do_not_fall_back_to_stories_or_tags(raw):
+    profile = gcd_api_normalization.issue_detail(
+        {**ROW, "keywords": raw, "stories": [{"keywords": ["Story keyword"]}]}
+    )
+    assert "keywords" not in issue_editor_sources._values(profile)
+    assert "keywords" not in issue_editor_sources._values(gcd_api_normalization.issue(ROW))
 
 
 def test_bad_brand_reference_never_offers_half_a_list():
@@ -106,6 +131,7 @@ async def test_cast_names_require_exact_link_and_explicit_choice(
         )
         await session.commit()
     current = await read(factory, issue_id)
+    assert not current.values["keywords"]
     assert not current.values["main_character_or_team"]
     choice = row.featured_choices[1]
     async with factory.begin() as session:
@@ -157,6 +183,7 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
         "indicia_publisher": "Marvel Publishing Inc.",
         "publication_frequency": "monthly",
         "cover_brands": "Marvel [in horizontal box]\nB, Inc.",
+        "keywords": "Signed\nNew York, NY",
     }
     edits = {}
     for key, label in choices.items():
@@ -187,6 +214,12 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
         assert issue.notes == choices["notes"]
         assert result.values["description"] == original.values["description"]
         assert issue.indicia_publisher == choices["indicia_publisher"]
+        labels = text(
+            "SELECT n.name FROM issue_labels l JOIN issue_label_names n "
+            "ON n.id=l.label_id WHERE issue_id=:id AND kind='keywords' ORDER BY position"
+        )
+        assert (await session.scalars(labels, {"id": issue_id})).all() == ROW["keywords"]
+        assert result.values["tags"] == original.values["tags"]
         assert (await session.scalars(query, {"id": issue_id})).all() == choices[
             "cover_brands"
         ].splitlines()
@@ -196,12 +229,25 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
             review(
                 result,
                 cover_brands=dict(source="clear", protect=True),
+                keywords=dict(source="clear", protect=True),
                 notes=dict(source="clear", protect=True),
             ),
         )
     after = await read(factory, issue_id)
-    assert not after.values["notes"] and "notes" in after.protected_fields
     async with factory() as session:
+        await refresh_issue_from_sources(
+            session,
+            issue_id,
+            gcd_api_enabled=True,
+            registry=reader(IssueAdapter(profile), gcd_api_enabled=True),
+        )
+        await session.commit()
+    refreshed = await read(factory, issue_id)
+    assert not refreshed.values["keywords"] and "keywords" in refreshed.protected_fields
+    assert not after.values["notes"] and "notes" in after.protected_fields
+    assert not after.values["keywords"] and "keywords" in after.protected_fields
+    async with factory() as session:
+        assert not (await session.scalars(labels, {"id": issue_id})).all()
         assert (await session.get(Issue, issue_id)).notes is None
     assert after.values["indicia_publisher"] == choices["indicia_publisher"]
     assert after.values["cover_brands"] == "" and "cover_brands" in after.protected_fields
@@ -267,6 +313,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
             "indicia_publisher": "Printed Corp.",
             "publication_frequency": "Quarterly except October",
             "cover_brands": "Logo A\nLogo B",
+            "keywords": "Library keyword\nNew York, NY",
         }
         draft = review(
             original,
@@ -294,6 +341,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
             for name in ("ComicInfo.xml", "MetronInfo.xml"):
                 data = archive.read(name)
                 assert b"Quarterly except October" not in data
+                assert b"Library keyword" not in data
                 assert (
                     b"New title" in data and b"Printed Corp." not in data and b"Logo A" not in data
                 )

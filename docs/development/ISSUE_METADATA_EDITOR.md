@@ -4,7 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. The library is always the editing target. Edit the title, alternative issue number,
-crossover details, series groups, genres, tags,
+crossover details, series groups, genres, tags, keywords,
 collection title, black and white, manga, manga volume, main character or team,
 summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
@@ -41,6 +41,12 @@ Enter one label per line without commas or choose a list from ComicInfo.xml
 or MetronInfo.xml. The same label can be both a tag and a genre. Clearing one
 list does not clear the other. A file save preserves Metron resource IDs only
 for retained labels in the same list.
+
+**Keywords** is a library-only list. Enter one keyword per line, including
+commas within a phrase, or choose a list supplied by the linked GCD issue
+from GCD Local or the API. A story's keywords and another printing's keywords
+are not suggestions for this issue. Choosing or clearing Keywords does not
+change Tags, Genres or either XML document.
 
 **Collection title** and **Manga volume** are issue labels. Type them directly
 or select a value from MetronInfo.xml on a managed comic. Neither is inferred

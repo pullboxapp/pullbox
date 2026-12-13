@@ -380,6 +380,14 @@ def custom_issue_value(field: str, text: str) -> object:
             raise IssueMetadataEditError(
                 "Enter one indicia publisher of up to 255 printable characters."
             ) from None
+    if field == "keywords":
+        try:
+            return MetadataValues(keywords=tuple(text.split("\n"))).keywords
+        except ValidationError:
+            raise IssueMetadataEditError(
+                "Enter up to 128 distinct keywords, one per line. "
+                "Use up to 255 printable characters per keyword."
+            ) from None
     if field == "cover_brands":
         try:
             return MetadataValues(cover_brands=tuple(text.split("\n"))).cover_brands

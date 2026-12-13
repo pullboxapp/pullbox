@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.models import IssueLabel, IssueLabelName, IssueTitleEntry
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
-LABEL_FIELDS = ("genres", "tags")
+LABEL_FIELDS = ("genres", "tags", "keywords")
 TITLE_FIELDS = ("story_titles", "reprints")
 
 

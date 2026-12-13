@@ -385,6 +385,17 @@ an older source automatically. Keep protection for an empty field in the
 baseline. Backfill only previously accepted scores, not observations from
 archives or What's New. Do not infer missing vote counts or fetch ratings.
 
+### M2 issue keywords
+
+Migration `m627345abcde` expands the allowed kinds on `issue_labels`.
+Keep existing label IDs, spelling and positions. Keywords have their own
+source and lock, including a protected clear. They are library-only and
+never inferred from Tags or Genres. Offer only a complete list from the
+exact issue detail, never from its series, stories or other editions.
+For GCD Local, match both object ID and the dump's GCD issue content type.
+For the GCD API use only top-level issue keywords. Neither source chooses
+values on the user's behalf.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

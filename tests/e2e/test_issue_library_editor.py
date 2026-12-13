@@ -525,15 +525,20 @@ def test_library_labels_can_be_saved_and_locked_independently(authed_page, seede
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     tags = dialog.get_by_label("New Tags", exact=True)
     genres = dialog.get_by_label("New Genres", exact=True)
+    keywords = dialog.get_by_label("New Keywords", exact=True)
     expect(tags).to_be_visible()
     tags.fill("Noir\nSigned")
     genres.fill("Crime\nNoir")
+    keywords.fill("Noir\nNew York, NY")
+    dialog.get_by_role("button", name="Protect Keywords from refresh").click()
     dialog.get_by_role("button", name="Protect Genres from refresh").click()
     save = dialog.get_by_role("button", name="Save changes")
     save.click()
     expect(dialog).not_to_be_visible()
     edit.click()
     expect(tags).to_have_value("Noir\nSigned")
+    expect(keywords).to_have_value("Noir\nNew York, NY")
+    expect(keywords).to_be_disabled()
     expect(genres).to_be_disabled()
     tags.clear()
     save.click()
@@ -542,6 +547,8 @@ def test_library_labels_can_be_saved_and_locked_independently(authed_page, seede
     expect(tags).to_have_value("")
     expect(genres).to_have_value("Crime\nNoir")
     expect(genres).to_be_disabled()
+    dialog.get_by_role("button", name="Protect Keywords from refresh").click()
+    keywords.clear()
     dialog.get_by_role("button", name="Protect Genres from refresh").click()
     genres.clear()
     save.click()
@@ -549,6 +556,8 @@ def test_library_labels_can_be_saved_and_locked_independently(authed_page, seede
     edit.click()
     expect(genres).to_be_enabled()
     expect(genres).to_have_value("")
+    expect(keywords).to_be_enabled()
+    expect(keywords).to_have_value("")
 
 
 def test_library_series_groups_keep_order_and_lock_without_a_file(authed_page, seeded_server):
@@ -872,6 +881,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "indicia_publisher": "Marvel Publishing Inc.",
                             "publication_frequency": "monthly",
                             "cover_brands": "Marvel [in horizontal box]",
+                            "keywords": "New York, NY",
                         },
                         "proofs": {
                             "prices": proof,
@@ -880,6 +890,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "indicia_publisher": "e" * 64,
                             "publication_frequency": "a" * 64,
                             "cover_brands": "f" * 64,
+                            "keywords": "7" * 64,
                         },
                     }
                 ],
@@ -901,6 +912,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
         ("Indicia publisher", "GCD Local", "Marvel Publishing Inc."),
         ("Publication frequency", "GCD Local", "monthly"),
         ("Cover brands", "GCD Local", "Marvel [in horizontal box]"),
+        ("Keywords", "GCD Local", "New York, NY"),
         ("UPC", label, "75960605963804111"),
         ("Cover prices", label, "2.99 USD"),
     ):
@@ -919,6 +931,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     assert edits["indicia_publisher"]["selection"] == {"source": "gcd_local", "proof": "e" * 64}
     assert edits["publication_frequency"]["selection"] == {"source": "gcd_local", "proof": "a" * 64}
     assert edits["cover_brands"]["selection"] == {"source": "gcd_local", "proof": "f" * 64}
+    assert edits["keywords"]["selection"] == {"source": "gcd_local", "proof": "7" * 64}
     assert "selection" not in edits["upc"]
 
 
