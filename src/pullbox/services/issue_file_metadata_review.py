@@ -22,7 +22,7 @@ from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, fie
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBinding
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
-from pullbox.services.archive_metadata_rendering import _series_separator_key
+from pullbox.services.archive_metadata_rendering import series_title_matches
 from pullbox.services.archive_series_metadata import project_archive_series
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
@@ -141,9 +141,7 @@ def review_metadata_fields(
                     and (
                         old.strip() == proposed.strip()
                         or (
-                            field == "title"
-                            and any(item.identity in issue.identities for item in archive.evidence)
-                            and _series_separator_key(old) == _series_separator_key(proposed)
+                            field == "title" and series_title_matches(old, proposed, issue, archive)
                         )
                     )
                     for source, old in options.items()

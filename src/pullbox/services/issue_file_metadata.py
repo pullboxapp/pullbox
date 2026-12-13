@@ -394,6 +394,8 @@ class PreparedFileMetadata:
     effective_editor: IssueMetadataEditorReview | None = None
     previous_catalog_count: int | None = None
     legacy_artist_projection: bool = False
+    verified_series_title: str | None = None
+    title_from_import: bool = False
     equivalent_standard_format: bool = False
 
 
@@ -520,11 +522,36 @@ async def prepare_file_metadata(
             prepared = await asyncio.to_thread(
                 _prepare, target, files, choices or {}, editor, previous_count=previous_count
             )
+        from pullbox.services.series_title_sync import TITLE_PATHS, inspect_title
+
+        title_conflict = any(c.key == "series.title" for c in prepared.preview.conflicts)
+        verified_title, from_import = None, False
+        title_selected = (choices and "series.title" in choices) or (
+            isinstance(editor, ManagedIssueReview) and "series.title" in editor.series_choices
+        )
+        if not title_selected and (
+            title_conflict
+            or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
+        ):
+            verified_title, from_import = await inspect_title(session, target, files)
+            # Only retry a blocked preview. A ready preview needs the same proof
+            # for automatic synchronization, but no second render.
+            if verified_title and title_conflict:
+                prepared = await asyncio.to_thread(
+                    _prepare,
+                    target,
+                    replace(files, verified_series_title=verified_title),
+                    choices or {},
+                    editor,
+                    previous_count=previous_count,
+                )
         prepared = replace(
             prepared,
             approved_resource_limit=approved_resource_limit,
             previous_catalog_count=previous_count,
             legacy_artist_projection=files.legacy_artist_projection,
+            verified_series_title=verified_title,
+            title_from_import=from_import,
         )
     except (ArchiveError, BadZipFile) as exc:
         raise ArchiveMetadataBindingError("archive_unreadable") from exc
@@ -1255,6 +1282,7 @@ async def write_file_metadata(
             shared_choices=prepared.shared_choices,
             reviewed_xml_fields=editor.reviewed_xml_fields if editor else frozenset(),
             legacy_artist_projection=prepared.legacy_artist_projection,
+            verified_series_title=prepared.verified_series_title,
             propagation_fields=propagation_fields,
         ) as staged:
             plan = await prepare_archive_publication(
@@ -1266,6 +1294,10 @@ async def write_file_metadata(
                 previous_catalog_count=prepared.previous_catalog_count,
                 legacy_artist_projection=prepared.legacy_artist_projection,
             )
+            if prepared.title_from_import:
+                plan = plan.model_copy(
+                    update={"legacy_series_title": prepared.verified_series_title}
+                )
             if automatic_pair or (
                 isinstance(editor, ManagedIssueReview) and editor.library_revision
             ):

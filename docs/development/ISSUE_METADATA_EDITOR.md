@@ -206,6 +206,20 @@ It writes lowercase codes to both documents (for example, `EN` becomes
 Different languages, protected blanks and unsupported codes such as
 `en-US` are not automatically reconciled.
 
+For an identified issue, automatic sync can use the library series title
+when only a colon versus a spaced dash differs or a final period is missing
+from an abbreviation like **DC K.O.** This does not rename files or change
+the series. For an older managed ComicInfo-only import with no embedded
+issue ID, Pullbox requires the original series marker, issue number, title,
+registration, verified issue ID backfill and unchanged checksum. It rechecks
+the registration against the source digest before replacement. Different
+words, unrelated punctuation and protected titles are not automatic corrections.
+
+ComicInfo keeps the existing order and comma spacing of multiple creators
+within a role when the complete names match exactly. Sorting the library
+credits does not change that billing order. A different name or role is
+not an ordering correction.
+
 Older managed imports used ComicInfo's **Penciller** field for **Artist**.
 Pullbox keeps that field without adding a second library role when the
 import record, issue identity, checksum and complete credit list agree.

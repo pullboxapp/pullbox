@@ -30,6 +30,7 @@ async def legacy_import_digest(
     *,
     previous: int | None = None,
     require_matched_issue: bool = False,
+    original_title: str | None = None,
 ) -> str | None:
     binding = target.binding
     series = binding.metadata.series
@@ -107,6 +108,8 @@ async def legacy_import_digest(
         return None
 
     provisional = imported.match_method == "import_reconcile_provisional_issue"
+    if original_title is not None and (not provisional or parent.get("title") != original_title):
+        return None
     if provisional and require_matched_issue:
         return None
     if (

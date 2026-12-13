@@ -61,6 +61,7 @@ def write_cbz_metadata(
     shared_choices: SharedXmlChoices | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     legacy_artist_projection: bool = False,
+    verified_series_title: str | None = None,
     propagation_fields: frozenset[str] | None = None,
 ) -> bool:
     """Write a verified pair in one CBZ construction, off the event loop.
@@ -123,6 +124,8 @@ def write_cbz_metadata(
             files = read_open_metadata_members(entries, source.open)
             if legacy_artist_projection:
                 files = replace(files, legacy_artist_projection=True)
+            if verified_series_title is not None:
+                files = replace(files, verified_series_title=verified_series_title)
             if metadata_state is not None:
                 if (
                     len(metadata_state.issues) != 1

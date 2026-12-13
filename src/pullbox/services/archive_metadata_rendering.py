@@ -524,14 +524,10 @@ def _guard_values(
                     and isinstance(new, str)
                     and (
                         old.strip() == new.strip()
-                        or (
-                            field == "title"
-                            and _series_separator_key(old) == _series_separator_key(new)
-                            and any(item.identity in issue.identities for item in archive.evidence)
-                        )
+                        or (field == "title" and series_title_matches(old, new, issue, archive))
                     )
                 ):
-                    # XML readers trim both names; only verified titles may change separators.
+                    # XML readers trim both names; punctuation changes need identity proof.
                     continue
                 if old != new and not _authorized(
                     snapshot,
@@ -581,7 +577,25 @@ def _guard_values(
 
 def _series_separator_key(value: str) -> str:
     value = re.sub(r"\s+[-\u2013\u2014]\s+", " : ", value)
-    return " ".join(value.replace(":", " : ").casefold().split())
+    return " ".join(value.replace(":", " : ").split())
+
+
+def series_title_variant(old: str, new: str) -> bool:
+    """Only separators or a missing final stop in an initialism such as K.O."""
+    return _series_separator_key(old) == _series_separator_key(new) or (
+        new == old + "." and re.search(r"\b(?:[A-Z]\.)+[A-Z]$", old) is not None
+    )
+
+
+def series_title_matches(
+    old: str, new: str, issue: MetadataSnapshot, archive: ArchiveMetadataReconciliation
+) -> bool:
+    if archive.files.verified_series_title == old and series_title_variant(old, new):
+        return True
+    # Unmanaged operations still require the original exact issue anchor.
+    return _series_separator_key(old).casefold() == _series_separator_key(new).casefold() and any(
+        item.identity in issue.identities for item in archive.evidence
+    )
 
 
 def _render_core(
@@ -745,6 +759,15 @@ def _render_credits(
     else:
         for tag, role in COMICINFO_ROLES.items():
             names = [credit.name for credit in credits if role in credit.role.split(", ")]
+            # Canonical credits sort by name. Keep the comic's billing order and
+            # spacing only when every complete name occurs in the same role.
+            billing = ci.findtext(tag)
+            if (
+                billing
+                and len(names) > 1
+                and sorted(part.strip() for part in billing.split(",")) == sorted(names)
+            ):
+                continue
             set_text(ci, tag, ", ".join(names))
         if not comicinfo_credits(credits):
             ET.SubElement(ci, "Writer")

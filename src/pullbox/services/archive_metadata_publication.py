@@ -65,9 +65,23 @@ class ArchivePublicationPlan(BaseModel):
     propagation_fields: frozenset[str] | None = None
     previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     legacy_artist_projection: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
+    legacy_series_title: str | None = Field(
+        default=None, min_length=1, max_length=500, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.legacy_series_title is not None:
+            from pullbox.services.archive_metadata_rendering import series_title_variant
+
+            if (
+                self.import_owner is not None
+                or self.propagation_fields is not None
+                or not self.series.values.title
+                or self.series.values.title != self.target.binding.metadata.series.values.title
+                or not series_title_variant(self.legacy_series_title, self.series.values.title)
+            ):
+                raise ValueError("Invalid legacy series title")
         if self.legacy_artist_projection and (
             self.import_owner is not None
             or len(self.target.binding.metadata.issues) != 1
@@ -439,6 +453,16 @@ async def publish_archive_publication(
 
             await require_unowned_metadata_file(session, plan.target.binding.library_file_id)
         await revalidate_archive_metadata_target(session, plan.target)
+        if plan.legacy_series_title is not None:
+            from pullbox.services.legacy_import_count import legacy_import_digest
+
+            if (
+                await legacy_import_digest(
+                    session, plan.target, original_title=plan.legacy_series_title
+                )
+                != plan.source_digest
+            ):
+                raise ArchivePublicationError("approval_changed")
         if plan.previous_catalog_count is not None:
             from pullbox.services.catalog_count_sync import require_count_proof
 

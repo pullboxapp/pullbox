@@ -40,6 +40,7 @@ from pullbox.services.metadata_series_refresh_state import (
     read_series_refresh_state,
 )
 from pullbox.services.series_metadata_propagation import KEY, series_key
+from pullbox.services.series_title_sync import TITLE_PATHS
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobType
@@ -218,6 +219,11 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if prepared.verified_series_title and change.field in TITLE_PATHS:
+        return (
+            change.before == prepared.verified_series_title
+            and change.after == prepared.target.binding.metadata.series.values.title
+        )
     if prepared.legacy_artist_projection and change.field == "ComicInfo/Penciller[1]":
         credits = prepared.target.binding.metadata.issues[0].values.credits
         if not credits or credits != prepared.issue.values.credits:
