@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from pullbox.api.v1.series import list_series_issues
 from pullbox.core.events import EventBus
 from pullbox.models import Base
-from pullbox.models.import_job import ImportedFile
+from pullbox.models.import_job import ImportedFile, ImportedSeries
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
 from pullbox.models.series import Series, SeriesStatus, SeriesType
@@ -202,6 +202,66 @@ async def test_provider_refresh_creates_and_updates_suffix_siblings_independentl
         ("1AU", "After Universe Updated"),
         ("1B", "Variant B"),
     ]
+
+
+@pytest.mark.parametrize(("prior", "expected"), [(1, 6), (12, 12)])
+async def test_placeholder_count_is_not_the_highest_issue_number(db_factory, prior, expected):
+    async with db_factory() as session:
+        series = _series()
+        series.issue_count = prior
+        session.add(series)
+        await session.flush()
+        session.add(Issue(series_id=series.id, issue_number=1, issue_number_text="1"))
+        await session.flush()
+        files = [
+            ImportedFile(
+                parsed_issue_number=number,
+                issue_number_raw=str(number),
+                diagnostics={
+                    "kind": "provider_missing_issue_placeholder",
+                    "target_issue_number": number,
+                    "target_issue_type": "issue",
+                },
+            )
+            for number in (2, 3, 4, 5, 100, 100)
+        ]
+        await _ensure_placeholder_issue_targets(
+            session, series_id=series.id, importable_files=files
+        )
+        labels = await session.scalars(
+            select(Issue.issue_number_text)
+            .where(Issue.series_id == series.id)
+            .order_by(Issue.issue_number)
+        )
+        assert list(labels) == ["1", "2", "3", "4", "5", "100"]
+        assert series.issue_count == expected
+
+
+@pytest.mark.parametrize(("confirmed", "expected"), [(True, 4), (False, 3)])
+async def test_unloaded_catalog_counts_only_confirmed_additions_once(
+    db_factory, confirmed, expected
+):
+    async with db_factory() as session:
+        series = _series()
+        series.issue_count = 3
+        session.add(series)
+        await session.flush()
+        group = ImportedSeries(cv_id=series.comicvine_id, cv_issue_count=3)
+        file = ImportedFile(
+            issue_number_raw="100",
+            parsed_issue_number=100,
+            match_method="import_reconcile_provisional_issue" if confirmed else "mylar",
+            diagnostics={
+                "kind": "provider_missing_issue_placeholder",
+                "target_issue_number": 100,
+                "target_issue_type": "issue",
+            },
+        )
+        for _ in range(2):
+            await _ensure_placeholder_issue_targets(
+                session, series_id=series.id, importable_files=[file, file], provider_series=group
+            )
+            assert series.issue_count == expected
 
 
 @pytest.mark.asyncio

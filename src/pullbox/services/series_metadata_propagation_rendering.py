@@ -115,10 +115,13 @@ def render_series_propagation(
     _identities(series, issue, archive)
     if "issue_count" in fields:
         previous = archive.comicinfo.series.issue_count
+        current = series.values.issue_count
+        other = archive.metroninfo.series.issue_count
         if (
             not previous
-            or previous != archive.metroninfo.series.issue_count
-            or previous > (series.values.issue_count or 0)
+            or not current
+            or (previous <= current and other != previous)
+            or (previous > current and other is not None)
         ):
             raise ArchiveMetadataRenderError("catalog_count_review")
     if any(item.code != "unmapped_content" for item in archive.diagnostics):

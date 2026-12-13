@@ -393,6 +393,7 @@ class PreparedFileMetadata:
     shared_choices: SharedXmlChoices | None = None
     effective_editor: IssueMetadataEditorReview | None = None
     previous_catalog_count: int | None = None
+    equivalent_standard_format: bool = False
 
 
 async def prepare_file_metadata(
@@ -570,6 +571,19 @@ def _issue_for_render(
         for origin in issue.origins
     )
     return issue.model_copy(update={"origins": origins})
+
+
+def equivalent_standard_format(
+    metadata: SeriesRefreshState, comicinfo: str | None, metroninfo: str | None
+) -> bool:
+    """'Series' alone is ambiguous. Require both the other document and the library."""
+    return (
+        comicinfo == "Series"
+        and metroninfo in {"standard", "Single Issue"}
+        and metadata.series.values.series_type == "standard"
+        and not metadata.series.values.archive_format
+        and not {"series_type", "archive_format"}.intersection(metadata.series.overrides)
+    )
 
 
 def preserve_edition_format(
@@ -958,6 +972,13 @@ def _prepare(
         story_baseline=binding.metadata.issues[0].baseline,
         reviewing_stories=editor is not None and "story_titles" in editor.reviewed_xml_fields,
     )
+    normalize_format = "series.series_type" not in choices and equivalent_standard_format(
+        binding.metadata,
+        archive.comicinfo.series.series_type,
+        archive.metroninfo.series.series_type,
+    )
+    if normalize_format:
+        choices = {**choices, "series.series_type": "library"}
     series, issue = assemble_bound_archive_metadata(binding, archive, now=datetime.now(UTC))
     primary = archive_primary_identity(binding, archive)
     series, issue, editor_fields, conflicts, shared_choices, rendered, effective = (
@@ -975,6 +996,8 @@ def _prepare(
     )
     if previous_count is not None:
         conflicts = [row for row in conflicts if row.key != "series.issue_count"]
+    if normalize_format:
+        conflicts = [row for row in conflicts if row.key != "series.series_type"]
     if (
         managed
         and managed.library_revision
@@ -1093,6 +1116,7 @@ def _prepare(
         ),
         shared_choices=shared_choices,
         effective_editor=effective,
+        equivalent_standard_format=normalize_format,
     )
 
 

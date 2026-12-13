@@ -68,10 +68,13 @@ class ArchivePublicationPlan(BaseModel):
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
         if self.previous_catalog_count is not None and (
-            self.previous_catalog_count >= (self.series.values.issue_count or 0)
+            not self.series.values.issue_count
+            or self.previous_catalog_count == self.series.values.issue_count
+            or self.series.values.issue_count
+            != self.target.binding.metadata.series.values.issue_count
             or self.import_owner is not None
         ):
-            raise ValueError("Invalid catalog count advance")
+            raise ValueError("Invalid catalog count correction")
         if self.propagation_fields is not None:
             from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
             from pullbox.services.series_metadata_propagation_rendering import FIELDS

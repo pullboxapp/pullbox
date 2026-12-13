@@ -65,8 +65,7 @@ async def process_projection(
             _expected,
             enabled,
             pair_review_reason,
-            proven_count_change,
-            safe_language_change,
+            safe_sync_correction,
         )
         from pullbox.services.metadata_sync_identity import verify_embedded_issue
 
@@ -152,7 +151,7 @@ async def process_projection(
                     and plan.previous_xml.get(change.field) != change.before
                 )
                 for change in changes
-                if not safe_language_change(change) and not proven_count_change(prepared, change)
+                if not safe_sync_correction(prepared, change)
             ):
                 return ProcessedItem(
                     item_data["id"],

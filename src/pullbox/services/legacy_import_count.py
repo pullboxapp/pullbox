@@ -1,11 +1,11 @@
-"""Prove a ComicInfo-only count came from an unchanged managed import."""
+"""Prove the ComicInfo count came from an unchanged managed import."""
 
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.models import LibraryFile
+from pullbox.models import Issue, LibraryFile
 from pullbox.models.import_job import (
     ImportControlRequest,
     ImportedFile,
@@ -24,7 +24,9 @@ from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
 from pullbox.services.import_file_edit_history import EDIT_KEY
 
 
-async def legacy_import_digest(session: AsyncSession, target: ArchiveMetadataTarget) -> str | None:
+async def legacy_import_digest(
+    session: AsyncSession, target: ArchiveMetadataTarget, *, overcount: int | None = None
+) -> str | None:
     binding = target.binding
     series = binding.metadata.series
     issue = binding.metadata.issues[0]
@@ -101,6 +103,10 @@ async def legacy_import_digest(session: AsyncSession, target: ArchiveMetadataTar
         return None
 
     provisional = imported.match_method == "import_reconcile_provisional_issue"
+    if overcount is not None and (
+        not provisional or not await _placeholder_total(session, target, imported, overcount)
+    ):
+        return None
     original_id = None if provisional else issue.comicvine_id
     if (
         "comicvine_id" not in original
@@ -132,6 +138,63 @@ async def legacy_import_digest(session: AsyncSession, target: ArchiveMetadataTar
         ):
             return None
     return digest
+
+
+async def _placeholder_total(
+    session: AsyncSession, target: ArchiveMetadataTarget, imported: ImportedFile, previous: int
+) -> bool:
+    """Reconstruct the old max-number bug only for an intact, complete import group."""
+    series = target.binding.metadata.series
+    count = series.values.issue_count
+    if (
+        not count
+        or previous <= count
+        or not imported.parsed_issue_number
+        or imported.diagnostics.get("target_issue_number") != imported.parsed_issue_number
+    ):
+        return False
+    group = await session.get(ImportedSeries, imported.import_series_id, populate_existing=True)
+    if not group or group.cv_issue_count is not None or group.files_imported != count:
+        return False
+    # Every distinct imported number must still resolve to its original library issue.
+    members = (
+        select(ImportedFile)
+        .join(Issue, Issue.id == ImportedFile.matched_issue_id)
+        .where(
+            ImportedFile.import_job_id == imported.import_job_id,
+            ImportedFile.import_series_id == group.id,
+            ImportedFile.status == ImportedFileStatus.IMPORTED,
+            Issue.series_id == series.local_id,
+            Issue.issue_number_text == ImportedFile.issue_number_raw,
+            Issue.issue_number == ImportedFile.parsed_issue_number,
+        )
+    )
+    total, distinct, highest = (
+        await session.execute(
+            members.with_only_columns(
+                func.count(ImportedFile.id),
+                func.count(ImportedFile.matched_issue_id.distinct()),
+                func.max(ImportedFile.parsed_issue_number),
+            )
+        )
+    ).one()
+    if total != count or distinct != count or highest != previous:
+        return False
+    high = await session.scalar(
+        members.where(ImportedFile.issue_number_raw == str(previous)).execution_options(
+            populate_existing=True
+        )
+    )
+    return bool(
+        high
+        and high.match_method == "import_reconcile_provisional_issue"
+        and high.matched_issue_cv_id is None
+        and high.comicvine_issue_id is None
+        and isinstance(high.diagnostics, dict)
+        and high.diagnostics.get("kind") == "provider_missing_issue_placeholder"
+        and high.diagnostics.get("target_issue_number") == previous
+        and high.diagnostics.get("target_series_issue_count") is None
+    )
 
 
 def _placement_digest(

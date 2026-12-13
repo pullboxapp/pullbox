@@ -195,11 +195,34 @@ def safe_language_change(change: FileMetadataChange) -> bool:
 
 
 def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    previous = prepared.previous_catalog_count
+    current = prepared.target.binding.metadata.series.values.issue_count
     return (
-        prepared.previous_catalog_count is not None
+        previous is not None
+        and current is not None
         and change.field in COUNT_PATHS
-        and change.before == str(prepared.previous_catalog_count)
-        and change.after == str(prepared.target.binding.metadata.series.values.issue_count)
+        and (
+            change.before == str(previous)
+            or (
+                previous > current
+                and change.field == "MetronInfo/Series[1]/IssueCount[1]"
+                and change.before is None
+            )
+        )
+        and change.after == str(current)
+    )
+
+
+def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    return (
+        safe_language_change(change)
+        or proven_count_change(prepared, change)
+        or (
+            prepared.equivalent_standard_format
+            and change.field == "ComicInfo/Format[1]"
+            and change.before == "Series"
+            and change.after == "Single Issue"
+        )
     )
 
 
@@ -214,10 +237,7 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
     bound = prepared.target.binding.metadata.issues[0]
     safe_corrections = (
         bool(preview.changes)
-        and all(
-            safe_language_change(change) or proven_count_change(prepared, change)
-            for change in preview.changes
-        )
+        and all(safe_sync_correction(prepared, change) for change in preview.changes)
         and prepared.issue.values == bound.values
     )
     if (
@@ -235,11 +255,7 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         ):
             return "Review the existing issue values in Edit metadata before synchronizing."
     for change in preview.changes:
-        if (
-            change.before is None
-            or safe_language_change(change)
-            or proven_count_change(prepared, change)
-        ):
+        if change.before is None or safe_sync_correction(prepared, change):
             continue
         # A verified Comic Vine issue marker may be appended to an existing Notes value.
         if (

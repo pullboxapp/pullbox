@@ -594,9 +594,10 @@ async def _ensure_placeholder_issue_targets(
     *,
     series_id: int,
     importable_files: list[ImportedFile],
+    provider_series: ImportedSeries | None = None,
 ) -> bool:
     placeholder_targets = [
-        target
+        (imp_file, target)
         for imp_file in importable_files
         if (target := _placeholder_issue_target_from_diagnostics(imp_file)) is not None
     ]
@@ -610,8 +611,8 @@ async def _ensure_placeholder_issue_targets(
     for issue in existing_issues:
         existing_by_number.setdefault(issue.issue_number, []).append(issue)
     created_count = 0
-    max_target_issue_number = 0
-    for target in placeholder_targets:
+    confirmed_missing = 0
+    for imp_file, target in placeholder_targets:
         if target.issue_number_text is not None:
             existing = existing_by_exact.get(target.issue_number_text)
         else:
@@ -627,8 +628,6 @@ async def _ensure_placeholder_issue_targets(
             if target.issue_title and not existing.title:
                 existing.title = target.issue_title
             continue
-        if float(target.issue_number).is_integer() and target.issue_number > 0:
-            max_target_issue_number = max(max_target_issue_number, int(target.issue_number))
         issue = Issue(
             series_id=series_id,
             comicvine_id=None,
@@ -644,15 +643,27 @@ async def _ensure_placeholder_issue_targets(
         existing_by_exact[issue.effective_issue_number_text] = issue
         existing_by_number.setdefault(target.issue_number, []).append(issue)
         created_count += 1
+        if (
+            target.metadata_source == "provisional_import"
+            and imp_file.match_method == "import_reconcile_provisional_issue"
+        ):
+            confirmed_missing += 1
 
     if created_count:
         series = await session.get(Series, series_id)
         if series is not None:
-            series.issue_count = max(
-                int(series.issue_count or 0),
-                len(existing_issues) + created_count,
-                max_target_issue_number,
-            )
+            # A designation like #100 can follow #5. Preserve a larger known catalog.
+            known = int(series.issue_count or 0)
+            if (
+                not existing_issues
+                and provider_series is not None
+                and series.comicvine_id
+                and provider_series.cv_id == series.comicvine_id
+                and provider_series.cv_issue_count == known
+            ):
+                # With no rows loaded, only explicit confirmations prove additions to that total.
+                known += confirmed_missing
+            series.issue_count = max(known, len(existing_issues) + created_count)
     await session.flush()
     return True
 
@@ -865,6 +876,7 @@ async def process_import_series_files(
             session,
             series_id=resolved_series_id,
             importable_files=importable_files,
+            provider_series=item,
         )
 
     effective_worker_count = max(int(file_worker_count or 1), 1)

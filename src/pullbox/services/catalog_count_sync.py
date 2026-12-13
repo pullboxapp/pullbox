@@ -1,9 +1,10 @@
-"""Evidence for advancing a previously published issue count, never for inferring one."""
+"""Evidence for correcting a previously published count, never for inferring one."""
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -19,6 +20,7 @@ from pullbox.services.archive_metadata_publication import (
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.legacy_import_count import legacy_import_digest
+from pullbox.services.metadata_catalog_checkpoints import load_catalog_checkpoint
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
 COUNT_PATHS = frozenset({"ComicInfo/Count[1]", "MetronInfo/Series[1]/IssueCount[1]"})
@@ -34,7 +36,9 @@ def managed_count(snapshot: MetadataSnapshot, *, derived: bool = False) -> bool:
     )
 
 
-async def complete_count(session: AsyncSession, parent: RefreshEntityState) -> bool:
+async def complete_count(
+    session: AsyncSession, parent: RefreshEntityState, *, legacy_previous: int | None = None
+) -> bool:
     """Check the saved catalog, not an advisory provider total or the number of files."""
     count = parent.values.issue_count
     baseline = parent.baseline
@@ -42,12 +46,38 @@ async def complete_count(session: AsyncSession, parent: RefreshEntityState) -> b
         not count
         or not baseline
         or baseline.values.issue_count != count
-        or not managed_count(baseline, derived=True)
         or "issue_count" in parent.overrides
         or not baseline.identities
         or not set(baseline.identities) <= set(parent.identities)
     ):
         return False
+    derived = managed_count(baseline, derived=True)
+    reduction = legacy_previous is not None and legacy_previous > count
+    if not derived:
+        if legacy_previous is None:
+            return False
+        origin = next((o for o in baseline.origins if o.field == "issue_count"), None)
+        if (
+            not origin
+            or origin.user_override
+            or origin.derivation
+            or origin.copied_from
+            or origin.embedded_documents
+            or origin.passive_release
+        ):
+            return False
+        if origin.source is None:
+            # The matching full import group independently proves the older, unattributed count.
+            if not reduction:
+                return False
+        else:
+            # A matching provider total can retain its attribution after a full refresh.
+            # An advisory total alone, or a stale checkpoint, is not evidence.
+            if origin.source.identity_namespace != IdentityNamespace.COMICVINE:
+                return False
+            checkpoint = await load_catalog_checkpoint(session, parent.local_id, origin.source)
+            if not checkpoint or checkpoint.full_synced_at < origin.observed_at:
+                return False
     series = await session.get(Series, parent.local_id, populate_existing=True)
     if (
         series is None
@@ -57,20 +87,24 @@ async def complete_count(session: AsyncSession, parent: RefreshEntityState) -> b
         or series.issue_count != count
     ):
         return False
-    verified = (
-        select(IssueExternalIdentity.id)
-        .where(
-            IssueExternalIdentity.issue_id == Issue.id,
-            IssueExternalIdentity.identity_namespace.in_(
-                [ref.namespace for ref in baseline.identities]
-            ),
-            IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
-        )
-        .exists()
+    verified = select(IssueExternalIdentity.id).where(
+        IssueExternalIdentity.issue_id == Issue.id,
+        IssueExternalIdentity.identity_namespace.in_(
+            [ref.namespace for ref in baseline.identities]
+        ),
+        IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
     )
+    if reduction or not derived:
+        verified = verified.where(
+            IssueExternalIdentity.identity_namespace == IdentityNamespace.COMICVINE,
+            IssueExternalIdentity.external_id == cast(Issue.comicvine_id, String),
+        )
+    if reduction:
+        # The historical calculation includes siblings. A later relink breaks that proof.
+        verified = verified.where(IssueExternalIdentity.revision == 1)
     total, confirmed = (
         await session.execute(
-            select(func.count(), func.count().filter(verified))
+            select(func.count(), func.count().filter(verified.exists()))
             .select_from(Issue)
             .where(Issue.series_id == parent.local_id)
         )
@@ -89,7 +123,8 @@ async def previous_output(
     binding = target.binding
     parent = binding.metadata.series
     issue = binding.metadata.issues[0]
-    if not 0 < previous < (parent.values.issue_count or 0):
+    current = parent.values.issue_count
+    if not current or previous <= 0 or previous == current:
         return None
     row = (
         await session.execute(
@@ -104,12 +139,14 @@ async def previous_output(
         )
     ).first()
     if not row:
-        if paired is not True:
-            digest = await legacy_import_digest(session, target)
-            if digest and await complete_count(session, parent):
+        if paired is not True or previous > current:
+            digest = await legacy_import_digest(
+                session, target, overcount=previous if previous > current else None
+            )
+            if digest and await complete_count(session, parent, legacy_previous=previous):
                 return digest
         return None
-    if paired is False:
+    if paired is False or previous > current:
         return None
     try:
         plan = _receipt(row[0]).plan
@@ -201,7 +238,14 @@ async def inspect_count(
     current = metadata.series.values.issue_count
     if ci in (None, current) and mi in (None, current):
         return False, None
-    if not ci or (paired and ci != mi) or not current or ci >= current:
+    if not ci or not current or ci == current:
+        return True, None
+    # The legacy importer wrote ComicInfo only. Never reduce a count supplied by MetronInfo.
+    if ci > current and (
+        mi is not None or files.comicinfo.diagnostics or files.metroninfo.diagnostics
+    ):
+        return True, None
+    if ci < current and paired and ci != mi:
         return True, None
     digest = await previous_output(session, target, ci, paired=paired)
     await session.commit()
