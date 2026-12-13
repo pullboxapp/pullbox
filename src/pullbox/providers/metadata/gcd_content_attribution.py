@@ -44,7 +44,7 @@ def attribution_columns(db: sqlite3.Connection) -> list[ColumnElement[Any]]:
     available = {r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_story')")}
     return [
         _bounded(column(key), 255 if key == "genre" else 4096).label(key)
-        for key in ("genre", "characters", *ROLE_WORDS)
+        for key in ("genre", "characters", "reprint_notes", *ROLE_WORDS)
         if key in available
     ]
 

@@ -1030,6 +1030,65 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
         engine.dispose()
 
 
+@pytest.mark.parametrize("evidence", ["arc", "reprint", "notes"])
+def test_content_references_protect_evidence_and_keep_cast(alembic_cfg, evidence):
+    cfg, url = alembic_cfg
+    previous = "y84d567a7890"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="references")
+            db.execute(
+                text(
+                    "INSERT INTO issue_contents(id,issue_id,source,external_id,"
+                    "issue_external_id,series_external_id,sequence_number,content_type,"
+                    "title_inferred,page_count_uncertain,cast_text) "
+                    "VALUES(7,:id,'gcd_local','1','9000','2999',0,'cover',0,0,'Lee')"
+                ),
+                {"id": issue},
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(
+                text("SELECT id,cast_text,reprint_notes FROM issue_contents")
+            ).one() == (7, "Lee", None)
+            assert not db.scalar(text("SELECT count(*) FROM content_arc_references"))
+            assert not db.scalar(text("SELECT count(*) FROM content_reprints"))
+            if evidence == "notes":
+                db.execute(text("UPDATE issue_contents SET reprint_notes='Earlier edition'"))
+            elif evidence == "arc":
+                db.execute(
+                    text(
+                        "INSERT INTO content_arc_references(content_id,arc_external_id,name) "
+                        "VALUES(7,'4','Civil War')"
+                    )
+                )
+            else:
+                db.execute(
+                    text(
+                        "INSERT INTO content_reprints(content_id,external_id,direction,"
+                        "related_issue_external_id) VALUES(7,'1','origin','42')"
+                    )
+                )
+        with pytest.raises(RuntimeError, match="content references"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("PRAGMA foreign_keys=ON"))
+            db.execute(text("DELETE FROM issues WHERE id=:id"), {"id": issue})
+            assert not db.scalar(text("SELECT count(*) FROM content_arc_references"))
+            assert not db.scalar(text("SELECT count(*) FROM content_reprints"))
+        command.downgrade(cfg, previous)
+        assert not {"content_arc_references", "content_reprints"}.intersection(
+            inspect(engine).get_table_names()
+        )
+        assert "reprint_notes" not in {
+            c["name"] for c in inspect(engine).get_columns("issue_contents")
+        }
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize("evidence", ["literal", "structured"])
 def test_content_appearances_upgrade_preserves_entries_and_protects_evidence(alembic_cfg, evidence):
     cfg, url = alembic_cfg
@@ -3632,7 +3691,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["y84d567a7890"]
+        assert script.get_heads() == ["z95e678b8901"]
+        assert script.get_revision("z95e678b8901").down_revision == "y84d567a7890"
         assert script.get_revision("y84d567a7890").down_revision == "x73c456f6789"
         assert script.get_revision("x73c456f6789").down_revision == "w62b345e5678"
         assert script.get_revision("w62b345e5678").down_revision == "v51a234d4567"

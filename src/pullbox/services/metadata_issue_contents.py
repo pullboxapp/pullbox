@@ -8,6 +8,7 @@ from pullbox.models import IssueContent
 from pullbox.schemas.metadata_sources import ProviderIssueRead
 from pullbox.services.metadata_content_appearances import save_content_appearances
 from pullbox.services.metadata_content_attribution import save_content_attribution
+from pullbox.services.metadata_content_references import save_content_references
 
 
 async def save_issue_contents(
@@ -48,8 +49,12 @@ async def save_issue_contents(
             if key == "page_count_uncertain" and entry.page_count_thousandths is None:
                 continue
             setattr(current, key, value)
-    if any(e.credits or e.genres or e.keywords or e.appearances for e in entries):
+    if any(
+        e.credits or e.genres or e.keywords or e.appearances or e.arc_references or e.reprints
+        for e in entries
+    ):
         await session.flush()
         by_id = {saved[e.external_id].id: e for e in entries}
         await save_content_attribution(session, by_id)
         await save_content_appearances(session, by_id)
+        await save_content_references(session, by_id)

@@ -343,11 +343,34 @@ class IndexedAppearance(BaseModel):
     is_death: bool | None = None
 
 
+class IndexedArcReference(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    arc_external_id: ContentId
+    name: ContentName
+    disambiguation: ContentName | None = None
+
+
+class IndexedReprint(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    external_id: ContentId
+    direction: Literal["origin", "destination"]
+    related_issue_external_id: ContentId
+    related_story_external_id: ContentId | None = None
+    notes: str | None = Field(default=None, max_length=4096)
+
+
 class IndexedContent(BaseModel):
     """A single ordered occurrence, never a replacement for the issue's own fields."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     cast_text: str | None = Field(default=None, max_length=4096)
+    reprint_notes: str | None = Field(default=None, max_length=4096)
+    arc_references: tuple[IndexedArcReference, ...] = Field(
+        default=(), exclude=True, max_length=MAX_CONTENT_VALUES
+    )
+    reprints: tuple[IndexedReprint, ...] = Field(
+        default=(), exclude=True, max_length=2 * MAX_CONTENT_VALUES
+    )
     appearances: tuple[IndexedAppearance, ...] = Field(
         default=(), exclude=True, max_length=4 * MAX_CONTENT_VALUES
     )

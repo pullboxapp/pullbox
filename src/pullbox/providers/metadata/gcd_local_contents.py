@@ -9,6 +9,7 @@ from sqlalchemy import column, func, or_, select, table
 
 from pullbox.providers.metadata.gcd_content_appearances import with_appearances
 from pullbox.providers.metadata.gcd_content_attribution import attribution_columns, with_attribution
+from pullbox.providers.metadata.gcd_content_references import with_references
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
 from pullbox.schemas.metadata_sources import MAX_INDEXED_CONTENTS, IndexedContent
 
@@ -88,7 +89,8 @@ def read_contents(db: sqlite3.Connection, issue_id: int) -> tuple[IndexedContent
                 ),
             )
             .select_from(_STORY.outerjoin(_TYPE, story.type_id == _TYPE.c.id))
-            .where(story.issue_id == issue_id, story.deleted == 0)
+            # Keep SQLite on the selective issue index, not the dump-wide deleted index.
+            .where(story.issue_id == issue_id, func.coalesce(story.deleted, -1) == 0)
             .order_by(story.sequence_number, story.id)
             .limit(MAX_INDEXED_CONTENTS + 1)
         )
@@ -119,6 +121,7 @@ def read_contents(db: sqlite3.Connection, issue_id: int) -> tuple[IndexedContent
                     }
                 )
             )
-        return with_appearances(db, entries, with_attribution(db, entries, result))
+        attributed = with_attribution(db, entries, result)
+        return with_references(db, issue_id, entries, with_appearances(db, entries, attributed))
     except ValueError:
         return None

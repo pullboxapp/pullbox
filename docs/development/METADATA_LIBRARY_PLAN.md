@@ -511,7 +511,6 @@ blocks downgrade; restore a verified backup instead.
 
 The index is not an issue summary, a reading order, proof of which edition
 is owned, or a source of new library issues. XML title lists stay separate.
-Story-specific arc references and reprint relationships are later slices.
 The story UI is deferred beyond v2.0.
 
 ### M5 story credits, genres and keywords
@@ -545,6 +544,24 @@ story locations. Storage supports explicit location links, not guesses from
 issue-level places or synopses. Preserve a saved list on incomplete, malformed
 or conflicting identities or overflow (128 links per story and kind; 2,048
 per issue and kind). No user-facing story fields, XML or acquisition changes.
+
+### M5 story arc and reprint references
+
+The same verified GCD Local issue read collects explicit story links in three
+bounded queries. `content_arc_references` keeps the provider arc ID, name and
+disambiguation, not a subscription, chapter number or reading order.
+`content_reprints` records where a story came from (origin) and where it was
+reprinted (destination), with the GCD relationship ID, related issue ID,
+optional related story ID and link notes. Keep literal `reprint_notes` on
+the story separate from confirmed links.
+
+Only attach a link when its local endpoint names this exact story and issue.
+An issue-only opposite endpoint is valid; never infer which story it means.
+Verify any supplied opposite story against its issue. Reject a retargeted
+link and preserve saved lists on partial or invalid reads. Limit each story
+to 128 arc references and 128 reprints per direction, and each query to 2,048
+links per issue. Never create library issues or tracked arcs, alter bookmarks,
+edit files or initiate acquisitions from these references.
 
 ### M7 utility contract
 

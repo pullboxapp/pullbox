@@ -253,6 +253,7 @@ class IssueContent(Base, IdentityMixin, TimestampMixin):
         Boolean(create_constraint=True, name="ck_content_uncertain")
     )
     cast_text: Mapped[str | None] = mapped_column(Text)
+    reprint_notes: Mapped[str | None] = mapped_column(Text)
 
 
 class IssueTitleEntry(Base, IdentityMixin, TimestampMixin):

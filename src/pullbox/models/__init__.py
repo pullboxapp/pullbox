@@ -12,6 +12,7 @@ from pullbox.models.blocklist import BlocklistEntry, BlocklistReason
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.config import SystemConfig
 from pullbox.models.content_attribution import ContentAppearance, ContentCredit, ContentLabel
+from pullbox.models.content_references import ContentArcReference, ContentReprint
 from pullbox.models.creator import Creator, IssueCreator
 from pullbox.models.dashboard import DashboardMetricRollup, DashboardStorageSnapshot
 from pullbox.models.direct_acquisition import (
@@ -161,8 +162,10 @@ __all__ = [
     "BlocklistEntry",
     "BlocklistReason",
     "ContentAppearance",
+    "ContentArcReference",
     "ContentCredit",
     "ContentLabel",
+    "ContentReprint",
     "Creator",
     "DashboardMetricRollup",
     "DashboardStorageSnapshot",
