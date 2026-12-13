@@ -351,6 +351,11 @@ async def read_issue(
     ) -> MetadataFetch[ProviderIssueRead]:
         if not isinstance(adapter, IssueDetailAdapter):
             raise MetadataSourceError(SourceStatus.UNSUPPORTED)
+        if registry.include_issue_contents and source is MetadataSource.GCD_LOCAL:
+            from pullbox.providers.metadata.gcd_local import GcdLocalSource
+
+            if isinstance(adapter, GcdLocalSource):
+                return await adapter.issue(identifier, validator=current, include_contents=True)
         return await adapter.issue(identifier, validator=current)
 
     def validate(row: ProviderIssueRead) -> None:

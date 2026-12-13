@@ -25,6 +25,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import local_cast
+from pullbox.providers.metadata.gcd_local_contents import read_contents
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
     HAS_PAGE_CERTAINTY,
@@ -460,7 +461,7 @@ class GcdLocalSource:
         return await self._read(read)
 
     async def issue(
-        self, external_id: str, *, validator: str | None = None
+        self, external_id: str, *, validator: str | None = None, include_contents: bool = False
     ) -> MetadataFetch[ProviderIssueRead]:
         identifier = int(source_id(SOURCE, MetadataEntityKind.ISSUE, external_id))
 
@@ -511,6 +512,8 @@ class GcdLocalSource:
             profile.edition_choices = gcd_choices(row)
             profile.featured_names, profile.resource_ids = local_cast(db, identifier)
             local_publication_details(db, profile, row)
+            if include_contents:
+                profile.indexed_contents = read_contents(db, identifier)
             profile.publication_date_choice = gcd_publication_date(
                 row.get("publication_date"), row.get("key_date")
             )

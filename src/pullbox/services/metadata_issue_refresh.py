@@ -19,6 +19,7 @@ from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_meta
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
+from pullbox.services.metadata_issue_contents import save_issue_contents
 from pullbox.services.metadata_locg_enrichment import (
     enrich_issue_snapshot,
     read_issue_release_facts,
@@ -78,6 +79,7 @@ async def refresh_issue_from_sources(
                 replace_managed=True,
                 parent_identities=before.series.identities,
                 reviewed_issue_year=before.series.values.year_start,
+                include_issue_contents=True,
             )
     except TimeoutError as exc:
         raise ValueError(
@@ -170,6 +172,9 @@ async def refresh_issue_from_sources(
         await save_metadata_baselines(
             session, [MetadataBaselineWrite(issue_id, snapshot, member.baseline_revision)]
         )
+        for candidate in fetched.candidates:
+            if isinstance(candidate, ProviderIssueRead) and candidate.indexed_contents:
+                await save_issue_contents(session, issue_id, candidate)
         await session.flush()
     logger.info(
         "metadata_issue_source_refreshed",

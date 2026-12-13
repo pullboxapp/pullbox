@@ -1030,6 +1030,44 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
         engine.dispose()
 
 
+def test_issue_contents_additive_and_downgrade_guard(alembic_cfg):
+    cfg, url = alembic_cfg
+    previous = "v51a234d4567"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="indexed")
+            db.execute(
+                text(
+                    "INSERT INTO issue_title_entries(issue_id,kind,position,title) "
+                    "VALUES(:id,'story_titles',0,'Not a provider identity')"
+                ),
+                {"id": issue},
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert not db.scalar(text("SELECT count(*) FROM issue_contents"))
+            db.execute(
+                text(
+                    "INSERT INTO issue_contents(issue_id,source,external_id,"
+                    "issue_external_id,series_external_id,sequence_number,content_type,title_inferred,"
+                    "page_count_uncertain) VALUES(:id,'gcd_local','1','9000','2999',0,'cover',0,0)"
+                ),
+                {"id": issue},
+            )
+        with pytest.raises(RuntimeError, match="issue contents"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("PRAGMA foreign_keys=ON"))
+            db.execute(text("DELETE FROM issues WHERE id=:id"), {"id": issue})
+            assert not db.scalar(text("SELECT count(*) FROM issue_contents"))
+        command.downgrade(cfg, previous)
+        assert "issue_contents" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+
+
 def test_series_labels_upgrade_does_not_infer_from_issue_or_unaccepted_facts(alembic_cfg):
     cfg, url = alembic_cfg
     previous = "u40f123c3456"
@@ -3496,7 +3534,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["v51a234d4567"]
+        assert script.get_heads() == ["w62b345e5678"]
+        assert script.get_revision("w62b345e5678").down_revision == "v51a234d4567"
         assert script.get_revision("v51a234d4567").down_revision == "u40f123c3456"
         assert script.get_revision("u40f123c3456").down_revision == "t39e012b2345"
         assert script.get_revision("t39e012b2345").down_revision == "s28d901a1234"

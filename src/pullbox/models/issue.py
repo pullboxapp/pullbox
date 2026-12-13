@@ -219,6 +219,41 @@ class IssueRating(Base, IdentityMixin, TimestampMixin):
     )
 
 
+class IssueContent(Base, IdentityMixin, TimestampMixin):
+    """One occurrence in a verified issue, not a new library issue or a reading-list chapter."""
+
+    __tablename__ = "issue_contents"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "source", "external_id", name="uq_issue_content_entry"),
+        CheckConstraint("length(content_type) BETWEEN 1 AND 255", name="ck_content_type"),
+        CheckConstraint(
+            "page_count_thousandths IS NULL OR page_count_thousandths BETWEEN 0 AND 9999999999",
+            name="ck_content_pages",
+        ),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(50))
+    external_id: Mapped[str] = mapped_column(String(255))
+    issue_external_id: Mapped[str] = mapped_column(String(255))
+    series_external_id: Mapped[str] = mapped_column(String(255))
+    sequence_number: Mapped[int] = mapped_column(Integer)
+    content_type: Mapped[str] = mapped_column(String(255))
+    title: Mapped[str | None] = mapped_column(String(255))
+    title_inferred: Mapped[bool] = mapped_column(
+        Boolean(create_constraint=True, name="ck_content_inferred")
+    )
+    feature: Mapped[str | None] = mapped_column(String(255))
+    synopsis: Mapped[str | None] = mapped_column(Text)
+    first_line: Mapped[str | None] = mapped_column(String(255))
+    job_number: Mapped[str | None] = mapped_column(String(25))
+    notes: Mapped[str | None] = mapped_column(Text)
+    page_count_thousandths: Mapped[int | None] = mapped_column(BigInteger)
+    page_count_uncertain: Mapped[bool] = mapped_column(
+        Boolean(create_constraint=True, name="ck_content_uncertain")
+    )
+
+
 class IssueTitleEntry(Base, IdentityMixin, TimestampMixin):
     """Issue-level text, not an indexed story or a verified reprint relation."""
 

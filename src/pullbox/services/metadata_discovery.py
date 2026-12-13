@@ -152,6 +152,7 @@ class MetadataSourceRegistry:
         concurrency: int = 3,
         read_cache: MetadataReadCache | None = None,
         revalidate_reads: bool = False,
+        include_issue_contents: bool = False,
     ) -> None:
         if factories is None:
             from pullbox.providers.metadata.sources import metadata_sources
@@ -170,6 +171,7 @@ class MetadataSourceRegistry:
         self.read_slots = asyncio.Semaphore(concurrency)
         self.read_cache = read_cache
         self.revalidate_reads = revalidate_reads
+        self.include_issue_contents = include_issue_contents
 
     def _unavailable(
         self,

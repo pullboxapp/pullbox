@@ -272,7 +272,31 @@ class EditionChoices(BaseModel):
     gtin_from: Literal["ISBN", "UPC"] | None = None
 
 
+MAX_INDEXED_CONTENTS = 256
+
+
+class IndexedContent(BaseModel):
+    """A single ordered occurrence, never a replacement for the issue's own fields."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    external_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    sequence_number: int = Field(ge=0, le=2147483647)
+    content_type: str = Field(min_length=1, max_length=255)
+    title: str | None = Field(max_length=255)
+    title_inferred: bool
+    feature: str | None = Field(max_length=255)
+    synopsis: str | None = Field(max_length=20000)
+    first_line: str | None = Field(max_length=255)
+    job_number: str | None = Field(max_length=25)
+    notes: str | None = Field(max_length=20000)
+    page_count_thousandths: int | None = Field(ge=0, le=9999999999)
+    page_count_uncertain: bool
+
+
 class ProviderIssueRead(BaseModel):
+    indexed_contents: tuple[IndexedContent, ...] | None = Field(
+        default=None, exclude=True, max_length=MAX_INDEXED_CONTENTS
+    )
     resource_ids: dict[str, AppearanceIds] = Field(default_factory=dict, exclude_if=lambda v: not v)
     list_choices: dict[str, tuple[str, ...]] = Field(
         default_factory=dict, exclude_if=lambda v: not v

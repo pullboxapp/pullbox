@@ -493,6 +493,27 @@ These comparisons are for manual selection only. Show the original check
 time and the provider failure when a timeout, temporary outage or rate
 limit prevents a fresh comparison. Never substitute them during refresh.
 
+### M5 indexed issue contents: GCD Local
+
+**Refresh metadata** on a single issue can now store GCD Local entries when
+the refresh consults that verified source. This uses the same detail lookup
+and verifies the issue and parent series before saving. Ordinary browsing,
+provider comparison, series refresh and the migration do not index contents.
+
+Store occurrences in `issue_contents` by issue, source and GCD entry ID. Keep
+both provider parent IDs, sequence, type, title and inferred flag, feature,
+synopsis, first line, job number, notes, and exact thousandths of a page
+with uncertainty. A cover, illustration and comic story can share a title
+without becoming the same entry. Keep existing rows on an incomplete,
+ambiguous, oversized (over 256 entries) or differently parented index.
+Missing optional text does not clear an accepted value. A populated table
+blocks downgrade; restore a verified backup instead.
+
+The index is not an issue summary, a reading order, proof of which edition
+is owned, or a source of new library issues. XML title lists stay separate.
+Story-specific credits, appearances, genres, keywords, arc and reprint
+relationships are later slices. The story UI is deferred beyond v2.0.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

@@ -48,6 +48,7 @@ async def fetch_metadata_snapshot(
     parent_identities: Sequence[ExternalIdentityRef] = (),
     initial_candidates: Sequence[MetadataCandidate] = (),
     reviewed_issue_year: int | None = None,
+    include_issue_contents: bool = False,
 ) -> MetadataRefreshSnapshot:
     """Fetch only attached identities and stop each domain at its first usable value.
 
@@ -72,6 +73,7 @@ async def fetch_metadata_snapshot(
         concurrency=registry.concurrency,
         read_cache=registry.read_cache,
         revalidate_reads=True,
+        include_issue_contents=include_issue_contents,
     )
     policies = [runtime.policy for runtime in reader.runtime.values()]
     candidates: list[MetadataCandidate] = []
