@@ -12,6 +12,7 @@ from pullbox.services.issue_file_metadata import file_metadata_error, write_file
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
+from tests.integration.metadata_identity.test_issue_additional_library import stored_titles
 from tests.integration.metadata_identity.test_issue_metadata_editor import (
     edit,
     no_control,
@@ -77,6 +78,11 @@ async def test_reprints_can_be_adopted_reordered_corrected_and_cleared(identity_
         adopt = {"reprints": {"source": "MetronInfo.xml"}}
         assert (await preview(factory, issue, adopt)).ready and path.read_bytes() == before
         await edit(factory, issue, adopt)
+        assert await stored_titles(factory, issue) == [
+            ("reprints", 0, "City, Vol. 1 #3"),
+            ("reprints", 1, "Night #2"),
+            ("reprints", 2, "Typo"),
+        ]
         assert entries(path) == [("City, Vol. 1 #3", "a"), ("Night #2", "b"), ("Typo", "c")]
         await edit(
             factory,
@@ -101,6 +107,7 @@ async def test_reprints_can_be_adopted_reordered_corrected_and_cleared(identity_
         drift = await preview(factory, issue)
         assert not drift.ready and any(c.key == "xml.Reprints" for c in drift.conflicts)
         await edit(factory, issue, {"reprints": {"source": "clear"}})
+        assert await stored_titles(factory, issue) == []
         assert documents(path)[1].find("Reprints") is None
         sig = path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ino
         assert await edit(factory, issue, {"reprints": {"source": "reset"}}) == "override_released"

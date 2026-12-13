@@ -347,6 +347,11 @@ editor offers this repair only if the rest of the Metron document passes its
 schema. The original stays untouched until approval, and the final XML must
 validate in full. Annotated price entries are not editable.
 
+**Story titles** and **Reprints** are separate ordered lists in the library,
+even if there is no comic file. Enter one item per line. Commas belong to
+the text. Each list has its own source and refresh lock. Clearing a reprint
+label does not remove a comic, and adding a title does not create an issue.
+
 An unreviewed Metron file with a single short story still offers that story as
 an issue title, including the usual review if the titles disagree. Multiple
 stories, or a native story title longer than Pullbox's issue title limit, are

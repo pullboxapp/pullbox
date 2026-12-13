@@ -10,6 +10,7 @@ from pullbox.services.archive_metadata_preservation import ArchiveMetadataRender
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
+from tests.integration.metadata_identity.test_issue_additional_library import stored_titles
 from tests.integration.metadata_identity.test_issue_metadata_editor import edit
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
 
@@ -43,11 +44,16 @@ async def test_anthology_contents_and_issue_title_remain_independent(identity_pr
         row = next(r for r in result.editor_fields if r.key == "issue.story_titles")
         assert row.editable and row.options[-1].value == "First, Part I\nSecond"
         await edit(factory, issue, {"notes": {"source": "custom", "value": "Library note"}})
+        assert await stored_titles(factory, issue) == []
         assert contents() == [("First, Part I", "a"), ("Second", "b")]
         await edit(
             factory, issue, {"story_titles": {"source": "custom", "value": "Second\nRenamed"}}
         )
         assert contents() == [("Second", "b"), ("Renamed", None)]
+        assert await stored_titles(factory, issue) == [
+            ("story_titles", 0, "Second"),
+            ("story_titles", 1, "Renamed"),
+        ]
         await edit(factory, issue, {"story_titles": {"source": "custom", "value": "Second"}})
         assert contents() == [("Second", "b")]
         assert (await preview(factory, issue)).ready
@@ -68,6 +74,7 @@ async def test_anthology_contents_and_issue_title_remain_independent(identity_pr
         changed = await preview(factory, issue)
         assert not changed.ready and {c.key for c in changed.conflicts} == {"xml.Stories"}
         await edit(factory, issue, {"story_titles": {"source": "clear"}})
+        assert await stored_titles(factory, issue) == []
         assert contents() == [] and documents(path)[1].find("Stories") is None
         assert (await preview(factory, issue)).ready
         async with factory() as session:
@@ -107,6 +114,7 @@ async def test_legacy_single_story_still_needs_title_review_and_extracts_stay_bl
             await edit(factory, issue, {"story_titles": {"source": "reset"}}) == "override_released"
         )
         assert (path.read_bytes(), path.stat().st_mtime_ns) == untouched
+        assert await stored_titles(factory, issue) == [("story_titles", 0, long_title)]
         assert (await preview(factory, issue)).ready
         # Replacing the title list is never approval to relabel a story-only extract.
         await source(

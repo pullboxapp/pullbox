@@ -337,6 +337,32 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     expect(dialog).not_to_be_visible()
 
 
+def test_issue_story_and_reprint_lists_are_independent_of_title(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
+    edit.click()
+    title = dialog.get_by_label("New Title", exact=True)
+    original = title.input_value()
+    extra.click()
+    stories = dialog.get_by_label("New Story titles", exact=True)
+    reprints = dialog.get_by_label("New Reprints", exact=True)
+    stories.fill("Opening, Part I\nFinale")
+    reprints.fill("Book, Vol. 1 #3\nFinale")
+    dialog.get_by_role("button", name="Protect Story titles from refresh").click()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    expect(title).to_have_value(original)
+    extra.click()
+    expect(stories).to_have_value("Opening, Part I\nFinale")
+    expect(stories).to_be_disabled()
+    expect(reprints).to_have_value("Book, Vol. 1 #3\nFinale")
+    expect(reprints).to_be_editable()
+
+
 def test_embedded_arcs_reopen_with_optional_positions_and_lock(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

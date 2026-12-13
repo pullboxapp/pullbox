@@ -1,4 +1,4 @@
-"""Issue-owned tag and genre lists share spelling, never type or resource identity."""
+"""Issue-owned labels and ordered, free-text story and reprint titles."""
 
 from itertools import batched
 
@@ -7,10 +7,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models import IssueLabel, IssueLabelName
+from pullbox.models import IssueLabel, IssueLabelName, IssueTitleEntry
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
 LABEL_FIELDS = ("genres", "tags")
+TITLE_FIELDS = ("story_titles", "reprints")
 
 
 def accepted_labels(snapshot: MetadataSnapshot | None, field: str) -> tuple[str, ...]:
@@ -64,4 +65,44 @@ async def read_issue_labels(
             .order_by(IssueLabel.issue_id, IssueLabel.kind, IssueLabel.position)
         ):
             results.setdefault((issue, kind), []).append(name)
+    return results
+
+
+async def write_title_entries(
+    session: AsyncSession, changes: dict[tuple[int, str], tuple[str, ...]]
+) -> None:
+    # Replacing one list must not change the other, even when titles coincide.
+    for keys in batched(changes, 400):
+        await session.execute(
+            delete(IssueTitleEntry).where(
+                tuple_(IssueTitleEntry.issue_id, IssueTitleEntry.kind).in_(keys)
+            )
+        )
+    rows = (
+        dict(issue_id=issue, kind=kind, position=i, title=title)
+        for (issue, kind), values in changes.items()
+        for i, title in enumerate(values)
+    )
+    for chunk in batched(rows, 500):
+        await session.execute(insert(IssueTitleEntry), list(chunk))
+
+
+async def read_title_entries(
+    session: AsyncSession, issue_ids: list[int]
+) -> dict[tuple[int, str], list[str]]:
+    results: dict[tuple[int, str], list[str]] = {}
+    row = IssueTitleEntry
+    for chunk in batched(issue_ids, 500):
+        query = (
+            select(row.issue_id, row.kind, row.position, row.title)
+            .where(row.issue_id.in_(chunk))
+            .order_by(row.issue_id, row.kind, row.position)
+        )
+        for issue, kind, position, title in await session.execute(query):
+            entries = results.setdefault((issue, kind), [])
+            if position != len(entries):
+                raise ValueError(
+                    "Story titles or reprints changed. Review the issue before saving."
+                )
+            entries.append(title)
     return results

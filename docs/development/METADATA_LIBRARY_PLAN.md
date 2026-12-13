@@ -366,6 +366,15 @@ in the baseline, including a protected clear. Do not infer a provider ID,
 create a tracked Story Arc, or change chapter order from a name. The upgrade
 does not open archives or copy unreviewed file observations.
 
+### M2 issue story and reprint titles
+
+Migration `k40512389abc` projects only accepted `story_titles` and `reprints`
+into `issue_title_entries`, ordered by issue, kind and position. Each list
+keeps its own source and refresh protection in the baseline, including when
+cleared. A title in either list is descriptive text, not a provider identity,
+an indexed story or a verified relationship to another issue. Preserve
+the single-story distinction and leave unreviewed archive values alone.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

@@ -183,6 +183,23 @@ class IssueAppearance(Base, IdentityMixin, TimestampMixin):
     resource_id: Mapped[str | None] = mapped_column(String(32))
 
 
+class IssueTitleEntry(Base, IdentityMixin, TimestampMixin):
+    """Issue-level text, not an indexed story or a verified reprint relation."""
+
+    __tablename__ = "issue_title_entries"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "kind", "position", name="uq_issue_title_entry_position"),
+        CheckConstraint("kind IN ('story_titles', 'reprints')", name="ck_issue_title_entry_kind"),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_title_entry_position"),
+        CheckConstraint("length(title) BETWEEN 1 AND 4096", name="ck_issue_title_entry_title"),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    position: Mapped[int]
+    title: Mapped[str] = mapped_column(String(4096))
+
+
 class IssueArcReference(Base, IdentityMixin, TimestampMixin):
     """An issue's descriptive arc tag, independent of tracked Story Arc membership."""
 

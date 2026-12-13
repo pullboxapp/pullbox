@@ -37,7 +37,13 @@ from pullbox.services.metadata_issue_arc_references import (
     accepted_arc_references,
     read_arc_references,
 )
-from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, read_issue_labels
+from pullbox.services.metadata_issue_labels import (
+    LABEL_FIELDS,
+    TITLE_FIELDS,
+    accepted_labels,
+    read_issue_labels,
+    read_title_entries,
+)
 from pullbox.services.metadata_issue_references import accepted_references, read_references
 from pullbox.services.metadata_issue_universes import accepted_universes, read_universes
 from pullbox.services.metadata_sources import read_source_policies
@@ -320,6 +326,7 @@ async def read_series_refresh_state(
     member_ids = [issue.id for issue, _, _, _ in members]
     references = await read_references(session, member_ids)
     arc_references = await read_arc_references(session, member_ids)
+    title_entries = await read_title_entries(session, member_ids)
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
@@ -332,6 +339,12 @@ async def read_series_refresh_state(
         if arcs != accepted_arc_references(previous):
             raise ValueError("Embedded story arcs changed. Review the issue before saving.")
         issue_values["story_arcs"] = arcs or None
+        for field in TITLE_FIELDS:
+            titles = tuple(title_entries.get((issue.id, field), ()))
+            if titles != accepted_labels(previous, field):
+                label = field.replace("_", " ").capitalize()
+                raise ValueError(f"{label} changed. Review the issue before saving.")
+            issue_values[field] = titles or None
         if previous:
             if (tuple(brands.get(issue.id, ())) or None) != previous.values.cover_brands:
                 raise ValueError(

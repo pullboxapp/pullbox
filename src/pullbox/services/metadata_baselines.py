@@ -36,7 +36,13 @@ from pullbox.services.metadata_issue_arc_references import (
     accepted_arc_references,
     write_arc_references,
 )
-from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, write_issue_labels
+from pullbox.services.metadata_issue_labels import (
+    LABEL_FIELDS,
+    TITLE_FIELDS,
+    accepted_labels,
+    write_issue_labels,
+    write_title_entries,
+)
 from pullbox.services.metadata_issue_references import (
     References,
     accepted_references,
@@ -285,6 +291,7 @@ async def _save_group(
     brand_changes: dict[int, tuple[str, ...]] = {}
     group_changes: dict[int, tuple[str, ...]] = {}
     label_changes: dict[tuple[int, str], tuple[str, ...]] = {}
+    title_changes: dict[tuple[int, str], tuple[str, ...]] = {}
     appearance_changes: AppearanceLists = {}
     universe_changes: dict[int, UniversePairs] = {}
     arc_changes: dict[int, ArcReferences] = {}
@@ -313,6 +320,7 @@ async def _save_group(
                     "imprint",
                     "series_groups",
                     *LABEL_FIELDS,
+                    *TITLE_FIELDS,
                     *APPEARANCE_FIELDS,
                     "universes",
                     "story_arcs",
@@ -336,6 +344,10 @@ async def _save_group(
                 names = accepted_labels(item.snapshot, field)
                 if names != accepted_labels(previous, field):
                     label_changes[item.local_id, field] = names
+            for field in TITLE_FIELDS:
+                titles = accepted_labels(item.snapshot, field)
+                if titles != accepted_labels(previous, field):
+                    title_changes[item.local_id, field] = titles
             before = accepted_appearances(previous)
             after = accepted_appearances(item.snapshot)
             for field in APPEARANCE_FIELDS:
@@ -375,6 +387,7 @@ async def _save_group(
     await _write_issue_labels(session, IssueCoverBrand, brand_changes)
     await _write_issue_labels(session, IssueSeriesGroup, group_changes)
     await write_issue_labels(session, label_changes)
+    await write_title_entries(session, title_changes)
     await write_appearances(session, appearance_changes)
     await write_universes(session, universe_changes)
     await write_arc_references(session, arc_changes)

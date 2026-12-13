@@ -61,6 +61,7 @@ from pullbox.models.issue import (
     IssueReferenceLink,
     IssueSeriesGroup,
     IssueStatus,
+    IssueTitleEntry,
     IssueType,
     IssueUniverse,
 )
@@ -220,6 +221,7 @@ __all__ = [
     "IssueSeriesGroup",
     "IssueStatus",
     "IssueStoryArc",
+    "IssueTitleEntry",
     "IssueType",
     "IssueUniverse",
     "ItemState",

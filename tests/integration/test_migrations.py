@@ -372,6 +372,96 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_title_entry_upgrade_only_projects_accepted_lists(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "j3f4012789ab")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="titles")
+            _, other = _seed_reader_state_owner(db, slug="unreviewed")
+            payload = json.dumps(
+                {
+                    "values": {"story_titles": ["Intro, Part I", "End"], "reprints": ["End"]},
+                    "origins": [
+                        {"field": "story_titles", "user_override": True},
+                        {"field": "reprints", "provider_managed": True},
+                    ],
+                }
+            )
+            observed = json.dumps(
+                {
+                    "values": {"story_titles": ["Legacy issue title"], "reprints": None},
+                    "origins": [
+                        {"field": "story_titles", "embedded_documents": ["MetronInfo.xml"]},
+                        {"field": "reprints", "user_override": True},
+                    ],
+                }
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,3,:payload)"
+                ),
+                [{"id": issue, "payload": payload}, {"id": other, "payload": observed}],
+            )
+            titles = db.execute(text("SELECT id,title FROM issues ORDER BY id")).all()
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT issue_id,kind,position,title FROM issue_title_entries "
+                    "ORDER BY kind,position"
+                )
+            ).all() == [
+                (issue, "reprints", 0, "End"),
+                (issue, "story_titles", 0, "Intro, Part I"),
+                (issue, "story_titles", 1, "End"),
+            ]
+            assert db.execute(text("SELECT id,title FROM issues ORDER BY id")).all() == titles
+            assert db.execute(
+                text(
+                    "SELECT issue_id,revision,snapshot_json FROM issue_metadata_baselines "
+                    "ORDER BY issue_id"
+                )
+            ).all() == [(issue, 3, payload), (other, 3, observed)]
+        with pytest.raises(RuntimeError, match="title entries"):
+            command.downgrade(cfg, "j3f4012789ab")
+    finally:
+        engine.dispose()
+
+
+def test_invalid_title_entry_upgrade_rolls_back(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "j3f4012789ab")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="invalid-reprint")
+            payload = json.dumps(
+                {
+                    "values": {"reprints": ["Duplicate", "duplicate"]},
+                    "origins": [{"field": "reprints", "user_override": True}],
+                }
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,1,:payload)"
+                ),
+                {"id": issue, "payload": payload},
+            )
+        with pytest.raises(ValueError, match="reprints"):
+            command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "j3f4012789ab"
+            assert not db.scalar(
+                text("SELECT count(*) FROM sqlite_schema WHERE name='issue_title_entries'")
+            )
+    finally:
+        engine.dispose()
+
+
 def test_issue_arc_reference_upgrade_preserves_order_not_membership(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "i2e3f016789a")
@@ -2836,7 +2926,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["j3f4012789ab"]
+        assert script.get_heads() == ["k40512389abc"]
+        assert script.get_revision("k40512389abc").down_revision == "j3f4012789ab"
         assert script.get_revision("j3f4012789ab").down_revision == "i2e3f016789a"
         assert script.get_revision("i2e3f016789a").down_revision == "h1d2ef056789"
         assert script.get_revision("h1d2ef056789").down_revision == "g0c1def45678"

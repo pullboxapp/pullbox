@@ -4,11 +4,105 @@ import pytest
 from sqlalchemy import text
 
 from pullbox.services.issue_library_editor import save_issue_library
+from pullbox.services.metadata_series_refresh import refresh_series_from_sources
 from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_series_adoption import (
     configured_sources,  # noqa: F401
 )
-from tests.integration.metadata_identity.test_series_refresh import seed
+from tests.integration.metadata_identity.test_series_refresh import (
+    RefreshAdapter,
+    refresh_registry,
+    seed,
+)
+
+
+async def stored_titles(factory, issue):
+    async with factory() as session:
+        return (
+            await session.execute(
+                text(
+                    "SELECT kind, position, title FROM issue_title_entries "
+                    "WHERE issue_id=:id ORDER BY kind, position"
+                ),
+                {"id": issue},
+            )
+        ).all()
+
+
+async def test_title_lists_keep_separate_order_locks_and_protected_clear(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    series, issue, data = await seed(factory)
+    initial = await read(factory, issue)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue,
+            review(
+                initial,
+                story_titles=dict(source="custom", value="Prologue, Part I\nFinale", protect=True),
+                reprints=dict(source="custom", value="Finale\nBook, Vol. 1 #2", protect=False),
+            ),
+        )
+    assert await stored_titles(factory, issue) == [
+        ("reprints", 0, "Finale"),
+        ("reprints", 1, "Book, Vol. 1 #2"),
+        ("story_titles", 0, "Prologue, Part I"),
+        ("story_titles", 1, "Finale"),
+    ]
+    first = await read(factory, issue)
+    assert "story_titles" in first.protected_fields and "reprints" not in first.protected_fields
+    assert first.values["title"] == initial.values["title"]
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue,
+            review(
+                first,
+                reprints=dict(source="custom", value="Book, Vol. 1 #2\nFinale", protect=True),
+                story_titles=dict(source="clear", protect=True),
+            ),
+        )
+    async with factory() as session:
+        assert await refresh_series_from_sources(
+            session, series, registry=refresh_registry(RefreshAdapter(data))
+        )
+        await session.commit()
+    assert await stored_titles(factory, issue) == [
+        ("reprints", 0, "Book, Vol. 1 #2"),
+        ("reprints", 1, "Finale"),
+    ]
+    after = await read(factory, issue)
+    assert not after.values["story_titles"]
+    assert after.values["reprints"] == "Book, Vol. 1 #2\nFinale"
+    assert {"story_titles", "reprints"} <= set(after.protected_fields)
+    assert after.values["title"] == initial.values["title"]
+
+
+@pytest.mark.parametrize("field", ["story_titles", "reprints"])
+async def test_title_entry_drift_blocks_stale_saves(identity_probe_db, field):
+    _, factory, _ = identity_probe_db
+    _, issue, _ = await seed(factory)
+    before = await read(factory, issue)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue,
+            review(before, **{field: dict(source="custom", value="One\nTwo", protect=False)}),
+        )
+    current = await read(factory, issue)
+    async with factory.begin() as session:
+        await session.execute(
+            text("UPDATE issue_title_entries SET position=2 WHERE issue_id=:id AND position=1"),
+            {"id": issue},
+        )
+    with pytest.raises(ValueError, match="changed"):
+        async with factory.begin() as session:
+            await save_issue_library(
+                session,
+                issue,
+                review(current, **{field: dict(source="custom", value="Other", protect=False)}),
+            )
+    assert await stored_titles(factory, issue) == [(field, 0, "One"), (field, 2, "Two")]
 
 
 async def appearances(factory, issue):
