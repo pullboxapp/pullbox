@@ -100,7 +100,16 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
         comparison = await issue_editor_sources.compare_issue_sources(
             session, issue_id, remote=origin != "gcd_local", gcd_api_enabled=True
         )
+        await session.commit()
     row = comparison.sources[0]
+    if origin != "gcd_local":
+        async with factory() as session:
+            reopened = await issue_editor_sources.compare_issue_sources(
+                session, issue_id, remote=False, gcd_api_enabled=True
+            )
+        assert reopened.sources[0].values == row.values
+        assert reopened.sources[0].field_labels == row.field_labels
+        row = reopened.sources[0]
     assert row.values["prices"] == "2.99 USD"
     assert row.values["upc"] == "75960605963804111"
     assert row.values["gtin"] == "759606059638"

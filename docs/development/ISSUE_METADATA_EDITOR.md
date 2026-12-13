@@ -15,8 +15,12 @@ cover prices, ISBN, UPC or GTIN. The lock protects a value
 (including a blank) from refresh. Undo restores the saved value without changing
 the lock. Closing with unsaved changes asks whether to discard them.
 
-Opening uses local and cached provider details. **Fetch provider values** asks
-enabled APIs for verified issue links under the matching parent series.
+Opening uses local details, cached values and the last successful comparison
+for each verified provider link. **Fetch provider values** asks enabled APIs
+for current values under the matching parent series. If a provider times out,
+is temporarily unavailable or rate limits requests, its previous choices
+remain available with their original check time. Changing the issue or
+parent link requires a new comparison. Refresh never applies saved comparisons.
 Choosing a comparison value records its provider or XML document without
 refreshing or linking anything. **Selected source** identifies the pending
 choice; **Saved source** changes only after saving. Choose a source again

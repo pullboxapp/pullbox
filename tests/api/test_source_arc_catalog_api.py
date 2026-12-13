@@ -910,6 +910,56 @@ async def test_arc_editor_compares_verified_details_only_on_request(
     assert len(fixture["calls"]) == 1
 
 
+async def test_arc_comparison_survives_cache_loss_never_refreshes_from_old_values(
+    authenticated_client, arc_command_setup, sec_db, monkeypatch
+):
+    from sqlalchemy import delete
+
+    from pullbox.models.metadata_identity import StoryArcProviderObservation
+    from pullbox.models.provider_cache import MetadataProviderCacheEntry
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    arc_id = added.json()["id"]
+    editor = f"/story-arcs/{arc_id}/metadata-editor"
+    before = (await client.get(editor)).json()
+    fixture["arc_links"] = {"name": "A different title", "desc": "Provider description"}
+    url = editor + "/sources"
+    first = (await client.post(url, json={}, headers=headers)).json()["sources"][0]
+    assert first["values"]["title"] == "A different title"
+    async with sec_db.begin() as db:
+        saved = (await db.scalars(select(StoryArcProviderObservation))).one()
+        assert not {"issue_external_ids", "resource_url", "image_url"} & saved.values_json.keys()
+        await db.execute(delete(MetadataProviderCacheEntry))
+    calls = []
+
+    async def down(self, source, external_id):
+        calls.append(external_id)
+        return MetadataFetch(status=SourceStatus.TIMEOUT)
+
+    monkeypatch.setattr(MetadataSourceRegistry, "story_arc", down)
+    opened = (await client.get(url)).json()["sources"][0]
+    assert opened["values"] == first["values"] and not calls
+    failed = (await client.post(url, json={}, headers=headers)).json()["sources"][0]
+    assert failed["status"] == "timeout" and failed["notice"]
+    assert failed["values"] == first["values"] and failed["checked_at"] == first["checked_at"]
+    assert (await client.post(editor + "/refresh", json={}, headers=headers)).status_code == 409
+    assert (await client.get(editor)).json() == before
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(StoryArcExternalIdentity)
+            .where(StoryArcExternalIdentity.story_arc_id == arc_id)
+            .values(revision=StoryArcExternalIdentity.revision + 1)
+        )
+    assert not (await client.get(url)).json()["sources"][0]["values"]
+    assert calls == ["4", "4"]
+
+
 async def test_arc_editor_omits_unsupported_catalogs_and_conflicting_provider_details(
     authenticated_client, arc_command_setup, sec_db
 ):

@@ -216,7 +216,9 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 84
+    assert len(report["verified_tables"]) == 86
+    assert report["verified_tables"]["issue_provider_observations"] == 0
+    assert report["verified_tables"]["story_arc_provider_observations"] == 0
     assert report["verified_tables"]["issue_ratings"] == (0 if old_layout else 2)
     assert report["verified_tables"]["issue_title_entries"] == (0 if old_layout else 3)
     assert report["verified_tables"]["issue_links"] == (0 if old_layout else 2)
@@ -231,7 +233,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "q06b789ef012"
+        assert report["upgrade"]["revision"] == "r17c890f0123"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

@@ -116,6 +116,39 @@ class SeriesProviderObservation(Base, IdentityMixin, TimestampMixin):
     checked_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class _ComparisonFields:
+    source: Mapped[str] = mapped_column(String(50))
+    identity_revision: Mapped[int] = mapped_column(Integer)
+    values_json: Mapped[dict[str, object]] = mapped_column(JSON)
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class IssueProviderObservation(Base, IdentityMixin, TimestampMixin, _ComparisonFields):
+    __tablename__ = "issue_provider_observations"
+    __table_args__ = (
+        UniqueConstraint("identity_id", "source", name="uq_issue_provider_observation"),
+    )
+
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("issue_external_identities.id", ondelete="CASCADE")
+    )
+    parent_id: Mapped[int] = mapped_column(
+        ForeignKey("series_external_identities.id", ondelete="CASCADE"), index=True
+    )
+    parent_revision: Mapped[int] = mapped_column(Integer)
+
+
+class StoryArcProviderObservation(Base, IdentityMixin, TimestampMixin, _ComparisonFields):
+    __tablename__ = "story_arc_provider_observations"
+    __table_args__ = (
+        UniqueConstraint("identity_id", "source", name="uq_story_arc_provider_observation"),
+    )
+
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("story_arc_external_identities.id", ondelete="CASCADE")
+    )
+
+
 class _EventFields(_ClaimFields):
     # Evidence events have no mutable timestamp; writers append new decisions.
     event_key: Mapped[str] = mapped_column(String(64), nullable=False)

@@ -440,6 +440,69 @@ async def test_verified_metron_content_rating_selection_preserves_source_and_cla
     assert calls == ["123"]
 
 
+@pytest.mark.parametrize("target", ["issue", "parent"])
+async def test_issue_comparison_survives_cache_loss_but_not_link_revision(
+    authenticated_client, issue_target, sec_db, monkeypatch, target
+):
+    from datetime import UTC, datetime
+
+    from pullbox.models.metadata_identity import IssueProviderObservation
+    from pullbox.schemas.metadata_sources import EditionChoices
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+
+    client = authenticated_client
+    await link(client, issue_target)
+    editor = f"/api/v1/issues/{issue_target}/metadata-editor"
+    url = editor + "/sources"
+    calls = []
+
+    async def detail(self, source, external_id):
+        calls.append(external_id)
+        if len(calls) > 1:
+            return MetadataFetch(status=SourceStatus.RATE_LIMITED, retry_after_seconds=60)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(
+                title="Fetched title",
+                featured_names=(("character", "Logan"),),
+                list_choices={"characters": ("Logan",)},
+                resource_ids={"characters": ("32",)},
+                edition_choices=EditionChoices(label="Main listing", prices="2.99 USD"),
+                image_url="https://example.invalid/cover?private=do-not-store",
+            ),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", detail)
+    before = (await client.get(editor + "/library")).json()
+    first = (await client.post(url, json={}, headers=csrf(client))).json()["sources"][0]
+    assert first["values"]["title"] == "Fetched title"
+    # The mock is above the transport cache, so no cache entry can supply the values.
+    opened = (await client.get(url)).json()["sources"][0]
+    assert opened["values"] == first["values"]
+    assert opened["resource_ids"] == {"characters": ["32"]}
+    assert opened["featured_choices"] == first["featured_choices"]
+    assert opened["field_labels"]["prices"] == "Metron (Main listing)"
+    assert calls == ["123"]
+    failed = (await client.post(url, json={}, headers=csrf(client))).json()["sources"][0]
+    assert failed["status"] == "rate_limited" and failed["notice"]
+    assert failed["values"] == first["values"] and failed["checked_at"] == first["checked_at"]
+    assert failed["proofs"] == first["proofs"]
+    assert (await client.get(editor + "/library")).json() == before
+    async with sec_db.begin() as db:
+        saved = (await db.scalars(select(IssueProviderObservation))).one()
+        assert not {"image_url", "resource_url", "proofs"} & saved.values_json.keys()
+        identity = IssueExternalIdentity if target == "issue" else SeriesExternalIdentity
+        owner = (await db.scalars(select(identity))).one()
+        owner.revision += 1
+
+    async def warm(self, source, revision, external_id):
+        return datetime.now(UTC), issue_row(title="Unbound cache entry")
+
+    monkeypatch.setattr(MetadataReadCache, "peek_issue", warm)
+    assert not (await client.get(url)).json()["sources"][0]["values"]
+    assert calls == ["123", "123"]
+
+
 async def test_issue_comparison_requires_exact_parent_and_number_and_explicit_api_fetch(
     authenticated_client, issue_target, monkeypatch
 ):

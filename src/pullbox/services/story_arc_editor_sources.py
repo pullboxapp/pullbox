@@ -17,12 +17,13 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.services import editor_observations as observations
 from pullbox.services.metadata_arc_baselines import verified_arc_identities
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_editor_origins import sign_comparison
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
-from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 from pullbox.services.story_arc_metadata_editor import FIELDS
 from pullbox.services.story_arc_service import StoryArcConflictError
@@ -43,6 +44,12 @@ async def compare_arc_sources(
     if revision is None:
         raise StoryArcConflictError("This Story Arc is no longer available for editing.")
     identities = await verified_arc_identities(session, arc_id)
+    bindings = await observations.arc_bindings(session, arc_id)
+    retained = (
+        {}
+        if include_local
+        else await observations.retained(session, bindings, ProviderStoryArcRead)
+    )
     links = {ref.namespace: ref.external_id for ref in identities}
     reader = MetadataSourceRegistry(
         await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled),
@@ -71,6 +78,9 @@ async def compare_arc_sources(
             )
         )
 
+    started = datetime.now(UTC)
+    fetched: list[ProviderStoryArcRead] = []
+
     async def compare(source: MetadataSource) -> ComparisonSource:
         external_id = links[source.identity_namespace]
         row = ComparisonSource(
@@ -80,27 +90,35 @@ async def compare_arc_sources(
         retry = None
         if unavailable:
             row.status = unavailable
-        else:
-            if source not in local and reader.read_cache:
+        elif remote or source in local:
+            result = await reader.story_arc(source, external_id)
+            row.status = result.status
+            retry = result.retry_after_seconds
+            if result.status == SourceStatus.OK:
+                if result.data is not None and matches(result.data, source):
+                    row.values = _values(result.data)
+                    row.checked_at = started
+                    if source not in local:
+                        fetched.append(result.data)
+                else:
+                    row.status = SourceStatus.INCOMPATIBLE_RESPONSE
+        if (
+            source not in local
+            and not include_local
+            and (row.status == SourceStatus.NOT_QUERIED or row.status in observations.TRANSIENT)
+        ):
+            last = retained.get(source)
+            if reader.read_cache and (last is not None or source not in retained):
                 cached = await reader.read_cache.peek_story_arc(
                     source, reader.runtime[source].policy.revision, external_id
                 )
-                if cached and matches(cached[1], source):
-                    row.checked_at = cached[0]
-                    row.values = _values(cached[1])
+                if cached and (not last or cached[0] > last[0]):
+                    last = cached
+            if last and matches(last[1], source):
+                row.checked_at = last[0]
+                row.values = _values(last[1])
+                if row.status == SourceStatus.NOT_QUERIED:
                     row.status = SourceStatus.OK
-            if remote or source in local:
-                result = await reader.story_arc(source, external_id)
-                row.status = result.status
-                retry = result.retry_after_seconds
-                if result.status == SourceStatus.OK:
-                    if result.data is not None and matches(result.data, source):
-                        row.values = _values(result.data)
-                        row.checked_at = datetime.now(UTC)
-                    else:
-                        row.status = SourceStatus.INCOMPATIBLE_RESPONSE
-                        row.values = {}
-                        row.checked_at = None
         if row.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
             row.notice = (
                 source_access_detail(
@@ -108,6 +126,8 @@ async def compare_arc_sources(
                 )
                 or "No values returned for this Story Arc."
             )
+            if row.checked_at:
+                row.notice += " Showing the last successful comparison."
         sign_comparison(row, MetadataEntityKind.STORY_ARC, arc_id, external_id)
         return row
 
@@ -118,8 +138,20 @@ async def compare_arc_sources(
     ]
     rows = await asyncio.gather(*(compare(source) for source in sources))
     current_revision = await session.scalar(active_revision)
-    if current_revision != revision or identities != await verified_arc_identities(session, arc_id):
+    if (
+        current_revision != revision
+        or identities != await verified_arc_identities(session, arc_id)
+        or bindings != await observations.arc_bindings(session, arc_id)
+    ):
         raise StoryArcConflictError("This Story Arc changed. Reopen the editor before comparing.")
+    if fetched:
+        revisions = {p.source: p.revision for p in await read_source_policies(session)}
+        for profile in fetched:
+            if revisions.get(profile.source) != reader.runtime[profile.source].policy.revision:
+                raise StoryArcConflictError(
+                    "Metadata settings changed. Reopen the editor to compare."
+                )
+            await observations.remember(session, bindings, profile, started)
     return Comparison(
         sources=list(rows),
         can_fetch=any(

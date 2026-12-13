@@ -434,6 +434,20 @@ format is not evidence of the issue's printing. Do not backfill this field
 or infer it from a title, provider series, file extension or cover.
 Preserve existing edition labels and independently protected clears.
 
+### M3 issue and Story Arc comparisons
+
+Migration `r17c890f0123` adds `issue_provider_observations` and
+`story_arc_provider_observations`. Keep only the last successful comparison
+for each verified link and API source, separate from accepted library fields.
+Store normalized facts, not raw responses, image URLs, chapter membership
+or selection proofs. Revalidate the link revision, parent series for issues,
+provider IDs and cross-references before offering any choice. A changed link
+invalidates its saved comparison, even if the transport cache is still warm.
+
+These comparisons are for manual selection only. Show the original check
+time and the provider failure when a timeout, temporary outage or rate
+limit prevents a fresh comparison. Never substitute them during refresh.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

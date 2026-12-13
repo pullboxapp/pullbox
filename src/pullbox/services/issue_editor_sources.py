@@ -18,6 +18,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.services import editor_observations as observations
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
 from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
@@ -136,6 +137,8 @@ async def compare_issue_sources(
     member = before.issues[0]
     links = {ref.namespace: ref.external_id for ref in member.identities}
     parents = {ref.namespace: ref.external_id for ref in before.series.identities}
+    bindings = await observations.issue_bindings(session, issue_id, before.series.local_id)
+    retained = await observations.retained(session, bindings, ProviderIssueRead)
     reader = MetadataSourceRegistry(
         await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled),
         gcd_api_enabled=gcd_api_enabled,
@@ -189,6 +192,9 @@ async def compare_issue_sources(
         except ValueError:
             return False
 
+    started = datetime.now(UTC)
+    fetched: list[ProviderIssueRead] = []
+
     async def compare(source: MetadataSource) -> ComparisonSource:
         external_id = links[source.identity_namespace]
         row = ComparisonSource(
@@ -205,16 +211,26 @@ async def compare_issue_sources(
             if row.status == SourceStatus.OK:
                 if result.data and await matches(source, result.data):
                     _apply_choices(row, result.data, issue_id)
-                    row.checked_at = datetime.now(UTC)
+                    row.checked_at = started
+                    if source not in local:
+                        fetched.append(result.data)
                 else:
                     row.status = SourceStatus.INCOMPATIBLE_RESPONSE
-        elif reader.read_cache:
-            cached = await reader.read_cache.peek_issue(
-                source, reader.runtime[source].policy.revision, external_id
-            )
-            if cached and await matches(source, cached[1]):
-                row.checked_at, row.status = cached[0], SourceStatus.OK
-                _apply_choices(row, cached[1], issue_id)
+        if source not in local and (
+            row.status == SourceStatus.NOT_QUERIED or row.status in observations.TRANSIENT
+        ):
+            last = retained.get(source)
+            if reader.read_cache and (last is not None or source not in retained):
+                cached = await reader.read_cache.peek_issue(
+                    source, reader.runtime[source].policy.revision, external_id
+                )
+                if cached and (not last or cached[0] > last[0]):
+                    last = cached
+            if last and await matches(source, last[1]):
+                row.checked_at = last[0]
+                if row.status == SourceStatus.NOT_QUERIED:
+                    row.status = SourceStatus.OK
+                _apply_choices(row, last[1], issue_id)
         if row.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
             row.notice = (
                 source_access_detail(
@@ -222,6 +238,8 @@ async def compare_issue_sources(
                 )
                 or "No matching issue values returned."
             )
+            if row.checked_at:
+                row.notice += " Showing the last successful comparison."
         sign_comparison(
             row, MetadataEntityKind.ISSUE, issue_id, external_id, parents[source.identity_namespace]
         )
@@ -230,8 +248,12 @@ async def compare_issue_sources(
     rows = await asyncio.gather(
         *(compare(source) for source in sources if not remote or source not in local)
     )
-    if before != await issue_editor_state(session, issue_id):
+    if before != await issue_editor_state(
+        session, issue_id
+    ) or bindings != await observations.issue_bindings(session, issue_id, before.series.local_id):
         raise ValueError("This issue changed. Reopen the editor before comparing.")
+    for profile in fetched:
+        await observations.remember(session, bindings, profile, started)
     return Comparison(
         sources=list(rows),
         can_fetch=any(
