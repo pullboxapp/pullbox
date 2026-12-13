@@ -3,11 +3,11 @@
 {% set label_type = "text-sm font-medium text-pb-text" %}
 {% set helper_type = "text-sm text-pb-text-sec" %}
 {% set warning_type = "text-sm text-pb-warning" %}
-<div x-data="seriesMetadataEditor({{ series.id }})" data-testid="series-metadata-editor">
+<div x-data="seriesMetadataEditor({{ series.id }}, {{ metadata_sync|default({})|tojson|forceescape }})" data-testid="series-metadata-editor">
   <button type="button" id="series-metadata-edit-{{ series.id }}" class="btn-ghost btn-sm" @click="show()" :disabled="checkingJob">Edit metadata</button>
   {% call(slot) editor_dialog("series", "Edit series metadata", series.title, busy_when="busy || checkingJob") %}
     {% if slot == "body" %}
-      <p class="text-sm text-pb-text-sec" x-show="screen === 'editor'">Unlock a field to edit it. Lock it to keep its value on refresh, even when blank. Comic files and folder names stay unchanged.</p>
+      <p class="text-sm text-pb-text-sec" x-show="screen === 'editor'">Unlock a field to edit it. Lock it to keep its value on refresh, even when blank.</p>
       <p class="text-sm text-pb-text-sec" role="status" x-show="busy && screen !== 'results'" x-cloak x-text="unconfirmed ? 'Checking saved values...' : 'Checking series metadata...'"></p>
       <section x-show="screen === 'unconfirmed'" x-cloak aria-label="Saved values" class="space-y-3">
         <p class="text-sm text-pb-text-sec">Check what is in the library now. This does not apply your draft or read or write any files.</p>
@@ -31,9 +31,11 @@
         <button type="button" class="btn-ghost btn-sm" x-show="unconfirmed" :disabled="busy"
                 @click="navigate('unconfirmed')">Review unconfirmed save</button>
         <fieldset class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-pb-border px-4 pb-3 pt-1" :disabled="busy || checkingJob">
-          <legend class="{{ label_type }} px-1">Save to</legend>
-          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="series-editor-mode" value="library_and_sidecars" x-model="mode" @change="$nextTick(() => changeDestination())">Library and series.json</label>
-          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="series-editor-mode" value="library_only" x-model="mode" @change="$nextTick(() => changeDestination())">Library only</label>
+          <legend class="{{ label_type }} px-1">File synchronization</legend>
+          <p class="{{ helper_type }}">{{ 'Managed series.json files will be updated.' if metadata_sync and metadata_sync.sidecars else 'series.json synchronization is off.' }}
+            {% if metadata_sync and metadata_sync.comics %}Shared fields will sync to {{ metadata_sync.files }} managed CBZ {{ 'file' if metadata_sync.files == 1 else 'files' }}. Conflicts will be left for review.{% else %}Comic files and folder names stay unchanged.{% endif %}
+            <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
+          </p>
           <template x-for="folder in blockedFolders()" :key="folder.directory">
             <p class="w-full min-w-0 break-words {{ warning_type }}">The folder <span class="font-mono break-all" x-text="folder.directory"></span> <span x-text="folderWarningDetail(folder.reason)"></span></p>
           </template>
@@ -64,7 +66,7 @@
                     <input type="checkbox" class="checkbox-pb" x-model="applyVolume" @change="invalidate()" :disabled="busy">
                     Apply Volume to eligible issues
                   </label>
-                  <p class="{{ helper_type }}">Changes library records used for search. Annuals, specials, other explicit types, and comic files stay unchanged.</p>
+                  <p class="{{ helper_type }}">Changes library records used for search. Annuals, specials, and other explicit types stay unchanged.</p>
                 </div>
               </template>
             {% endif %}
@@ -74,6 +76,7 @@
       </div>
       <div x-show="screen === 'results' && job" class="space-y-3">
         <p class="text-base font-medium text-pb-text" role="status" x-text="job && job.message"></p>
+        <p class="{{ helper_type }}" x-show="comicsQueued">Comic file updates run separately. The series page will show any files that need review.</p>
         <template x-for="warning in jobWarnings" :key="warning"><p class="text-sm text-pb-warning" x-text="warning"></p></template>
         <div class="app-progress">
           <div class="app-progress-track"><div class="app-progress-fill app-progress-fill--interactive" :class="{ 'is-indeterminate': job && job.percent === null }" :style="job && job.percent !== null ? 'width: ' + job.percent + '%' : ''" role="progressbar" aria-label="Series metadata progress" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="job ? job.percent : null"></div></div>

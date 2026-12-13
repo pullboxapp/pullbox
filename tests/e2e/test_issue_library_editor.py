@@ -72,6 +72,7 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     assert not archive and not errors
 
 
+@pytest.mark.usefixtures("sync_disabled")
 def test_featured_names_are_individual_explicit_choices(authed_page, seeded_server):
     page = authed_page
     remote = []
@@ -202,6 +203,7 @@ def test_unowned_issue_feature_and_review_preserve_summary(authed_page, seeded_s
     expect(dialog).not_to_be_visible()
 
 
+@pytest.mark.usefixtures("sync_disabled")
 def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
     authed_page, seeded_server
 ):
@@ -618,7 +620,7 @@ def test_publication_date_only_saves_to_library_and_preserves_both_dates(
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    dialog.get_by_role("radio", name="Library and comic file").check()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     dialog.get_by_role("button", name="Compare Publication date sources").click(timeout=4000)
     dialog.get_by_role("menuitem", name="GCD Local: December 2009").click()
     expect(dialog.get_by_label("New Publication date", exact=True)).to_have_value("December 2009")
@@ -826,7 +828,7 @@ def test_issue_content_rating_drives_file_rating_without_a_third_input(authed_pa
     expect(dialog.get_by_text("Shared XML rating", exact=True)).to_be_hidden()
     dialog.locator("#issue-age-classification").click()
     page.get_by_role("option", name="Mature", exact=True).click()
-    dialog.get_by_label("Library and comic file").check()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     expect(dialog.locator("#issue-xml-rating")).to_have_count(0)
     expect(dialog.get_by_text("ComicInfo.xml: Mature 17+")).to_be_visible()
     expect(dialog.get_by_text("MetronInfo.xml: Mature", exact=True)).to_be_visible()
@@ -882,7 +884,7 @@ def test_adult_rating_confirmation_is_explicit_and_back_discards_it(authed_page,
     dialog.get_by_label("New Content rating", exact=True).fill("Parental Advisory")
     dialog.locator("#issue-age-classification").click()
     page.get_by_role("option", name="Adults Only", exact=True).click()
-    dialog.get_by_label("Library and comic file").check()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     save = dialog.get_by_role("button", name="Save changes")
     save.click()
     confirm = dialog.get_by_role("button", name="Confirm adult ratings and apply")
@@ -925,7 +927,7 @@ def test_closing_during_issue_file_check_cannot_submit_the_edit(authed_page, see
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    dialog.get_by_label("Library and comic file").check()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     dialog.get_by_label("New Title", exact=True).fill("Draft title")
     save = dialog.get_by_role("button", name="Save changes", exact=True)
     with page.expect_request("**/metadata-editor/preview"):
@@ -936,6 +938,99 @@ def test_closing_during_issue_file_check_cannot_submit_the_edit(authed_page, see
     expect(save).to_be_enabled()
     expect(dialog.get_by_label("New Title", exact=True)).to_have_value("Draft title")
     assert not writes
+
+
+def test_issue_editor_reviews_series_and_issue_together(authed_page, seeded_server):
+    page = authed_page
+    errors, writes = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def preview(route):
+        body = route.request.post_data_json
+        fields = [
+            {
+                "key": "series.series_type",
+                "label": "Embedded format",
+                "options": [
+                    {"source": "library", "value": "standard", "selectable": True},
+                    {"source": "ComicInfo.xml", "value": "Limited Series", "selectable": True},
+                ],
+                "selected": body.get("series_choices", {}).get("series.series_type"),
+            },
+            {
+                "key": "issue.cover_date",
+                "label": "Issue cover date",
+                "options": [
+                    {"source": "library", "value": "2026-02-11", "selectable": True},
+                    {"source": "MetronInfo.xml", "value": "2026-02-01", "selectable": True},
+                ],
+            },
+        ]
+        if "cover_date" in body["edits"]:
+            fields.pop()
+        route.fulfill(
+            json={
+                "file_id": 1,
+                "file_name": "Example.cbz",
+                "editor_file_revision": "a" * 64,
+                "editor_changed": bool(body["edits"]),
+                "review_key": "b" * 64,
+                "ready": all(c.get("selected") for c in fields),
+                "conflicts": fields,
+                "editor_fields": [
+                    {
+                        "key": "issue.cover_date",
+                        "editable": True,
+                        "differs": True,
+                        "options": [
+                            {"source": "library", "value": "2026-02-11"},
+                            {"source": "MetronInfo.xml", "value": "2026-02-01", "proof": "c" * 64},
+                        ],
+                    }
+                ],
+                "changes": [],
+            }
+        )
+
+    def write(route):
+        writes.append(route.request.post_data_json)
+        route.fulfill(status=202, json={"job_id": "one-write", "state": "QUEUED"})
+
+    page.route("**/issues/1/metadata-editor/preview", preview)
+    page.route("**/issues/1/metadata-editor/write", write)
+    page.goto(f"{seeded_server}/issues/1")
+    expect(page.get_by_role("button", name="Write file metadata", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_label("New Genres", exact=True).fill("Historical\nThriller")
+    expect(dialog.get_by_role("radio", name="Library and comic file")).to_have_count(0)
+    expect(dialog.get_by_role("radio", name="This comic only", exact=True)).to_have_count(0)
+    dialog.get_by_role("radio", name="ComicInfo.xml Limited Series").check()
+    dialog.get_by_role("radio", name="MetronInfo.xml 2026-02-01").check()
+    expect(dialog.get_by_label("New Cover date", exact=True)).to_have_value("2026-02-01")
+    expect(dialog.get_by_role("radio", name="Also update the series")).to_have_count(0)
+    assert_no_axe_violations(
+        page, name="unified-editor", include=['[aria-labelledby="issue-editor-title"]']
+    )
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(
+        dialog.get_by_text(
+            "Shared series will stay unchanged.",
+            exact=False,
+        )
+    ).to_be_visible()
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    expect(dialog.get_by_label("New Genres", exact=True)).to_have_value("Historical\nThriller")
+    expect(dialog.get_by_role("radio", name="ComicInfo.xml Limited Series")).to_be_checked()
+    dialog.get_by_role("button", name="Save changes").click()
+    assert not writes
+    with page.expect_response("**/issues/1/metadata-editor/write"):
+        dialog.get_by_role("button", name="Apply selected changes").click()
+    assert len(writes) == 1 and not errors
+    assert writes[0]["series_choices"] == {"series.series_type": "ComicInfo.xml"}
+    assert "update_series" not in writes[0]
+    assert writes[0]["edits"]["genres"]["value"] == "Historical\nThriller"
+    assert writes[0]["edits"]["cover_date"]["selection"]["source"] == "MetronInfo.xml"
 
 
 @pytest.mark.parametrize("scenario", ["clean", "extra", "changed", "conflict"])
@@ -969,6 +1064,7 @@ def test_issue_save_reviews_only_conflicts_and_unexpected_changes(
                 "file_id": 1,
                 "file_name": "Batman.cbz",
                 "ready": not conflict,
+                "unchanged": not edits and not conflict,
                 "conflicts": [{"key": "series.issue_count", "label": "Series issue count"}]
                 if conflict
                 else [],
@@ -1014,7 +1110,7 @@ def test_issue_save_reviews_only_conflicts_and_unexpected_changes(
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    expect(dialog.get_by_label("Library only", exact=True)).to_be_checked()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     compare = dialog.get_by_role("button", name="Compare Title sources")
     compare.click()
     expect(dialog.get_by_role("menuitem")).to_have_count(2)
@@ -1031,14 +1127,14 @@ def test_issue_save_reviews_only_conflicts_and_unexpected_changes(
     assert_no_axe_violations(
         page, name="issue-library-editor", include=['[aria-labelledby="issue-editor-title"]']
     )
-    dialog.get_by_label("Library and comic file").check()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     save = dialog.get_by_role("button", name="Save changes", exact=True)
     expect(save).to_be_enabled()
     save.click()
     if scenario == "conflict":
         expect(dialog.get_by_text("The file still has conflicts.", exact=False)).to_be_visible()
-        expect(dialog.get_by_text("Series issue count", exact=True)).to_be_visible()
-        expect(dialog.get_by_text("Use Write file metadata", exact=False)).to_be_visible()
+        expect(dialog.locator("p").filter(has_text="Series issue count")).to_be_visible()
+        expect(dialog.get_by_text("Go back to choose", exact=False)).to_be_visible()
         expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_disabled()
         dialog.get_by_role("button", name="Back", exact=True).click()
         expect(title).to_have_value("From Metron")
@@ -1065,7 +1161,7 @@ def test_issue_save_reviews_only_conflicts_and_unexpected_changes(
     }
     assert writes[0]["library_revision"] and writes[0]["request_id"]
     dialog.get_by_role("button", name="Back", exact=True).click()
-    expect(dialog.get_by_label("Library only", exact=True)).to_be_checked()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     expect(save).to_be_disabled()
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()

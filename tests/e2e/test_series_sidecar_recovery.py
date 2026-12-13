@@ -49,8 +49,8 @@ def managed_series(tmp_path, seeded_server):
 
 
 def _open(page, server, series_id):
-    page.goto(f"{server}/series/{series_id}")
-    page.get_by_role("button", name="Write series metadata", exact=True).click()
+    page.goto(f"{server}/series/{series_id}?series-json=review")
+    page.get_by_role("button", name="Review series.json folders", exact=True).click()
     dialog = page.get_by_role("dialog", name="Write series metadata")
     expect(dialog.get_by_role("button", name="Write series.json")).to_be_enabled()
     return dialog

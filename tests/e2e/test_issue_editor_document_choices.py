@@ -1,4 +1,4 @@
-"""A saved-document shortcut changes drafts only, never the scope or an archive."""
+"""Recovery's saved-document shortcut changes drafts only, never the scope or an archive."""
 
 import pytest
 from playwright.sync_api import expect
@@ -10,7 +10,7 @@ pytestmark = pytest.mark.e2e
 def test_use_document_for_checked_fields_only(authed_page, seeded_server, document):
     page = authed_page
     previews, writes = [], []
-    endpoint = "**/api/v1/issues/1/metadata-editor"
+    endpoint = "**/api/v1/intervention/325/file-metadata"
 
     def field(key, label, library, ci, mi):
         return {
@@ -54,10 +54,12 @@ def test_use_document_for_checked_fields_only(authed_page, seeded_server, docume
     ]
 
     def preview(route):
-        edits = route.request.post_data_json["edits"]
+        edits = route.request.post_data_json.get("editor", {}).get("edits", {})
         previews.append(edits)
         route.fulfill(
             json={
+                "issue_id": 1,
+                "editor_available": True,
                 "file_id": 1,
                 "file_name": "sample.cbz",
                 "review_key": "a" * 64,
@@ -74,15 +76,14 @@ def test_use_document_for_checked_fields_only(authed_page, seeded_server, docume
         writes.append(route.request.post_data_json)
         route.fulfill(status=409, json={"detail": "Unexpected write"})
 
-    page.route(
-        "**/api/v1/issues/1/file-metadata/job", lambda route: route.fulfill(json={"job": None})
-    )
+    page.route(endpoint + "/job", lambda route: route.fulfill(json={"job": None}))
     page.route(endpoint + "/preview", preview)
     page.route(endpoint + "/write", write)
-    page.goto(f"{seeded_server}/issues/1")
-    page.get_by_role("button", name="Write file metadata", exact=True).click()
-    page.get_by_role("button", name="Advanced fields", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Write file metadata")
+    page.goto(f"{seeded_server}/intervention?tab=recovery")
+    page.evaluate(
+        "window.dispatchEvent(new CustomEvent('review-direct-metadata', {detail: {pendingId: 325}}))"
+    )
+    dialog = page.get_by_role("dialog", name="Recover downloaded file")
     shortcut = dialog.get_by_role("button", name="Use " + document, exact=True)
     expect(shortcut).to_be_hidden()
     for label in ("Title", "Page count", "Age rating", "Review"):
@@ -90,7 +91,7 @@ def test_use_document_for_checked_fields_only(authed_page, seeded_server, docume
     dialog.get_by_role("button", name="Value source for Age rating").click()
     page.get_by_role("option", name="Clear value", exact=True).click()
     update = dialog.get_by_role("button", name="Update preview")
-    apply = dialog.get_by_role("button", name="Apply selected changes")
+    apply = dialog.get_by_role("button", name="Finish recovery")
     update.click()
     expect(apply).to_be_enabled()
     before = list(previews)

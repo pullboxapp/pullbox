@@ -17,7 +17,7 @@ from pullbox.utilities.executors.file_metadata import FileMetadataExecutor
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobType
 from tests.e2e.test_series_propagation_retry import paired_series as paired_series
-from tests.e2e.test_series_propagation_retry import signature
+from tests.e2e.test_series_propagation_retry import preview_existing_differences, signature
 from tests.e2e.test_series_sidecar_recovery import managed_series as managed_series
 from tests.integration.postgres_import_workload import _comic
 
@@ -91,7 +91,8 @@ def test_restart_after_publication_offers_explicit_resume_without_rewriting(
     assert pages
     page = authed_page
     page.goto(f"{seeded_server}/series/{series_id}")
-    open_dialog = page.get_by_role("button", name="Update comic metadata", exact=True)
+    preview_existing_differences(page, seeded_server, series_id)
+    open_dialog = page.get_by_role("button", name="Review comic files", exact=True)
     open_dialog.click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     dialog.get_by_label("Series name", exact=True).check()
@@ -139,7 +140,8 @@ def test_resuming_a_preview_restores_choices_but_never_approves_a_write(
     before = [signature(p) for p in [*paths, sidecar]]
     page = authed_page
     page.goto(f"{seeded_server}/series/{series_id}")
-    opener = page.get_by_role("button", name="Update comic metadata", exact=True)
+    preview_existing_differences(page, seeded_server, series_id)
+    opener = page.get_by_role("button", name="Review comic files", exact=True)
     opener.click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     dialog.get_by_label("Series name", exact=True).check()
@@ -172,7 +174,8 @@ def test_changed_file_after_restart_can_be_reviewed_and_left_out_of_the_next_wri
     url = f"{seeded_server}/series/{series_id}"
     endpoint = f"{seeded_server}/api/v1/series/{series_id}/metadata-propagation"
     page.goto(url)
-    opener = page.get_by_role("button", name="Update comic metadata", exact=True)
+    preview_existing_differences(page, seeded_server, series_id)
+    opener = page.get_by_role("button", name="Review comic files", exact=True)
     opener.click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     preview = dialog.get_by_role("button", name="Preview comic files")

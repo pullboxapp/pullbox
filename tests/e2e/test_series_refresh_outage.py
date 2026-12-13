@@ -69,20 +69,16 @@ def test_series_refresh_reports_only_actionable_outages(
     assert not page.evaluate("window.history.state?.pullboxSeriesRefresh")
 
     page.goto(f"{url}/settings?tab=metadata")
-    control = page.get_by_role("switch", name="Write series.json on manual refresh")
+    control = page.get_by_role("switch", name="Synchronize series.json")
     control.locator("..").click()
     with page.expect_response("**/api/v1/config") as configured:
         page.get_by_role("button", name="Save refresh settings").click()
     assert configured.value.ok
     page.goto(f"{url}/series/27")
-    refresh()
+    assert refresh() == {"updated": 1, "current": 0, "blocked": 0}
     expect(warning).to_contain_text("GCD Local:")
-    expect(
-        card.get_by_text(
-            "Library metadata saved. series.json folders: 1 updated, 0 already current, 0 not written.",
-            exact=True,
-        )
-    ).to_be_visible()
+    expect(card.get_by_text("series.json folders:", exact=False)).to_be_hidden()
+    expect(card.get_by_role("button", name="Review series.json folders")).to_be_hidden()
     rows, files = after = legacy_snapshot(database, folder)
     assert (
         rows == original[0]
@@ -140,17 +136,13 @@ def test_series_refresh_reports_only_actionable_outages(
     monkeypatch.setattr("pullbox.services.metadata_account_admission.datetime", AfterCooldown)
     counts = refresh()
     assert attempts and counts["blocked"] == 0
-    expect(card.get_by_role("status").filter(has_text="Library metadata saved.")).to_be_visible()
+    expect(card.get_by_role("status").filter(has_text="Library metadata saved.")).to_be_hidden()
     expect(warning).not_to_be_visible()
     assert saved()[0] == baseline[0]
     healthy = legacy_snapshot(database, folder)
     assert healthy[0] == original[0]
     assert healthy[1]["Legacy Series 001.cbz"] == original[1]["Legacy Series 001.cbz"]
     assert refresh() == {"updated": 0, "current": 1, "blocked": 0}
-    expect(
-        card.get_by_text(
-            "Library metadata saved. series.json folders: 0 updated, 1 already current, 0 not written.",
-            exact=True,
-        )
-    ).to_be_visible()
+    expect(card.get_by_text("series.json folders:", exact=False)).to_be_hidden()
+    expect(card.get_by_role("button", name="Review series.json folders")).to_be_hidden()
     assert legacy_snapshot(database, folder) == healthy

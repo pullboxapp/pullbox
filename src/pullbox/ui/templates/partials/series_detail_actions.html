@@ -56,30 +56,6 @@
   {% include "partials/series_rescan.html" %}
 
   <button
-    data-testid="series-action-refresh"
-    @click="refreshMetadata()"
-    :disabled="refreshing || metadataSyncing"
-    :aria-disabled="metadataSyncing ? 'true' : 'false'"
-    :title="metadataSyncing ? 'Initial metadata sync is in progress' : ''"
-    {% if metadata_syncing %}disabled aria-disabled="true" title="Initial metadata sync is in progress"{% endif %}
-    class="{{ secondary_action_classes }}"
-  >
-    <span x-show="!refreshing" class="flex items-center gap-1.5">
-      <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992V4.356m-1.636 12.728a9 9 0 11-2.287-9.051L21 8.25" />
-      </svg>
-      <span x-text="metadataSyncing ? 'Metadata syncing...' : 'Refresh metadata'">{% if metadata_syncing %}Metadata syncing...{% else %}Refresh metadata{% endif %}</span>
-    </span>
-    <span x-show="refreshing" x-cloak class="flex items-center gap-1.5">
-      <svg class="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
-        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-      </svg>
-      Refreshing...
-    </span>
-  </button>
-
-  <button
     data-testid="series-action-status-toggle"
     @click="updateStatusOverride({{ '"continuing"' if series.status.value == 'ended' else '"ended"' }})"
     :disabled="statusSaving"

@@ -454,8 +454,10 @@ def test_native_metadata_review_requires_explicit_conversion(
 ):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000})
-    endpoint = "**/api/v1/issues/1/file-metadata"
-    page.route(endpoint + "/job", lambda route: route.fulfill(json={"job": None}))
+    endpoint = "**/api/v1/issues/1/metadata-editor"
+    page.route(
+        "**/api/v1/issues/1/file-metadata/job*", lambda route: route.fulfill(json={"job": None})
+    )
     page.route(
         endpoint + "/preview",
         lambda route: route.fulfill(
@@ -463,8 +465,10 @@ def test_native_metadata_review_requires_explicit_conversion(
                 "file_id": 1,
                 "file_name": "Batman 001.cb7",
                 "review_key": "a" * 64,
-                "unchanged": False,
+                "editor_file_revision": "c" * 64,
                 "ready": True,
+                "editor_changed": bool(route.request.post_data_json.get("sync_file")),
+                "unchanged": False,
                 "changes": [],
                 "converts_to_cbz": True,
             }
@@ -472,17 +476,19 @@ def test_native_metadata_review_requires_explicit_conversion(
     )
     page.goto(f"{seeded_server}/issues/1")
     page.evaluate("theme => applyTheme(theme)", theme)
-    trigger = page.get_by_role("button", name="Write file metadata", exact=True)
+    trigger = page.get_by_role("button", name="Edit metadata", exact=True)
     trigger.click()
-    dialog = page.get_by_role("dialog", name="Write file metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    dialog.get_by_role("button", name="Preview file changes", exact=True).click()
     expect(
         dialog.get_by_text("This does not rename or move the file.", exact=False)
     ).not_to_be_visible()
     expect(dialog.get_by_text("Its original is saved", exact=False)).to_be_visible()
     expect(dialog.get_by_role("button", name="Convert to CBZ and write metadata")).to_be_enabled()
-    expect(dialog.get_by_role("button", name="Write both metadata files")).not_to_be_visible()
+    expect(dialog.get_by_role("button", name="Apply selected changes")).not_to_be_visible()
     assert_no_axe_violations(
-        page, name=f"native-metadata-{theme}", include=['[aria-labelledby="file-metadata-title"]']
+        page, name=f"native-metadata-{theme}", include=['[aria-labelledby="issue-editor-title"]']
     )
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(trigger).to_be_focused()
@@ -494,8 +500,8 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
     page.set_viewport_size({"width": width, "height": 1000})
     state = {"job": None}
     summary = "Preserved summary"
-    endpoint = "**/api/v1/issues/1/file-metadata"
-    page.route(endpoint + "/job", lambda route: route.fulfill(json=state))
+    endpoint = "**/api/v1/issues/1/metadata-editor"
+    page.route("**/api/v1/issues/1/file-metadata/job*", lambda route: route.fulfill(json=state))
     page.route(
         endpoint + "/preview",
         lambda route: route.fulfill(
@@ -503,6 +509,9 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
                 "file_id": 1,
                 "file_name": "Batman 001.cbz",
                 "review_key": "a" * 64,
+                "editor_file_revision": "c" * 64,
+                "ready": True,
+                "editor_changed": bool(route.request.post_data_json.get("sync_file")),
                 "unchanged": False,
                 "documents": ["ComicInfo.xml", "MetronInfo.xml"],
                 "changes": [
@@ -518,7 +527,14 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
     )
 
     def write(route):
-        assert route.request.post_data_json == {"review_key": "a" * 64}
+        body = route.request.post_data_json
+        assert len(body.pop("request_id")) == 32 and body.pop("library_revision")
+        assert body == {
+            "review_key": "a" * 64,
+            "file_revision": "c" * 64,
+            "edits": {},
+            "sync_file": True,
+        }
         state["job"] = {
             "id": "test",
             "state": "RUNNING",
@@ -533,18 +549,20 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(f"{seeded_server}/issues/1")
     page.evaluate("theme => applyTheme(theme)", theme)
-    button = page.get_by_role("button", name="Write file metadata", exact=True)
+    button = page.get_by_role("button", name="Edit metadata", exact=True)
     expect(button).to_be_visible()
     button.click()
-    dialog = page.get_by_role("dialog", name="Write file metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
     expect(dialog).to_be_visible()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    dialog.get_by_role("button", name="Preview file changes", exact=True).click()
     expect(dialog.get_by_text("Preserved summary", exact=False)).to_be_visible()
     assert_no_axe_violations(
         page,
         name=f"file-metadata-{theme}-{width}",
-        include=['[aria-labelledby="file-metadata-title"]'],
+        include=['[aria-labelledby="issue-editor-title"]'],
     )
-    dialog.get_by_role("button", name="Write both metadata files").click()
+    dialog.get_by_role("button", name="Apply selected changes").click()
     expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "42")
     expect(dialog.get_by_role("button", name="Cancel write")).to_be_visible()
     dialog.get_by_role("button", name="Close", exact=True).click()
@@ -552,12 +570,14 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
     expect(dialog.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "42")
     state["job"]["state"] = "COMPLETED"
     state["job"]["percent"] = 100
-    expect(dialog.get_by_text("Both metadata files are up to date.")).to_be_visible()
+    expect(dialog.get_by_text("Library and comic file saved.")).to_be_visible()
     summary = "New summary after refresh"
     dialog.get_by_role("button", name="Close", exact=True).click()
     button.click()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    dialog.get_by_role("button", name="Preview file changes", exact=True).click()
     expect(dialog.get_by_text(summary, exact=False)).to_be_visible()
-    expect(dialog.get_by_role("button", name="Write both metadata files")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_visible()
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()
     expect(button).to_be_focused()
@@ -569,8 +589,10 @@ def test_file_metadata_preview_write_progress_and_focus(authed_page, seeded_serv
     button.click()
     expect(dialog.get_by_role("alert")).to_have_text("The comic changed.")
     expect(dialog.get_by_text(summary, exact=False)).to_be_hidden()
-    expect(dialog.get_by_role("button", name="Write both metadata files")).to_be_hidden()
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_hidden()
     dialog.get_by_role("button", name="Preview again", exact=True).click()
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    dialog.get_by_role("button", name="Preview file changes", exact=True).click()
     expect(dialog.get_by_text(summary, exact=False)).to_be_visible()
     assert not errors
 
@@ -584,16 +606,26 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
 ):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000})
-    endpoint = "**/api/v1/issues/1/file-metadata"
+    endpoint = "**/api/v1/issues/1/metadata-editor"
     state = {"job": None}
-    choices = {field: "ComicInfo.xml"}
+    key = "description" if field == "issue.description" else "age_rating"
+    expected = (
+        {"source": "ComicInfo.xml"}
+        if key == "age_rating"
+        else {
+            "source": "custom",
+            "value": "File summary",
+            "protect": False,
+            "selection": {"source": "ComicInfo.xml", "proof": "d" * 64},
+        }
+    )
     requests = []
-    page.route(endpoint + "/job", lambda route: route.fulfill(json=state))
+    page.route("**/api/v1/issues/1/file-metadata/job*", lambda route: route.fulfill(json=state))
 
     def preview(route):
         body = route.request.post_data_json
         requests.append(body)
-        selected = body.get("choices", {}).get(field)
+        selected = "ComicInfo.xml" if body["edits"].get(key) == expected else None
         route.fulfill(
             json={
                 "file_id": 1,
@@ -601,6 +633,25 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
                 "review_key": ("b" if selected else "a") * 64,
                 "unchanged": False,
                 "ready": bool(selected),
+                "editor_changed": bool(selected),
+                "editor_file_revision": "c" * 64,
+                "editor_fields": [
+                    {
+                        "key": "issue." + key,
+                        "xml_conflict_key": field,
+                        "label": label,
+                        "editable": True,
+                        "differs": True,
+                        "input_type": "text",
+                        "options": [
+                            {
+                                "source": "ComicInfo.xml",
+                                "value": "Teen" if key == "age_rating" else "File summary",
+                                "proof": "d" * 64,
+                            }
+                        ],
+                    }
+                ],
                 "changes": [],
                 "conflicts": [
                     {
@@ -612,7 +663,10 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
                             {"source": source, "value": value, "selectable": True}
                             for source, value in [
                                 ("library", "Library summary"),
-                                ("ComicInfo.xml", "File summary"),
+                                (
+                                    "ComicInfo.xml",
+                                    "Teen" if key == "age_rating" else "File summary",
+                                ),
                                 ("MetronInfo.xml", "Other summary"),
                             ]
                             if field != "xml.AgeRating" or source != "library"
@@ -623,7 +677,9 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
         )
 
     def write(route):
-        assert route.request.post_data_json == {"review_key": "b" * 64, "choices": choices}
+        body = route.request.post_data_json
+        assert len(body.pop("request_id")) == 32
+        assert body == {**requests[-1], "review_key": "b" * 64}
         state["job"] = {
             "id": "choice",
             "state": "COMPLETED",
@@ -637,24 +693,30 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
     page.route(endpoint + "/write", write)
     page.goto(f"{seeded_server}/issues/1")
     page.evaluate("theme => applyTheme(theme)", theme)
-    trigger = page.get_by_role("button", name="Write file metadata", exact=True)
+    trigger = page.get_by_role("button", name="Edit metadata", exact=True)
     trigger.click()
-    dialog = page.get_by_role("dialog", name="Write file metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     expect(dialog.get_by_text(label, exact=True)).to_be_visible()
-    expect(dialog.get_by_role("button", name="Write both metadata files")).to_be_disabled()
-    expect(dialog.locator("input:checked")).to_have_count(0)
-    dialog.get_by_role("radio", name="ComicInfo.xml File summary").check()
-    assert requests == [{}], "Choosing is local; it must not write or replace the modal"
-    expect(dialog.get_by_role("button", name="Write both metadata files")).to_be_disabled()
-    dialog.get_by_role("button", name="Update preview", exact=True).click()
-    expect(dialog.get_by_role("button", name="Write both metadata files")).to_be_enabled()
-    assert requests[-1] == {"choices": choices}
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_hidden()
+    expect(dialog.locator("input[name^=resolve-]:checked")).to_have_count(0)
+    dialog.get_by_role(
+        "radio", name="ComicInfo.xml Teen" if key == "age_rating" else "ComicInfo.xml File summary"
+    ).check()
+    assert len(requests) == 1 and not requests[0]["edits"], (
+        "Choosing is local; it must not write or replace the modal"
+    )
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_hidden()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+    assert requests[-1]["edits"] == {key: expected}
+    assert requests[-1]["library_revision"] == requests[0]["library_revision"]
     assert_no_axe_violations(
         page,
         name=f"metadata-choices-{field}-{theme}",
-        include=['[aria-labelledby="file-metadata-title"]'],
+        include=['[aria-labelledby="issue-editor-title"]'],
     )
-    dialog.get_by_role("button", name="Write both metadata files").click()
-    expect(dialog.get_by_text("Both metadata files are up to date.")).to_be_visible()
+    dialog.get_by_role("button", name="Apply selected changes").click()
+    expect(dialog.get_by_text("Library and comic file saved.")).to_be_visible()
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(trigger).to_be_focused()

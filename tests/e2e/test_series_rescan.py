@@ -12,10 +12,12 @@ def _assert_action_widths_match(page, *, with_results=False):
     buttons = [
         page.get_by_test_id("series-action-search"),
         page.get_by_test_id("series-action-rescan"),
-        page.get_by_test_id("series-action-refresh"),
     ]
     if with_results:
         buttons.append(page.get_by_role("button", name="Rescan results", exact=True))
+    expect(
+        page.get_by_test_id("series-metadata-links").get_by_test_id("series-action-refresh")
+    ).to_be_visible()
     widths = []
     for button in buttons:
         expect(button).to_be_visible()

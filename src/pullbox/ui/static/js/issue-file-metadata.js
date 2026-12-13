@@ -166,7 +166,7 @@ function issueFileMetadata(issueId, fromHistory = false) {
     ...issueEditorDraftState("editor-"),
     recovery: !issueId, resolved: false, editor: false, downloadReview: false,
     open: false, busy: false, error: "", preview: null, job: null, choices: {}, choicesDirty: false,
-    timer: null, disposed: false, trigger: null, generation: 0, jobGeneration: 0,
+    timer: null, disposed: false, trigger: null, generation: 0, jobGeneration: 0, jobError: "",
     editReceipt: null, unconfirmed: false, missingReceipt: false, sharedReview: null, alternateReview: null,
     init: function () { if (endpoint) this.loadJob(); },
     destroy: function () { this.disposed = true; this.generation += 1; clearTimeout(this.timer); },
@@ -181,6 +181,12 @@ function issueFileMetadata(issueId, fromHistory = false) {
       return response.json();
     },
     active: function () { return !!this.job && ["QUEUED", "RUNNING", "PAUSING", "CANCELLING"].includes(this.job.state); },
+    refreshStatus(detail) {
+      if (detail.id !== issueId || this.open || this.unconfirmed || this.active() || this.job?.state === "PAUSED") return;
+      this.jobGeneration++;
+      this.editReceipt = null; this.job = null; this.jobError = "";
+      if (detail.state === "queued") this.loadJob();
+    },
     loadJob: async function () {
       clearTimeout(this.timer);
       var generation = this.jobGeneration;
@@ -196,6 +202,7 @@ function issueFileMetadata(issueId, fromHistory = false) {
         }
         const wasUnconfirmed = this.unconfirmed;
         this.unconfirmed = false; this.missingReceipt = false;
+        this.jobError = "";
         this.job = data.job;
         if (this.recovery) this.resolved = !!data.resolved;
         if ((wasActive || wasUnconfirmed) && this.job && this.job.state === "COMPLETED") {
@@ -205,8 +212,10 @@ function issueFileMetadata(issueId, fromHistory = false) {
           if (target) await htmx.ajax("GET", "/htmx/issues/" + issueId + "/metadata", { target: target, swap: "morph:outerHTML" });
         }
       } catch (error) {
-        if (!this.disposed && generation === this.jobGeneration)
-          this.error = this.unconfirmed ? "Could not check this edit. Check again when the library is available." : error.message;
+        if (!this.disposed && generation === this.jobGeneration) {
+          if (!this.open && !this.recovery) this.jobError = error.message;
+          else this.error = this.unconfirmed ? "Could not check this edit. Check again when the library is available." : error.message;
+        }
       }
       if (!this.disposed && this.active()) this.timer = setTimeout(() => this.loadJob(), 1000);
     },
@@ -226,7 +235,7 @@ function issueFileMetadata(issueId, fromHistory = false) {
       this.busy = false;
       if (this.open && !this.active() && !this.resolved && !(this.job && this.job.state === "PAUSED")) await this.loadPreview();
     },
-    // Use the same job, receipt, and cancellation path for both issue editors.
+    // The editor hands the approved draft to the existing job and receipt controls.
     acceptReview(event) {
       const { id, trigger, preview, review, resume } = event.detail;
       if (id !== issueId || this.busy || this.open || event.defaultPrevented) return;
@@ -236,7 +245,9 @@ function issueFileMetadata(issueId, fromHistory = false) {
       event.preventDefault();
       this.trigger = trigger;
       this.open = true;
-      this.$nextTick(() => this.$refs.dialog.focus({ preventScroll: true }));
+      this.$nextTick(() => {
+        if (this.open) (this.$refs.checkEdit || this.$refs.dialog).focus({ preventScroll: true });
+      });
       if (resume) return;
       this.jobGeneration++;
       this.error = ""; this.job = null; this.editReceipt = null;
@@ -421,6 +432,7 @@ function issueFileMetadata(issueId, fromHistory = false) {
           return;
         }
         if (submittingEdit && (!result?.job_id || !result.state)) throw new Error("Missing job receipt.");
+        if (submittingEdit) this.$dispatch("issue-file-metadata-accepted");
         this.jobGeneration += 1;
         this.job = { id: result.job_id, state: result.state, percent: 0, message: "Queued", error: null };
         await this.loadJob();
@@ -431,7 +443,14 @@ function issueFileMetadata(issueId, fromHistory = false) {
           } else this.error = error.message;
         }
       }
-      finally { if (!this.disposed) this.busy = false; }
+      finally {
+        if (!this.disposed) {
+          this.busy = false;
+          if (this.unconfirmed) this.$nextTick(() => {
+            if (this.open && this.unconfirmed) this.$refs.checkEdit?.focus();
+          });
+        }
+      }
     },
     checkEdit: async function () {
       if (this.busy || !this.unconfirmed) return;

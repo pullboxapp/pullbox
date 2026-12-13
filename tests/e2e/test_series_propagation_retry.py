@@ -19,6 +19,17 @@ from tests.integration.postgres_import_workload import _comic
 pytestmark = pytest.mark.e2e
 
 
+def preview_existing_differences(page, server, series_id):
+    """Start from an existing discrepancy, not a permanent file action."""
+    result = page.request.post(
+        f"{server}/api/v1/series/{series_id}/metadata-propagation/preview",
+        data={"fields": ["title"]},
+        headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+    )
+    assert result.status == 202, result.text()
+    page.reload()
+
+
 def signature(path):
     return path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
 
@@ -40,7 +51,13 @@ def paired_series(managed_series):
                         f"<MetronInfo><Series><Name>Old title</Name></Series>"
                         f"<Number>{n}</Number></MetronInfo>",
                     )
-                issue = Issue(series_id=series_id, issue_number=n, issue_number_text=str(n))
+                # Opening the recovery issue must not request missing details for synthetic IDs.
+                issue = Issue(
+                    series_id=series_id,
+                    issue_number=n,
+                    issue_number_text=str(n),
+                    description="Existing library summary",
+                )
                 session.add(issue)
                 await session.flush()
                 ids.append(issue.id)
@@ -96,7 +113,8 @@ def test_retry_recovers_one_journal_and_retains_the_selected_issue_results(
     monkeypatch.setattr(executor, "write_file_metadata", lost_response)
     page = authed_page
     page.goto(f"{seeded_server}/series/{series_id}")
-    opener = page.get_by_role("button", name="Update comic metadata", exact=True)
+    preview_existing_differences(page, seeded_server, series_id)
+    opener = page.get_by_role("button", name="Review comic files", exact=True)
     opener.click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     preview = dialog.get_by_role("button", name="Preview comic files", exact=True)
@@ -123,14 +141,15 @@ def test_retry_recovers_one_journal_and_retains_the_selected_issue_results(
         [(ids[0], "written"), (ids[1], "written"), (ids[1], "recovered")]
     )
     assert len({op for issue, op, _ in writes if issue == ids[1]}) == 1
-    page.reload()
-    opener.click()
     expect(dialog.get_by_role("status").filter(has_text="2 updated")).to_be_visible()
     expect(dialog.get_by_role("article").filter(has_text="Issue 1")).to_contain_text("Updated")
     expect(retry).to_be_hidden()
     preview.click()
     expect(dialog.get_by_role("status").filter(has_text="2 already current")).to_be_visible()
     expect(blocked.get_by_role("link", name="Review issue")).to_be_visible()
+    page.reload()
+    opener.click()
+    expect(dialog.get_by_role("status").filter(has_text="2 already current")).to_be_visible()
     for i, path in enumerate(paths):
         with ZipFile(path) as archive:
             ci = fromstring(archive.read("ComicInfo.xml"))
@@ -155,7 +174,8 @@ def test_cancel_before_worker_starts_reopens_with_explicit_selected_file_retry(
     before = [signature(p) for p in [*paths, sidecar]]
     page = authed_page
     page.goto(f"{seeded_server}/series/{series_id}")
-    open_dialog = page.get_by_role("button", name="Update comic metadata", exact=True)
+    preview_existing_differences(page, seeded_server, series_id)
+    open_dialog = page.get_by_role("button", name="Review comic files", exact=True)
     open_dialog.click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     dialog.get_by_label("Series name", exact=True).check()

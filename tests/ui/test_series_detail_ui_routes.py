@@ -595,10 +595,7 @@ class TestSeriesDetailRouteContracts:
             assert 'data-testid="series-detail-catalog-refresh"' not in response.text
 
         refresh_start = response.text.index('data-testid="series-action-refresh"')
-        refresh_end = response.text.index(
-            'data-testid="series-action-status-toggle"',
-            refresh_start,
-        )
+        refresh_end = response.text.index("</button>", refresh_start)
         refresh_html = response.text[refresh_start:refresh_end]
         if catalog_state == "hydrating":
             assert "disabled" in refresh_html

@@ -3,7 +3,7 @@
 ## User Workflow
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
-a file. **Library only** is the default. Edit the title, alternative issue number,
+a file. The library is always the editing target. Edit the title, alternative issue number,
 crossover details, series groups, genres, tags,
 collection title, black and white, manga, manga volume, main character or team,
 summary, notes, review, cover date,
@@ -65,8 +65,8 @@ to assign characters, teams or a lead during refresh. The Comic Vine local
 catalog has no cast list. No extra provider calls are needed for the suggestions.
 
 **Review** is multiline text, separate from Summary, Notes and ratings.
-Type a review or choose one from ComicInfo.xml. Choose **Library only** to
-keep the edit in Pullbox. **Library and comic file** includes these edits in
+Type a review or choose one from ComicInfo.xml. When comic synchronization is enabled,
+Pullbox also writes this field to
 ComicInfo.xml, not MetronInfo.xml. Scan information stays file-specific.
 
 **Publication date** preserves the printed wording separately from **Cover date**
@@ -75,7 +75,7 @@ or enter a year, month, full date or printed label. For example, the editor
 keeps `December 2009`, while Issue Details uses your date format and shows
 only the month and year. Labels such as `Winter 2009` stay as written.
 A date ending in `?` remains uncertain. This field is library-only: saving
-it alone does not start a file job, even with **Library and comic file** selected.
+it alone does not start a file job, even with comic synchronization enabled.
 
 **Content rating** keeps the publisher's label, including wording such as
 **Parental Advisory**. The editor can show GCD Local and cached ratings on
@@ -85,14 +85,14 @@ that exactly match an age classification.
 Choose an **Age classification** to classify other labels without renaming them.
 Changing the label resets that decision. A community score is a different field.
 
-When you edit a rating and choose **Library and comic file**, the editor shows
+When you edit a rating with comic synchronization enabled, the editor shows
 what each XML document will receive. For example, choosing **Teen** for
 **Parental Advisory** writes Teen to both documents without renaming the
 library label. Everyone also uses the same spelling in both documents.
 Mature writes Mature 17+ to ComicInfo.xml and Mature to MetronInfo.xml.
 Adults Only requires confirmation: Adults Only 18+ in ComicInfo.xml describes
 an age limit, while Adult in MetronInfo.xml denotes sexual content. If that
-doesn't fit, choose **Library only**. Unclassified, Teen Plus and Explicit
+doesn't fit, choose **Keep changes in library only** if prompted. Unclassified, Teen Plus and Explicit
 have no agreed pair; keep the embedded ratings. Conflicts still require review.
 
 **Cover prices** uses one price per line. Enter a two-letter country before
@@ -104,7 +104,7 @@ CA 4.99 CAD
 GB 0.00
 ```
 
-For a price without a known country, such as `2.99 USD`, choose **Library only**.
+For a price without a known country, such as `2.99 USD`, choose **Keep changes in library only** if prompted.
 Pullbox never guesses a country from a currency. A file write needs a country
 on every price and keeps the currency in the library. Repeated countries,
 zero amounts, decimal spelling and order are preserved.
@@ -124,29 +124,74 @@ omits the add-on; choosing it does not change **UPC**. Selecting a provider
 value keeps its source, while typing your own value records **Custom**.
 
 For a managed CBZ, the editor also compares eligible ComicInfo.xml and
-MetronInfo.xml values. Choose **Library and comic file** and **Save changes**.
+MetronInfo.xml values. Choose **Save changes**. Settings > Metadata
+controls synchronization for managed comics and series.json independently.
+New setups start with both enabled. Existing installations keep their saved
+settings; unset switches are off. If automatic comic synchronization is off,
+choose **Review comic file** to include this comic explicitly.
 Pullbox checks both XML documents before queuing the update. You do not need to
 lock a field to write its new value. The lock controls future refreshes.
 
-If the file changed since opening, values disagree, or the update includes
-other changes (including adding a missing XML document), Pullbox pauses for
-review. **Back** returns to the draft without writing. Resolve outstanding
+With synchronization enabled, **Refresh metadata** checks existing files even
+when providers return no changes. A clean Metadata Sources card has no separate
+file menu. On an Issue, **Review comic file** opens the same editor when a
+difference needs attention. On a Series, **Review comic files** shows affected
+issues and **Review series.json folders** checks the affected folders. Review
+the preview before approving a replacement. A retry is only offered for
+unfinished work, not as permission to replace a conflicting value.
+
+A series refresh can finish without linking every provider issue. If the
+number matches an existing verified issue but the source supplies no shared
+ID, Pullbox leaves that provider's issue values out and shows its ID under
+**Metadata Sources**. You can open the issue and use **Link provider** to
+compare them. The verified library issue can still synchronize with its file.
+Contradictory IDs still stop the refresh.
+
+Automatic synchronization can create a missing XML document when the
+existing values agree. It can fill empty, unprotected issue fields from
+the comic without changing the shared series. An embedded provider ID
+alone cannot prove a link. Pullbox checks the verified parent catalog,
+the issue number and an existing verified issue identity first.
+
+If creator credits differ or the two XML files disagree on a genre, for
+example, open the affected issue and choose **Edit metadata** to decide
+which values to keep. **Resolve metadata differences** lists the choices
+at the top. With comic synchronization on, the editor fills eligible empty,
+unprotected fields when the available file values agree. These are draft
+values, not writes. A library-only save leaves untouched suggestions out.
+For compatible credits, genres and tags, **Combine** previews the merged
+value and is never preselected. Choose it explicitly or edit the field
+below. A combined value is an edit, not a claim that one provider supplied it.
+
+After a successful write, Pullbox checks the same
+file before clearing the series warning. A file changed during editing
+or a change outside the approved edit still needs review.
+**Back** returns to the draft without writing. Resolve outstanding
 conflicts before using **Apply selected changes**. A stale library revision
 or invalid file still blocks the write. Library-only editing remains available
 if the comic cannot be read. After a completed write, **Back** opens the
 editor with saved values and **Close** returns to the issue.
 
-For XML-specific corrections, open **Write file metadata** and expand
-**Advanced fields**. The section starts collapsed. Collapsing preserves the
-draft for this dialog, but the ordinary write cannot apply hidden selections.
-Expand the section again to apply or deselect them. The default **Differences** view
-highlights existing disagreements; **All fields** exposes the catalog inventory
-even when no conflict exists. Select the fields, choose saved library/XML values
-or enter corrections, then **Update preview** and **Apply selected changes**.
-Preview does not query providers or write files. The existing background progress
-and cancellation controls apply after approval.
+Issue edits never change shared series values, sibling comics or series.json.
+If a series field differs, select which value belongs in this comic. Change
+shared fields on the Series page. An issue count cannot be adopted from a file.
+Use **Preview file changes** to sync saved library metadata without typing
+an edit. Recheck the target and selected values before approval.
 
-An advanced correction can be stored in the issue's metadata snapshot even
+**Additional file fields** at the bottom of **Edit metadata** contains
+only editable fields not already in the main form. Expanding it keeps the
+main fields, automatic fills, and unresolved choices visible. For example,
+change Title in the form, then choose a source for Characters or enter a
+correction. All additional fields start at **Leave unchanged**. Select it
+again to cancel an individual file choice. Collapsing the section keeps
+drafts; reopen it to review any hidden selections before saving.
+
+**Save changes** takes additional file edits and any regular edits through
+one preview. **Back** keeps the draft. Only **Apply selected changes** starts
+the write. Opening the section and previewing do not write files or fetch
+provider data. The existing progress and cancellation controls still apply.
+
+An additional field can be stored in the issue's metadata snapshot even
 without a dedicated issue column. Reading an XML option is not a database
 update. The What's New release cache is also separate from that snapshot:
 a price or community rating displayed there is not automatically saved on
@@ -155,7 +200,7 @@ the issue. Verified LOCG release context can fill a missing store date.
 After a download import or an issue-page **Import File** using **Copy**,
 **Library File** explains when Pullbox
 kept both XML documents instead of writing a conflicting ComicInfo.xml. If it
-shows two page counts, review **Catalog page count** under **All fields**. A
+shows two page counts, review **Catalog page count** in **Edit metadata**. A
 verified full metadata write clears the notice; a partial series edit does not.
 A seeding original stays unchanged. For a direct-download pack, the notice and
 edits apply to the individual issue, not the whole pack. If the editor names an XML document it
@@ -195,12 +240,12 @@ higher-priority value and a manual correction stay in place. If no linked source
 can respond, no metadata changes. Use **Field sources** to see which provider
 supplied each saved value.
 
-With fields checked, **Use ComicInfo.xml** or **Use MetronInfo.xml** chooses
+In manual import and recovery, with **Edit issue fields** open,
+**Use ComicInfo.xml** or **Use MetronInfo.xml** chooses
 that document for the checked fields where it has a usable value. Missing or
 incompatible values leave the existing draft choice intact. The shortcut does
 not check more fields, resolve series or identity conflicts, or write anything.
-Use **Update preview** before applying. Manual import and recovery use these
-same controls when **Edit issue fields** is open.
+Use **Update preview** before applying.
 
 **Select all eligible** leaves fields without a usable library value set to
 **Leave unchanged**. They receive no new override, so a provider can still fill
@@ -271,7 +316,7 @@ or a stale link does not produce an issue shortcut.
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | PageCount | PageCount | Exact whole counts only in XML. A fraction or uncertain count (for example `32.5?`) saves to the library without changing either XML count or the comic pages. |
 | Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
-| Age rating (Advanced fields) | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Direct XML corrections use identical labels. For Mature and Adults Only use Age classification in Edit metadata. |
+| Age rating (Additional file fields) | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Direct XML corrections use identical labels. For Mature and Adults Only use Age classification in Edit metadata. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Up to 128 distinct labels, one per line, maximum 255 characters each | Tags, comma-separated | Tags/Tag | Editable; retained labels keep their resource IDs, added labels have no ID |
 | Genres, characters, teams, locations | Same limits as tags, separately per list | Genre, Characters, Teams, Locations | Genres/Genre, Characters/Character, Teams/Team, Locations/Location | Editable; IDs are preserved within the selected list only |
@@ -340,9 +385,10 @@ does not authorize dropping preserved data or writing to a new field on import.
 | Metron LastModified | **All fields** shows the source timestamp from the XML. This is not the release date or the file modification time. |
 | Metron resource IDs | **All fields** counts entries with IDs, such as credits and tags. Series and issue provider identities are excluded. IDs cannot be assigned by position or inferred from a renamed label. |
 | Metron Series/VolumeCount | Use **Total volumes** in the series editor. Updating selected comic files is a separate series action. |
-| Metron Series/AlternativeNames | Edit names and languages under **Alternate publication titles** in the series editor. To write them to selected owned comics, use **Update comic metadata** on the series and review the per-file preview. |
+| Metron Series/AlternativeNames | Edit names and languages under **Alternate publication titles** in the series editor. With comic synchronization enabled, matching files update automatically. If **Review comic files** appears, check the per-file preview before approving changes. |
 
-These three archive summaries are read-only. They do not appear in **Differences**,
+These three archive summaries are read-only in the import and recovery editors.
+The regular Issue editor omits them. They do not appear in **Differences**,
 are never selected by **Select all eligible**, and do not create import conflicts.
 
 Arbitrary extension nodes, resource identifiers and page annotations remain under
@@ -375,7 +421,7 @@ If an external edit makes a previously saved link override unreadable, **Remove
 manual override** is still available. Used on its own, it releases the saved
 override without rewriting the comic.
 
-The separate **Advanced fields** age rating selector offers only identical labels from the
+The separate **Additional file fields** age rating selector offers only identical labels from the
 [ComicInfo 2.0 schema](https://raw.githubusercontent.com/anansi-project/comicinfo/main/schema/v2.0/ComicInfo.xsd)
 and the bundled MetronInfo 1.1 schema. A format-specific label is shown as
 evidence, not translated into a guessed audience. Explicitly clearing a rating

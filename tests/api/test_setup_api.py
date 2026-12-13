@@ -8,6 +8,7 @@ import sys
 import pytest
 from sqlalchemy import select
 
+from pullbox.models.config import SystemConfig
 from pullbox.models.user import User
 from pullbox.services.auth_service import SESSION_COOKIE_NAME
 
@@ -34,6 +35,11 @@ async def test_setup_creates_first_user_and_requires_login(
     assert SESSION_COOKIE_NAME not in response.headers.get("set-cookie", "")
 
     async with sec_db() as session:
+        for key in ("metadata_sync_comics", "series_sidecars_on_refresh"):
+            assert (
+                await session.scalar(select(SystemConfig.value).where(SystemConfig.key == key))
+                == "true"
+            )
         user_result = await session.execute(select(User).where(User.username == "admin"))
 
     assert user_result.scalar_one().username == "admin"
@@ -62,3 +68,21 @@ async def test_setup_rejects_when_first_account_already_exists(
 
     assert response.status_code == 401
     assert response.json()["error"]["message"] == "Setup has already been completed."
+
+
+@pytest.mark.asyncio
+async def test_setup_does_not_enable_file_sync_on_restored_library(unauthenticated_client, sec_db):
+    from pullbox.models import Series
+
+    async with sec_db.begin() as session:
+        session.add(Series(title="Restored", sort_title="Restored", year_start=2021))
+        session.add(
+            SystemConfig(key="series_sidecars_on_refresh", value="false", value_type="bool")
+        )
+    response = await unauthenticated_client.post(
+        "/api/v1/system/setup", json={"username": "admin", "password": "Password@1"}
+    )
+    assert response.status_code == 201
+    async with sec_db() as session:
+        assert await session.get(SystemConfig, "metadata_sync_comics") is None
+        assert (await session.get(SystemConfig, "series_sidecars_on_refresh")).value == "false"

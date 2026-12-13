@@ -24,7 +24,7 @@ def test_issue_refresh_with_missing_preferred_catalog(
     catalog, _ = _linked_owned_issue(db_path, folder, tmp_path, monkeypatch)
     with closing(sqlite3.connect(catalog)) as db, db:
         db.execute(
-            "UPDATE gcd_issue SET notes='Preferred summary', on_sale_date='', page_count=1 WHERE id=10"
+            "UPDATE gcd_issue SET title='Preferred title', notes='Not a summary', on_sale_date='', page_count=1 WHERE id=10"
         )
     change_priority = _priority_controls(page, url, catalog)
     change_priority(True)
@@ -45,19 +45,16 @@ def test_issue_refresh_with_missing_preferred_catalog(
         )
 
     assert refresh().ok
-    expect(page.get_by_test_id("issue-description-section")).to_contain_text("Preferred summary")
+    expect(page.get_by_test_id("issue-detail-subtitle")).to_contain_text("Preferred title")
     assert legacy_snapshot(db_path, folder) == original
-    page.get_by_role("button", name="Write file metadata", exact=True).click()
-    page.get_by_role("button", name="Advanced fields", exact=True).click()
-    editor = page.get_by_role("dialog", name="Write file metadata")
-    editor.get_by_role("button", name="All fields").click()
-    editor.get_by_label("Update Title", exact=True).check()
-    editor.get_by_role("button", name="Value source for Title", exact=True).click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
-    editor.get_by_label("New Title", exact=True).fill("My title")
-    editor.get_by_role("button", name="Update preview", exact=True).click()
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    page.get_by_role("button", name="Review comic file", exact=True).click()
+    editor = page.get_by_role("dialog", name="Edit issue metadata")
+    editor.get_by_label("New Summary", exact=True).fill("My summary")
+    editor.get_by_role("button", name="Protect Summary from refresh", exact=True).click()
+    editor.get_by_role("button", name="Save changes", exact=True).click()
     editor.get_by_role("button", name="Apply selected changes", exact=True).click()
-    expect(editor.get_by_text("Both metadata files are up to date.", exact=True)).to_be_visible(
+    expect(editor.get_by_text("Library and comic file saved.", exact=True)).to_be_visible(
         timeout=30000
     )
     editor.get_by_role("button", name="Close", exact=True).click()
@@ -81,12 +78,12 @@ def test_issue_refresh_with_missing_preferred_catalog(
     page.get_by_test_id("issue-detail-stat-strip").get_by_text("2020-01-09", exact=True).wait_for()
     links.get_by_text("Field Sources", exact=True).click()
     expect(field_source("Store Date")).to_have_text("ComicVine API")
-    expect(field_source("Summary")).to_have_text("GCD Local")
-    expect(field_source("Title")).to_have_text("Your edit")
+    expect(field_source("Title")).to_have_text("GCD Local")
+    expect(field_source("Summary")).to_have_text("Your edit")
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute(
             "SELECT title,description,store_date FROM issues WHERE id=37"
-        ).fetchone() == ("My title", "Preferred summary", "2020-01-09")
+        ).fetchone() == ("Preferred title", "My summary", "2020-01-09")
     assert legacy_snapshot(db_path, folder) == written
     expect(links.get_by_role("status").filter(has_text="GCD")).to_contain_text("Metadata settings")
 

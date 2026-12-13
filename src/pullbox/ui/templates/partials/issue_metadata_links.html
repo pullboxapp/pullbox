@@ -1,6 +1,6 @@
 {% from "components/metadata_sources_card.html" import card_class, metadata_sources_card, provider_row %}
 {% from "components/provider_link_dialog.html" import entity_link_dialog, provider_select %}
-<section class="{{ card_class }}" data-testid="issue-metadata-links" x-data="issueMetadataLinks({{ issue.id }})" @issue-file-metadata-complete.window="load()" aria-labelledby="issue-metadata-heading">
+<section class="{{ card_class }}" data-testid="issue-metadata-links" x-data="issueMetadataLinks({{ issue.id }})" @issue-file-metadata-accepted="syncReview = false" @issue-file-metadata-complete.window="syncReview = false; load()" aria-labelledby="issue-metadata-heading">
   {% call(slot) metadata_sources_card("issue-metadata-heading") %}
     {% if slot == "providers" %}
       <p x-show="loading" class="text-sm text-pb-text-sec">Loading linked providers...</p>
@@ -12,16 +12,20 @@
       </div>
     {% else %}
       {% include "partials/issue_library_editor.html" %}
-      {% if can_edit_file_metadata %}
-        {% include "partials/issue_file_metadata.html" %}
-      {% endif %}
-      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable || refreshing">Link provider</button>
-      <button type="button" class="btn-primary btn-sm" @click="refreshMetadata()" :disabled="loading || linksUnavailable || refreshing || !canRefresh">Refresh metadata</button>
+      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable || refreshingIssue">Link provider</button>
+      <button type="button" class="btn-primary btn-sm" @click="refreshIssueMetadata()" :disabled="loading || linksUnavailable || refreshingIssue || !canRefresh">Refresh metadata</button>
     {% endif %}
   {% endcall %}
+  {% if can_edit_file_metadata %}
+    {% include "partials/issue_file_metadata.html" %}
+  {% endif %}
+  <div class="flex flex-wrap items-center gap-2" x-show="syncReview" x-cloak>
+    <p class="text-sm text-pb-warning" role="status">The comic file needs review. It was left unchanged.</p>
+    <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="$dispatch('issue-editor-back', {{ issue.id }})">Review comic file</button>
+  </div>
   {% include "partials/metadata_links_read_error.html" %}
   <p class="text-sm text-pb-text-sec" role="status" x-show="!linksUnavailable && syncing" x-cloak>Initial series metadata sync is in progress. Refresh will be available after it finishes.</p>
-  <p class="text-sm text-pb-text-sec" role="status" x-show="refreshing" x-cloak>Refreshing this issue's metadata...</p>
+  <p class="text-sm text-pb-text-sec" role="status" x-show="refreshingIssue" x-cloak>Refreshing this issue's metadata...</p>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
   <details x-show="!linksUnavailable && origins.length" x-cloak x-data='{ labels: {{ issue_source_field_labels|tojson }} }'>

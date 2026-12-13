@@ -102,27 +102,21 @@ async def exercise(page, library, sql, db):
     await page.goto("/issues/10001")
     await refresh_issue()
     assert sql(db, "SELECT title FROM issues WHERE id=10001") == "Title from GCD"
-    await page.get_by_role("button", name="Write file metadata", exact=True).click()
     async with page.expect_response("**/issues/10001/metadata-editor/preview") as response:
-        await page.get_by_role("button", name="Advanced fields", exact=True).click()
+        await page.get_by_role("button", name="Edit metadata", exact=True).click()
+        await page.get_by_role("button", name="Review comic file", exact=True).click()
+    await page.get_by_role("button", name="Additional file fields", exact=True).click()
     result = await response.value
     assert result.ok, await result.text()
-    dialog = page.get_by_role("dialog", name="Write file metadata")
-    await dialog.get_by_role("button", name="All fields", exact=True).click()
-    await dialog.get_by_label("Update Title", exact=True).check()
-    await dialog.get_by_role("button", name="Value source for Title").click()
-    await page.get_by_role("option", name="Enter correction", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
     await dialog.get_by_label("New Title", exact=True).fill(TITLE)
-    await dialog.get_by_label("Update Age rating", exact=True).check()
+    await dialog.get_by_role("button", name="Protect Title from refresh").click()
     await dialog.get_by_role("button", name="Value source for Age rating").click()
     await page.get_by_role("option", name="Enter correction", exact=True).click()
     await dialog.get_by_role("button", name="New Age rating", exact=True).click()
     await page.get_by_role("option", name="Teen", exact=True).click()
-    await dialog.get_by_label("Update Imprint", exact=True).check()
-    await dialog.get_by_role("button", name="Value source for Imprint").click()
-    await page.get_by_role("option", name="Enter correction", exact=True).click()
     await dialog.get_by_label("New Imprint", exact=True).fill(IMPRINT)
-    await dialog.get_by_label("Update Embedded story arcs", exact=True).check()
+    await dialog.get_by_role("button", name="Protect Imprint from refresh").click()
     await dialog.get_by_role("button", name="Value source for Embedded story arcs").click()
     await page.get_by_role("option", name="Enter correction", exact=True).click()
     for index, entry in enumerate(ARCS, 1):
@@ -131,12 +125,15 @@ async def exercise(page, library, sql, db):
         await dialog.get_by_label(f"Arc name {index}", exact=True).fill(entry["name"])
         await dialog.get_by_label(f"Arc position {index}", exact=True).fill(str(entry["position"]))
     for label, (_, _, names) in ISSUE_LISTS.items():
-        await dialog.get_by_label(f"Update {label}", exact=True).check()
-        await dialog.get_by_role("button", name=f"Value source for {label}").click()
-        await page.get_by_role("option", name="Enter correction", exact=True).click()
+        regular = label in {"Genres", "Tags"}
+        if not regular:
+            await dialog.get_by_role("button", name=f"Value source for {label}").click()
+            await page.get_by_role("option", name="Enter correction", exact=True).click()
         await dialog.get_by_label(f"New {label}", exact=True).fill("\n".join(names))
+        if regular:
+            await dialog.get_by_role("button", name=f"Protect {label} from refresh").click()
     async with page.expect_response("**/issues/10001/metadata-editor/preview") as response:
-        await dialog.get_by_role("button", name="Update preview").click()
+        await dialog.get_by_role("button", name="Save changes").click()
     result = await response.value
     preview = await result.json()
     assert result.ok and preview["ready"], preview
@@ -147,9 +144,7 @@ async def exercise(page, library, sql, db):
     } == {"ComicInfo.xml", "MetronInfo.xml"}
     assert signature() == before
     await dialog.get_by_role("button", name="Apply selected changes").click()
-    await expect(dialog.get_by_text("Both metadata files are up to date.")).to_be_visible(
-        timeout=20000
-    )
+    await expect(dialog.get_by_text("Library and comic file saved.")).to_be_visible(timeout=20000)
     verify(sql, db)
     with ZipFile(comic) as archive:
         assert fromstring(archive.read("ComicInfo.xml")).findtext("Title") == TITLE
@@ -194,33 +189,27 @@ async def exercise(page, library, sql, db):
     verify(sql, db, refreshed=True)
     await expect(page.locator("#series-issue-title-link-10001")).to_have_text(TITLE)
     await page.goto("/issues/10001")
-    await page.get_by_role("button", name="Write file metadata", exact=True).click()
-    dialog = page.get_by_role("dialog", name="Write file metadata")
+    await page.get_by_role("button", name="Edit metadata", exact=True).click()
+    await page.get_by_role("button", name="Review comic file", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    await dialog.get_by_role("button", name="Preview file changes").click()
     await expect(dialog.get_by_test_id("file-metadata-changes")).to_contain_text("2024-11-20")
     assert signature() == edited
-    await dialog.get_by_role("button", name="Write both metadata files").click()
-    await expect(dialog.get_by_text("Both metadata files are up to date.")).to_be_visible(
-        timeout=20000
-    )
+    await dialog.get_by_role("button", name="Apply selected changes").click()
+    await expect(dialog.get_by_text("Library and comic file saved.")).to_be_visible(timeout=20000)
     await dialog.get_by_role("button", name="Close", exact=True).click()
     with ZipFile(comic) as archive:
         assert fromstring(archive.read("MetronInfo.xml")).findtext("StoreDate") == "2024-11-20"
 
-    async def review_date(choice):
-        await page.get_by_role("button", name="Write file metadata", exact=True).click()
-        await page.get_by_role("button", name="Advanced fields", exact=True).click()
-        editor = page.get_by_role("dialog", name="Write file metadata")
-        await editor.get_by_role("button", name="All fields", exact=True).click()
-        await editor.get_by_label("Update Store date", exact=True).check()
-        await editor.get_by_role("button", name="Value source for Store date").click()
-        await page.get_by_role("option", name=choice, exact=True).click()
-        async with page.expect_response("**/issues/10001/metadata-editor/preview") as pending:
-            await editor.get_by_role("button", name="Update preview").click()
-        result = await pending.value
-        assert result.ok, await result.text()
-        return editor, await result.json()
-
-    async def check_interrupted_approval(editor, message):
+    async def check_interrupted_approval(*, clear, message):
+        await page.get_by_role("button", name="Edit metadata", exact=True).click()
+        await page.get_by_role("button", name="Review comic file", exact=True).click()
+        editor = page.get_by_role("dialog", name="Edit issue metadata")
+        if clear:
+            await editor.get_by_label("New Store date", exact=True).fill("")
+        lock = editor.get_by_role("button", name="Protect Store date from refresh")
+        await expect(lock).to_have_attribute("aria-pressed", "false" if clear else "true")
+        await lock.click()
         write_url = "**/issues/10001/metadata-editor/write"
         jobs = (
             "SELECT count(*) FROM utility_jobs WHERE job_type='file_metadata' "
@@ -237,7 +226,16 @@ async def exercise(page, library, sql, db):
 
         await page.route(write_url, lose_ack)
         try:
-            await editor.get_by_role("button", name="Apply selected changes").click()
+            async with page.expect_response("**/issues/10001/metadata-editor/preview") as pending:
+                await editor.get_by_role("button", name="Save changes").click()
+            result = await pending.value
+            assert result.ok, await result.text()
+            preview = await result.json()
+            assert preview["ready"] and preview["editor_changed"]
+            if not clear:
+                assert preview["unchanged"] and not preview["changes"]
+            if not preview["editor_direct_save"]:
+                await editor.get_by_role("button", name="Apply selected changes").click()
             async with page.expect_response("**/file-metadata/job?editor_request_id=*") as pending:
                 await editor.get_by_role("button", name="Check this edit").click()
             report = await (await pending.value).json()
@@ -247,9 +245,9 @@ async def exercise(page, library, sql, db):
         finally:
             await page.unroute(write_url, lose_ack)
 
-    editor, preview = await review_date("Clear value")
-    assert preview["ready"] and preview["editor_changed"]
-    await check_interrupted_approval(editor, "Both metadata files are up to date.")
+        return editor
+
+    editor = await check_interrupted_approval(clear=True, message="Library and comic file saved.")
     await editor.get_by_role("button", name="Close", exact=True).click()
     cleared = signature()
     with ZipFile(comic) as archive:
@@ -258,10 +256,9 @@ async def exercise(page, library, sql, db):
     await refresh_issue()
     assert sql(db, "SELECT store_date IS NULL FROM issues WHERE id=10001") == "t"
     assert signature() == cleared
-    editor, preview = await review_date("Remove manual override")
-    assert preview["ready"] and preview["unchanged"] and not preview["changes"]
-    await expect(editor.get_by_text("Only the manual override", exact=False)).to_be_visible()
-    await check_interrupted_approval(editor, "Selected fields are back under provider control.")
+    editor = await check_interrupted_approval(
+        clear=False, message="Selected fields are back under provider control."
+    )
     await editor.get_by_role("button", name="Close", exact=True).click()
     assert sql(db, "SELECT store_date IS NULL FROM issues WHERE id=10001") == "t"
     await refresh_issue()

@@ -25,7 +25,7 @@ function seriesSidecar(seriesId) {
     close() {
       this.open = false;
       const target = this.trigger?.isConnected && this.trigger.getClientRects().length
-        ? this.trigger : this.$refs.writeTrigger;
+        ? this.trigger : document.getElementById("series-metadata-edit-" + seriesId);
       target?.focus({ preventScroll: true });
     },
     async loadPreview() {

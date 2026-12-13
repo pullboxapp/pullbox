@@ -89,7 +89,8 @@ def test_gcd_series_note_reaches_editor_and_only_managed_sidecars(
     expect(field.get_by_text("Saved source: GCD Local", exact=True)).to_be_visible()
     editor.get_by_role("button", name="Close", exact=True).click()
 
-    button = page.get_by_role("button", name="Write series metadata", exact=True)
+    page.goto(f"{url}/series/27?series-json=review")
+    button = page.get_by_role("button", name="Review series.json folders", exact=True)
     button.click()
     dialog = page.get_by_role("dialog", name="Write series metadata")
     expect(dialog.get_by_text("Files kept in place are not modified.", exact=False)).to_be_visible()
@@ -119,7 +120,7 @@ def test_gcd_series_note_reaches_editor_and_only_managed_sidecars(
     expect(dialog.get_by_role("button", name="Write series.json", exact=True)).to_be_disabled()
     dialog.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("button", name="Edit metadata", exact=True).click()
-    editor.get_by_label("Library only", exact=True).check()
+    expect(editor.get_by_text("series.json synchronization is off.", exact=False)).to_be_visible()
     field.get_by_role("button", name="Protect Description from refresh", exact=True).click()
     expect(field.get_by_label("New Description")).to_have_value(note)
     with page.expect_response("**/27/metadata-editor/write") as saved:

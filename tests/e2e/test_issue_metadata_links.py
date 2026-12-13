@@ -201,9 +201,9 @@ def test_issue_provider_review_and_refresh_without_page_reload(
         "Needs review"
     )
     library_file = page.get_by_test_id("issue-library-file-section")
-    for name in ("Edit metadata", "Write file metadata"):
-        expect(panel.get_by_role("button", name=name, exact=True)).to_be_visible()
-        expect(library_file.get_by_role("button", name=name, exact=True)).to_have_count(0)
+    expect(panel.get_by_role("button", name="Edit metadata", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Write file metadata", exact=True)).to_have_count(0)
+    expect(library_file.get_by_role("button", name="Edit metadata", exact=True)).to_have_count(0)
     expect(library_file.get_by_test_id("issue-library-file-path-panel")).to_be_visible()
     panel.get_by_role("button", name="Link provider", exact=True).click()
     dialog = page.get_by_role("dialog", name="Link issue metadata provider")
@@ -252,3 +252,36 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     panel.get_by_text("Field Sources", exact=True).click()
     expect(panel.get_by_role("rowheader", name="Summary", exact=True)).to_be_visible()
     assert not errors
+
+
+def test_refresh_only_offers_review_for_an_existing_difference(authed_page, seeded_server):
+    page = authed_page
+    page.route(
+        "**/api/v1/issues/1/metadata-links",
+        lambda route: route.fulfill(
+            json={
+                "current": {},
+                "identities": [],
+                "sources": [],
+                "can_refresh": True,
+                "origins": [],
+            }
+        ),
+    )
+    result = {"outcomes": [], "file_sync": "review"}
+    page.route("**/api/v1/issues/1/refresh-metadata", lambda route: route.fulfill(json=result))
+    page.goto(f"{seeded_server}/issues/1")
+    card = page.get_by_test_id("issue-metadata-links")
+    review = card.get_by_role("button", name="Review comic file", exact=True)
+    refresh = card.get_by_role("button", name="Refresh metadata")
+    expect(review).to_be_hidden()
+    refresh.click()
+    review.click(timeout=4000)
+    editor = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
+    expect(editor).to_be_visible()
+    editor.get_by_role("button", name="Close", exact=True).click()
+    result["file_sync"] = "current"
+    refresh.click()
+    expect(card.get_by_text("Issue metadata refreshed.", exact=True)).to_be_visible()
+    expect(review).to_be_hidden()
+    expect(card.get_by_text("The comic file is already up to date.", exact=False)).to_be_hidden()

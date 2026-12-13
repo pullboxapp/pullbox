@@ -1,11 +1,11 @@
-/* Reviewed series corrections; comic metadata is deliberately outside this workflow. */
-function seriesMetadataEditor(seriesId) {
+/* The server schedules managed comic updates from the saved series changes. */
+function seriesMetadataEditor(seriesId, sync = {}) {
   const endpoint = "/api/v1/series/" + seriesId + "/metadata-editor";
   let languages;
   return {
     ...metadataEditorControls(endpoint, "series"),
-    checkingJob: true, preview: null, fileChoices: {},
-    mode: "library_and_sidecars", reviewedInputs: null, applyVolume: false,
+    comicsQueued: false, checkingJob: true, preview: null, fileChoices: {},
+    mode: sync.sidecars ? "library_and_sidecars" : "library_only", reviewedInputs: null, applyVolume: false,
     openingLibrary: null, openingDestination: null, needsLatest: false, offerReload: false, confirmVolume: false,
     unconfirmed: null, savedValues: null, nextTitleRow: 0, titlesOpen: false,
     writePending: false, timer: null, jobGeneration: 0,
@@ -56,12 +56,6 @@ function seriesMetadataEditor(seriesId) {
       this.reviewedInputs = null;
       this.confirmVolume = false;
       if (!this.volumeSelected()) this.applyVolume = false;
-    },
-    async changeDestination() {
-      this.invalidate();
-      if (this.mode !== "library_only" && this.preview?.mode === "library_only" && !this.needsLatest) {
-        await this.loadPreview({ reset: true, keepDraft: true, switching: true });
-      }
     },
     titleRow(title = {}) { return { key: ++this.nextTitleRow, name: title.name || "", language: title.language || "en" }; },
     titleLanguages(current) {
@@ -319,6 +313,7 @@ function seriesMetadataEditor(seriesId) {
         if (this.disposed) return;
         if (!result || !result.job_id || result.library_saved !== true) throw new Error("Missing save confirmation.");
         acknowledged = true;
+        this.comicsQueued = result.comics_queued === true;
         this.jobGeneration += 1;
         this.job = { id: result.job_id, state: result.state, percent: 0, message: "Library changes are saved.", error: null };
         this.preview = null; this.drafts = {}; this.fileChoices = {};

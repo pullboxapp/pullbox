@@ -92,8 +92,9 @@ or alter import/recovery decisions. Watch promotion is a separate workflow.
 
 To verify a date, open the issue and select **Refresh metadata**, then **Field
 sources**. A date filled by What's New shows **LOCG release context**. To
-write the saved date to a managed comic, choose **Write file metadata**,
-review the preview, and select **Write both metadata files**. Only MetronInfo
+write the saved date to a managed comic, choose **Edit metadata**, select
+**Review comic file** if shown, then **Preview file changes**. Review the plan
+and select **Apply selected changes**. Only MetronInfo
 has a store date field. Pullbox does not use it as a ComicInfo cover date.
 
 ### Public Feed Field Audit

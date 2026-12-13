@@ -249,11 +249,15 @@ class TestSeriesDetailPage:
         series.goto(1)
 
         monitor_box = series.monitor_control.bounding_box()
+        rescan_box = authed_page.get_by_test_id("series-action-rescan").bounding_box()
+        edit_box = authed_page.get_by_role(
+            "button", name="Edit metadata", exact=True
+        ).bounding_box()
         refresh_box = series.refresh_button.bounding_box()
-
-        assert monitor_box is not None
-        assert refresh_box is not None
-        assert abs(monitor_box["height"] - refresh_box["height"]) <= 2
+        assert monitor_box is not None and rescan_box is not None
+        assert edit_box is not None and refresh_box is not None
+        assert abs(monitor_box["height"] - rescan_box["height"]) <= 2
+        assert abs(edit_box["height"] - refresh_box["height"]) <= 2
         assert series.monitor_label.text_content() == "Monitored"
         assert "Paused" not in (series.monitor_control.text_content() or "")
 

@@ -22,7 +22,7 @@
           <svg aria-hidden="true" class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
       </header>
-      <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="{{ busy_when }}" @scroll="positionSources()" @resize.window="positionSources()">
+      <div class="modal-body min-h-0 space-y-4 p-5" :tabindex="screen === 'preview' ? 0 : null" :aria-busy="{{ busy_when }}" @scroll="positionSources()" @resize.window="positionSources()">
         {{ caller("body") }}
       </div>
       <footer class="modal-footer shrink-0 flex-wrap gap-2">

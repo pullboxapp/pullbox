@@ -15,10 +15,15 @@ from tests.e2e.whats_new_upgrade import upgraded_library as upgraded_library
 pytestmark = pytest.mark.e2e
 
 
-def _save_library_description(page, correction):
+def _save_library_description(page, correction, *, synced=False):
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit series metadata")
-    dialog.get_by_label("Library only", exact=True).check()
+    label = (
+        "Managed series.json files will be updated."
+        if synced
+        else "series.json synchronization is off."
+    )
+    expect(dialog.get_by_text(label, exact=False)).to_be_visible()
     lock = dialog.get_by_role("button", name="Protect Description from refresh", exact=True)
     expect(lock).to_be_visible()
     if lock.get_attribute("aria-pressed") == "true":
@@ -131,7 +136,7 @@ def test_upgrade_link_and_refresh_preserves_owned_file_and_edit(
 
 def _check_opted_in_sidecar(page, url, db_path, folder, original, refresh, correction):
     page.goto(f"{url}/settings?tab=metadata")
-    control = page.get_by_role("switch", name="Write series.json on manual refresh")
+    control = page.get_by_role("switch", name="Synchronize series.json")
     expect(control).not_to_be_checked()
     control.locator("..").click()
     with page.expect_response(
@@ -144,22 +149,26 @@ def _check_opted_in_sidecar(page, url, db_path, folder, original, refresh, corre
     page.goto(f"{url}/series/27")
     sidecar = folder / "series.json"
     published = None
-    for scenario, updated, current in [("initial", 1, 0), ("repeat", 0, 1), ("edited", 1, 0)]:
+    for scenario, updated, current in [("initial", 1, 0), ("repeat", 0, 1), ("edited", 0, 1)]:
         if scenario == "edited":
             correction = "An updated description for the next export"
-            _save_library_description(page, correction)
+            _save_library_description(page, correction, synced=True)
+            edited = (sidecar.stat().st_ino, legacy_snapshot(db_path, folder)[1]["series.json"])
+            assert edited != published
             assert (
-                sidecar.stat().st_ino,
-                legacy_snapshot(db_path, folder)[1]["series.json"],
-            ) == published
+                json.loads(sidecar.read_bytes())["pullbox"]["snapshot"]["values"]["description"]
+                == correction
+            )
         with page.expect_navigation(wait_until="domcontentloaded"):
             result = refresh()
             assert result.ok, result.text()
-        message = (
-            f"Library metadata saved. series.json folders: {updated} updated, "
-            f"{current} already current, 0 not written."
-        )
-        expect(page.get_by_text(message, exact=True)).to_be_visible()
+        assert json.loads(result.headers["x-pullbox-series-json-counts"]) == {
+            "updated": updated,
+            "current": current,
+            "blocked": 0,
+        }
+        expect(page.get_by_text("series.json folders:", exact=False)).to_be_hidden()
+        expect(page.get_by_role("button", name="Review series.json folders")).to_be_hidden()
         rows, files = legacy_snapshot(db_path, folder)
         assert rows == original[0]
         assert files.keys() == original[1].keys()
@@ -177,5 +186,5 @@ def _check_opted_in_sidecar(page, url, db_path, folder, original, refresh, corre
         if scenario == "repeat":
             assert signature == published
         elif scenario == "edited":
-            assert signature != published
+            assert signature == edited and signature != published
         published = signature

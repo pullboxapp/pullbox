@@ -98,7 +98,9 @@ def editor_api(authed_page):
             sources = [
                 source
                 for source in field["sources"]
-                if body["mode"] != "library_only" or source["token"] == "library"
+                if body["mode"] != "library_only"
+                or source["token"] == "library"
+                or "include_file_sources=true" in route.request.url
             ]
             updated.append(
                 {
@@ -601,7 +603,7 @@ def test_editor_is_available_on_series_without_a_conflict(authed_page, seeded_se
     trigger.click()
     dialog = page.get_by_role("dialog", name="Edit series metadata", exact=True)
     expect(dialog).to_be_visible()
-    expect(dialog).to_contain_text("Comic files and folder names stay unchanged.")
+    expect(dialog).to_contain_text("Shared fields will sync to")
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(trigger).to_be_focused()
 
@@ -618,9 +620,10 @@ def test_editor_preview_exact_inputs_typed_controls_and_themes(
     page.evaluate("theme => applyTheme(theme)", theme)
     page.get_by_test_id("series-detail-hero").evaluate("node => { node.keepHero = true; }")
     expect(dialog.get_by_label("New Title", exact=True)).to_have_value("Batman")
-    destinations = dialog.get_by_role("group", name="Save to")
+    expect(dialog.get_by_role("group", name="Save to")).to_have_count(0)
+    destinations = dialog.get_by_role("group", name="File synchronization")
     expect(destinations).not_to_contain_text("Library changes save first")
-    expect(dialog.get_by_label("Library and series.json", exact=True)).to_be_checked()
+    expect(destinations).to_contain_text("Managed series.json files will be updated.")
     title = dialog.get_by_role("group", name="Title", exact=True)
     expect(title.get_by_text("Saved source: Metron", exact=True)).to_be_visible()
     expect(title.get_by_label("New Title")).to_be_editable()
@@ -661,11 +664,6 @@ def test_editor_preview_exact_inputs_typed_controls_and_themes(
     }
     expect(dialog.get_by_test_id("series-editor-targets")).to_be_hidden()
     expect(destinations).to_contain_text("Contains another series.")
-    dialog.get_by_label("Library only", exact=True).check()
-    expect(destinations).not_to_contain_text("You can copy values from series.json")
-    expect(apply).to_be_enabled()
-    expect(destinations).not_to_contain_text("Contains another series.")
-    dialog.get_by_label("Library and series.json", exact=True).check()
     expect(apply).to_be_enabled()
     assert_no_axe_violations(
         page, name=f"series-editor-{theme}", include=['[aria-labelledby="series-editor-title"]']
@@ -696,7 +694,10 @@ def test_editor_preview_exact_inputs_typed_controls_and_themes(
     assert page.evaluate("window.editorShellMarker")
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(page.get_by_role("button", name="Edit metadata", exact=True)).to_be_focused()
-    expect(page.get_by_role("button", name="Write series metadata", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Write series metadata", exact=True)).to_have_count(0)
+    expect(
+        page.get_by_test_id("series-metadata-links").get_by_test_id("series-action-refresh")
+    ).to_be_visible()
     assert not errors
 
 
@@ -724,7 +725,7 @@ def test_folder_warnings_match_between_editor_and_save_results(
     dialog = _open(authed_page, seeded_server)
     authed_page.evaluate("theme => applyTheme(theme)", theme)
     style = "e => [getComputedStyle(e).color, getComputedStyle(e).fontSize, getComputedStyle(e).fontFamily]"
-    warning = dialog.get_by_role("group", name="Save to").get_by_text(
+    warning = dialog.get_by_role("group", name="File synchronization").get_by_text(
         f"The folder {folder} {explanation}", exact=True
     )
     expect(warning).to_be_visible()
@@ -942,6 +943,7 @@ def test_changed_destination_requires_review_but_keeps_copied_value(
     }
 
 
+@pytest.mark.usefixtures("sync_disabled")
 def test_library_only_copies_a_file_value_as_an_edit(authed_page, seeded_server, editor_api):
     page = authed_page
     token = "b" * 64
@@ -952,7 +954,7 @@ def test_library_only_copies_a_file_value_as_an_edit(authed_page, seeded_server,
         {"token": "c" * 64, "label": "Same value", "value": "Batman"}
     )
     dialog = _open(page, seeded_server)
-    dialog.get_by_label("Library only", exact=True).check()
+    expect(dialog.get_by_text("series.json synchronization is off.", exact=False)).to_be_visible()
     picker = dialog.get_by_role("button", name="Compare Title sources")
     choice = dialog.get_by_role("menuitem", name="series.json (Batman): Saved sidecar title")
     lock = dialog.get_by_role("button", name="Protect Title from refresh")
@@ -1152,11 +1154,12 @@ def _capture_write(page):
     return writes
 
 
+@pytest.mark.usefixtures("sync_disabled")
 def test_editor_reviews_volume_issue_count_before_apply(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)
     dialog = _open(page, seeded_server)
-    dialog.get_by_label("Library only", exact=True).check()
+    expect(dialog.get_by_text("series.json synchronization is off.", exact=False)).to_be_visible()
     dialog.get_by_role("button", name="New Type", exact=True).click()
     page.get_by_role("option", name="Volume", exact=True).click()
     option = dialog.get_by_label("Apply Volume to eligible issues", exact=True)
@@ -1274,12 +1277,13 @@ def test_publication_titles_are_collapsed_last_and_keep_drafts(
     assert not errors
 
 
+@pytest.mark.usefixtures("sync_disabled")
 def test_editor_real_api_previews_typed_library_only_corrections(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)
     dialog = _open(page, seeded_server)
     expect(dialog.get_by_label("New Title", exact=True)).to_be_visible()
-    dialog.get_by_label("Library only", exact=True).check()
+    expect(dialog.get_by_text("series.json synchronization is off.", exact=False)).to_be_visible()
     dialog.get_by_label("New Description", exact=True).fill("A corrected series description.")
     dialog.get_by_label("New Total volumes", exact=True).fill("7")
     toggle = dialog.get_by_role("button", name="Alternate publication titles", exact=True)

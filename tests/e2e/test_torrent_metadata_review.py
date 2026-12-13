@@ -13,7 +13,6 @@ from pullbox.models.download import DownloadHistory
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import _run_async_blocking
 from tests.e2e.test_import_pair_editor_follow_up import seeded_server as seeded_server
-from tests.e2e.test_series_metadata_editor import _source
 from tests.integration.metadata_identity.test_download_paired_metadata import (
     completed_download,
     drain,
@@ -57,24 +56,24 @@ def test_review_preserved_torrent_from_issue(authed_page, seeded_server, tmp_pat
 
 
 def apply_page_count_review(page, managed, original, members, notice):
-    expect(notice).to_contain_text("Write file metadata")
-    expect(notice).to_contain_text("Advanced fields")
-    page.get_by_role("button", name="Write file metadata", exact=True).click()
+    expect(notice).to_contain_text("Edit metadata")
+    expect(notice).to_contain_text("review the differences")
     with page.expect_response("**/metadata-editor/preview") as initial:
-        page.get_by_role("button", name="Advanced fields", exact=True).click()
+        page.get_by_role("button", name="Edit metadata", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Additional file fields", exact=True)
+        ).to_be_visible()
     assert initial.value.ok, initial.value.text()
-    dialog = page.get_by_role("dialog", name="Write file metadata")
-    dialog.get_by_role("button", name="All fields", exact=True).click()
-    _source(page, dialog, "Catalog page count", "Enter correction")
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
     dialog.get_by_label("New Catalog page count", exact=True).fill("2")
     with page.expect_response("**/metadata-editor/preview") as response:
-        dialog.get_by_role("button", name="Update preview", exact=True).click()
+        dialog.get_by_role("button", name="Save changes", exact=True).click()
     assert response.value.ok
     preview = response.value.json()
     assert preview["ready"], [c["key"] for c in preview["conflicts"] if not c["selected"]]
     assert managed.read_bytes() == original
     dialog.get_by_role("button", name="Apply selected changes", exact=True).click()
-    expect(dialog.get_by_text("Both metadata files are up to date.", exact=True)).to_be_visible(
+    expect(dialog.get_by_text("Library and comic file saved.", exact=True)).to_be_visible(
         timeout=30000
     )
     with ZipFile(managed) as archive:

@@ -106,7 +106,14 @@ async def exercise(page, library, sql, db):
         pages = {n: archive.read(n) for n in archive.namelist() if n.endswith(".png")}
     assert len(pages) == 2
     await page.goto("/series/1002")
-    await page.get_by_role("button", name="Update comic metadata", exact=True).click()
+    existing = await page.request.post(
+        "/api/v1/series/1002/metadata-propagation/preview",
+        data={"fields": ["title"]},
+        headers={"X-CSRF-Token": await page.evaluate("readCsrfTokenFromBody()")},
+    )
+    assert existing.status == 202, await existing.text()
+    await page.reload()
+    await page.get_by_role("button", name="Review comic files", exact=True).click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     await dialog.get_by_role("checkbox", name="Series name", exact=True).check()
     preview = dialog.get_by_role("button", name="Preview comic files")
@@ -189,7 +196,9 @@ async def _correct_titles(page, library, signatures):
     await row.get_by_role("button", name="Edit series metadata").click()
     editor = page.get_by_role("dialog", name="Edit series metadata", exact=True)
     await expect(dialog).to_be_hidden()
-    await editor.get_by_label("Library only", exact=True).check()
+    await expect(
+        editor.get_by_text("series.json synchronization is off.", exact=False)
+    ).to_be_visible()
     await editor.get_by_role("button", name="Alternate publication titles", exact=True).click()
     for index, (name, language) in enumerate(PUBLICATION_TITLES, 1):
         if index != 1:
@@ -207,7 +216,7 @@ async def _correct_titles(page, library, signatures):
         "aria-valuenow", "100", timeout=20000
     )
     await editor.get_by_role("button", name="Close", exact=True).click()
-    await page.get_by_role("button", name="Update comic metadata", exact=True).click()
+    await page.get_by_role("button", name="Review comic files", exact=True).click()
     await expect(
         dialog.get_by_text("Preview again before updating files.", exact=True)
     ).to_be_visible()

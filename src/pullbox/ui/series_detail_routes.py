@@ -47,6 +47,7 @@ from pullbox.services.airdcpp_route_tokens import (
 )
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
 from pullbox.services.issue_metadata_editor import EDITABLE_FIELDS
+from pullbox.services.metadata_sync import sync_settings
 from pullbox.services.reader_arc_order import reader_arc_exists
 from pullbox.services.reader_state_service import load_reader_state
 from pullbox.services.reading_query_service import (
@@ -339,6 +340,7 @@ async def series_detail(
             request,
             user,
             series=series,
+            metadata_sync=await sync_settings(session, series_id),
             file_count=file_count,
             series_read_action=series_read_action,
             delete_file_count=delete_context.linked_file_count,
@@ -522,6 +524,7 @@ async def issue_detail(
             request,
             user,
             issue=issue,
+            metadata_sync=await sync_settings(session),
             paired_import_metadata_enabled=paired_import_metadata_enabled,
             issue_source_field_labels=_ISSUE_SOURCE_FIELD_LABELS,
             issue_metadata_credits=credits.get(issue.id, ()),

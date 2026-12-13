@@ -1,5 +1,10 @@
-<div x-data="seriesMetadataPropagation({{ series.id }})" data-testid="series-metadata-propagation">
-  <button type="button" class="btn-ghost btn-sm" @click="show()">Update comic metadata</button>
+<div x-data="seriesMetadataPropagation({{ series.id }})" data-testid="series-metadata-propagation" @series-metadata-editor-saved.window="page = 1; load()">
+  <div class="flex flex-wrap items-center gap-2" x-cloak x-show="loadError || active() || needsReview()">
+    <p class="text-sm text-pb-text-sec" role="status" x-text="notice()"></p>
+    <button type="button" class="btn-ghost btn-sm" x-show="loadError" @click="load()">Retry status check</button>
+    <button type="button" class="btn-ghost btn-sm" x-show="!loadError && needsReview()" aria-haspopup="dialog" @click="show()">Review comic files</button>
+    <button type="button" class="btn-ghost btn-sm" x-show="!loadError && report?.retryable && !active()" :disabled="busy" @click="retry()">Retry unfinished files</button>
+  </div>
   <template x-teleport="body">
     <div class="modal-shell" x-show="open" x-cloak @keydown.escape.window.capture="escape($event)" @keydown.tab.window="trapFocus($event)">
       <div class="modal-backdrop" @click="close()"></div>
@@ -8,7 +13,7 @@
         <div class="modal-body min-h-0 space-y-4 p-5" :aria-busy="busy" tabindex="0" role="region" aria-label="Comic metadata review">
           <p class="text-sm text-pb-text-sec">Copy selected library series values into ComicInfo.xml and MetronInfo.xml in managed CBZ files. Preview first, then choose which files to update.</p>
           <p class="text-sm text-pb-text-sec">Issue titles, summaries, dates, reading progress, pages, filenames, series.json and story arc copies stay unchanged. Empty selected values are cleared only where the preview permits it.</p>
-          <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error" x-cloak></p>
+          <p class="text-sm text-pb-error" role="alert" x-show="error || loadError" x-text="error || loadError" x-cloak></p>
           <p class="text-sm text-pb-error" role="alert" x-show="report && report.job && report.job.error && !(report.targets || []).length" x-text="report && report.job ? report.job.error : ''" x-cloak></p>
           <fieldset class="space-y-2" :disabled="busy || active()">
             <legend class="field-label">Series fields to copy</legend>

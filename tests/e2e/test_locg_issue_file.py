@@ -25,6 +25,7 @@ from tests.integration.metadata_identity.test_locg_issue_enrichment import DAY, 
 pytestmark = pytest.mark.e2e
 
 
+@pytest.mark.usefixtures("sync_disabled")
 def test_release_date_refresh_then_write(authed_page, seeded_server, tmp_path, monkeypatch):
     factory = get_session_factory()
     path = tmp_path.resolve() / "issue.cbz"
@@ -92,23 +93,24 @@ def test_release_date_refresh_then_write(authed_page, seeded_server, tmp_path, m
     )
     expect(origin.get_by_role("cell")).to_have_text("LOCG release context")
 
-    page.get_by_role("button", name="Write file metadata", exact=True).click()
-    page.get_by_role("button", name="Advanced fields", exact=True).click()
-    editor = page.get_by_role("dialog", name="Write file metadata")
-    editor.get_by_role("button", name="All fields").click()
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    page.get_by_role("button", name="Review comic file", exact=True).click()
+    editor = page.get_by_role("dialog", name="Edit issue metadata")
     field = editor.get_by_role("group", name="Store date", exact=True)
     expect(field.get_by_text("Saved source: LOCG release context", exact=True)).to_be_visible()
     expect(
         field.get_by_text("Written to MetronInfo.xml only. The cover date is unchanged.")
     ).to_be_visible()
     editor.get_by_role("button", name="Close", exact=True).click()
-    page.get_by_role("button", name="Write file metadata", exact=True).click()
-    writer = page.get_by_role("dialog", name="Write file metadata")
-    write = writer.get_by_role("button", name="Write both metadata files")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    page.get_by_role("button", name="Review comic file", exact=True).click()
+    writer = page.get_by_role("dialog", name="Edit issue metadata")
+    writer.get_by_role("button", name="Preview file changes").click()
+    write = writer.get_by_role("button", name="Apply selected changes")
     expect(write).to_be_enabled()
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
     write.click()
-    expect(writer.get_by_text("Both metadata files are up to date.", exact=True)).to_be_visible(
+    expect(writer.get_by_text("Library and comic file saved.", exact=True)).to_be_visible(
         timeout=30000
     )
     with ZipFile(path) as archive:

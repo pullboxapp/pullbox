@@ -50,9 +50,9 @@ def test_series_sidecar_preview_write_and_focus(authed_page, seeded_server, them
         route.fulfill(json={"written": 1, "unchanged": 0, "targets": data["targets"]})
 
     page.route(endpoint + "/write", write)
-    page.goto(f"{seeded_server}/series/1")
+    page.goto(f"{seeded_server}/series/1?series-json=review")
     page.evaluate("theme => applyTheme(theme)", theme)
-    trigger = page.get_by_role("button", name="Write series metadata", exact=True)
+    trigger = page.get_by_role("button", name="Review series.json folders", exact=True)
     expect(trigger).to_be_visible()
     trigger.click()
     dialog = page.get_by_role("dialog", name="Write series metadata", exact=True)
@@ -104,8 +104,8 @@ def test_no_safe_location_disables_sidecar_write(authed_page, seeded_server):
             }
         ),
     )
-    page.goto(f"{seeded_server}/series/1")
-    page.get_by_role("button", name="Write series metadata", exact=True).click()
+    page.goto(f"{seeded_server}/series/1?series-json=review")
+    page.get_by_role("button", name="Review series.json folders", exact=True).click()
     dialog = page.get_by_role("dialog", name="Write series metadata", exact=True)
     expect(dialog.get_by_role("button", name="Write series.json", exact=True)).to_be_disabled()
     expect(dialog.get_by_text("Files kept in place are not modified.", exact=True)).to_be_visible()
@@ -157,15 +157,15 @@ def test_review_retry_updates_detail_summary_and_restores_visible_focus(
     dialog.get_by_role("button", name="Write series.json", exact=True).click()
     expect(dialog.get_by_role("status")).to_contain_text("Wrote 1 series.json file")
     dialog.get_by_role("button", name="Close", exact=True).click()
-    expect(
-        page.get_by_text(
-            f"Library metadata saved. series.json folders: 1 updated, 1 already current, {int(still_blocked)} not written.",
-            exact=True,
-        )
-    ).to_be_visible()
+    notice = page.get_by_text(
+        f"Library metadata saved. series.json folders: 1 updated, 1 already current, {int(still_blocked)} not written.",
+        exact=True,
+    )
     assert calls == [{"review_key": "a" * 64}]
     if still_blocked:
+        expect(notice).to_be_visible()
         expect(review).to_be_focused()
     else:
+        expect(notice).to_be_hidden()
         expect(review).not_to_be_visible()
-        expect(page.get_by_role("button", name="Write series metadata", exact=True)).to_be_focused()
+        expect(page.get_by_role("button", name="Edit metadata", exact=True)).to_be_focused()

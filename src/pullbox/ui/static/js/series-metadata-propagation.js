@@ -2,13 +2,14 @@
 function seriesMetadataPropagation(seriesId) {
   const endpoint = "/api/v1/series/" + seriesId + "/metadata-propagation";
   return {
-    open: false, busy: false, error: "", fields: [], selected: [], report: null,
+    open: false, busy: false, error: "", loadError: "", fields: [], selected: [], report: null,
     page: 1, timer: null, disposed: false, trigger: null, approved: false, generation: 0,
     options: [{key:"title",label:"Series name"}, {key:"publisher",label:"Publisher"},
       {key:"language",label:"Language"}, {key:"format",label:"Publication format"},
       {key:"sort_title",label:"Series sort name"}, {key:"year_start",label:"Series start year"},
       {key:"volume",label:"Series volume"}, {key:"volume_count",label:"Total volumes"},
       {key:"publication_titles",label:"Alternate publication titles"}],
+    init() { this.load(); },
     destroy() { this.disposed = true; this.generation++; clearTimeout(this.timer); },
     async request(url, body) {
       const response = await fetch(url, body === undefined ? {cache:"no-store"} : {
@@ -25,7 +26,27 @@ function seriesMetadataPropagation(seriesId) {
         try { await this.load(); } finally { this.busy = false; }
       }
     },
-    close() { this.open = false; if (this.trigger && this.trigger.isConnected) this.trigger.focus({preventScroll:true}); },
+    close() {
+      this.open = false;
+      const target = this.trigger?.isConnected && this.trigger.getClientRects().length
+        ? this.trigger : document.getElementById("series-metadata-edit-" + seriesId);
+      target?.focus({preventScroll:true});
+    },
+    needsReview() {
+      if (this.active()) return this.paused();
+      return !!(this.report?.retryable || (this.report?.job?.state === "FAILED" && !this.report?.sync_resolved)
+        || this.count("attention") || this.count("unfinished") || this.count("cancelled")
+        || (this.report?.mode === "preview" && this.count("ready")));
+    },
+    notice() {
+      if (this.loadError) return this.loadError;
+      if (this.active()) return this.statusText();
+      if (!this.needsReview()) return "";
+      const count = this.count("attention");
+      if (count) return count === 1 ? "1 comic file needs review." : count + " comic files need review.";
+      if (this.report?.mode === "preview" && this.count("ready")) return "Comic file changes are ready for review.";
+      return "Comic file synchronization did not finish.";
+    },
     active() { return !!this.report && this.report.job && !["COMPLETED","FAILED","CANCELLED"].includes(this.report.job.state); },
     paused() { return this.report?.job?.state === "PAUSED"; },
     statusText() {
@@ -33,6 +54,7 @@ function seriesMetadataPropagation(seriesId) {
         ? "Preview paused. Resume to finish checking files." : "Update paused. Resume to finish the approved files.";
       if (!this.active()) return this.summary();
       if (this.report.job.state === "CANCELLING") return "Cancelling unfinished files...";
+      if (this.report.mode === "sync") return "Checking and synchronizing comic files...";
       return this.report.mode === "preview" ? "Checking comic files..." : "Updating approved files...";
     },
     ready() { return this.report && this.report.mode === "preview" && !this.active() && this.approved; },
@@ -47,7 +69,7 @@ function seriesMetadataPropagation(seriesId) {
     summary() {
       const cancelled = this.count("cancelled") ? "; " + this.count("cancelled") + " cancelled" : "";
       const unfinished = this.count("unfinished") ? "; " + this.count("unfinished") + " not finished" : "";
-      return (this.report && this.report.mode === "write" ? this.count("written") + " updated; " + this.count("current") + " already current; " + this.count("attention") + " need attention" :
+      return (this.report && this.report.mode !== "preview" ? this.count("written") + " updated; " + this.count("current") + " already current; " + this.count("attention") + " need attention" :
         this.count("ready") + " ready; " + this.count("current") + " already current; " + this.count("attention") + " need attention") + cancelled + unfinished;
     },
     toggle(id) { this.selected = this.selected.includes(id) ? this.selected.filter(value => value !== id) : this.selected.concat([id]); },
@@ -56,6 +78,7 @@ function seriesMetadataPropagation(seriesId) {
       try {
         const data = await this.request(endpoint + "/job?page=" + this.page);
         if (this.disposed || generation !== this.generation) return;
+        this.loadError = "";
         const previous = this.report && this.report.job;
         this.report = data.job ? data : null;
         if (data.job && (!previous || previous.id !== data.job.id)) {
@@ -63,8 +86,9 @@ function seriesMetadataPropagation(seriesId) {
         } else if (data.job && data.mode === "preview" && previous && ["QUEUED","RUNNING","PAUSED","CANCELLING"].includes(previous.state)) {
           this.selected = data.ready_ids || [];
         }
-      } catch (error) { if (!this.disposed && generation === this.generation) this.error = error.message; }
-      if (!this.disposed && this.active()) this.timer = setTimeout(() => this.load(), 1200);
+      } catch (error) { if (!this.disposed && generation === this.generation) this.loadError = error.message; }
+      if (this.disposed || generation !== this.generation) return;
+      if (this.active()) this.timer = setTimeout(() => this.load(), 1200);
     },
     async start(action, body) {
       if (this.busy || this.active()) return;

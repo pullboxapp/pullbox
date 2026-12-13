@@ -50,7 +50,7 @@ async def exercise(page, library, sql, db):
 
     async def review(destination):
         await trigger.click()
-        await dialog.get_by_label(destination, exact=True).check()
+        assert await dialog.get_by_role("group", name="Save to").count() == 0
         lock = dialog.get_by_role("button", name="Protect Description from refresh", exact=True)
         if destination == "Library only":
             await dialog.get_by_label("New Description", exact=True).fill(SUMMARY)
@@ -182,6 +182,17 @@ async def exercise(page, library, sql, db):
     await page.reload()
     assert sql(db, "SELECT description FROM series WHERE id=1001") == SUMMARY
     assert signature(path) == original_json and members() == originals
+
+    async def set_sync(enabled):
+        result = await page.request.put(
+            "/api/v1/config",
+            data={"values": {"series_sidecars_on_refresh": enabled}},
+            headers={"X-CSRF-Token": await page.evaluate("readCsrfTokenFromBody()")},
+        )
+        assert result.ok, await result.text()
+
+    await set_sync("true")
+    await page.reload()
     await review("Library and series.json")
     targets = await apply("All eligible series.json files are up to date.")
     assert [(t["directory"], t["action"]) for t in targets] == [
@@ -189,3 +200,4 @@ async def exercise(page, library, sql, db):
     ]
     verify(sql, db, library)
     assert members() == originals
+    await set_sync("false")

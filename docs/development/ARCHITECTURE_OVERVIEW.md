@@ -382,10 +382,12 @@ Add/refresh UI and scheduled membership refresh use the same registry and
 existing catalog ownership, placement and reading-order services.
 
 Series, Issues and Story Arcs share the Metadata Sources card and provider
-status rows. Each page supplies its own actions. Series and Issues use the same
+status rows. Edit metadata, Link provider and Refresh metadata have the
+same placement. Refresh on an arc reads linked descriptive details in source
+order and respects protected fields. Chapter review remains separate. Series and Issues use the same
 link dialog: Series searches by title; Issues browse the selected provider's
 verified parent series. All issues offer Edit metadata. Managed CBZ issues
-also offer Write file metadata; the library file's details and paths
+offer file review inside that editor; file details and paths
 remain in Library File. Arc provider search and chapter preview are read-only
 with respect to the library. Confirmation rechecks the
 selected catalog and ownership before recording the exact provider link; it
@@ -396,7 +398,30 @@ value the server verifies the displayed choice against the entity, field,
 source, value and applicable verified provider IDs, including the issue's
 parent. The baseline's `copied_from` is attribution only, not a provider
 claim, refresh priority or permission to write files. Issue edits
-default to the library and recheck the saved revision, identities and values.
+recheck the saved revision, identities and values and never edit the series.
+Settings > Metadata controls series.json and comic synchronization independently.
+First setup initializes both switches; upgrades preserve existing values and
+missing settings mean off. Interactive series saves project changed shared fields
+to managed CBZ files. Interactive refresh also checks for existing discrepancies
+when the provider returns no changes. Interactive catalog refresh can defer
+a number-only collision with a verified library issue when the incoming row
+has no crosswalk, no existing provider claim and no owner. That provider row
+cannot update fields or attach an identity, and its source checkpoint does
+not advance. Contradictory IDs still abort the transaction. Scheduled and
+import catalog writes retain their strict policy. The series job inspects all supported
+shared fields. It fills missing values and replaces only aligned pre-refresh
+values that changed in the library. Agreed edition labels survive a generic
+series classification. A differing series.json value outside the old and
+refreshed values requires explicit review. Interactive issue refresh checks
+the file revision and refreshed fields. Both sync paths can complete a missing
+XML pair through the issue-only publication journal when reconciliation is
+additive and respects protected fields. One unknown embedded issue ID needs
+an existing verified issue ID, a verified parent and a unique exact match in
+a complete bounded catalog. Later finalized writes trigger a fresh comparison
+before a series exception clears, without rewriting historical job outcomes.
+Clean files are not rewritten. Metadata Sources
+shows progress and actionable exceptions, not a permanent file menu.
+This policy does not enable import, conversion or acquisition writers.
 File writes additionally require an exact XML preview and the original
 file job and receipt checks. The shared Issue editor can submit the preview
 directly on Save only for the same file revision, with no conflicts or

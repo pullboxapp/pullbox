@@ -47,9 +47,12 @@ def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_p
     catalog, path = _linked_owned_issue(db_path, folder, tmp_path, monkeypatch)
     with ZipFile(path) as archive:
         original_pages = {n: archive.read(n) for n in archive.namelist() if not n.endswith(".xml")}
-    notes = "Jack & Jill's printed <b>label</b> and literal &amp;."
+    title = "Jack & Jill's printed <b>label</b> and literal &amp;."
     with closing(sqlite3.connect(catalog)) as db, db:
-        db.execute("UPDATE gcd_issue SET notes=?, page_count=1 WHERE id=10", (notes,))
+        db.execute(
+            "UPDATE gcd_issue SET title=?, notes='Not a summary', page_count=1 WHERE id=10",
+            (title,),
+        )
     change_priority = _priority_controls(page, url, catalog)
     page.goto(f"{url}/issues/37")
     with closing(sqlite3.connect(db_path)) as db:
@@ -61,42 +64,47 @@ def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_p
         with page.expect_response("**/refresh-metadata") as refreshed:
             links.get_by_role("button", name="Refresh metadata").click()
         assert refreshed.value.ok, refreshed.value.text()
-        description = page.get_by_test_id("issue-description-section")
-        expect(description).to_contain_text(value)
-        expect(description.locator("b")).to_have_count(0)
+        subtitle = page.get_by_test_id("issue-detail-subtitle")
+        expect(subtitle).to_contain_text(value)
+        expect(subtitle.locator("b")).to_have_count(0)
+        expect(page.get_by_test_id("issue-description-section")).to_contain_text(
+            "ComicVine issue notes"
+        )
         links.get_by_text("Field Sources", exact=True).click()
         origin = links.get_by_role("row").filter(
-            has=page.get_by_role("rowheader", name="Summary", exact=True)
+            has=page.get_by_role("rowheader", name="Title", exact=True)
         )
         expect(origin.get_by_role("cell")).to_have_text(source)
-        page.get_by_role("button", name="Write file metadata", exact=True).click()
         with page.expect_response("**/metadata-editor/preview") as preview:
-            page.get_by_role("button", name="Advanced fields", exact=True).click()
+            page.get_by_role("button", name="Edit metadata", exact=True).click()
+            page.get_by_role("button", name="Review comic file", exact=True).click()
         assert preview.value.ok, preview.value.text()
-        editor = page.get_by_role("dialog", name="Write file metadata")
-        editor.get_by_role("button", name="All fields").click()
-        field = editor.get_by_role("group", name="Summary", exact=True)
+        editor = page.get_by_role("dialog", name="Edit issue metadata")
+        field = editor.get_by_role("group", name="Title", exact=True)
         expect(field.get_by_text(f"Saved source: {source}", exact=True)).to_be_visible()
-        expect(field.get_by_text(f"Library: {value}", exact=True)).to_be_visible()
+        expect(field.get_by_label("New Title", exact=True)).to_have_value(value)
         editor.get_by_role("button", name="Close", exact=True).click()
         assert legacy_snapshot(db_path, folder) == original
 
-    refresh_and_check("ComicVine issue notes", "ComicVine API")
+    refresh_and_check("Example issue", "ComicVine API")
     change_priority(True)
-    refresh_and_check(notes, "GCD Local")
-    page.get_by_role("button", name="Write file metadata", exact=True).click()
-    writer = page.get_by_role("dialog", name="Write file metadata")
-    write = writer.get_by_role("button", name="Write both metadata files")
+    refresh_and_check(title, "GCD Local")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    page.get_by_role("button", name="Review comic file", exact=True).click()
+    writer = page.get_by_role("dialog", name="Edit issue metadata")
+    writer.get_by_role("button", name="Preview file changes").click()
+    write = writer.get_by_role("button", name="Apply selected changes")
     expect(write).to_be_enabled()
     assert legacy_snapshot(db_path, folder) == original
     write.click()
-    expect(writer.get_by_text("Both metadata files are up to date.", exact=True)).to_be_visible(
+    expect(writer.get_by_text("Library and comic file saved.", exact=True)).to_be_visible(
         timeout=30000
     )
     with ZipFile(path) as archive:
         for name in ("ComicInfo.xml", "MetronInfo.xml"):
             xml = ElementTree.fromstring(archive.read(name))
-            assert xml.findtext("Summary") == notes
+            assert xml.findtext("Summary") == "ComicVine issue notes"
+            assert xml.findtext("Title" if name == "ComicInfo.xml" else "Stories/Story") == title
             assert xml.findtext("Number") == "1"
         assert {
             n: archive.read(n) for n in archive.namelist() if not n.endswith(".xml")
@@ -104,8 +112,9 @@ def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_p
     assert legacy_snapshot(db_path, folder)[1]["series.json"] == original[1]["series.json"]
     written = legacy_snapshot(db_path, folder)
     page.reload()
-    with page.expect_response("**/file-metadata/preview") as preview:
-        page.get_by_role("button", name="Write file metadata", exact=True).click()
+    with page.expect_response("**/metadata-editor/preview") as preview:
+        page.get_by_role("button", name="Edit metadata", exact=True).click()
+        page.get_by_role("button", name="Review comic file", exact=True).click()
     assert preview.value.ok, preview.value.text()
     assert preview.value.json()["unchanged"] and not preview.value.json()["conflicts"]
     assert legacy_snapshot(db_path, folder) == written

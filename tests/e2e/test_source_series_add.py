@@ -265,6 +265,7 @@ def test_rejected_add_requires_new_preview_and_does_not_double_submit(authed_pag
 
 
 @pytest.mark.parametrize("write_on_add", [False, True])
+@pytest.mark.usefixtures("sync_disabled")
 def test_real_local_search_preview_add_refresh_and_existing_owner(
     authed_page, seeded_server, monkeypatch, tmp_path, request, write_on_add
 ):
@@ -331,7 +332,7 @@ def test_real_local_search_preview_add_refresh_and_existing_owner(
         return
     assert not sidecar.exists()
     page.goto(f"{seeded_server}/settings?tab=metadata")
-    control = page.get_by_role("switch", name="Write series.json on manual refresh")
+    control = page.get_by_role("switch", name="Synchronize series.json")
     expect(control).not_to_be_checked()
     control.locator("..").click()
     save = page.get_by_role("button", name="Save refresh settings")
@@ -363,12 +364,13 @@ def test_real_local_search_preview_add_refresh_and_existing_owner(
     ):
         page.get_by_test_id("series-action-refresh").click()
     assert refreshed.value.status == 200
-    expect(
-        page.get_by_text(
-            "Library metadata saved. series.json folders: 1 updated, 0 already current, 0 not written.",
-            exact=True,
-        )
-    ).to_be_visible()
+    assert json.loads(refreshed.value.headers["x-pullbox-series-json-counts"]) == {
+        "updated": 1,
+        "current": 0,
+        "blocked": 0,
+    }
+    expect(page.get_by_text("series.json folders:", exact=False)).to_be_hidden()
+    expect(page.get_by_role("button", name="Review series.json folders")).to_be_hidden()
     assert (
         json.loads((Path(record["path"]) / "series.json").read_bytes())["pullbox"]["snapshot"][
             "values"

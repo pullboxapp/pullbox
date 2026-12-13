@@ -15,7 +15,6 @@ from pullbox.models.import_job import ImportedFile, ImportSourceType
 from pullbox.services.import_catalog_hydration import run_pending_catalog_hydration
 from pullbox.services.import_metadata_follow_up import count_failed_metadata_writes
 from tests.e2e.conftest import _run_async_blocking, _running_live_server, _seed_usage_stats_choice
-from tests.e2e.test_series_metadata_editor import _source
 from tests.integration.metadata_identity.test_import_metadata_enrichment import full_issue
 from tests.integration.metadata_identity.test_import_paired_pipeline import run_pipeline_import
 
@@ -107,16 +106,15 @@ def test_manual_edit_clears_import_follow_up(authed_page, seeded_server, tmp_pat
     card.get_by_role("link", name="Open issue").click()
     expect(page.get_by_test_id("issue-detail-page")).to_be_visible()
     detail_lookups = list(lookups)
-    page.get_by_role("button", name="Write file metadata", exact=True).click()
-    page.get_by_role("button", name="Advanced fields", exact=True).click()
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    expect(page.get_by_role("button", name="Additional file fields", exact=True)).to_be_visible()
     assert lookups == detail_lookups
-    dialog = page.get_by_role("dialog", name="Write file metadata")
-    dialog.get_by_role("button", name="All fields", exact=True).click()
-    _source(page, dialog, "Title", "ComicInfo.xml")
-    _source(page, dialog, "Catalog page count", "Enter correction")
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_role("button", name="Compare Title sources", exact=True).click()
+    dialog.get_by_role("menuitem", name="ComicInfo.xml:", exact=False).click()
     dialog.get_by_label("New Catalog page count", exact=True).fill("2")
     with page.expect_response("**/metadata-editor/preview") as preview:
-        dialog.get_by_role("button", name="Update preview", exact=True).click()
+        dialog.get_by_role("button", name="Save changes", exact=True).click()
     assert preview.value.ok, preview.value.text()
     data = preview.value.json()
     assert data["ready"], [c["key"] for c in data["conflicts"] if not c["selected"]]
@@ -124,7 +122,7 @@ def test_manual_edit_clears_import_follow_up(authed_page, seeded_server, tmp_pat
     expect(apply).to_be_enabled()
     assert managed.read_bytes() == before
     apply.click()
-    expect(dialog.get_by_text("Both metadata files are up to date.", exact=True)).to_be_visible(
+    expect(dialog.get_by_text("Library and comic file saved.", exact=True)).to_be_visible(
         timeout=30000
     )
     dialog.get_by_role("button", name="Close", exact=True).click()

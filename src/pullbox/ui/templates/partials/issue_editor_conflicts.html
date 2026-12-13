@@ -1,0 +1,54 @@
+{% macro conflict_rows(rows, issue=false) %}
+<template x-for="row in {{ rows }}" :key="row.key">
+  <fieldset class="space-y-2 min-w-0" :disabled="busy">
+    <legend class="{{ label_type }}">
+      <span x-text="row.label"></span>
+      <span class="ml-2 text-xs text-pb-success" x-show="resolved(row)">Resolved</span>
+    </legend>
+    <p class="{{ helper_type }}" x-show="row.note" x-text="row.note"></p>
+    <div class="grid gap-2 md:grid-cols-3">
+      <template x-for="option in conflictOptions(row)" :key="option.source">
+        <label class="flex items-start gap-2 rounded-lg border p-3 min-w-0 text-sm text-pb-text" :class="[selectableConflict(row, option) ? 'cursor-pointer' : 'opacity-60', selectedConflict(row) === option.source ? 'border-pb-interactive bg-pb-interactive-dim' : 'border-pb-border']">
+          <input class="checkbox-pb !rounded-full shrink-0 mt-1" type="radio" :name="'resolve-' + row.key" :value="option.source" :disabled="!selectableConflict(row, option)" :checked="selectedConflict(row) === option.source" @change="selectConflict(row, option)">
+          <span class="min-w-0">
+            <span class="{{ label_type }} block" x-text="option.source === 'library' ? 'Library' : option.source === 'combine' ? 'Combine' : option.source"></span>
+            <span class="block whitespace-pre-wrap break-words max-h-32 overflow-y-auto {{ helper_type }}" x-text="conflictValue(row, option)"></span>
+          </span>
+        </label>
+      </template>
+    </div>
+    {% if issue %}
+    <p class="{{ helper_type }}" x-show="editorDrafts['issue.' + conflictField(row)] && !row.options?.some(o => selectableConflict(row, o))">Review this value under Additional file fields below.</p>
+    <p class="{{ helper_type }}" x-show="selectedConflict(row) === 'custom'">Using your edited value.</p>
+    {% endif %}
+  </fieldset>
+</template>
+{% endmacro %}
+
+<template x-if="issueConflicts().length || filledFields().length">
+  <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-3">
+    <legend class="px-1 text-sm font-medium text-pb-warning" x-text="'Resolve metadata differences' + (issueConflicts().length ? ' (' + issueConflicts().length + ')' : '')"></legend>
+    <template x-if="filledFields().length">
+      <div class="space-y-1">
+        <h3 class="{{ label_type }}">Auto reconciled</h3>
+        <ul class="list-disc pl-5 {{ helper_type }}">
+          <template x-for="fill in filledFields()" :key="fill">
+            <li x-text="fill"></li>
+          </template>
+        </ul>
+      </div>
+    </template>
+    <template x-if="issueConflicts().length">
+      <p class="{{ helper_type }}">Select what to keep for the following fields. You must resolve these conflicts before making any additional metadata changes.</p>
+    </template>
+    {{ conflict_rows("issueConflicts()", issue=true) }}
+  </fieldset>
+</template>
+
+<template x-if="seriesConflicts().length">
+  <details open class="rounded-lg border border-pb-border p-4 space-y-3">
+    <summary class="cursor-pointer {{ label_type }}" x-text="'Series metadata (' + seriesConflicts().length + ')'"></summary>
+    <p class="{{ helper_type }}">These values differ from the library. Your choices apply only to this comic. To change the series, edit its metadata on the Series page.</p>
+    {{ conflict_rows("seriesConflicts()") }}
+  </details>
+</template>

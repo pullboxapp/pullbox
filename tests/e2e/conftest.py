@@ -1499,3 +1499,24 @@ def authed_page(page: Page, auth_session_cookie: dict[str, str]) -> Page:
     page.context.add_cookies([auth_session_cookie])
 
     return page
+
+
+@pytest.fixture
+def sync_disabled(authed_page, seeded_server):
+    """Exercise the existing-library policy without changing other module tests."""
+    page = authed_page
+    page.goto(f"{seeded_server}/settings?tab=metadata")
+
+    def configure(value):
+        saved = page.request.put(
+            f"{seeded_server}/api/v1/config",
+            data={"values": {"metadata_sync_comics": value, "series_sidecars_on_refresh": value}},
+            headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+        )
+        assert saved.ok, saved.text()
+
+    configure("false")
+    try:
+        yield
+    finally:
+        configure("true")

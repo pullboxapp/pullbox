@@ -19,7 +19,9 @@ from pullbox.api.middleware import mark_setup_complete
 from pullbox.core.config_resolver import get_int_setting, load_system_config_values
 from pullbox.core.exceptions import AuthenticationError, LoginRateLimitError
 from pullbox.core.rate_limiter import LoginRateLimiter
+from pullbox.models import Series
 from pullbox.models.audit_log import AuditEventType
+from pullbox.models.config import SystemConfig
 from pullbox.models.user import APIKey, User
 from pullbox.schemas.auth import (
     AccountUpdateRequest,
@@ -521,6 +523,11 @@ async def setup(
         raise AuthenticationError("Setup has already been completed.")
 
     user = await AuthService.create_user(session, body.username, body.password)
+    # First setup only. Upgrades and restored libraries never opt into file writes.
+    if await session.scalar(select(Series.id).limit(1)) is None:
+        for key in ("metadata_sync_comics", "series_sidecars_on_refresh"):
+            if await session.get(SystemConfig, key) is None:
+                session.add(SystemConfig(key=key, value="true", value_type="bool"))
     await session.commit()
     mark_setup_complete()
     logger.info("setup_account_created", username=user.username)

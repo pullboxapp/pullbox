@@ -1,0 +1,165 @@
+"""Resolve only real differences in the regular Issue editor."""
+
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from pullbox.database import get_session_factory
+from pullbox.schemas.metadata_credits import MetadataCredit
+from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
+from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.conftest import _run_async_blocking
+from tests.e2e.test_issue_credit_editor import credit_issue as credit_issue
+from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+pytestmark = pytest.mark.e2e
+
+INSTRUCTIONS = (
+    "Select what to keep for the following fields. "
+    "You must resolve these conflicts before making any additional metadata changes."
+)
+
+
+@pytest.mark.parametrize("roles", [True, False], ids=["overlapping-roles", "different-genres"])
+def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue, roles):
+    page = authed_page
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    factory = get_session_factory()
+
+    async def replace(credits):
+        async with factory.begin() as session:
+            old = (await read_issue_credits(session, [issue])).get(issue, ())
+            await write_issue_credits(session, {issue: credits})
+        return old
+
+    _run_async_blocking(
+        source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<PageCount>33</PageCount><Letterer>Chris</Letterer>"
+            + ("" if roles else "<Genre>Thriller</Genre>"),
+            mi_extra=""
+            if roles
+            else "<PageCount>33</PageCount><Genres><Genre>Historical</Genre></Genres>",
+        )
+    )
+    previous = _run_async_blocking(
+        replace((MetadataCredit(name="Chris", role="designer"),) if roles else ())
+    )
+    original = path.read_bytes(), path.stat().st_mtime_ns
+    try:
+        page.goto(f"{seeded_server}/issues/{issue}")
+        edit = page.get_by_role("button", name="Edit metadata", exact=True)
+        edit.click()
+        dialog = page.get_by_role("dialog", name="Edit issue metadata")
+        heading = dialog.get_by_text("Resolve metadata differences (1)", exact=True)
+        card = dialog.get_by_role("group", name="Resolve metadata differences (1)", exact=True)
+        expect(card).to_be_visible()
+        expect(card).to_have_class(re.compile(r"\bborder-pb-warning\b"))
+        expect(card.locator(":scope > legend")).to_have_class(re.compile(r"\btext-pb-warning\b"))
+        expect(card.locator("summary")).to_have_count(0)
+        expect(card.get_by_role("heading", name="Auto reconciled")).to_be_visible()
+        fills = ["Catalog page count from ComicInfo.xml"]
+        if not roles:
+            fills.append("Creator credits from ComicInfo.xml")
+        expect(card.get_by_role("listitem")).to_have_text(fills)
+        expect(card.get_by_text(INSTRUCTIONS, exact=True)).to_be_visible()
+        content = card.inner_text()
+        assert (
+            content.index("Auto reconciled") < content.index(fills[0]) < content.index(INSTRUCTIONS)
+        )
+        field = "Creator credits" if roles else "Genres"
+        status = dialog.locator("footer").get_by_role("status")
+        expect(status).to_have_text(f"The following fields require resolution: {field}.")
+        assert_no_axe_violations(
+            page, name="issue-sync-card", include=['[aria-labelledby="issue-editor-title"]']
+        )
+        expect(dialog.get_by_role("button", name="Advanced fields")).to_have_count(0)
+        more = dialog.get_by_role("button", name="Additional file fields", exact=True)
+        expect(more).to_have_attribute("aria-expanded", "false")
+        more.click()
+        additional = dialog.locator("#issue-additional-file-fields")
+        expect(additional.get_by_text("Library: Not set", exact=True)).to_have_count(0)
+        expect(additional.get_by_text("Saved source: None", exact=True).first).to_be_visible()
+        expect(heading).to_be_visible()
+        expect(
+            dialog.get_by_role("button", name="Value source for Reference links")
+        ).to_be_visible()
+        expect(dialog.get_by_role("button", name="Value source for Creator credits")).to_have_count(
+            0
+        )
+        expect(dialog.get_by_role("button", name="All fields", exact=True)).to_have_count(0)
+        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("33")
+        more.click()
+        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("33")
+        expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
+            "Chris | designer" if roles else "Chris | letterer"
+        )
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(dialog).to_be_hidden()
+        edit.click()
+        combine = dialog.get_by_role("radio", name=re.compile("^Combine"))
+        expect(combine).to_have_count(1)
+        expect(combine).not_to_be_checked()
+        save = dialog.get_by_role("button", name="Save changes", exact=True)
+        expect(save).to_be_disabled()
+        dialog.get_by_role("button", name="Keep changes in library only").click()
+        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("")
+        dialog.get_by_role("button", name="Review comic file").click()
+        expect(dialog.get_by_label("New Catalog page count", exact=True)).to_have_value("33")
+        expect(combine).not_to_be_checked()
+        combine.check()
+        expect(status).not_to_contain_text("require resolution")
+        expect(dialog.get_by_label(f"New {field}", exact=True)).to_have_value(
+            "Chris | designer, letterer" if roles else "Thriller\nHistorical"
+        )
+        expect(combine).to_be_checked()
+        expect(save).to_be_enabled()
+        dialog.get_by_label(f"New {field}", exact=True).fill("Alex | writer" if roles else "Noir")
+        expect(combine).not_to_be_checked()
+        combine.check()
+        with page.expect_response("**/metadata-editor/preview") as preview:
+            dialog.get_by_role("button", name="Save changes").click()
+        payload = preview.value.request.post_data_json
+        assert payload["edits"]["page_count"]["selection"]["source"] == "ComicInfo.xml"
+        if not roles:
+            assert payload["edits"]["credits"]["selection"]["source"] == "ComicInfo.xml"
+        expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == original
+    finally:
+        _run_async_blocking(replace(previous))
+
+
+@pytest.mark.parametrize("fill", [True, False], ids=["automatic-only", "no-differences"])
+def test_reconciliation_card_visibility(authed_page, seeded_server, credit_issue, fill):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    _run_async_blocking(
+        source(
+            get_session_factory(),
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<PageCount>33</PageCount>" if fill else "",
+        )
+    )
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_role("button", name="Additional file fields")).to_be_visible()
+    card = dialog.get_by_role("group", name=re.compile("^Resolve metadata differences"))
+    if fill:
+        expect(card).to_be_visible()
+        expect(card.get_by_role("listitem")).to_have_text(["Catalog page count from ComicInfo.xml"])
+        expect(card.get_by_text(INSTRUCTIONS)).to_have_count(0)
+    else:
+        expect(card).to_have_count(0)
+    expect(dialog.get_by_text("Filling automatically:", exact=False)).to_have_count(0)
+    expect(dialog.locator("footer")).not_to_contain_text("require resolution")

@@ -1,6 +1,6 @@
 {% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison, helper_type, label_type %}
 {% from "components/dropdown_select.html" import dropdown_select %}
-<div x-data="issueLibraryEditor({{ issue.id }}, {{ 'true' if can_edit_file_metadata else 'false' }})" data-testid="issue-library-editor">
+<div x-data="issueLibraryEditor({{ issue.id }}, {{ 'true' if can_edit_file_metadata else 'false' }}, {{ metadata_sync|default({})|tojson|forceescape }})" data-testid="issue-library-editor">
   <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="show()" @issue-editor-back.window="if ($event.detail === {{ issue.id }}) { $el.focus(); show() }">Edit metadata</button>
   {% set subtitle = issue.series.title ~ ' #' ~ issue.issue_number|issue_num(issue.issue_number_text|default(none)) %}
   {% call(slot) editor_dialog("issue", "Edit issue metadata", subtitle, close_disabled="saving") %}
@@ -9,18 +9,45 @@
       <div x-show="original && screen === 'editor'" class="space-y-4">
         {% if can_edit_file_metadata %}
         <fieldset class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-pb-border px-4 pb-3 pt-1" :disabled="busy">
-          <legend class="{{ label_type }} px-1">Save to</legend>
-          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="issue-editor-mode" value="library" x-model="mode">Library only</label>
-          <label class="flex items-center gap-2 text-sm text-pb-text"><input type="radio" class="checkbox-pb !rounded-full" name="issue-editor-mode" value="file" x-model="mode" :disabled="!file">Library and comic file</label>
+          <legend class="{{ label_type }} px-1">File synchronization</legend>
+          <p class="{{ helper_type }}" x-show="mode === 'file'">Changes sync to ComicInfo.xml and MetronInfo.xml in this comic only.</p>
+          <p class="{{ helper_type }}" x-show="mode === 'library'">{{ 'This save will update the library only.' if metadata_sync and metadata_sync.comics else 'Automatic comic file synchronization is off.' }} <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a></p>
+          <button type="button" class="btn-ghost btn-sm" x-show="mode === 'library' && file" @click="switchMode('file')">Review comic file</button>
+          <button type="button" class="btn-ghost btn-sm" x-show="canSaveLibraryInstead()" @click="switchMode('library')">Keep changes in library only</button>
           <p class="w-full {{ helper_type }}" role="status" x-show="fileBusy">Checking comic file...</p>
-          <p class="w-full text-sm text-pb-warning" x-show="fileError" x-text="fileError"></p>
+          <p class="w-full text-sm text-pb-warning" role="alert" x-show="fileError" x-text="fileError"></p>
+          <button type="button" class="btn-ghost btn-sm" x-show="fileError && !fileBusy" @click="fileError = ''; loadFile(original.revision)">Preview again</button>
+          <button type="button" class="btn-ghost btn-sm" x-show="fileChoiceCount()" @click="seriesChoices = {}; initializeFields(); syncFills()">Clear file choices</button>
         </fieldset>
+        <template x-if="mode === 'file' && file">
+          <div class="space-y-4">
+            {% include "partials/issue_editor_conflicts.html" %}
+          </div>
+        </template>
         {% else %}
         <p class="{{ helper_type }}">Library only. A managed CBZ is needed to write file metadata.</p>
         {% endif %}
+        <div class="space-y-4">
         {{ provider_comparison() }}
         {% call(place) editor_fields("issue") %}
           {% if place == "extras" %}
+          <template x-if="field.key === 'gtin' && barcodeSources().length">
+            <div class="flex flex-wrap gap-2">
+              <template x-for="key in barcodeSources()" :key="key">
+                <button type="button" class="btn-ghost btn-sm" @click="useBarcode(field, key)"
+                        :aria-pressed="drafts.gtin.source === key"
+                        :disabled="busy || locked(field) || (!projectingBarcode() && drafts.gtin.source !== 'unchanged')"
+                        x-text="'Use Metron ' + key.toUpperCase()"></button>
+              </template>
+              <p class="{{ helper_type }}" x-show="projectingBarcode()">Review the calculated GTIN before saving. This file correction is protected from refresh.</p>
+            </div>
+          </template>
+          <template x-if="field.key === 'credits' && mode === 'file' && creditHelp()">
+            <details class="{{ helper_type }}">
+              <summary class="cursor-pointer {{ label_type }}">Supported creator roles</summary>
+              <p class="mt-1" x-text="creditHelp()?.supported_credit_roles.join(', ')"></p>
+            </details>
+          </template>
           <template x-if="field.key === 'page_count' && libraryOnlyPages()">
             <p class="{{ helper_type }}" aria-live="polite">
               <span x-show="drafts.page_count.value.endsWith('?')">Uncertain count.</span>
@@ -46,35 +73,68 @@
           </template>
           {% endif %}
         {% endcall %}
+        </div>
+        {% if can_edit_file_metadata %}
+        <template x-if="mode === 'file' && editorFields().length">
+          <div class="space-y-3">
+            <button type="button" class="btn-ghost btn-sm gap-2" :aria-expanded="additionalOpen" aria-controls="issue-additional-file-fields"
+                    @click="additionalOpen = !additionalOpen" :disabled="busy">
+              <svg class="h-4 w-4 shrink-0" :class="additionalOpen && 'rotate-180'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+              Additional file fields
+            </button>
+            <div id="issue-additional-file-fields" :hidden="!additionalOpen">
+              <template x-if="additionalOpen">
+                <div class="grid items-start gap-4 md:grid-cols-2">
+                  {% with additional_only=true %}{% include "partials/issue_editor_fields.html" %}{% endwith %}
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
+        {% endif %}
       </div>
       {% if can_edit_file_metadata %}
-      <div x-show="screen === 'preview'" class="space-y-4">
+      <template x-if="screen === 'preview'"><div class="space-y-4">
         <h3 class="{{ label_type }} break-all" x-text="preview?.file_name"></h3>
+        <p class="text-sm text-pb-warning" x-show="preview?.converts_to_cbz">This managed file will be converted to CBZ with both reconciled XML files. Its original is saved in your configured library trash directory.</p>
         <template x-if="preview?.rating_confirmation">
           <div class="space-y-2 text-sm text-pb-text rounded-lg border border-pb-border p-4">
-            <p class="text-pb-warning">MetronInfo uses Adult for sexual content, not just an age limit. Confirm that both ratings fit this issue, or go back and choose Library only.</p>
+            <p class="text-pb-warning">MetronInfo uses Adult for sexual content, not just an age limit. Confirm that both ratings fit this issue, or go back and choose Keep changes in library only.</p>
             <p x-text="'ComicInfo.xml: ' + fileRatings()?.[0]"></p>
             <p x-text="'MetronInfo.xml: ' + fileRatings()?.[1]"></p>
           </div>
         </template>
         <p class="text-sm text-pb-warning" role="status" x-text="reviewReason()"></p>
+        <template x-if="review?.series_choices">
+          <div class="rounded-lg border border-pb-border p-3 space-y-2">
+            <p class="{{ label_type }}" >Shared series will stay unchanged.</p>
+            <template x-for="row in seriesConflicts().filter(row => review.series_choices[row.key])" :key="row.key">
+              <p class="{{ helper_type }}" x-text="row.label + ': ' + conflictValue(row, row.options.find(o => o.source === review.series_choices[row.key]))"></p>
+            </template>
+            <p class="{{ helper_type }}">Other comics and series.json stay unchanged.</p>
+          </div>
+        </template>
+        <p class="{{ helper_type }}" x-show="preview?.unchanged && !preview?.editor_changed">Both metadata files already match. No file rewrite is needed.</p>
         <template x-for="field in changes()" :key="field.key">
-          <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + (drafts[field.key]?.value || 'Empty') + (locked(field) ? ' (protected)' : ' (unlocked)')"></p>
+          <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + previewValue(field) + (locked(field) || (field.key === 'gtin' && projectingBarcode()) ? ' (protected)' : ' (unlocked)')"></p>
+        </template>
+        <template x-for="field in checkedEditorFields()" :key="field.key">
+          <p class="text-sm text-pb-text whitespace-pre-wrap break-words" x-text="field.label + ': ' + (editorValueLabel(field, field.proposed) || 'Empty')"></p>
         </template>
         <template x-for="conflict in (preview?.conflicts || []).filter(row => !row.selected)" :key="conflict.key">
           <p class="{{ helper_type }}" x-text="conflict.label + (conflict.note ? ': ' + conflict.note : '')"></p>
         </template>
         {% include "partials/issue_metadata_xml_changes.html" %}
-      </div>
+      </div></template>
       {% endif %}
     {% else %}
       <p class="w-full text-sm text-pb-error" role="alert" x-show="error" x-text="error" x-cloak></p>
-      <p class="text-sm text-pb-text-sec grow" role="status" x-show="original" x-text="changeLabel(changes().length)"></p>
+      <p class="text-sm text-pb-text-sec grow" role="status" x-show="original" x-text="changeStatus()"></p>
       <button type="button" class="btn-ghost ml-auto" @click="close()" :disabled="saving">Close</button>
-      <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : 'Save changes'"></button>
+      <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : syncOnly() ? 'Preview file changes' : 'Save changes'"></button>
       {% if can_edit_file_metadata %}
       <button type="button" class="btn-ghost" x-show="screen === 'preview'" @click="showEditor()">Back</button>
-      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="busy || !preview?.ready || !preview?.editor_changed" @click="apply()" x-text="preview?.rating_confirmation ? 'Confirm adult ratings and apply' : 'Apply selected changes'"></button>
+      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="preview?.rating_confirmation ? 'Confirm adult ratings and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>
       {% endif %}
     {% endif %}
   {% endcall %}

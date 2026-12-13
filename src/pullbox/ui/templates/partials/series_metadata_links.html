@@ -12,20 +12,43 @@
       </div>
     {% else %}
       {% include "partials/series_metadata_editor.html" %}
-      {% include "partials/series_metadata_propagation.html" %}
-      {% include "partials/series_sidecar.html" %}
       <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable">Link provider</button>
+      <button
+    data-testid="series-action-refresh"
+    @click="refreshMetadata()"
+    :disabled="refreshing || metadataSyncing"
+    :aria-disabled="metadataSyncing ? 'true' : 'false'"
+    :title="metadataSyncing ? 'Initial metadata sync is in progress' : ''"
+    {% if metadata_syncing %}disabled aria-disabled="true" title="Initial metadata sync is in progress"{% endif %}
+    type="button" class="btn-primary btn-sm"
+  >
+    <span x-show="!refreshing" class="flex items-center gap-1.5">
+      <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992V4.356m-1.636 12.728a9 9 0 11-2.287-9.051L21 8.25" />
+      </svg>
+      <span x-text="metadataSyncing ? 'Metadata syncing...' : 'Refresh metadata'">{% if metadata_syncing %}Metadata syncing...{% else %}Refresh metadata{% endif %}</span>
+    </span>
+    <span x-show="refreshing" x-cloak class="flex items-center gap-1.5">
+      <svg class="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+      </svg>
+      Refreshing...
+    </span>
+  </button>
     {% endif %}
   {% endcall %}
+  {% include "partials/series_metadata_propagation.html" %}
+  {% include "partials/series_sidecar.html" %}
   {% include "partials/metadata_links_read_error.html" %}
   <div role="status" class="space-y-1 text-sm text-pb-text" x-show="refreshSourceNotices.length" x-cloak>
     <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
     <template x-for="notice in refreshSourceNotices" :key="notice"><p x-text="notice"></p></template>
     <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>
   </div>
-  <div class="flex flex-wrap items-center gap-2" x-show="sidecarNotice()" x-cloak>
-    <p class="text-sm text-pb-text" role="status" x-text="sidecarNotice()"></p>
-    <button type="button" class="btn-ghost btn-sm" x-show="sidecarOutcome === 'review'" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>
+  <div class="flex flex-wrap items-center gap-2" x-show="sidecarOutcome === 'review'" x-cloak>
+    <p class="text-sm text-pb-text" role="status" x-text="sidecarOutcome === 'review' ? sidecarNotice() : ''"></p>
+    <button type="button" class="btn-ghost btn-sm" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>
   </div>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>

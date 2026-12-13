@@ -151,13 +151,24 @@ catalog read into a detail request per issue during normal navigation.
    choose GCD Local (even if the text matches), then save and reopen. The
    saved source must be GCD Local, not Custom. A lock-only change must retain
    that origin. A typed correction must not claim the provider supplied it.
-3. On a disposable managed CBZ, choose Library and comic file. An expected
+3. On a disposable managed CBZ, enable Synchronize comic files in Settings. An expected
    change should proceed after validation without a second confirmation.
    A changed file, a conflict or extra differences must stop for review.
    Back preserves the draft. A stale library revision rejects the write.
-4. Open Write file metadata. Advanced fields starts closed. Collapsing it
+4. Resolve an embedded series difference in Edit metadata. Check that the
+   shared series, sibling comics and series.json stay unchanged. Then save
+   a shared title from the Series editor with both switches enabled. Confirm
+   matching comics and managed series.json synchronize; divergent comic values
+   require explicit review.
+   **Additional file fields** starts closed and must not repeat the regular
+   issue fields or hide outstanding decisions. Collapsing it
    must not let hidden draft choices leak into an ordinary write. Import
    follow-up and recovery retain their existing confirmation steps.
+5. Refresh an unchanged series and issue. Check that clean files keep their
+   timestamps and Metadata Sources has no file menu. Change a title externally
+   in a test comic or series.json and repeat. Review must be available for the
+   discrepancy without overwriting the file. A subsequent clean refresh must
+   clear the notice.
 
 ### M2 content ratings
 

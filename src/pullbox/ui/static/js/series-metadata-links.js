@@ -88,7 +88,7 @@ function metadataEntityLinks(kind, localId) {
     busy: false, error: "", message: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
     results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
-    generation: 0, disposed: false, linking: false, refreshing: false,
+    generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
     origins: [], canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
     init: function () { this.load(); },
     destroy: function () { this.disposed = true; this.generation += 1; },
@@ -297,9 +297,9 @@ function metadataEntityLinks(kind, localId) {
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { this.busy = false; this.linking = false; }
     },
-    refreshMetadata: async function () {
-      if (this.refreshing || this.loading || this.linksUnavailable || !this.canRefresh) return;
-      this.refreshing = true;
+    refreshIssueMetadata: async function () {
+      if (this.refreshingIssue || this.loading || this.linksUnavailable || !this.canRefresh) return;
+      this.refreshingIssue = true;
       this.message = "";
       this.error = "";
       try {
@@ -311,9 +311,13 @@ function metadataEntityLinks(kind, localId) {
         await this.load();
         this.message = result.outcomes.length
           ? ["Metadata refreshed with available providers."].concat(result.notices || []).join(" ")
-          : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
+          : result.file_sync ? "Issue metadata refreshed." : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
+        this.syncReview = result.file_sync === "review";
+        if (result.file_sync) {
+          window.dispatchEvent(new CustomEvent("issue-sync-result", {detail:{id:localId, state:result.file_sync}}));
+        }
       } catch (error) { if (!this.disposed) this.error = error.message; }
-      finally { if (!this.disposed) this.refreshing = false; }
+      finally { if (!this.disposed) this.refreshingIssue = false; }
     },
     originLabel: function (origin) {
       var labels = { comicvine_local: "ComicVine Local", comicvine_api: "ComicVine API", metron_api: "Metron", gcd_local: "GCD Local", gcd_api_v2: "GCD API" };

@@ -14,7 +14,13 @@ pytestmark = pytest.mark.e2e
 def test_preview_selection_progress_and_modal_bounds(authed_page, live_server, theme, width):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 800})
-    state = {"job": None}
+    state = {
+        "job": {"id": "c" * 32, "state": "FAILED", "percent": 100},
+        "mode": "sync",
+        "counts": {"attention": 1},
+        "fields": [],
+        "targets": [],
+    }
     writes = []
     page.route("**/api/v1/series/1/metadata-propagation/job*", lambda r: r.fulfill(json=state))
 
@@ -82,7 +88,7 @@ def test_preview_selection_progress_and_modal_bounds(authed_page, live_server, t
     page.route("**/api/v1/series/1/metadata-propagation/write", write)
     page.goto(live_server + "/series/1")
     page.evaluate("theme => applyTheme(theme)", theme)
-    page.get_by_role("button", name="Update comic metadata", exact=True).click()
+    page.get_by_role("button", name="Review comic files", exact=True).click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     expect(dialog).to_be_visible()
     expect(dialog.get_by_role("checkbox", name="Total volumes", exact=True)).not_to_be_checked()
@@ -122,7 +128,7 @@ def test_preview_selection_progress_and_modal_bounds(authed_page, live_server, t
     )
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).not_to_be_visible()
-    expect(page.get_by_role("button", name="Update comic metadata", exact=True)).to_be_focused()
+    expect(page.get_by_role("button", name="Edit metadata", exact=True)).to_be_focused()
 
 
 def test_protected_title_opens_series_editor_without_writing_or_reusing_preview(
@@ -154,7 +160,7 @@ def test_protected_title_opens_series_editor_without_writing_or_reusing_preview(
         lambda r: writes.append(r.url) if r.method == "POST" and r.url.endswith("/write") else None,
     )
     page.goto(live_server + "/series/1")
-    opener = page.get_by_role("button", name="Update comic metadata", exact=True)
+    opener = page.get_by_role("button", name="Review comic files", exact=True)
     opener.click()
     dialog = page.get_by_role("dialog", name="Update series comic metadata")
     blocked = dialog.get_by_role("article").filter(has_text="Issue 3")
@@ -173,3 +179,53 @@ def test_protected_title_opens_series_editor_without_writing_or_reusing_preview(
     expect(dialog.get_by_role("button", name="Preview comic files")).to_be_enabled()
     expect(dialog.get_by_role("button", name="Update 1 selected file")).not_to_be_visible()
     assert not writes
+
+
+def test_series_refresh_surfaces_only_unresolved_comic_work(authed_page, seeded_server):
+    page = authed_page
+    state = {
+        "job": {"id": "a" * 32, "state": "COMPLETED", "percent": 100},
+        "mode": "sync",
+        "fields": ["title"],
+        "counts": {"current": 1},
+        "targets": [],
+    }
+    page.route(
+        "**/api/v1/series/1/metadata-propagation/job*", lambda route: route.fulfill(json=state)
+    )
+    page.route(
+        "**/api/v1/series/1/refresh",
+        lambda route: route.fulfill(json={"id": 1}, headers={"X-Pullbox-Series-Json": "current"}),
+    )
+    page.goto(f"{seeded_server}/series/1")
+    card = page.get_by_test_id("series-metadata-links")
+    review = card.get_by_role("button", name="Review comic files", exact=True)
+    expect(card.locator("summary").filter(has_text="File synchronization")).to_have_count(0)
+    expect(review).to_be_hidden()
+    expect(card.get_by_role("button", name="Review series.json", exact=True)).to_have_count(0)
+    state.update(
+        {
+            "counts": {"attention": 1},
+            "targets": [
+                {
+                    "issue_id": 1,
+                    "label": "Issue 1",
+                    "outcome": "attention",
+                    "reason": "Different title",
+                }
+            ],
+        }
+    )
+    with page.expect_navigation():
+        page.get_by_test_id("series-action-refresh").click()
+    review.click()
+    dialog = page.get_by_role("dialog", name="Update series comic metadata")
+    expect(dialog.get_by_text("Different title")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Update 1 selected file")).to_be_hidden()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    state.update({"counts": {"current": 1}, "targets": []})
+    with page.expect_navigation():
+        page.get_by_test_id("series-action-refresh").click()
+    expect(review).to_be_hidden()
+    expect(card.get_by_text("already current", exact=False)).to_be_hidden()
+    expect(card.get_by_text("already up to date", exact=False)).to_be_hidden()
