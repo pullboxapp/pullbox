@@ -460,6 +460,7 @@ async def load_post_processing_history_context(
         .offset(offset)
     )
     history_items = list(history_result.unique().scalars().all())
+    from pullbox.services.download_publication_recovery import pending_download_publications
     from pullbox.services.post_processing_metadata_review import has_download_metadata_review
     from pullbox.services.post_processing_size_approval import size_approval_details
 
@@ -477,6 +478,7 @@ async def load_post_processing_history_context(
         "history_items": history_items,
         "history_id": history_id,
         "size_approvals": size_approvals,
+        "publication_recoveries": await pending_download_publications(session, history_items),
         "direct_metadata_reviews": await pending_direct_metadata_reviews(session, history_items),
         "metadata_reviews": {
             item.id for item in history_items if has_download_metadata_review(item)

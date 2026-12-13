@@ -7,7 +7,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.core.acquisition import AcquisitionProtocol
-from pullbox.core.exceptions import NotFoundError, ProviderError
+from pullbox.core.exceptions import NotFoundError, ProviderError, ValidationError
 from pullbox.models.blocklist import BlocklistReason
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
@@ -42,6 +42,10 @@ from pullbox.services.direct_acquisition_switch import (
 from pullbox.services.download_history_classification import (
     download_history_clause,
     post_processing_history_clause,
+)
+from pullbox.services.download_publication_recovery import (
+    finish_download_publication,
+    pending_download_publications,
 )
 from pullbox.services.issue_file_metadata import file_metadata_error
 from pullbox.services.post_processing_metadata_review import (
@@ -523,6 +527,11 @@ async def retry_post_processing(
             detail="Only failed post-processing items can be retried.",
         )
 
+    if await pending_download_publications(session, [download]):
+        raise HTTPException(
+            status_code=409,
+            detail="Choose Finish recovery in Post-processing History to verify the library copy.",
+        )
     download.state = DownloadState.COMPLETED
     download.post_processing_size_approval = None
     download.post_processing_claim_token = None
@@ -536,6 +545,29 @@ async def retry_post_processing(
 
     logger.info("post_processing_retry_triggered", download_id=download_id)
     return {"status": "queued"}
+
+
+@router.post("/{download_id}/finish-recovery")
+async def finish_post_processing_recovery(
+    download_id: int, _user: InteractiveOperatorUser, session: DbSession
+) -> dict[str, str]:
+    """Finish an already-written, verified download without retrying the transfer."""
+    try:
+        await finish_download_publication(session, download_id)
+        await session.commit()
+    except (ValueError, OSError, ValidationError) as exc:
+        logger.info(
+            "post_processing_recovery_blocked",
+            download_id=download_id,
+            reason=getattr(exc, "code", type(exc).__name__),
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="Could not verify the saved download and its library copy. Reload History "
+            "and check the issue's file path and provider links. No file was changed.",
+        ) from exc
+    logger.info("post_processing_recovery_finished", download_id=download_id)
+    return {"status": "imported"}
 
 
 @router.post("/{download_id}/allow-size-and-process")

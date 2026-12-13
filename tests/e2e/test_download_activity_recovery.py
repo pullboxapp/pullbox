@@ -169,6 +169,65 @@ def test_activity_view_opens_history_and_confirms_recovery(
         _run_async_blocking(cleanup())
 
 
+def test_finish_recovery_verifies_existing_copy_in_history(authed_page, seeded_server, tmp_path):
+    from pullbox.models import LibraryFile, LibraryRoot
+    from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication
+    from tests.integration.metadata_identity.test_download_publication_recovery import (
+        interrupted_download,
+    )
+
+    async def seed():
+        return await interrupted_download(get_session_factory(), tmp_path)
+
+    download_id, path, plan = _run_async_blocking(seed())
+    before = path.stat(), path.read_bytes()
+    page = authed_page
+    try:
+        page.goto(f"{seeded_server}/post-processing?tab=history&history_id={download_id}")
+        row = page.locator(f"#pp-history-item-{download_id}")
+        action = row.get_by_role("button", name="Finish recovery")
+        action.click()
+        dialog = page.get_by_role("dialog", name="Finish recovery")
+        expect(dialog).to_contain_text("No comic will be downloaded or rewritten.")
+        dialog.get_by_role("button", name="Cancel").click()
+        action.click()
+        with page.expect_response(
+            lambda response: response.url.endswith("/finish-recovery")
+        ) as result:
+            dialog.get_by_role("button", name="Finish recovery").click()
+        assert result.value.status == 200
+        expect(row).to_contain_text("Imported")
+        expect(action).to_have_count(0)
+        assert (path.stat(), path.read_bytes()) == before
+    finally:
+
+        async def cleanup():
+            binding = plan.target.binding
+            async with get_session_factory().begin() as session:
+                await session.execute(
+                    delete(OperationProgress).where(
+                        OperationProgress.operation_type == Kind.POST_PROCESSING,
+                        OperationProgress.operation_key == str(download_id),
+                    )
+                )
+                await session.execute(
+                    delete(ArchiveMetadataPublication).where(
+                        ArchiveMetadataPublication.library_file_id == binding.library_file_id
+                    )
+                )
+                await session.execute(
+                    delete(LibraryFile).where(LibraryFile.id == binding.library_file_id)
+                )
+                await session.execute(
+                    delete(Series).where(Series.id == binding.metadata.series.local_id)
+                )
+                await session.execute(
+                    delete(LibraryRoot).where(LibraryRoot.id == binding.library_root_id)
+                )
+
+        _run_async_blocking(cleanup())
+
+
 def test_direct_history_review_uses_intervention_without_retry(
     authed_page, live_server, seeded_server
 ):

@@ -100,6 +100,15 @@ reports intentional preservation separately from work needing repair. Previews,
 no-ops and failed writes do not claim a completed edit. An unfinished publication
 preserves its target and parent until recovery establishes its outcome.
 
+For failed download-client handoffs with an existing paired publication,
+**Post-processing History > Finish recovery** verifies the registered managed
+copy against the output SHA-256. A filesystem remount may change inode numbers,
+but the path, root, issue, verified identities, size, mtime and mode must still
+match. New verified links are allowed. Recovery rechecks the current file under
+the publication lock, records file evidence and finishes the download together.
+It never republishes the archive, replays historical metadata, touches the
+download source or writes the sidecar. Mismatches keep the reservation.
+
 Tests cover selected scope, stale approvals, explicit selection, CSRF, protected
 files, page preservation, no-op previews, journal recovery without rewriting,
 SQLite/PostgreSQL parity, theme/mobile modal bounds and visible progress.

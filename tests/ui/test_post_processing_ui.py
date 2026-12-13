@@ -527,6 +527,53 @@ class TestPostProcessingPage:
             assert 'aria-label="Allow once and process"' in response.text
             assert "Move failed: disk full" not in response.text
 
+    async def test_retained_publication_has_its_own_recovery_action(
+        self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession], tmp_path
+    ) -> None:
+        from tests.integration.metadata_identity.test_download_publication_recovery import (
+            interrupted_download,
+        )
+
+        download_id, path, plan = await interrupted_download(_db_factory, tmp_path)
+        other = await _seed_download(
+            _db_factory,
+            plan.target.binding.metadata.issues[0].local_id,
+            DownloadState.FAILED,
+            downloaded_path="/Downloads/other.cbz",
+            final_path=str(path),
+            error_message="A previous file operation needs review.",
+        )
+        for url in ("/post-processing?tab=history", "/htmx/post-processing/history"):
+            response = await client.get(url)
+            assert response.status_code == 200
+            assert f'data-testid="pp-history-recover-{download_id}"' in response.text
+            assert 'aria-label="Finish recovery"' in response.text
+            assert f'data-testid="pp-history-retry-{download_id}"' not in response.text
+            assert f'data-testid="pp-history-retry-{other}"' in response.text
+            assert f'data-testid="pp-history-recover-{other}"' not in response.text
+        base = f"/api/v1/downloads/{download_id}"
+        assert (await client.post(base + "/retry-processing")).status_code == 409
+        assert (await client.post(base + "/finish-recovery")).status_code == 401
+        from sqlalchemy import select
+
+        from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+
+        async with _db_factory() as session:
+            user = await session.scalar(select(User))
+            assert user is not None
+            token = AuthService.create_session_token(user.id, user.session_version)
+        csrf = AuthService.get_csrf_token_from_session(token)
+        assert csrf
+        client.headers.pop("X-Api-Key")
+        client.cookies.set(SESSION_COOKIE_NAME, token)
+        headers = {"X-CSRF-Token": csrf}
+        response = await client.post(base + "/finish-recovery", headers=headers)
+        assert response.status_code == 200, response.text
+        assert (await client.post(base + "/finish-recovery", headers=headers)).status_code == 409
+        history = await client.get(f"/post-processing?tab=history&history_id={download_id}")
+        assert "Imported" in history.text
+        assert f'data-testid="pp-history-recover-{download_id}"' not in history.text
+
     async def test_failed_metadata_handoff_offers_review_on_the_saved_copy(
         self, client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
     ) -> None:

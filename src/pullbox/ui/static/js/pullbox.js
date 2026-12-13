@@ -16387,9 +16387,23 @@ function postProcessingPage(config) {
     },
 
     retryProcessing: function (id, btn, sizeReview) {
+      return this.processFailedDownload(id, btn, sizeReview ? "/allow-size-and-process" : "/retry-processing", sizeReview);
+    },
+
+    finishRecovery: function (id, btn) {
+      var self = this;
+      pbConfirm({
+        title: "Finish recovery",
+        message: btn.dataset.releaseTitle + "\nVerify the library copy and mark this download imported only if it matches the saved metadata write. No comic will be downloaded or rewritten.",
+        confirmText: "Finish recovery",
+      }).then(function (ok) {
+        if (ok) self.processFailedDownload(id, btn, "/finish-recovery");
+      });
+    },
+
+    processFailedDownload: function (id, btn, action, sizeReview) {
       var self = this;
       btn.disabled = true;
-      var action = sizeReview ? "/allow-size-and-process" : "/retry-processing";
       var headers = { "X-CSRF-Token": self.csrfToken() };
       if (sizeReview) headers["Content-Type"] = "application/json";
       fetch("/api/v1/downloads/" + id + action, {
@@ -16409,6 +16423,11 @@ function postProcessingPage(config) {
                   data.detail || (data.error && data.error.message) || "Retry failed"
                 );
               });
+          }
+          if (action === "/finish-recovery") {
+            self.dispatchToast("Library copy verified. Download marked imported.", "success");
+            self.refreshPanels();
+            return;
           }
           self.dispatchToast("Re-queued for processing.", "success");
           self.refreshContent("/post-processing?tab=queue");

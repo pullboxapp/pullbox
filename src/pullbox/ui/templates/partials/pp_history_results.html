@@ -123,7 +123,22 @@
                       <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/>
                     </svg>
                   </button>
-                  {% if dl.id in metadata_reviews or dl.id in direct_metadata_reviews %}
+                  {% if dl.id in publication_recoveries %}
+                  <button
+                    @click="finishRecovery({{ dl.id }}, $el)"
+                    data-testid="pp-history-recover-{{ dl.id }}"
+                    data-release-title="{{ dl.title }}"
+                    class="downloads-action-btn is-warn"
+                    data-tip="Finish recovery"
+                    data-tip-pos="left"
+                    aria-label="Finish recovery"
+                    type="button"
+                  >
+                    <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M22 11.08V12a10 10 0 1 1-5.93-9.14M22 4 12 14.01l-3-3"/>
+                    </svg>
+                  </button>
+                  {% elif dl.id in metadata_reviews or dl.id in direct_metadata_reviews %}
                   <button
                     {% if dl.id in direct_metadata_reviews %}
                     @click="$dispatch('review-direct-metadata', { pendingId: {{ direct_metadata_reviews[dl.id] }} })"
@@ -142,7 +157,7 @@
                     </svg>
                   </button>
                   {% endif %}
-                  {% if dl.id in size_approvals %}
+                  {% if dl.id in size_approvals and dl.id not in publication_recoveries %}
                   {% set expanded_bytes, limit_bytes = size_approvals[dl.id] %}
                   <button
                     @click="allowSizeAndProcess({{ dl.id }}, $el)"
@@ -161,7 +176,7 @@
                     </svg>
                   </button>
                   {% endif %}
-                  {% if dl.id not in direct_metadata_reviews %}
+                  {% if dl.id not in direct_metadata_reviews and dl.id not in publication_recoveries %}
                   <button
                     @click="retryProcessing({{ dl.id }}, $el)"
                     data-testid="pp-history-retry-{{ dl.id }}"
@@ -219,7 +234,7 @@
                   <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z"/>
                   </svg>
-                  <span>{% if dl.id in direct_metadata_reviews %}{{ dl.error_message|replace("Review file metadata on the issue, then retry this direct acquisition.", "Choose Review metadata to finish recovery. No new download is needed.") }}{% else %}{{ dl.error_message }}{% endif %}</span>
+                  <span>{% if dl.id in publication_recoveries %}The metadata write was not confirmed. Choose Finish recovery to verify the existing library copy without downloading or rewriting it.{% elif dl.id in direct_metadata_reviews %}{{ dl.error_message|replace("Review file metadata on the issue, then retry this direct acquisition.", "Choose Review metadata to finish recovery. No new download is needed.") }}{% else %}{{ dl.error_message }}{% endif %}</span>
                 </div>
               </td>
             </tr>

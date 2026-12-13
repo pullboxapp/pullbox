@@ -141,24 +141,8 @@ async def finalize_archive_publication(
             await apply_bound_archive_metadata(
                 session, plan.target.binding, plan.series, plan.issue, issue_only=plan.issue_only
             )
-        file = await session.get(LibraryFile, plan.target.binding.library_file_id)
-        assert file is not None
         assert inspection.fingerprint is not None
-        file.file_size = inspection.fingerprint[2]
-        file.file_modified_at = modified_at
-        file.file_hash = plan.output_digest
-        file.has_comicinfo = True
-        if plan.propagation_fields is None and "download_metadata_preserved" in (
-            file.naming_snapshot or {}
-        ):
-            # A complete pair was verified; a partial series-field edit is not that proof.
-            snapshot = dict(file.naming_snapshot)
-            del snapshot["download_metadata_preserved"]
-            file.naming_snapshot = snapshot
-        if plan.import_owner is None:
-            await record_post_import_edit(
-                session, file.id, kind="metadata", operation_id=receipt.operation_id
-            )
+        await record_verified_archive_file(session, receipt, modified_at)
         await acknowledge_import_archive_publication(session, receipt)
         await session.flush()
         await _file_work(lambda stop: _check_output(receipt, inspection))
@@ -168,3 +152,28 @@ async def finalize_archive_publication(
         row.active_path_key = None
         await session.flush()
         return _receipt(row)
+
+
+async def record_verified_archive_file(
+    session: AsyncSession, receipt: ArchivePublicationReceipt, modified_at: datetime
+) -> None:
+    """Record an exact published output without replaying its descriptive metadata."""
+    plan = receipt.plan
+    file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+    if file is None:
+        raise ArchivePublicationError("publication_changed")
+    file.file_size = plan.stage_fingerprint[2]
+    file.file_modified_at = modified_at
+    file.file_hash = plan.output_digest
+    file.has_comicinfo = True
+    if plan.propagation_fields is None and "download_metadata_preserved" in (
+        file.naming_snapshot or {}
+    ):
+        # A complete pair was verified; a partial series-field edit is not that proof.
+        snapshot = dict(file.naming_snapshot)
+        del snapshot["download_metadata_preserved"]
+        file.naming_snapshot = snapshot
+    if plan.import_owner is None:
+        await record_post_import_edit(
+            session, file.id, kind="metadata", operation_id=receipt.operation_id
+        )
