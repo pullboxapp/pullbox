@@ -59,17 +59,62 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "credits", label: "Creator credits", input_type: "textarea", max_length: 200000,
       reason: "Enter one creator per line as Name | Role."},
   ];
+  const additional = [
+    {key: "scan_information", label: "Scan information", input_type: "textarea"},
+    {key: "community_rating", label: "Community rating", input_type: "text", decimal: true,
+      reason: "Enter a score from 0 to 5 with up to two decimal places."},
+    ...[["characters", "Characters"], ["teams", "Teams"], ["locations", "Locations"],
+        ["story_titles", "Story titles"], ["reprints", "Reprints"]].map(([key, label]) => ({
+      key, label, input_type: "textarea", reason: "One entry per line.",
+    })),
+    {key: "web_links", label: "Reference links", input_type: "links", row: "link"},
+    {key: "universes", label: "Universes", input_type: "universes", row: "universe"},
+    {key: "story_arcs", label: "Embedded story arcs", input_type: "arcs", row: "arc",
+      reason: "These entries do not change your library reading order."},
+  ];
+  const extraKeys = new Set(additional.map(field => field.key));
+  // Do not compare or parse the formatted labels. Parentheses are valid in names.
+  const rowSignature = (field, rows) => JSON.stringify(rows.map(row => {
+    if (field.row === "link") return [row.url || "", !!row.primary];
+    return [row.name || "", String(row.position ?? row.designation ?? "")];
+  }));
   return {
     ...xml,
     ...controls,
+    rowsFor(field, rows) {
+      const entries = rows?.length ? rows : [{}];
+      return entries.map(row => this[field.row + "Row"](row));
+    },
+    rowValues(field, rows) {
+      if (field.row === "arc") return this.arcValues(rows);
+      if (field.row === "universe") return this.universeValues(rows);
+      if (rows.some(row => !row.url.trim())) throw new Error("Enter a URL for each reference link.");
+      return rows.map(row => ({url: row.url.trim(), primary: row.primary}));
+    },
+    choose(field, option) {
+      if (field.row) option = {...option, value: this.rowsFor(field, option.rows)};
+      controls.choose.call(this, field, option);
+    },
+    updateRows(field) {
+      const draft = this.drafts[field.key];
+      const rows = draft.value;
+      const saved = this.original.structured?.[field.key] || [];
+      const empty = !rows.length || (rows.length === 1 && !rows[0].url && !rows[0].primary
+        && !rows[0].name && !rows[0].position && !rows[0].designation);
+      draft.source = empty ? (saved.length ? "clear" : "unchanged")
+        : rowSignature(field, rows) === rowSignature(field, saved) ? "unchanged" : "custom";
+      draft.selection = draft.selectionLabel = null;
+    },
     initialDraft(field) {
       const draft = controls.initialDraft.call(this, field);
+      if (field.row) draft.value = this.rowsFor(field, this.original.structured?.[field.key]);
       if (field.key === "content_rating") {
         draft.classification = this.original.confirmed_classification || "auto";
       }
       return draft;
     },
     directEdit(field, badNumber = false) {
+      if (field.row) return this.updateRows(field);
       controls.directEdit.call(this, field, badNumber);
       if (["isbn", "upc"].includes(field.key) && this.drafts.gtin?.source === field.key && !this.drafts[field.key].value)
         this.drafts.gtin = this.initialDraft(this.fields().find(f => f.key === "gtin"));
@@ -108,12 +153,12 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.file = null; this.fileBusy = false; this.fileError = ""; this.mode = managed && sync.comics ? "file" : "library";
       this.preview = null; this.review = null;
       this.seriesChoices = {};
-      this.additionalOpen = false; this.editorDrafts = {}; this.choicesDirty = false;
+      this.additionalOpen = false; this.choicesDirty = false;
     },
     dismiss() { this.dismissEditor(); },
     showEditor() { this.review = null; this.preview = this.file; this.navigate("editor"); },
     canSaveLibraryInstead() {
-      return this.mode === "file" && !this.busy && !this.fileBusy && !this.fileChoiceCount() && !this.projectingBarcode()
+      return this.mode === "file" && !this.busy && !this.fileBusy && !this.fileChoiceCount() && !this.projectingBarcode() && !this.changes().some(f => f.xmlRating)
         && (this.fileError || this.file?.conflicts?.length || this.file?.converts_to_cbz
           || this.file?.rating_confirmation || this.preview?.rating_confirmation || this.error);
     },
@@ -148,8 +193,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         .map(field => field.label + " from " + this.drafts[field.key].selectionLabel);
     },
     switchMode(mode) {
-      this.additionalOpen = false;
       this.mode = mode;
+      this.initRating();
       this.error = "";
       this.syncFills();
     },
@@ -182,8 +227,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (row.key.startsWith("series.")) return this.seriesChoices[row.key];
       const key = this.conflictField(row);
       const draft = this.drafts[key];
-      const extra = this.editorDrafts["issue." + key];
-      if (extra?.selected) return extra.source;
       if (draft?.combined) return "combine";
       return draft?.selection?.source || draft?.source;
     },
@@ -195,14 +238,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       }
       const key = this.conflictField(row);
       const field = this.fields().find(f => f.key === key);
-      if (!field) {
-        const draft = this.editorDrafts["issue." + key];
-        if (draft && this.selectableConflict(row, option)) {
-          draft.selected = true;
-          draft.source = option.source;
-        }
-        return;
-      }
+      if (!field) return;
       const draft = this.drafts[key];
       if (option.source === "library") {
         this.drafts[key] = {...this.initialDraft(field), protection: draft.protection,
@@ -220,7 +256,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     directEditFromSource(field, option) {
       const draft = this.drafts[field.key];
-      draft.value = option.value;
+      draft.value = field.row ? this.rowsFor(field, option.rows) : option.value;
       this.directEdit(field);
       draft.source = "custom"; draft.selection = option.selection; draft.selectionLabel = option.label;
     },
@@ -229,10 +265,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (row.key.startsWith("series.")) return true;
       const key = this.conflictField(row);
       const field = this.fields().find(f => f.key === key);
-      if (!field) {
-        const xmlField = this.file?.editor_fields?.find(f => f.key === "issue." + key);
-        return xmlField?.editable && this.editorOptions(xmlField).some(o => o.value === option.source);
-      }
+      if (!field || field.read_only) return false;
       if (option.source === "combine")
         return !!row.combined_value && !this.locked(field);
       return option.source === "library" || (!this.locked(field) && this.choices(field).some(c => c.key === option.source));
@@ -241,32 +274,24 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return row.key === "series.series_type" && option.value === "standard" ? "Single Issue" : option.value;
     },
     fileChoiceCount() {
-      return Object.keys(this.seriesChoices).length + Object.values(this.editorDrafts).filter(d => d.selected).length;
+      return Object.keys(this.seriesChoices).length;
     },
     syncOnly() {
-      return this.mode === "file" && !!this.file && !this.file.unchanged && !this.changes().length && !this.checkedEditorFields().length;
+      return this.mode === "file" && !!this.file && !this.file.unchanged && !this.changes().length;
     },
-    // Keep one draft per field. Structured file-only edits still use the XML serializer.
-    editorFields() {
-      return (this.file?.editor_fields || []).filter(field =>
-        field.editable && field.key.startsWith("issue.") && !definitions.some(d => "issue." + d.key === field.key));
+    extraField(key) { return extraKeys.has(key); },
+    unavailableOptions(key) {
+      const row = this.file?.editor_fields?.find(item => item.key === "issue." + key);
+      return (row?.options || []).filter(option => option.selectable === false);
     },
-    initializeFields() {
-      xml.initializeFields.call(this, {editor_fields: this.editorFields()});
-      for (const draft of Object.values(this.editorDrafts)) draft.source = "unchanged";
-    },
-    selectFileField(field) {
-      const draft = this.editorDrafts[field.key];
-      draft.selected = draft.source !== "unchanged";
-      this.choicesDirty = true;
+    hasExtraChanges() {
+      return this.changes().some(field => field.additional || field.xmlRating);
     },
     hiddenSelections() {
       if (this.additionalOpen) return [];
-      return this.checkedEditorFields().filter(field => {
-        const source = this.editorDrafts[field.key].source;
-        return !this.issueConflicts().some(row =>
-          field.key === "issue." + this.conflictField(row) && row.options.some(o => o.source === source));
-      });
+      return this.changes().filter(field => field.additional && !this.drafts[field.key].autoFilled
+        && !this.issueConflicts().some(row => field.key === this.conflictField(row)
+          && row.options.some(o => o.source === this.selectedConflict(row))));
     },
     barcodeSources() {
       if (this.mode !== "file" || !this.file) return [];
@@ -298,28 +323,41 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     fields() {
       if (!this.original) return [];
-      return definitions.map(field => ({
-        ...field, editable: true, can_clear: true, read_only: false,
-        options: (this.original.flag_choices?.[field.key] || []).map(value => ({
-          value, label: valueLabel(field.key, value),
-        })),
-        current: this.original.values[field.key] ?? "",
-        current_source_label: this.original.source_labels[field.key],
-        overridden: this.original.protected_fields.includes(field.key),
-      }));
+      const fields = [...definitions, ...additional];
+      const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
+      if (this.mode === "file" && xmlFields.has("issue.age_rating"))
+        fields.push({key: "age_rating", label: "File rating", input_type: "text", xmlRating: true});
+      return fields.map(field => {
+        const row = xmlFields.get("issue." + field.key);
+        const isExtra = extraKeys.has(field.key);
+        const inFile = this.mode === "file" && row;
+        const values = field.xmlRating ? row.allowed_values || [] : this.original.flag_choices?.[field.key];
+        return {
+          ...field, additional: isExtra, editable: true, can_clear: true,
+          read_only: !!(inFile && isExtra && (!row.editable || row.reset_only)),
+          reset_only: !!(inFile && row.reset_only),
+          primary_link_locked: !!(inFile && row.primary_link_locked),
+          reason: (inFile && (isExtra || field.xmlRating) && row.reason) || field.reason,
+          options: (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
+          current: field.xmlRating ? row.current || "" : this.original.values[field.key] ?? "",
+          current_source_label: field.xmlRating ? (row.current_source_label || (row.current ? "Custom" : "None")) : this.original.source_labels[field.key],
+          overridden: field.xmlRating ? !!row.overridden : this.original.protected_fields.includes(field.key),
+        };
+      });
     },
     choices(field) {
       const row = this.file?.editor_fields?.find(item => item.key === "issue." + field.key);
       const choices = this.providerChoices(field.key);
       for (const option of row?.options || []) {
         if (!option.value || option.selectable === false) continue;
+        if (field.row && !option.rows?.length) continue;
         if (option.source === "library") {
           if (row.differs && this.mode === "file")
-            choices.push({key: "library", label: "Library", value: option.value, library: true,
+            choices.push({key: "library", label: "Library", value: option.value, rows: option.rows, library: true,
               displayValue: valueLabel(field.key, option.value)});
         } else {
           choices.push({
-            key: option.source, label: option.source, value: option.value,
+            key: option.source, label: option.source, value: option.value, rows: option.rows,
             displayValue: valueLabel(field.key, option.value),
             selection: option.proof ? {source: option.source, proof: option.proof} : null,
           });
@@ -373,21 +411,19 @@ function issueLibraryEditor(id, managed, sync = {}) {
             edits.content_rating.classification = draft.classification;
         }
         if (source === "custom") {
-          edits[field.key].value = String(draft.value);
+          edits[field.key].value = field.row ? this.rowValues(field, draft.value) : String(draft.value);
           if (draft.selection) edits[field.key].selection = draft.selection;
         }
       }
       const body = {edits, library_revision: this.original.revision};
       if (this.mode === "file") {
-        const extra = this.editorEdits();
-        if (extra.age_rating && edits.content_rating)
-          throw new Error("Choose Content rating or the additional Age rating, not both in one save.");
-        Object.assign(edits, extra);
+        if (edits.age_rating && edits.content_rating)
+          throw new Error("Choose a content rating or correct the file rating, not both in one save.");
         if (Object.keys(this.seriesChoices).length) {
           body.series_choices = {...this.seriesChoices};
         }
         if (!Object.keys(edits).length) body.sync_file = true;
-        if (body.sync_file || body.series_choices || this.projectingBarcode() || Object.keys(extra).length
+        if (body.sync_file || body.series_choices || this.projectingBarcode() || this.hasExtraChanges()
             || Object.values(this.drafts).some(d => d.autoFilled || d.combined))
           body.file_revision = this.file.editor_file_revision;
       }
@@ -416,6 +452,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (generation === this.generation) this.error = error.message;
       } finally { if (generation === this.generation) this.busy = false; }
     },
+    initRating() {
+      const field = this.fields().find(f => f.xmlRating);
+      if (field && !this.drafts[field.key]) this.drafts[field.key] = this.initialDraft(field);
+    },
     async loadFile(revision) {
       const original = this.original;
       this.fileBusy = true;
@@ -424,7 +464,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (original === this.original && this.open) {
           this.file = data;
           this.preview = data;
-          this.initializeFields();
+          this.initRating();
           this.syncFills();
         }
       } catch (error) {
@@ -439,6 +479,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (field.key === "gtin" && this.projectingBarcode()) {
         return this.preview?.editor_fields?.find(f => f.key === "issue.gtin")?.proposed || "Check file changes";
       }
+      if (field.row) return this.preview?.editor_fields?.find(f => f.key === "issue." + field.key)?.proposed || "Empty";
       return this.drafts[field.key]?.value || "Empty";
     },
     reviewReason() {
@@ -480,7 +521,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
           return;
         }
         this.preview = data; this.review = body; this.choicesDirty = false;
-        if (!body.sync_file && !body.series_choices && !this.projectingBarcode() && !this.checkedEditorFields().length && !data.rating_confirmation && data.editor_direct_save === true && data.ready && data.editor_changed
+        if (!body.sync_file && !body.series_choices && !this.projectingBarcode() && !this.hasExtraChanges() && !data.rating_confirmation && data.editor_direct_save === true && data.ready && data.editor_changed
             && this.file?.ready && !data.converts_to_cbz && this.sameFile(data)
             && !this.file.conflicts?.length && !data.conflicts?.length) {
           this.submitFile();

@@ -111,27 +111,20 @@ async def exercise(page, library, sql, db):
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     await dialog.get_by_label("New Title", exact=True).fill(TITLE)
     await dialog.get_by_role("button", name="Protect Title from refresh").click()
-    await dialog.get_by_role("button", name="Value source for Age rating").click()
-    await page.get_by_role("option", name="Enter correction", exact=True).click()
-    await dialog.get_by_role("button", name="New Age rating", exact=True).click()
+    await dialog.get_by_role("button", name="New File rating", exact=True).click()
     await page.get_by_role("option", name="Teen", exact=True).click()
+    await dialog.get_by_role("button", name="Protect File rating from refresh").click()
     await dialog.get_by_label("New Imprint", exact=True).fill(IMPRINT)
     await dialog.get_by_role("button", name="Protect Imprint from refresh").click()
-    await dialog.get_by_role("button", name="Value source for Embedded story arcs").click()
-    await page.get_by_role("option", name="Enter correction", exact=True).click()
     for index, entry in enumerate(ARCS, 1):
         if index > 1:
             await dialog.get_by_role("button", name="Add arc entry").click()
         await dialog.get_by_label(f"Arc name {index}", exact=True).fill(entry["name"])
         await dialog.get_by_label(f"Arc position {index}", exact=True).fill(str(entry["position"]))
+    await dialog.get_by_role("button", name="Protect Embedded story arcs from refresh").click()
     for label, (_, _, names) in ISSUE_LISTS.items():
-        regular = label in {"Genres", "Tags"}
-        if not regular:
-            await dialog.get_by_role("button", name=f"Value source for {label}").click()
-            await page.get_by_role("option", name="Enter correction", exact=True).click()
         await dialog.get_by_label(f"New {label}", exact=True).fill("\n".join(names))
-        if regular:
-            await dialog.get_by_role("button", name=f"Protect {label} from refresh").click()
+        await dialog.get_by_role("button", name=f"Protect {label} from refresh").click()
     async with page.expect_response("**/issues/10001/metadata-editor/preview") as response:
         await dialog.get_by_role("button", name="Save changes").click()
     result = await response.value

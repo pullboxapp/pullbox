@@ -24,25 +24,49 @@ def test_extra_and_regular_fields_one_approval(
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     dialog.get_by_label("New Title", exact=True).fill(title)
     dialog.get_by_role("button", name="Additional file fields", exact=True).click()
-    dialog.get_by_role("button", name="Value source for Characters", exact=True).click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
-    dialog.get_by_label("New Characters", exact=True).fill("Alex\nJo")
+    characters = dialog.get_by_label("New Characters", exact=True)
+    lock = dialog.get_by_role("button", name="Protect Characters from refresh")
+    undo = dialog.get_by_role("button", name="Undo Characters value change")
+    # This module's managed issue is shared by both browsers. Exercise unlocking
+    # the last browser's protected save rather than replacing the fixture.
+    if lock.get_attribute("aria-pressed") == "true":
+        expect(characters).to_be_disabled()
+        lock.click()
+    expect(characters).to_be_editable()
+    original = characters.input_value()
+    lock.click()
+    expect(characters).to_be_disabled()
+    expect(undo).to_be_disabled()
+    lock.click()
+    characters.fill("Alex")
+    undo.click()
+    expect(characters).to_have_value(original)
+    names = ["Alex", f"Jo {browser_name}"]
+    characters.fill("\n".join(names))
+    lock.click()
     with page.expect_response("**/metadata-editor/preview") as result:
         dialog.get_by_role("button", name="Save changes", exact=True).click()
     assert result.value.ok, result.value.text()
     data = result.value.json()
     assert data["ready"], [c["key"] for c in data["conflicts"] if not c["selected"]]
     assert set(result.value.request.post_data_json["edits"]) == {"title", "characters"}
-    expect(dialog.get_by_text("Characters: Alex Jo", exact=True)).to_be_visible()
+    expect(
+        dialog.get_by_text(f"Characters: Alex Jo {browser_name} (protected)", exact=True)
+    ).to_be_visible()
     assert path.read_bytes() == before
     dialog.get_by_role("button", name="Apply selected changes", exact=True).click()
     expect(dialog.get_by_text("Library and comic file saved.", exact=True)).to_be_visible(
         timeout=30000
     )
+    page.reload()
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog.get_by_role("button", name="Additional file fields", exact=True).click()
+    expect(characters).to_be_disabled()
+    expect(characters).to_have_value("\n".join(names))
     with ZipFile(path) as archive:
         assert archive.read("page.jpg") == b"page bytes"
         ci = ElementTree.fromstring(archive.read("ComicInfo.xml"))
         mi = ElementTree.fromstring(archive.read("MetronInfo.xml"))
         assert ci.findtext("Title") == mi.findtext("Stories/Story") == title
-        assert ci.findtext("Characters") == "Alex, Jo"
-        assert [node.text for node in mi.findall("Characters/Character")] == ["Alex", "Jo"]
+        assert ci.findtext("Characters") == ", ".join(names)
+        assert [node.text for node in mi.findall("Characters/Character")] == names

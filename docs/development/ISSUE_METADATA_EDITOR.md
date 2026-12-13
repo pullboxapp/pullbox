@@ -181,13 +181,21 @@ an edit. Recheck the target and selected values before approval.
 **Additional file fields** at the bottom of **Edit metadata** contains
 only editable fields not already in the main form. Expanding it keeps the
 main fields, automatic fills, and unresolved choices visible. For example,
-change Title in the form, then choose a source for Characters or enter a
-correction. All additional fields start at **Leave unchanged**. Select it
-again to cancel an individual file choice. Collapsing the section keeps
-drafts; reopen it to review any hidden selections before saving.
+change Title in the form, then type the character names or use the source
+chevron to copy a list. **Saved source** identifies the stored value, not
+the draft. Typing after a source selection makes the correction your own.
+The lock protects a value (including an empty one) from refresh. **Undo**
+restores the saved value without changing the lock. Collapsing the section
+keeps drafts; reopen it to review any hidden edits before saving.
 
-**Save changes** takes additional file edits and any regular edits through
-one preview. **Back** keeps the draft. Only **Apply selected changes** starts
+The ten additional fields can be saved to the library even without a comic.
+Reference links, universes and embedded arcs retain their individual URLs,
+primary flags, designations and positions. They do not change tracked arcs.
+Explicitly typed provider lists are suggestions only. Pullbox does not
+turn unclassified appearances into a replacement character or team list.
+
+When syncing the comic, **Save changes** takes additional edits and regular
+edits through one preview. **Back** keeps the draft. Only **Apply selected changes** starts
 the write. Opening the section and previewing do not write files or fetch
 provider data. The existing progress and cancellation controls still apply.
 
@@ -316,7 +324,7 @@ or a stale link does not produce an issue shortcut.
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | PageCount | PageCount | Exact whole counts only in XML. A fraction or uncertain count (for example `32.5?`) saves to the library without changing either XML count or the comic pages. |
 | Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
-| Age rating (Additional file fields) | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Direct XML corrections use identical labels. For Mature and Adults Only use Age classification in Edit metadata. |
+| File rating (under Content rating) | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Direct XML corrections use identical labels. For Mature and Adults Only use Age classification in Edit metadata. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Up to 128 distinct labels, one per line, maximum 255 characters each | Tags, comma-separated | Tags/Tag | Editable; retained labels keep their resource IDs, added labels have no ID |
 | Genres, characters, teams, locations | Same limits as tags, separately per list | Genre, Characters, Teams, Locations | Genres/Genre, Characters/Character, Teams/Team, Locations/Location | Editable; IDs are preserved within the selected list only |
@@ -417,16 +425,18 @@ remains in the list. Moving a row does not make it primary. Clear removes only
 descriptive links, never provider URLs or IDs. If a protected provider URL is
 primary, it stays primary. The editor does not visit these URLs. Lists containing
 credentials, ambiguous text or opaque XML are left alone rather than copied.
-If an external edit makes a previously saved link override unreadable, **Remove
-manual override** is still available. Used on its own, it releases the saved
-override without rewriting the comic.
+If an external edit makes a previously saved link override unreadable, unlock
+the field. Saving that change alone releases the override without rewriting
+the comic.
 
-The separate **Additional file fields** age rating selector offers only identical labels from the
+Under **Content rating**, **File rating** corrects XML directly when syncing a comic. It offers only identical labels from the
 [ComicInfo 2.0 schema](https://raw.githubusercontent.com/anansi-project/comicinfo/main/schema/v2.0/ComicInfo.xsd)
 and the bundled MetronInfo 1.1 schema. A format-specific label is shown as
 evidence, not translated into a guessed audience. Explicitly clearing a rating
 removes both elements; selecting Unknown writes both elements. This direct
-XML correction does not query a provider. A provider refresh preserves a manual correction.
+XML correction does not query a provider or change the library rating label.
+Lock it to protect the correction from refresh. To use a different age
+classification, edit Content rating instead of overriding File rating.
 
 Genres, characters, teams, locations, and tags preserve the selected order.
 A comma inside one Metron name is not two ComicInfo entries: review the

@@ -46,10 +46,10 @@
 </div>
 {% endmacro %}
 
-{% macro editor_fields(prefix) %}
+{% macro editor_fields(prefix, collection="fields()", structured=false) %}
 <div class="grid items-start gap-4 md:grid-cols-2">
-  <template x-for="field in fields()" :key="field.key">
-    <fieldset class="rounded-lg border border-pb-border min-w-0" :class="[field.input_type === 'titles' ? 'p-2 md:col-span-2' : 'px-4 pb-4 pt-2 space-y-2', field.input_type === 'textarea' && 'md:col-span-2']">
+  <template x-for="field in {{ collection }}" :key="field.key">
+    <fieldset class="rounded-lg border border-pb-border min-w-0" :class="[field.input_type === 'titles' ? 'p-2 md:col-span-2' : 'px-4 pb-4 pt-2 space-y-2', (field.row || field.xmlRating || field.input_type === 'textarea') && 'md:col-span-2']">
       <legend class="{{ label_type }} px-1" :class="field.input_type === 'titles' && 'sr-only'" x-text="field.label"></legend>
       <p class="{{ helper_type }} flex flex-wrap gap-x-3" :class="field.input_type === 'titles' && 'px-2 pb-2'">
         <span x-text="'Saved source: ' + (field.current_source_label || 'None')"></span>
@@ -61,15 +61,16 @@
           <div class="flex gap-2" :class="field.input_type === 'titles' ? 'items-center' : 'items-start'">
             {% if caller is defined %}{{ caller("toggle") }}{% endif %}
             <fieldset x-show="field.input_type !== 'titles'" :disabled="busy || locked(field) || field.read_only === true" :class="(locked(field) || field.read_only === true) && 'opacity-60'" class="min-w-0 flex-1 space-y-2" @input="if ($event.target.matches('textarea,input:not([type=hidden])')) directEdit(field, $event.target.validity.badInput)">
-              <label class="sr-only" :for="'{{ prefix }}-editor-value-' + field.key" x-text="'New ' + field.label"></label>
+              {% if structured %}{% with unified=true %}{% include "partials/issue_metadata_rows.html" %}{% endwith %}{% endif %}
+              <label x-show="!field.row" class="sr-only" :for="'{{ prefix }}-editor-value-' + field.key" x-text="'New ' + field.label"></label>
               <template x-if="field.options.length">
                 <div>{{ dropdown_select(name=prefix ~ "-editor-value", trigger_id_expression="'" ~ prefix ~ "-editor-value-' + field.key", local_model="drafts[field.key].value", options_expression="valueOptions(field)", local_on_change="directEdit(field)", disabled_expression="busy || locked(field) || field.read_only === true") }}</div>
               </template>
               <template x-if="!field.options.length && field.input_type === 'textarea'">
                 <textarea class="input-pb w-full min-h-32" :id="'{{ prefix }}-editor-value-' + field.key" rows="5" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy"></textarea>
               </template>
-              <template x-if="!field.options.length && !['textarea', 'titles'].includes(field.input_type)">
-                <input class="input-pb w-full" :id="'{{ prefix }}-editor-value-' + field.key" :aria-describedby="field.reason ? 'editor-reason-' + field.key : null" :type="['number', 'date'].includes(field.input_type) ? field.input_type : 'text'" :step="field.input_type === 'number' ? '1' : null" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy">
+              <template x-if="!field.row && !field.options.length && !['textarea', 'titles'].includes(field.input_type)">
+                <input class="input-pb w-full" :id="'{{ prefix }}-editor-value-' + field.key" :aria-describedby="field.reason ? 'editor-reason-' + field.key : null" :type="['number', 'date'].includes(field.input_type) ? field.input_type : 'text'" :inputmode="field.decimal ? 'decimal' : null" :step="field.input_type === 'number' ? '1' : null" x-model="drafts[field.key].value" :maxlength="field.max_length || null" :disabled="busy">
               </template>
             </fieldset>
             <button type="button" class="icon-btn shrink-0" x-show="choices(field).length" :id="'compare-' + field.key"
@@ -81,7 +82,7 @@
             <button type="button" class="icon-btn ml-auto shrink-0 aria-pressed:text-pb-interactive"
                     :aria-label="'Protect ' + field.label + ' from refresh'" :aria-pressed="locked(field) ? 'true' : 'false'"
                     :data-tip="locked(field) ? 'Locked: unlock to allow provider updates' : 'Unlocked: lock to keep this value on refresh'" data-tip-pos="left"
-                    :disabled="busy || (!field.can_clear && !field.current && !drafts[field.key].value && !locked(field))" @click="toggleProtection(field)">
+                    :disabled="busy || (field.read_only && !field.reset_only) || (!field.can_clear && !field.current && !drafts[field.key].value && !locked(field))" @click="toggleProtection(field)">
               <svg aria-hidden="true" focusable="false" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="4" y="10" width="16" height="11" rx="2"/>
                 <path :d="locked(field) ? 'M8 10V7a4 4 0 0 1 8 0v3' : 'M14 10V6a4 4 0 0 1 8 0v1'"/>

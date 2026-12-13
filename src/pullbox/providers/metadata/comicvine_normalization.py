@@ -64,6 +64,7 @@ def issue(source: MetadataSource, row: IssueMetadata) -> ProviderIssueRead:
     except ValueError:
         key = None
     return ProviderIssueRead(
+        list_choices=row.list_choices,
         featured_names=cast_names(row.character_names, row.team_names),
         credits=parse_credits(
             [{"name": credit.get("name"), "role": credit.get("role")} for credit in row.creators]

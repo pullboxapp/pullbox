@@ -17,7 +17,7 @@
           <p class="w-full {{ helper_type }}" role="status" x-show="fileBusy">Checking comic file...</p>
           <p class="w-full text-sm text-pb-warning" role="alert" x-show="fileError" x-text="fileError"></p>
           <button type="button" class="btn-ghost btn-sm" x-show="fileError && !fileBusy" @click="fileError = ''; loadFile(original.revision)">Preview again</button>
-          <button type="button" class="btn-ghost btn-sm" x-show="fileChoiceCount()" @click="seriesChoices = {}; initializeFields(); syncFills()">Clear file choices</button>
+          <button type="button" class="btn-ghost btn-sm" x-show="fileChoiceCount()" @click="seriesChoices = {}; syncFills()">Clear file choices</button>
         </fieldset>
         <template x-if="mode === 'file' && file">
           <div class="space-y-4">
@@ -29,7 +29,7 @@
         {% endif %}
         <div class="space-y-4">
         {{ provider_comparison() }}
-        {% call(place) editor_fields("issue") %}
+        {% call(place) editor_fields("issue", "fields().filter(f => !f.additional && !f.xmlRating)") %}
           {% if place == "extras" %}
           <template x-if="field.key === 'gtin' && barcodeSources().length">
             <div class="flex flex-wrap gap-2">
@@ -71,11 +71,20 @@
               {% endif %}
             </div>
           </template>
+          {% if can_edit_file_metadata %}
+          <template x-if="field.key === 'content_rating' && mode === 'file' && drafts.age_rating">
+            <div class="space-y-2">
+              {{ editor_fields("issue-xml", "fields().filter(f => f.xmlRating)") }}
+              <template x-for="option in unavailableOptions('age_rating')" :key="option.source">
+                <p class="{{ helper_type }}" x-text="option.source + ': ' + option.value + ' (no exact equivalent)'"></p>
+              </template>
+            </div>
+          </template>
+          {% endif %}
           {% endif %}
         {% endcall %}
         </div>
-        {% if can_edit_file_metadata %}
-        <template x-if="mode === 'file' && editorFields().length">
+        <template x-if="original">
           <div class="space-y-3">
             <button type="button" class="btn-ghost btn-sm gap-2" :aria-expanded="additionalOpen" aria-controls="issue-additional-file-fields"
                     @click="additionalOpen = !additionalOpen" :disabled="busy">
@@ -84,14 +93,17 @@
             </button>
             <div id="issue-additional-file-fields" :hidden="!additionalOpen">
               <template x-if="additionalOpen">
-                <div class="grid items-start gap-4 md:grid-cols-2">
-                  {% with additional_only=true %}{% include "partials/issue_editor_fields.html" %}{% endwith %}
-                </div>
+                {% call(place) editor_fields("issue", "fields().filter(f => f.additional)", structured=true) %}
+                  {% if place == "extras" %}
+                  <template x-for="option in unavailableOptions(field.key)" :key="option.source">
+                    <p class="{{ helper_type }}" x-text="option.source + ': ' + option.value + ' (no exact equivalent)'"></p>
+                  </template>
+                  {% endif %}
+                {% endcall %}
               </template>
             </div>
           </div>
         </template>
-        {% endif %}
       </div>
       {% if can_edit_file_metadata %}
       <template x-if="screen === 'preview'"><div class="space-y-4">
@@ -117,9 +129,6 @@
         <p class="{{ helper_type }}" x-show="preview?.unchanged && !preview?.editor_changed">Both metadata files already match. No file rewrite is needed.</p>
         <template x-for="field in changes()" :key="field.key">
           <p class="text-sm text-pb-text break-words" x-text="field.label + ': ' + previewValue(field) + (locked(field) || (field.key === 'gtin' && projectingBarcode()) ? ' (protected)' : ' (unlocked)')"></p>
-        </template>
-        <template x-for="field in checkedEditorFields()" :key="field.key">
-          <p class="text-sm text-pb-text whitespace-pre-wrap break-words" x-text="field.label + ': ' + (editorValueLabel(field, field.proposed) || 'Empty')"></p>
         </template>
         <template x-for="conflict in (preview?.conflicts || []).filter(row => !row.selected)" :key="conflict.key">
           <p class="{{ helper_type }}" x-text="conflict.label + (conflict.note ? ': ' + conflict.note : '')"></p>

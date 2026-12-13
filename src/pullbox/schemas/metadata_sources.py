@@ -260,6 +260,9 @@ class EditionChoices(BaseModel):
 
 
 class ProviderIssueRead(BaseModel):
+    list_choices: dict[str, tuple[str, ...]] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
     featured_names: FeaturedNames = Field(
         default=(), max_length=MAX_NAMES, exclude_if=lambda v: not v
     )

@@ -197,7 +197,25 @@ LIBRARY_ISSUE_FIELDS = (
 )
 
 
+# These are stored in the issue baseline. They require explicit file review;
+# they are not additional automatic sync or direct-write permissions.
+STRUCTURED_ISSUE_FIELDS = ("web_links", "universes", "story_arcs")
+ISSUE_EDITOR_FIELDS = (
+    *LIBRARY_ISSUE_FIELDS,
+    "scan_information",
+    "community_rating",
+    "characters",
+    "teams",
+    "locations",
+    "reprints",
+    "story_titles",
+    *STRUCTURED_ISSUE_FIELDS,
+)
+type StructuredRows = list[dict[str, str | int | bool | None]]
+
+
 class IssueLibraryRead(BaseModel):
+    structured: dict[str, StructuredRows] = Field(default_factory=dict)
     revision: str
     flag_choices: dict[str, tuple[str, ...]] = Field(default_factory=FLAG_CHOICES.copy)
     classification_labels: dict[AgeClassification, tuple[str, str] | None] = Field(
@@ -295,7 +313,7 @@ class IssueMetadataEditorReview(BaseModel):
             ):
                 raise ValueError("Only a non-empty content rating can be classified.")
             if edit.protect is not None and (
-                field not in LIBRARY_ISSUE_FIELDS
+                field not in (*ISSUE_EDITOR_FIELDS, "age_rating")
                 or not self.library_revision
                 or edit.source not in {"custom", "clear", "library", "reset"}
                 or (edit.source == "reset" and edit.protect)
@@ -392,6 +410,7 @@ class IssueMetadataEditorApproval(ManagedIssueReview):
 
 
 class IssueMetadataEditorOption(BaseModel):
+    rows: StructuredRows | None = Field(default=None, exclude_if=lambda v: v is None)
     source: str
     value: str
     proof: str | None = Field(default=None, exclude_if=lambda v: v is None)

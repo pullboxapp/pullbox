@@ -71,8 +71,6 @@ def test_additional_fields_share_one_editor_and_keep_drafts_until_discard(
     assert len(advanced) == 1
     toggle.click()
     expect(toggle).to_have_attribute("aria-expanded", "true")
-    dialog.get_by_role("button", name="Value source for Scan information").click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
     notes = dialog.get_by_label("New Scan information", exact=True)
     notes.fill("Only on explicit approval")
     dialog.get_by_label("New Notes", exact=True).fill("Same editor")
@@ -87,7 +85,11 @@ def test_additional_fields_share_one_editor_and_keep_drafts_until_discard(
     assert advanced[-1] == {
         "library_revision": advanced[0]["library_revision"],
         "edits": {
-            "scan_information": {"source": "custom", "value": "Only on explicit approval"},
+            "scan_information": {
+                "source": "custom",
+                "value": "Only on explicit approval",
+                "protect": False,
+            },
             "notes": {"source": "custom", "value": "Same editor", "protect": False},
         },
     }
@@ -260,7 +262,16 @@ def test_editor_select_preview_apply_and_validation_retention(
                 {"name": "Earth", "designation": "616"},
                 {"name": "Earth", "designation": "1610"},
             ],
-            "options": [{"source": "MetronInfo.xml", "value": "Earth (616)\nEarth (1610)"}],
+            "options": [
+                {
+                    "source": "MetronInfo.xml",
+                    "value": "Earth (616)\nEarth (1610)",
+                    "rows": [
+                        dict(name="Earth", designation="616"),
+                        dict(name="Earth", designation="1610"),
+                    ],
+                }
+            ],
             "differs": False,
         },
         {
@@ -441,7 +452,18 @@ def test_editor_select_preview_apply_and_validation_retention(
     def library(route):
         response = route.fetch()
         data = response.json()
-        data["values"].update(title="Original", description="Keep this")
+        data["values"].update(
+            title="Original",
+            description="Keep this",
+            web_links="https://publisher.example/edition (primary)",
+            story_arcs="Old arc (position 2)\nKeep (position 5)",
+        )
+        data["structured"] = {
+            row["key"].split(".")[1]: row[key]
+            for row in fields
+            for key in ("link_draft", "arc_draft")
+            if key in row
+        }
         data["source_labels"]["title"] = "Metron"
         data["protected_fields"] = ["description"]
         route.fulfill(response=response, json=data)
@@ -474,9 +496,7 @@ def test_editor_select_preview_apply_and_validation_retention(
     expect(
         dialog.get_by_text("ComicInfo.xml: PG (no exact equivalent)", exact=True)
     ).to_be_visible()
-    dialog.get_by_role("button", name="Value source for Age rating", exact=True).click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
-    dialog.get_by_role("button", name="New Age rating", exact=True).click()
+    dialog.get_by_role("button", name="New File rating", exact=True).click()
     page.get_by_role("option", name="Teen", exact=True).click()
     dialog.get_by_role("button", name="New Manga", exact=True).click()
     page.get_by_role("option", name="Yes (right to left)", exact=True).click(timeout=4000)
@@ -495,8 +515,6 @@ def test_editor_select_preview_apply_and_validation_retention(
     groups.fill("Classics\nGotham & Beyond")
     expect(dialog.get_by_role("button", name="Use Metron ISBN", exact=True)).to_have_count(0)
     dialog.get_by_role("button", name="Use Metron UPC", exact=True).click()
-    dialog.get_by_role("button", name="Value source for Reference links", exact=True).click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
     expect(dialog.get_by_label("Primary link 1", exact=True)).to_be_checked()
     dialog.get_by_role("button", name="Add link entry", exact=True).click()
     dialog.get_by_label("Reference URL 2", exact=True).fill("https://writer.example/interview")
@@ -508,13 +526,11 @@ def test_editor_select_preview_apply_and_validation_retention(
     prices = dialog.get_by_label("New Cover prices", exact=True)
     expect(prices).to_have_value("US 2.00\nCA 0")
     prices.fill("CA 0\nUS 4.990\nGB 0.123456789012345678")
-    dialog.get_by_role("button", name="Value source for Story titles", exact=True).click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
+    copy("Story titles", "MetronInfo.xml")
     stories = dialog.get_by_label("New Story titles", exact=True)
     expect(stories).to_have_value("Opening, Part I\nBackup story")
     stories.fill("Backup story\nCorrected opening")
-    dialog.get_by_role("button", name="Value source for Universes", exact=True).click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
+    copy("Universes", "MetronInfo.xml")
     expect(dialog.get_by_label("Universe designation 1", exact=True)).to_have_value("616")
     dialog.get_by_role("button", name="Move universe 2 up", exact=True).click()
     expect(dialog.get_by_label("Universe designation 1", exact=True)).to_have_value("1610")
@@ -522,8 +538,6 @@ def test_editor_select_preview_apply_and_validation_retention(
     dialog.get_by_role("button", name="Add universe entry", exact=True).click()
     dialog.get_by_label("Universe name 2", exact=True).fill("Elsewhere, too")
     expect(dialog.get_by_text("MetronInfo records 12 votes for this average.")).to_be_visible()
-    dialog.get_by_role("button", name="Value source for Community rating", exact=True).click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
     score = dialog.get_by_label("New Community rating", exact=True)
     expect(score).to_have_attribute("inputmode", "decimal")
     score.fill("0")
@@ -532,8 +546,6 @@ def test_editor_select_preview_apply_and_validation_retention(
     imprint = dialog.get_by_label("New Imprint", exact=True)
     expect(imprint).to_have_value("Harbor Books")
     imprint.fill("Harbor Noir")
-    dialog.get_by_role("button", name="Value source for Embedded story arcs").click()
-    page.get_by_role("option", name="Enter correction", exact=True).click()
     expect(dialog.get_by_label("Arc name 1", exact=True)).to_have_value("Old arc")
     dialog.get_by_role("button", name="Remove arc 1", exact=True).click()
     expect(dialog.get_by_label("Arc name 1", exact=True)).to_have_value("Keep")
@@ -585,7 +597,7 @@ def test_editor_select_preview_apply_and_validation_retention(
             "value": [{"name": "Keep", "position": 6}, {"name": "New | Arc", "position": None}],
         },
     }
-    for key in ("series_groups", "manga", "notes", "title", "tags", "imprint"):
+    for key in selected.keys() - {"gtin"}:
         selected[key]["protect"] = False
     assert previews[-1] == {"edits": selected, "library_revision": previews[0]["library_revision"]}
     assert_no_axe_violations(

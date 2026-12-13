@@ -11,7 +11,8 @@ from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.models import Issue, Series
 from pullbox.schemas.issue_metadata_editor import (
-    LIBRARY_ISSUE_FIELDS,
+    ISSUE_EDITOR_FIELDS,
+    STRUCTURED_ISSUE_FIELDS,
     IssueLibraryRead,
     IssueMetadataEditorReview,
 )
@@ -24,6 +25,7 @@ from pullbox.services.issue_metadata_editor import (
     display_editor_value,
     edited_content_rating,
     issue_library_revision,
+    structured_rows,
 )
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
@@ -69,10 +71,10 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
     snapshot = _snapshot(state)
     sources = saved_field_sources(member)
     locked = [
-        o.field for o in snapshot.origins if o.user_override and o.field in LIBRARY_ISSUE_FIELDS
+        o.field for o in snapshot.origins if o.user_override and o.field in ISSUE_EDITOR_FIELDS
     ]
     values = {
-        field: display_editor_value(getattr(member.values, field)) for field in LIBRARY_ISSUE_FIELDS
+        field: display_editor_value(getattr(member.values, field)) for field in ISSUE_EDITOR_FIELDS
     }
     values["description"] = plain_description(member.baseline, member.values.description) or ""
     rating = member.values.content_rating
@@ -84,6 +86,11 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
         else None,
         revision=issue_library_revision(state),
         values=values,
+        structured={
+            key: rows
+            for key in STRUCTURED_ISSUE_FIELDS
+            if (rows := structured_rows(getattr(member.values, key)))
+        },
         protected_fields=locked,
         source_labels={
             key: sources.get(key, "Custom") if value else "None" for key, value in values.items()
@@ -98,7 +105,7 @@ async def save_issue_library(
         not review.edits
         or not review.library_revision
         or any(
-            key not in LIBRARY_ISSUE_FIELDS or edit.protect is None
+            key not in ISSUE_EDITOR_FIELDS or edit.protect is None
             for key, edit in review.edits.items()
         )
     ):

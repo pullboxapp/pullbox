@@ -1,0 +1,54 @@
+{% set entries = 'drafts[field.key].value' if unified else 'editorDrafts[field.key].value' %}
+{% set change = 'updateRows(field)' if unified else 'choicesDirty = true' %}
+{% for kind, entry_name in [('universes', 'universe'), ('prices', 'price'), ('links', 'link')] if not unified or kind != 'prices' %}
+<template x-if="field.input_type === '{{ kind }}'">
+  <div class="space-y-2">
+    <template x-for="(entry, index) in {{ entries }}" :key="entry.key">
+      <div class="flex flex-wrap items-end gap-2">
+        {% if kind == 'links' %}
+        <label class="field-label grow min-w-0">Reference URL
+          <input class="input-pb w-full" type="url" maxlength="2048" autocomplete="off" :aria-label="'Reference URL ' + (index + 1)" x-model="entry.url"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
+        </label>
+        <label class="field-label"><input class="checkbox-pb" type="checkbox" :aria-label="'Primary link ' + (index + 1)" :checked="entry.primary" @change="setPrimaryLink({{ entries }}, entry, $event.target.checked); {{ change }}" :disabled="busy || field.primary_link_locked === true"> Primary</label>
+        {% elif kind == 'prices' %}
+        <label class="field-label">Country code
+          <input class="input-pb w-24" type="text" maxlength="2" autocapitalize="characters" :aria-label="'Price country ' + (index + 1)" x-model="entry.country"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
+        </label>
+        <label class="field-label grow min-w-0">Amount
+          <input class="input-pb w-full" type="text" inputmode="decimal" maxlength="4096" :aria-label="'Price amount ' + (index + 1)" x-model="entry.amount"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
+        </label>
+        {% else %}
+        <label class="field-label grow min-w-0">Universe name
+          <input class="input-pb w-full" type="text" maxlength="4096" :aria-label="'Universe name ' + (index + 1)" x-model="entry.name"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
+        </label>
+        <label class="field-label grow min-w-0">Designation (optional)
+          <input class="input-pb w-full" type="text" maxlength="4096" :aria-label="'Universe designation ' + (index + 1)" x-model="entry.designation"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
+        </label>
+        {% endif %}
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn-ghost btn-sm" :aria-label="'Move {{ entry_name }} ' + (index + 1) + ' up'" :disabled="busy || index === 0" @click="moveEditorRow({{ entries }}, index, -1); {{ change }}">Up</button>
+          <button type="button" class="btn-ghost btn-sm" :aria-label="'Move {{ entry_name }} ' + (index + 1) + ' down'" :disabled="busy || index === {{ entries }}.length - 1" @click="moveEditorRow({{ entries }}, index, 1); {{ change }}">Down</button>
+          <button type="button" class="btn-ghost btn-sm" :aria-label="'Remove {{ entry_name }} ' + (index + 1)" :disabled="busy" @click="{{ entries }}.splice(index, 1); {{ change }}">Remove</button>
+        </div>
+      </div>
+    </template>
+    <button type="button" class="btn-ghost btn-sm" :disabled="busy || {{ entries }}.length >= 128" @click="{{ entries }}.push({{ entry_name }}Row()); {{ change }}">Add {{ entry_name }} entry</button>
+  </div>
+</template>
+{% endfor %}
+<template x-if="field.input_type === 'arcs'">
+  <div class="space-y-2">
+    <template x-for="(entry, index) in {{ entries }}" :key="entry.key">
+      <div class="flex flex-wrap items-end gap-2">
+        <label class="field-label grow min-w-0">Arc name
+          <input class="input-pb w-full" type="text" maxlength="500" :aria-label="'Arc name ' + (index + 1)" x-model="entry.name"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
+        </label>
+        <label class="field-label">Position (optional)
+          <input class="input-pb w-24" type="text" inputmode="numeric" maxlength="10" :aria-label="'Arc position ' + (index + 1)" x-model="entry.position"{% if not unified %} @input="choicesDirty = true"{% endif %} :disabled="busy">
+        </label>
+        <button type="button" class="btn-ghost btn-sm" :aria-label="'Remove arc ' + (index + 1)" :disabled="busy" @click="{{ entries }}.splice(index, 1); {{ change }}">Remove</button>
+      </div>
+    </template>
+    <button type="button" class="btn-ghost btn-sm" :disabled="busy || {{ entries }}.length >= 128" @click="{{ entries }}.push(arcRow()); {{ change }}">Add arc entry</button>
+  </div>
+</template>

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
-from pullbox.core.featured_names import resource_names
+from pullbox.core.featured_names import list_choices, resource_names
 from pullbox.core.issue_numbers import (
     normalize_issue_number_queries,
     normalize_issue_number_text,
@@ -317,6 +317,9 @@ def _issue_metadata_from_item(
         page_count=None,
         comicvine_url=item.get("site_detail_url"),
         creators=_extract_creators(item.get("person_credits")),
+        list_choices=list_choices(
+            item.get("character_credits"), item.get("team_credits"), item.get("location_credits")
+        ),
         character_names=resource_names(item.get("character_credits")),
         team_names=resource_names(item.get("team_credits")),
         story_arcs=_extract_story_arcs(item.get("story_arc_credits")),
@@ -949,7 +952,7 @@ class ComicVineProvider:
         }
 
         if strict_response:
-            params["field_list"] += ",character_credits,team_credits"
+            params["field_list"] += ",character_credits,team_credits,location_credits"
         data = await self._request(f"/issue/{_ISSUE_PREFIX}-{resource_id}/", params)
         item: dict[str, Any] = data.get("results", {})
 

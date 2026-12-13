@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 from pullbox.core.comicinfo_text import selectable_single_line
 from pullbox.core.edition_evidence import EditionPrinting, isbn_fact
-from pullbox.core.featured_names import cast_names, resource_names
+from pullbox.core.featured_names import cast_names, list_choices, resource_names
 from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
@@ -254,6 +254,9 @@ def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value)
     row = object_row(value)
     result.edition_choices = metron_choices(row)
+    result.list_choices = list_choices(
+        row.get("characters"), row.get("teams"), row.get("locations")
+    )
     result.featured_names = cast_names(
         resource_names(row.get("characters")), resource_names(row.get("teams"))
     )

@@ -18,7 +18,7 @@
       </template>
     </div>
     {% if issue %}
-    <p class="{{ helper_type }}" x-show="editorDrafts['issue.' + conflictField(row)] && !row.options?.some(o => selectableConflict(row, o))">Review this value under Additional file fields below.</p>
+    <p class="{{ helper_type }}" x-show="extraField(conflictField(row)) && !row.options?.some(o => selectableConflict(row, o))">Review this value under Additional file fields below.</p>
     <p class="{{ helper_type }}" x-show="selectedConflict(row) === 'custom'">Using your edited value.</p>
     {% endif %}
   </fieldset>

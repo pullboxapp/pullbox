@@ -45,3 +45,17 @@ def resource_names(rows: object) -> list[str]:
         for row in rows[:MAX_NAMES]
         if isinstance(row, dict) and isinstance(name := row.get("name"), str) and len(name) <= 255
     ]
+
+
+def list_choices(
+    characters: object, teams: object, locations: object
+) -> dict[str, tuple[str, ...]]:
+    """A partial list is useful for lead suggestions, not for replacing a whole field."""
+    choices: dict[str, tuple[str, ...]] = {}
+    for key, rows in (("characters", characters), ("teams", teams), ("locations", locations)):
+        if not isinstance(rows, list) or not 0 < len(rows) <= MAX_NAMES:
+            continue
+        names = tuple(name for _, name in cast_names(resource_names(rows), ()))
+        if len(names) == len(rows) and all("," not in name for name in names):
+            choices[key] = names
+    return choices

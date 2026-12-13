@@ -28,6 +28,7 @@ async def test_comicvine_cast_uses_one_existing_detail_request():
                 "results": issue_payload(
                     character_credits=[{"id": 1, "name": "Robin, the Boy Wonder"}],
                     team_credits=[{"id": 2, "name": "Titans"}],
+                    location_credits=[{"id": 3, "name": "Gotham"}],
                 ),
             },
         )
@@ -36,7 +37,7 @@ async def test_comicvine_cast_uses_one_existing_detail_request():
     try:
         profile = (await adapter.issue("123")).data
         assert len(calls) == 1
-        assert {"character_credits", "team_credits"} <= set(
+        assert {"character_credits", "team_credits", "location_credits"} <= set(
             calls[0].url.params["field_list"].split(",")
         )
         assert profile.featured_names == (
@@ -44,6 +45,9 @@ async def test_comicvine_cast_uses_one_existing_detail_request():
             ("team", "Titans"),
         )
         assert "main_character_or_team" not in _values(profile)
+        assert "characters" not in _values(profile)  # A comma would split the name.
+        assert _values(profile)["teams"] == "Titans"
+        assert _values(profile)["locations"] == "Gotham"
     finally:
         await adapter.close()
 
@@ -69,6 +73,17 @@ def test_metron_suggestions_are_bounded_valid_names_from_detail_only():
     assert not {"review", "main_character_or_team"} & _values(detail).keys()
     huge = dict(ROW, characters=[{"name": str(n)} for n in range(5000)])
     assert len(metron_normalization.issue_detail(huge).featured_names) <= 128
+    assert "characters" not in _values(metron_normalization.issue_detail(huge))
+    exact = dict(
+        ROW,
+        characters=[{"name": "Jo"}, {"name": "Alex"}],
+        teams=[{"name": "Titans"}],
+        locations=[{"name": "Mars"}],
+    )
+    assert _values(metron_normalization.issue_detail(exact)) == dict(
+        characters="Jo\nAlex", teams="Titans", locations="Mars"
+    )
+    assert not _values(metron_normalization.issue(exact))
 
 
 def test_gcd_uses_only_plain_appearance_names_not_notes_or_nested_groups():
@@ -92,6 +107,7 @@ def test_gcd_uses_only_plain_appearance_names_not_notes_or_nested_groups():
         ("appearance", "Hydra"),
     )
     assert not gcd_api_normalization.issue(row).featured_names
+    assert not {"teams", "characters"} & _values(gcd_api_normalization.issue_detail(row)).keys()
 
 
 async def test_gcd_local_cast_only_uses_active_stories_for_the_requested_issue(tmp_path):
@@ -116,6 +132,8 @@ async def test_gcd_local_cast_only_uses_active_stories_for_the_requested_issue(t
         """)
     adapter = GcdLocalSource(await validate_candidate(str(path)))
     detail = (await adapter.issue("10")).data
+    assert _values(detail)["characters"] == "Wolverine"
+    assert _values(detail)["teams"] == "X-Men"
     assert detail.featured_names == (
         ("character", "Wolverine"),
         ("team", "X-Men"),

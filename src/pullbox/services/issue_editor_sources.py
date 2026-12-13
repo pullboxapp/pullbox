@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.featured_names import MAX_NAMES
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
@@ -66,6 +67,21 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             continue
         try:
             values[field] = display_editor_value(custom_issue_value(field, text))
+        except ValueError:
+            continue
+    for key, kind in (("characters", "character"), ("teams", "team"), ("locations", None)):
+        names = profile.list_choices.get(key)
+        if (
+            profile.source is MetadataSource.GCD_LOCAL
+            and kind
+            and len(profile.featured_names) < MAX_NAMES
+        ):
+            # GCD's free-text "appearance" records have no reliable type.
+            names = tuple(name for group, name in profile.featured_names if group == kind)
+        if not names:
+            continue
+        try:
+            values[key] = display_editor_value(custom_issue_value(key, "\n".join(names)))
         except ValueError:
             continue
     return values

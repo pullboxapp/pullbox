@@ -36,6 +36,7 @@ from pullbox.schemas.issue_file_metadata import (
 )
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
+    ISSUE_EDITOR_FIELDS,
     LIBRARY_ISSUE_FIELDS,
     ManagedIssueReview,
     RefreshedIssueReview,
@@ -518,7 +519,9 @@ def _issue_for_render(
     unlocked: set[str] = {
         key
         for key, edit in editor.edits.items()
-        if key in LIBRARY_ISSUE_FIELDS and edit.protect is False and edit.source != "reset"
+        if key in (*ISSUE_EDITOR_FIELDS, "age_rating")
+        and edit.protect is False
+        and edit.source != "reset"
     }
     if isinstance(editor, RefreshedIssueReview):
         unlocked.update(editor.refreshed_fields)

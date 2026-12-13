@@ -609,16 +609,12 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
     endpoint = "**/api/v1/issues/1/metadata-editor"
     state = {"job": None}
     key = "description" if field == "issue.description" else "age_rating"
-    expected = (
-        {"source": "ComicInfo.xml"}
-        if key == "age_rating"
-        else {
-            "source": "custom",
-            "value": "File summary",
-            "protect": False,
-            "selection": {"source": "ComicInfo.xml", "proof": "d" * 64},
-        }
-    )
+    expected = {
+        "source": "custom",
+        "value": "Teen" if key == "age_rating" else "File summary",
+        "protect": False,
+        "selection": {"source": "ComicInfo.xml", "proof": "d" * 64},
+    }
     requests = []
     page.route("**/api/v1/issues/1/file-metadata/job*", lambda route: route.fulfill(json=state))
 
@@ -639,6 +635,9 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
                     {
                         "key": "issue." + key,
                         "xml_conflict_key": field,
+                        "allowed_values": ["Unknown", "Everyone", "Teen"]
+                        if key == "age_rating"
+                        else [],
                         "label": label,
                         "editable": True,
                         "differs": True,
@@ -710,6 +709,8 @@ def test_conflicting_values_need_a_choice_and_updated_preview(
     dialog.get_by_role("button", name="Save changes", exact=True).click()
     expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
     assert requests[-1]["edits"] == {key: expected}
+    if key == "age_rating":
+        assert requests[-1]["file_revision"] == "c" * 64
     assert requests[-1]["library_revision"] == requests[0]["library_revision"]
     assert_no_axe_violations(
         page,

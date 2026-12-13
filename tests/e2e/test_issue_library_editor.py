@@ -59,13 +59,29 @@ def test_unowned_issue_edits_use_the_shared_controls_without_file_access(
     expect(title).to_have_value("Saved title")
     dialog.get_by_role("button", name="Protect Title from refresh").click()
     title.fill("Saved without a comic")
+    dialog.get_by_role("button", name="Additional file fields", exact=True).click()
+    teams = dialog.get_by_label("New Teams", exact=True)
+    teams.fill("Titans")
+    dialog.get_by_role("button", name="Protect Teams from refresh").click()
+    dialog.get_by_role("button", name="Undo Teams value change").click()
+    expect(teams).to_be_disabled()
+    expect(teams).to_have_value("")
+    dialog.get_by_label("Universe name 1", exact=True).fill("Earth")
+    dialog.get_by_label("Universe designation 1", exact=True).fill("616")
+    expect(dialog.get_by_text("3 unsaved changes", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     assert saves == [
         {
             "library_revision": "a" * 64,
             "edits": {
-                "title": {"source": "custom", "value": "Saved without a comic", "protect": False}
+                "title": {"source": "custom", "value": "Saved without a comic", "protect": False},
+                "teams": {"source": "clear", "protect": True},
+                "universes": {
+                    "source": "custom",
+                    "value": [{"name": "Earth", "designation": "616"}],
+                    "protect": False,
+                },
             },
         }
     ]
@@ -86,7 +102,8 @@ def test_featured_names_are_individual_explicit_choices(authed_page, seeded_serv
             row = {
                 "source": "metron_api",
                 "label": "Metron",
-                "values": {},
+                "values": {"characters": "Logan\nStorm"},
+                "proofs": {"characters": "9" * 64},
                 "featured_choices": [option("metron_api", "character", "Wolverine", "b")],
             }
         else:
@@ -159,17 +176,31 @@ def test_featured_names_are_individual_explicit_choices(authed_page, seeded_serv
     expect(dialog.get_by_text("Selected source: Metron (character)")).not_to_be_visible()
     compare.click()
     dialog.get_by_role("menuitem", name="GCD Local (appearance): Skaar").click()
+    dialog.get_by_role("button", name="Additional file fields", exact=True).click()
+    dialog.get_by_role("button", name="Compare Characters sources").click()
+    dialog.get_by_role("menuitem", name="Metron: Logan Storm").click()
+    expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Logan\nStorm")
+    expect(field).to_have_value("Skaar")
     with page.expect_request(
         lambda req: req.method == "PATCH" and req.url.endswith("/metadata-editor/library")
     ) as sent:
         dialog.get_by_role("button", name="Save changes").click()
+    # Wait for the post-save page before the fixture restores sync settings.
+    expect(dialog).to_be_hidden()
+    page.wait_for_function("typeof readCsrfTokenFromBody === 'function'")
     assert sent.value.post_data_json["edits"] == {
+        "characters": dict(
+            source="custom",
+            value="Logan\nStorm",
+            protect=False,
+            selection={"source": "metron_api", "proof": "9" * 64},
+        ),
         "main_character_or_team": {
             "source": "custom",
             "value": "Skaar",
             "protect": False,
             "selection": {"source": "gcd_local", "proof": "c" * 64},
-        }
+        },
     }
     assert remote == [True]
 

@@ -40,14 +40,16 @@ from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.schemas.issue_metadata_editor import (
     EDITOR_XML_FIELDS,
-    LIBRARY_ISSUE_FIELDS,
+    ISSUE_EDITOR_FIELDS,
     LIBRARY_ONLY_FIELDS,
+    STRUCTURED_ISSUE_FIELDS,
     EditableIssueField,
     EditorXmlField,
     IssueMetadataEdit,
     IssueMetadataEditorField,
     IssueMetadataEditorOption,
     IssueMetadataEditorReview,
+    StructuredRows,
 )
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, comicinfo_arcs
 from pullbox.schemas.metadata_issue_links import IssueWebLink
@@ -276,10 +278,27 @@ def _mirrored_edit(
     )
 
 
+def structured_rows(value: object) -> StructuredRows | None:
+    if (
+        isinstance(value, tuple)
+        and value
+        and isinstance(value[0], (IssueWebLink, IssueArcEntry, IssueUniverseEntry))
+    ):
+        return [entry.model_dump(mode="json") for entry in value]
+    return None
+
+
+def _choice_value(value: object) -> str:
+    # Display labels lose the distinction between a name and its qualifier.
+    if rows := structured_rows(value):
+        return json.dumps(rows, sort_keys=True)
+    return display_editor_value(value)
+
+
 def issue_edit_source(
     state: SeriesRefreshState, field: str, edit: IssueMetadataEdit, previous: FieldOrigin | None
 ) -> EditorSource | None:
-    if edit.selection and isinstance(edit.value, str):
+    if edit.selection:
         member = state.issues[0]
         try:
             return verified_selection(
@@ -287,7 +306,7 @@ def issue_edit_source(
                 MetadataEntityKind.ISSUE,
                 member.local_id,
                 field,
-                edit.value,
+                _choice_value(edit.value),
                 member.identities,
                 state.series.identities,
             )
@@ -476,6 +495,10 @@ def apply_library_field(
     member = state.issues[0]
     if edit.source == "custom" and isinstance(edit.value, str):
         values[key] = custom_issue_value(key, edit.value)
+    elif (
+        edit.source == "custom" and key in STRUCTURED_ISSUE_FIELDS and isinstance(edit.value, tuple)
+    ):
+        values[key] = edit.value
     elif edit.source == "clear":
         values[key] = () if key == "credits" else None
     elif edit.source in {"library", "reset"}:
@@ -930,15 +953,16 @@ def prepare_issue_editor(
                         source=source,
                         value=display_editor_value(value),
                         selectable=_selectable(field, value),
+                        rows=structured_rows(value) if review.library_revision else None,
                         proof=choice_proof(
                             issue.entity_kind,
                             issue_state.local_id,
                             field,
-                            display_editor_value(value),
+                            _choice_value(value),
                             cast("EmbeddedDocument", source),
                         )
                         if review.library_revision
-                        and field in LIBRARY_ISSUE_FIELDS
+                        and field in (*ISSUE_EDITOR_FIELDS, "age_rating")
                         and source in ("ComicInfo.xml", "MetronInfo.xml")
                         and value
                         else None,

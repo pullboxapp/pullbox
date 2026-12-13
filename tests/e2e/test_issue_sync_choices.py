@@ -87,9 +87,8 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         expect(additional.get_by_text("Library: Not set", exact=True)).to_have_count(0)
         expect(additional.get_by_text("Saved source: None", exact=True).first).to_be_visible()
         expect(heading).to_be_visible()
-        expect(
-            dialog.get_by_role("button", name="Value source for Reference links")
-        ).to_be_visible()
+        expect(dialog.get_by_label("Reference URL 1", exact=True)).to_be_visible()
+        expect(additional.get_by_role("button", name="Value source for")).to_have_count(0)
         expect(dialog.get_by_role("button", name="Value source for Creator credits")).to_have_count(
             0
         )
