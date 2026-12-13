@@ -22,7 +22,9 @@ class IssueEditionIdentifier(Base, IdentityMixin, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("issue_edition_id", "scheme", name="uq_issue_edition_identifier"),
         Index("ix_issue_edition_identifier_lookup", "scheme", "normalized"),
-        CheckConstraint("scheme IN ('isbn','upc','gtin')", name="ck_edition_identifier_scheme"),
+        CheckConstraint(
+            "scheme IN ('isbn','upc','gtin','sku')", name="ck_edition_identifier_scheme"
+        ),
         CheckConstraint(
             "supplement IS NULL OR (scheme='upc' AND length(supplement) IN (2,5))",
             name="ck_edition_supplement",
@@ -34,7 +36,7 @@ class IssueEditionIdentifier(Base, IdentityMixin, TimestampMixin):
     )
     scheme: Mapped[str] = mapped_column(String(8))
     literal: Mapped[str] = mapped_column(String(40))
-    normalized: Mapped[str] = mapped_column(String(14))
+    normalized: Mapped[str] = mapped_column(String(40))
     supplement: Mapped[str | None] = mapped_column(String(5))
 
 

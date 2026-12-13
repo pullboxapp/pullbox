@@ -85,6 +85,7 @@ type EditableIssueField = Literal[
     "variant_name",
     "cover_type",
     "printing",
+    "distributor_sku",
     "store_date",
     "page_count",
     "content_rating",
@@ -176,6 +177,7 @@ LIBRARY_ONLY_FIELDS = (
     "variant_name",
     "cover_type",
     "printing",
+    "distributor_sku",
 )
 
 LIBRARY_ISSUE_FIELDS = (

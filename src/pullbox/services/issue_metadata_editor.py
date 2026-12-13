@@ -367,13 +367,18 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
-    if field in EDITION_LABELS:
+    if field in EDITION_LABELS or field == "distributor_sku":
         try:
             return getattr(MetadataValues.model_validate({field: text}), field)
         except ValidationError:
-            label = field.replace("_", " ").capitalize()
+            label = (
+                "Distributor SKU"
+                if field == "distributor_sku"
+                else field.replace("_", " ").capitalize()
+            )
+            limit = 40 if field == "distributor_sku" else 255
             raise IssueMetadataEditError(
-                f"{label} must be one printable line of up to 255 characters."
+                f"{label} must be one printable line of up to {limit} characters."
             ) from None
     if field == "legacy_number":
         try:

@@ -59,6 +59,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "isbn", label: "ISBN", input_type: "text", max_length: 40},
     {key: "upc", label: "UPC", input_type: "text", max_length: 40},
     {key: "gtin", label: "GTIN", input_type: "text", max_length: 40},
+    {key: "distributor_sku", label: "Distributor SKU", input_type: "text", max_length: 40,
+      reason: "Library only. Enter the distributor's order code for this edition, not the retail barcode."},
     {key: "prices", label: "Cover prices", input_type: "textarea", max_length: 200000,
       reason: "One price per line, for example US 3.99 USD or 4.99 CAD. MetronInfo requires a country and stores only country and amount."},
     {key: "main_character_or_team", label: "Main character or team", input_type: "text", max_length: 255,
@@ -524,7 +526,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
-          "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing"].includes(key)
+          "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing", "distributor_sku"].includes(key)
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;
       const original = this.original;

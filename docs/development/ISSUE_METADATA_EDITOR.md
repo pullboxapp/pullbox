@@ -133,6 +133,11 @@ Enter cover type and printing yourself. Each field can be locked or cleared
 independently. These labels do not change either XML file, the tracked issue,
 its artwork, prices or barcodes.
 
+**Distributor SKU** is the distributor's order code for this edition.
+Enter up to 40 printable characters on one line. Pullbox keeps the exact
+code in the library, including leading zeros and punctuation. It has its
+own lock and does not change the barcode or either embedded XML document.
+
 **ISBN**, **UPC** and **GTIN** are text, not issue numbers. Enter the codes
 for the printing you want to record. Pullbox validates the check digits
 and keeps punctuation, leading zeros and UPC supplements. If a GTIN and

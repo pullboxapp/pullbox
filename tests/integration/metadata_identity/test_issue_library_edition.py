@@ -104,6 +104,7 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
     assert row.values["prices"] == "2.99 USD"
     assert row.values["upc"] == "75960605963804111"
     assert row.values["gtin"] == "759606059638"
+    assert "distributor_sku" not in row.values
     if origin.startswith("gcd"):
         assert row.values["variant_name"] == "Direct Edition"
         assert "variant_name" not in row.field_labels
@@ -197,6 +198,43 @@ async def test_edition_labels_without_codes_preserve_sibling_editions_and_detect
             await save_issue_library(session, issue_id, review(reopened, printing=custom("First")))
 
 
+async def test_distributor_sku_does_not_replace_the_retail_barcode(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    _, issue_id, _ = await seed(factory)
+    before = await read(factory, issue_id)
+    literal = "001a-B/2026.12-Variant"
+    codes = Base.metadata.tables["issue_edition_identifiers"].c
+    editions = Base.metadata.tables["issue_editions"].c
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue_id,
+            review(before, upc=custom("036000291452 00111"), distributor_sku=custom(literal)),
+        )
+    stored = await read(factory, issue_id)
+    assert stored.values["distributor_sku"] == literal
+    assert stored.source_labels["distributor_sku"] == "Custom"
+    assert "distributor_sku" in stored.protected_fields
+    async with factory.begin() as session:
+        edition = await session.scalar(select(editions.id).where(editions.issue_id == issue_id))
+        identifiers = (
+            select(codes.id, codes.scheme, codes.literal, codes.normalized, codes.supplement)
+            .where(codes.issue_edition_id == edition)
+            .order_by(codes.scheme)
+        )
+        sku, upc = (await session.execute(identifiers)).all()
+        assert sku[1:] == ("sku", literal, literal, None)
+        assert upc[1:] == ("upc", "036000291452 00111", "036000291452", "00111")
+        await save_issue_library(
+            session, issue_id, review(stored, distributor_sku=dict(source="clear", protect=True))
+        )
+    async with factory() as session:
+        assert (await session.execute(identifiers)).one() == upc
+    cleared = await read(factory, issue_id)
+    assert not cleared.values["distributor_sku"]
+    assert "distributor_sku" in cleared.protected_fields
+
+
 async def test_edition_without_a_file(identity_probe_db):
     _, factory, _ = identity_probe_db
     _, issue_id, _ = await seed(factory)
@@ -261,6 +299,8 @@ async def test_invalid_edition_is_atomic_and_file_safe(identity_probe_db, tmp_pa
             dict(variant_name=custom("Cover A\nCover B")),
             dict(cover_type=custom("X" * 256)),
             dict(printing=custom("02\tCopy")),
+            dict(distributor_sku=custom("ABC\n123")),
+            dict(distributor_sku=custom("0" * 41)),
             dict(upc=custom("036000291452"), gtin=custom("042100005264")),
             dict(isbn=custom("0-306-40615-3")),
             dict(prices=custom("USD 1.50")),
@@ -288,6 +328,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
             variant_name=custom("Rare Cover"),
             cover_type=custom("Silver Foil"),
             printing=custom("Third print"),
+            distributor_sku=custom("001a-A/13"),
             isbn=custom("0-306-40615-2"),
             upc=custom("036000291452 00111"),
             gtin=custom("036000291452"),
@@ -308,6 +349,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
         ci, mi = documents(path)
         for doc in (ci, mi):
             assert not {"Rare Cover", "Silver Foil", "Third print"}.intersection(doc.itertext())
+            assert "001a-A/13" not in "".join(doc.itertext())
         assert ci.findtext("GTIN") == "036000291452"
         assert (
             mi.findtext("GTIN/ISBN") == "0-306-40615-2"
@@ -321,6 +363,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
         assert stored.values["variant_name"] == "Rare Cover"
         assert stored.values["cover_type"] == "Silver Foil"
         assert stored.values["printing"] == "Third print"
+        assert stored.values["distributor_sku"] == "001a-A/13"
         assert stored.values["prices"] == "US 3.990 USD\nCA 0 CAD"
         async with factory() as session:
             reopened = (

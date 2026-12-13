@@ -780,6 +780,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         "Variant name": "Cover B",
         "Cover type": "Foil",
         "Printing": "002",
+        "Distributor SKU": "001a-A/13",
         "ISBN": "0-306-40615-2",
         "UPC": "036000291452 00111",
         "GTIN": "036000291452",
@@ -788,6 +789,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         dialog.get_by_label("New " + name, exact=True).fill(value)
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
     dialog.get_by_role("button", name="Protect Printing from refresh").click()
+    dialog.get_by_role("button", name="Protect Distributor SKU from refresh").click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     edit.click()
@@ -795,6 +797,8 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
     expect(dialog.get_by_label("New Printing", exact=True)).to_be_disabled()
+    expect(dialog.get_by_label("New Distributor SKU", exact=True)).to_be_disabled()
+    dialog.get_by_role("button", name="Protect Distributor SKU from refresh").click()
     expect(dialog.get_by_label("New Variant name", exact=True)).to_be_enabled()
     dialog.get_by_role("button", name="Protect Printing from refresh").click()
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
@@ -803,6 +807,42 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     assert not errors
+
+
+def test_sku_only_uses_library_save_even_for_a_comic_with_a_file(authed_page, seeded_server):
+    page = authed_page
+    page.route(
+        "**/issues/1/metadata-editor/preview",
+        lambda route: route.fulfill(json={"file_id": 1, "ready": True, "editor_fields": []}),
+    )
+    page.goto(f"{seeded_server}/issues/1")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    sku = dialog.get_by_label("New Distributor SKU", exact=True)
+    expect(sku).to_have_value("")
+    actions = []
+
+    def record_action(req):
+        if "/issues/1/metadata-editor/" in req.url and req.method != "GET":
+            actions.append((req.method, req.url.split("/")[-1]))
+
+    page.on("request", record_action)
+    sku.fill("001a-B/2026.12-Variant")
+    save = dialog.get_by_role("button", name="Save changes")
+    save.click()
+    expect(dialog).to_be_hidden()
+    assert actions == [("PATCH", "library")]
+    edit.click()
+    expect(sku).to_have_value("001a-B/2026.12-Variant")
+    expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    assert actions == [("PATCH", "library"), ("POST", "preview")]
+    actions.clear()
+    sku.clear()
+    save.click()
+    expect(dialog).to_be_hidden()
+    assert actions == [("PATCH", "library")]
 
 
 def test_legacy_number_and_cutoff_reopen_with_independent_locks(authed_page, seeded_server):

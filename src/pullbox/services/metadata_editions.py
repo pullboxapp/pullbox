@@ -13,9 +13,9 @@ from pullbox.models import IssueEditionPrice as Price
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
-SCHEMES = ("isbn", "upc", "gtin")
+IDENTIFIER_FIELDS = {"isbn": "isbn", "upc": "upc", "gtin": "gtin", "sku": "distributor_sku"}
 EDITION_LABELS = ("variant_name", "cover_type", "printing")
-EDITION_FIELDS = frozenset((*SCHEMES, "prices", *EDITION_LABELS))
+EDITION_FIELDS = frozenset((*IDENTIFIER_FIELDS.values(), "prices", *EDITION_LABELS))
 
 
 def accepted_edition(snapshot: MetadataSnapshot) -> dict[str, Any]:
@@ -48,7 +48,7 @@ async def read_editions(session: AsyncSession, ids: list[int]) -> dict[int, dict
     ):
         edition = result.setdefault(issue_id, {})
         if scheme is not None:
-            edition[scheme] = literal
+            edition[IDENTIFIER_FIELDS[scheme]] = literal
         for field, value in zip(EDITION_LABELS, labels, strict=True):
             if value is not None:
                 edition[field] = value
@@ -106,8 +106,8 @@ async def write_editions(
         await session.execute(update(Edition), updates)
     codes: list[dict[str, Any]] = []
     prices: list[dict[str, Any]] = []
-    for scheme in (*SCHEMES, "prices"):
-        changed = [key for key, (old, new) in changes.items() if old.get(scheme) != new.get(scheme)]
+    for scheme, field in (*IDENTIFIER_FIELDS.items(), ("prices", "prices")):
+        changed = [key for key, (old, new) in changes.items() if old.get(field) != new.get(field)]
         if not changed:
             continue
         parent_ids = [owners[key] for key in changed]
@@ -118,7 +118,7 @@ async def write_editions(
                 delete(Code).where(Code.issue_edition_id.in_(parent_ids), Code.scheme == scheme)
             )
         for key in changed:
-            value = changes[key][1].get(scheme)
+            value = changes[key][1].get(field)
             if value is None:
                 continue
             if scheme == "prices":
@@ -132,7 +132,8 @@ async def write_editions(
                         "issue_edition_id": owners[key],
                         "scheme": scheme,
                         "literal": value,
-                        "normalized": barcode_gtin(scheme, value),
+                        # There is no common normalization rule for distributor codes.
+                        "normalized": value if scheme == "sku" else barcode_gtin(scheme, value),
                         "supplement": upc_supplement(value) if scheme == "upc" else None,
                     }
                 )

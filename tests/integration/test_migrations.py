@@ -854,6 +854,71 @@ def test_issue_appearances_upgrade_only_projects_accepted_names(alembic_cfg):
         engine.dispose()
 
 
+def test_edition_sku_upgrade_preserves_codes_and_refuses_data_loss(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    old = "o849567cdef0"
+    command.upgrade(cfg, old)
+    engine = create_engine(sync_url)
+    identifiers = text("SELECT * FROM issue_edition_identifiers ORDER BY id")
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="edition-sku")
+            db.execute(
+                text("INSERT INTO issue_editions(id,issue_id,edition_key) VALUES(1,:id,'library')"),
+                {"id": issue},
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_edition_identifiers"
+                    "(id,issue_edition_id,scheme,literal,normalized,supplement) "
+                    "VALUES(7,1,'upc','036000291452 00111','036000291452','00111')"
+                )
+            )
+            before = db.execute(identifiers).all()
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(identifiers).all() == before
+            assert any(
+                idx["column_names"] == ["scheme", "normalized"]
+                for idx in inspect(db).get_indexes("issue_edition_identifiers")
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_edition_identifiers"
+                    "(issue_edition_id,scheme,literal,normalized) "
+                    "VALUES(1,'sku','001a-B/2026.12-Variant','001a-B/2026.12-Variant')"
+                )
+            )
+        with pytest.raises(RuntimeError, match="distributor SKU"):
+            command.downgrade(cfg, old)
+        with engine.begin() as db:
+            assert len(db.execute(identifiers).all()) == 2
+            db.execute(text("DELETE FROM issue_edition_identifiers WHERE scheme='sku'"))
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,2,:payload)"
+                ),
+                {
+                    "id": issue,
+                    "payload": json.dumps(
+                        {"origins": [{"field": "distributor_sku", "user_override": True}]}
+                    ),
+                },
+            )
+        with pytest.raises(RuntimeError, match="distributor SKU"):
+            command.downgrade(cfg, old)
+        with engine.begin() as db:
+            db.execute(
+                text("DELETE FROM issue_metadata_baselines WHERE issue_id=:id"), {"id": issue}
+            )
+        command.downgrade(cfg, old)
+        with engine.connect() as db:
+            assert db.execute(identifiers).all() == before
+    finally:
+        engine.dispose()
+
+
 def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cfg):
     cfg, sync_url = alembic_cfg
     old = "n738456bcdef"
@@ -3195,7 +3260,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["o849567cdef0"]
+        assert script.get_heads() == ["p95a678def01"]
+        assert script.get_revision("p95a678def01").down_revision == "o849567cdef0"
         assert script.get_revision("o849567cdef0").down_revision == "n738456bcdef"
         assert script.get_revision("n738456bcdef").down_revision == "m627345abcde"
         assert script.get_revision("m627345abcde").down_revision == "l5162349abcd"

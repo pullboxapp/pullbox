@@ -415,6 +415,16 @@ prices, identifiers, filenames or related issues. GCD Local and API may
 offer a variant name from the exact linked listing. Selecting one value
 does not choose the rest of the listing or assert ownership of a printing.
 
+### M2 distributor SKU
+
+Migration `p95a678def01` admits a `sku` alongside ISBN, UPC and GTIN in
+`issue_edition_identifiers`. Keep one accepted distributor code per edition.
+The literal and lookup key are identical: preserve case, punctuation and
+leading zeros. Do not parse a barcode supplement, infer the distributor,
+or use the code to identify or link issues. Neither provider comparisons
+nor archive writes supply this field. A downgrade must not discard a code
+or a protected blank.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

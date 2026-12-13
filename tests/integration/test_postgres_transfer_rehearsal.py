@@ -199,7 +199,8 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
             db.execute(
                 "INSERT INTO issue_edition_identifiers"
                 "(issue_edition_id,scheme,literal,normalized,supplement) "
-                "VALUES(1,'upc','036000291452 00111','036000291452','00111')"
+                "VALUES(1,'upc','036000291452 00111','036000291452','00111'),"
+                "(1,'sku','001a-B/2026.12-Variant','001a-B/2026.12-Variant',NULL)"
             )
             db.execute(
                 "INSERT INTO issue_edition_prices"
@@ -230,11 +231,11 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "o849567cdef0"
+        assert report["upgrade"]["revision"] == "p95a678def01"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1
-        assert report["verified_tables"]["issue_edition_identifiers"] == 1
+        assert report["verified_tables"]["issue_edition_identifiers"] == 2
         assert report["verified_tables"]["issue_edition_prices"] == 2
     assert report["verified_tables"]["series"] == 2 and report["verified_tables"]["issues"] == 1
     assert report["next_ids"]["story_arcs"] == 877
