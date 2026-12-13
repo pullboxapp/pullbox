@@ -48,6 +48,10 @@ class FileMetadataConflict(BaseModel):
     options: list[FileMetadataOption]
     selected: FileMetadataSource | None = None
     note: str = ""
+    fill_source: Literal["ComicInfo.xml", "MetronInfo.xml"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    combined_value: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class FileMetadataChange(BaseModel):

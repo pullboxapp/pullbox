@@ -46,6 +46,7 @@ class PropagationReceipt(_PropagationIssue):
 
 
 class PropagationTarget(_PropagationIssue):
+    file_id: int | None = Field(default=None, gt=0, strict=True, exclude_if=lambda v: v is None)
     review_key: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
@@ -53,7 +54,10 @@ class PropagationTarget(_PropagationIssue):
 class PropagationPlan(PropagationReview):
     series_id: int = Field(gt=0, strict=True)
     series_key: str = Field(pattern=r"^[a-f0-9]{64}$")
-    mode: Literal["preview", "write"]
+    mode: Literal["preview", "write", "sync"]
+    previous_xml: dict[str, str] | None = Field(default=None, exclude_if=lambda v: v is None)
+    # A refresh inspects all shared fields but can update only changed library values.
+    refresh_paths: frozenset[str] | None = Field(default=None, exclude_if=lambda v: v is None)
     targets: tuple[PropagationTarget, ...] = Field(min_length=1, max_length=10000)
     # Report-only receipts. No review key or operation ID can authorize another write.
     previous_results: tuple[PropagationReceipt, ...] = Field(default=(), max_length=10000)

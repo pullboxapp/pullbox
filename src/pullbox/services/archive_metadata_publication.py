@@ -61,6 +61,7 @@ class ArchivePublicationPlan(BaseModel):
     issue: MetadataSnapshot
     import_owner: ImportArchiveOwner | None = None
     metadata_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     propagation_fields: frozenset[str] | None = None
 
     @model_validator(mode="after")

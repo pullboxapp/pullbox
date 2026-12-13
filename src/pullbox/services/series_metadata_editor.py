@@ -283,7 +283,7 @@ def _render_targets(
                     "action": "blocked",
                     "reason": (
                         "Selected metadata cannot be safely written to this sidecar. "
-                        "Review the values or use Library only."
+                        "Review values or turn off Synchronize series.json in Metadata settings."
                     ),
                 }
             )
@@ -555,7 +555,8 @@ async def prepare_series_editor(
         evidence += TypeAdapter(tuple[int, ...]).dump_json(volume_issue_ids)
     if len(evidence) > _MAX_PLAN_BYTES:
         raise ValueError(
-            "This sidecar review is too large. Use Library only or review fewer folders."
+            "This sidecar review is too large. Review fewer folders or turn off "
+            "Synchronize series.json in Metadata settings."
         )
     preview = SeriesMetadataEditorPreview(
         series_id=series_id,
@@ -656,7 +657,10 @@ async def save_series_editor(
             tuple(prepared.preview.warnings),
         )
         if len(PLAN.dump_json(plan)) > _MAX_PLAN_BYTES:
-            raise ValueError("The retained sidecar plan is too large. Use Library only.")
+            raise ValueError(
+                "The retained sidecar plan is too large. Turn off Synchronize series.json "
+                "in Metadata settings before trying again."
+            )
         return plan
 
 

@@ -34,7 +34,12 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataPreview,
     SharedXmlChoices,
 )
-from pullbox.schemas.issue_metadata_editor import EDITOR_XML_FIELDS, LIBRARY_ISSUE_FIELDS
+from pullbox.schemas.issue_metadata_editor import (
+    EDITOR_XML_FIELDS,
+    LIBRARY_ISSUE_FIELDS,
+    ManagedIssueReview,
+    RefreshedIssueReview,
+)
 from pullbox.schemas.metadata_snapshot import SharedAgeRating, paired_rating
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
@@ -128,7 +133,7 @@ def file_metadata_error(exc: BaseException) -> str:
         )
     if code == "invalid_price":
         return (
-            "In Write file metadata, expand Advanced fields and select Cover prices. "
+            "In Edit metadata, choose Review comic file if shown and edit Cover prices. "
             "For import or recovery, use Edit issue fields. Enter a two-letter country code "
             "and a decimal amount for each price, or choose Clear value. No file was changed."
         )
@@ -164,9 +169,10 @@ def file_metadata_error(exc: BaseException) -> str:
             "StoryArc": "embedded story arcs",
         }.get(field, SHARED_FIELD_LABELS.get(field, "metadata"))
         return (
-            f"The file no longer matches your saved {label}. Open Write file metadata on "
-            f"the issue, expand Advanced fields, select {label.capitalize()}, "
-            "and preview the value to keep. No file was changed."
+            f"The file no longer matches your saved {label}. Open Edit metadata on "
+            "the issue and choose Review comic file if shown. "
+            f"Check {label.capitalize()} in the editor or under Additional file fields. "
+            "Preview the value to keep. No file was changed."
         )
     if code == "ambiguous_list_id":
         if getattr(exc, "field", "") == "Universes":
@@ -184,7 +190,8 @@ def file_metadata_error(exc: BaseException) -> str:
     if code == "propagation_pair_required":
         return (
             "This file needs a reconciled XML pair first. Open its issue page, "
-            "use Write file metadata to review both documents, then preview this series again."
+            "choose Edit metadata and then Review comic file if shown, "
+            "then preview this series again."
         )
     if code == "propagation_issue_override":
         return (
@@ -228,7 +235,8 @@ def file_metadata_error(exc: BaseException) -> str:
     if code == "propagation_titles_legacy_xml":
         return (
             "Writing these titles would also require updating unrelated MetronInfo.xml fields. "
-            "Review the XML pair with Write file metadata on the issue page, or leave this comic "
+            "Review the XML pair in Edit metadata (Review comic file if shown) on the issue "
+            "page, or leave this comic "
             "unselected. No file was changed."
         )
     if code in {"propagation_titles_ambiguous", "propagation_titles_annotated"}:
@@ -297,7 +305,7 @@ def file_metadata_error(exc: BaseException) -> str:
                 "The file was left unchanged."
             )
     if code == "unreconciled_field":
-        field = getattr(exc, "field", "metadata")
+        field = (getattr(exc, "field", None) or "metadata").removeprefix("xml.")
         if field in SHARED_FIELD_LABELS:
             return (
                 f"ComicInfo.xml and MetronInfo.xml disagree about {SHARED_FIELD_LABELS[field]}. "
@@ -507,11 +515,13 @@ def _issue_for_render(
     # for this render only; publication must persist the actual refresh locks.
     if not editor or not editor.library_revision:
         return issue
-    unlocked = {
+    unlocked: set[str] = {
         key
         for key, edit in editor.edits.items()
         if key in LIBRARY_ISSUE_FIELDS and edit.protect is False and edit.source != "reset"
     }
+    if isinstance(editor, RefreshedIssueReview):
+        unlocked.update(editor.refreshed_fields)
     if not unlocked:
         return issue
     origins = tuple(
@@ -521,6 +531,19 @@ def _issue_for_render(
         for origin in issue.origins
     )
     return issue.model_copy(update={"origins": origins})
+
+
+def preserve_edition_format(
+    metadata: SeriesRefreshState, comicinfo: str | None, metroninfo: str | None
+) -> bool:
+    """Agreed edition labels are more specific than an unpinned standard series."""
+    return (
+        metadata.series.values.series_type == "standard"
+        and not metadata.series.values.archive_format
+        and not {"series_type", "archive_format"}.intersection(metadata.series.overrides)
+        and comicinfo in {"Limited Series", "Digital Chapter"}
+        and metroninfo == comicinfo
+    )
 
 
 def review_metadata_pair(
@@ -553,9 +576,34 @@ def review_metadata_pair(
         series, issue, editor_fields, editor = prepare_issue_editor(
             metadata, archive, series, issue, files, editor
         )
+        # The two embedded labels describe this edition, not the library classification.
+        # Preserve them only when both files agree and no explicit library format wins.
+        keep_format = (
+            managed_editor
+            and isinstance(editor, ManagedIssueReview)
+            and editor.library_revision
+            and "series.series_type" not in choices
+            and preserve_edition_format(
+                metadata,
+                archive.comicinfo.series.series_type,
+                archive.metroninfo.series.series_type,
+            )
+        )
+        if keep_format:
+            choices = {**choices, "series.series_type": "ComicInfo.xml"}
         reviewed_series, _, conflicts = review_metadata_fields(
             metadata, archive, series, issue, choices
         )
+        if isinstance(editor, RefreshedIssueReview):
+            # The pre-refresh pair was verified to agree. Never resolve other fields.
+            conflicts = [
+                c
+                for c in conflicts
+                if c.key.removeprefix("issue.") not in editor.refreshed_fields
+                or not c.key.startswith("issue.")
+            ]
+        if keep_format:
+            conflicts = [row for row in conflicts if row.key != "series.series_type"]
         if choices:
             series = reviewed_series
         chosen_values = {
@@ -768,7 +816,9 @@ def _only_requested_changes(
         allowed.add("age_rating")  # Only derived on the server, never in a library request.
     if not editor.edits or not editor.edits.keys() <= allowed:
         return False
-    requested = {key for key, edit in editor.edits.items() if edit.source in {"custom", "clear"}}
+    requested: set[str] = {
+        key for key, edit in editor.edits.items() if edit.source in {"custom", "clear"}
+    }
     if "age_rating" in editor.edits:
         requested.add("content_rating")
     else:
@@ -776,6 +826,10 @@ def _only_requested_changes(
     edited = {f"issue.{key}" for key in editor.edits}
     if any(row.differs and row.key in edited for row in fields):
         return False
+    return xml_changes_match(requested, changes)
+
+
+def xml_changes_match(requested: set[str], changes: list[FileMetadataChange]) -> bool:
     for change in changes:
         field = _EDITOR_XML_PATHS.get(change.field)
         if re.fullmatch(r"MetronInfo/Genres\[1\]/Genre\[\d+\]", change.field):
@@ -837,6 +891,11 @@ def _prepare(
     editor: IssueMetadataEditorReview | None = None,
 ) -> PreparedFileMetadata:
     binding = target.binding
+    managed = editor if isinstance(editor, ManagedIssueReview) else None
+    if managed and managed.series_choices:
+        if choices:
+            raise ArchiveMetadataRenderError("invalid_choice")
+        choices = {key: source for key, source in managed.series_choices.items()}
     converts = target.path.suffix.casefold() in {".cbr", ".cb7", ".pdf"}
     archive = reconcile_archive_metadata(
         files,
@@ -858,6 +917,15 @@ def _prepare(
             managed_editor=True,
         )
     )
+    if (
+        managed
+        and managed.library_revision
+        and not managed.edits
+        and not isinstance(managed, RefreshedIssueReview)
+    ):
+        from pullbox.services.issue_sync_choices import suggest_sync_choices
+
+        suggest_sync_choices(conflicts, editor_fields, binding.metadata.issues[0].overrides)
     evidence = TypeAdapter(ArchiveMetadataTarget).dump_json(target)
     # Compare the same input at open and save, independently of the edited output.
     revision = None
@@ -867,6 +935,8 @@ def _prepare(
             + hashlib.sha256(files.comicinfo.payload or b"").digest()
             + hashlib.sha256(files.metroninfo.payload or b"").digest()
         ).hexdigest()
+    if managed and managed.file_revision and revision != managed.file_revision:
+        raise ArchivePublicationError("approval_changed")
     evidence += json.dumps(choices, sort_keys=True, separators=(",", ":")).encode()
     if editor is not None:
         # Confirmation authorizes the already-bound output; it cannot change that output.
@@ -959,7 +1029,9 @@ def _prepare(
             converts_to_cbz=converts,
             conflicts=conflicts,
             editor_fields=editor_fields,
-            editor_changed=bool(effective and effective.edits),
+            editor_changed=bool(
+                (effective and effective.edits) or (managed and managed.sync_file and not unchanged)
+            ),
         ),
         shared_choices=shared_choices,
         effective_editor=effective,
@@ -1003,6 +1075,7 @@ async def write_file_metadata(
     choices: FileMetadataChoices | None = None,
     editor: IssueMetadataEditorReview | None = None,
     propagation_fields: frozenset[str] | None = None,
+    automatic_pair: bool = False,
 ) -> str:
     """Approval is checked again before staging and under the publication lock."""
     from uuid import uuid5
@@ -1018,7 +1091,7 @@ async def write_file_metadata(
         file = await reader.scalar(select(LibraryFile).where(LibraryFile.issue_id == issue_id))
         native = file is not None and file.file_path.casefold().endswith((".cbr", ".cb7", ".pdf"))
     if native or native_conversion is not None:
-        if editor is not None or propagation_fields is not None:
+        if editor is not None or propagation_fields is not None or automatic_pair:
             raise ArchiveMetadataBindingError("editor_conversion_required")
         return await write_native_file_metadata(
             factory,
@@ -1040,6 +1113,17 @@ async def write_file_metadata(
         prepared = await prepare_file_metadata(
             session, issue_id, choices=choices, editor=editor, propagation_fields=propagation_fields
         )
+        if automatic_pair:
+            from pullbox.services.metadata_sync import enabled, pair_review_reason
+
+            if (
+                editor
+                or choices
+                or propagation_fields
+                or not await enabled(session)
+                or pair_review_reason(prepared)
+            ):
+                raise ArchivePublicationError("approval_changed")
     if not prepared.preview.ready:
         raise ArchivePublicationError("unresolved_conflicts")
     if prepared.preview.review_key != review_key:
@@ -1076,6 +1160,11 @@ async def write_file_metadata(
             plan = await prepare_archive_publication(
                 target, staged, series, issue, propagation_fields=propagation_fields
             )
+            if automatic_pair or (
+                isinstance(editor, ManagedIssueReview) and editor.library_revision
+            ):
+                # Persist the scope before publishing so restart recovery honors the same decision.
+                plan = plan.model_copy(update={"issue_only": True})
             if job_id is not None:
                 plan = plan.model_copy(update={"metadata_job_id": job_id})
             await check_control()

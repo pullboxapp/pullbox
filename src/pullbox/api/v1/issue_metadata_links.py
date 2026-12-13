@@ -20,6 +20,7 @@ from pullbox.schemas.issue_metadata_editor import (
     IssueLibraryRead,
     IssueMetadataEditorApproval,
     IssueMetadataEditorReview,
+    ManagedIssueReview,
 )
 from pullbox.schemas.issue_metadata_links import (
     IssueCandidatesQuery,
@@ -131,12 +132,44 @@ async def confirm(
 async def refresh(
     issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
 ) -> IssueRefreshRead:
+    from pullbox.services.metadata_sync import (
+        inspect_after_identity_review,
+        inspect_issue_sync,
+        queue_issue_refresh,
+    )
+
+    username = _user.username
+    status = None
+    verify_identity = False
     try:
-        return await refresh_issue_from_sources(
+        before = await inspect_issue_sync(session, issue_id)
+    except (ValueError, OSError, ValidationError) as exc:
+        verify_identity = getattr(exc, "code", None) == "unverified_identity"
+        before = None
+        status = "review"
+        await session.rollback()
+    try:
+        result = await refresh_issue_from_sources(
             session, issue_id, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
         )
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
+
+    if before is not None or verify_identity:
+        await session.commit()
+        try:
+            if before is None:
+                before = await inspect_after_identity_review(session, issue_id)
+                if before is None:
+                    return result.model_copy(update={"file_sync": "review"})
+            manager = _get_manager()
+            status = await queue_issue_refresh(session, manager, username, issue_id, before)
+            if status == "queued":
+                _schedule_dispatch(manager)
+        except (ValueError, OSError, ValidationError):
+            await session.rollback()
+            status = "review"
+    return result.model_copy(update={"file_sync": status})
 
 
 @router.post("/{issue_id}/file-metadata/preview", response_model=FileMetadataPreview)
@@ -261,7 +294,7 @@ async def fetch_editor_sources(
 @router.post("/{issue_id}/metadata-editor/preview", response_model=FileMetadataPreview)
 async def editor_preview(
     issue_id: LocalId,
-    body: IssueMetadataEditorReview,
+    body: ManagedIssueReview,
     session: DbSession,
     _user: InteractiveOperatorUser,
 ) -> FileMetadataPreview:
@@ -278,10 +311,8 @@ async def editor_write(
     session: DbSession,
     user: InteractiveOperatorUser,
 ) -> dict[str, str]:
-    review = IssueMetadataEditorReview(
-        edits=body.edits,
-        library_revision=body.library_revision,
-        confirmed_rating=body.confirmed_rating,
+    review = ManagedIssueReview.model_validate(
+        body.model_dump(mode="json", exclude={"review_key", "request_id"})
     )
     job_id = _editor_job_id(user.id, issue_id, body.request_id) if body.request_id else None
     config = {

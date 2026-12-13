@@ -328,6 +328,144 @@ async def test_editor_custom_title_writes_both_xml_and_persists_override(
             assert origin.provider_managed is (protect is False)
 
 
+async def test_issue_editor_preserves_shared_series_and_consistent_embedded_format(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+    from pullbox.models.metadata_baseline import SeriesMetadataBaseline
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda manager=manager: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        series = plan.target.binding.metadata.series.local_id
+        await source(
+            factory=sec_db,
+            plan=plan,
+            path=path,
+            ci_tags="",
+            mi_tags="",
+            ci_extra="<Format>Limited Series</Format><Summary>Old</Summary>",
+        )
+        before = path.read_bytes()
+        sidecar = path.with_name("series.json")
+        sidecar.write_bytes(b'{"name":"Unchanged"}')
+        client = authenticated_client
+        endpoint = f"/api/v1/issues/{issue}/metadata-editor"
+        headers = csrf(client)
+        revision = (await client.get(endpoint + "/library")).json()["revision"]
+        body = {
+            "library_revision": revision,
+            "edits": {
+                "genres": {"source": "custom", "value": "Historical\nThriller", "protect": False},
+                "description": {"source": "ComicInfo.xml"},
+            },
+        }
+        first = await client.post(endpoint + "/preview", json=body, headers=headers)
+        assert first.status_code == 200, first.text
+        assert [c["key"] for c in first.json()["conflicts"]] == ["series.series_type"]
+        body.update(
+            file_revision=first.json()["editor_file_revision"],
+            series_choices={"series.series_type": "ComicInfo.xml"},
+        )
+        body["edits"]["age_rating"] = {"source": "custom", "value": "Teen"}
+        mixed = {
+            **body,
+            "edits": {
+                **body["edits"],
+                "content_rating": {"source": "custom", "value": "Teen", "protect": False},
+            },
+        }
+        assert (
+            await client.post(endpoint + "/preview", json=mixed, headers=headers)
+        ).status_code == 422
+        response = await client.post(endpoint + "/preview", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview["ready"] and not preview["editor_direct_save"]
+        assert preview["conflicts"][0]["selected"] == "ComicInfo.xml"
+        approved = {**body, "review_key": preview["review_key"]}
+        tampered = await client.post(
+            endpoint + "/write", json={**approved, "update_series": True}, headers=headers
+        )
+        assert tampered.status_code == 422
+        for changed in (
+            {"file_revision": "0" * 64},
+            {"series_choices": {"issue.title": "library"}},
+            {"series_choices": {"series.issue_count": "ComicInfo.xml"}},
+        ):
+            rejected = await client.post(
+                endpoint + "/preview", json={**body, **changed}, headers=headers
+            )
+            assert rejected.status_code in (409, 422)
+        assert path.read_bytes() == before
+        submitted = await client.post(endpoint + "/write", json=approved, headers=headers)
+        assert submitted.status_code == 202, submitted.text
+        await manager.dispatch_next()
+        saved = (await client.get(endpoint + "/library")).json()
+        assert saved["values"]["genres"] == "Historical\nThriller"
+        assert saved["values"]["description"] == "Old"
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert (
+                ET.fromstring(archive.read("ComicInfo.xml")).findtext("Format") == "Limited Series"
+            )
+            assert (
+                ET.fromstring(archive.read("MetronInfo.xml")).findtext("Series/Format")
+                == "Limited Series"
+            )
+            assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("AgeRating") == "Teen"
+        async with sec_db() as session:
+            baseline = await session.scalar(
+                select(SeriesMetadataBaseline).where(SeriesMetadataBaseline.series_id == series)
+            )
+            assert baseline is None
+        previous = (path.stat().st_mtime_ns, path.read_bytes())
+        later = {"library_revision": saved["revision"], "edits": {}}
+        opened = (await client.post(endpoint + "/preview", json=later, headers=headers)).json()
+        assert "series.series_type" not in [c["key"] for c in opened["conflicts"]]
+        assert opened["unchanged"] and opened["ready"]
+        assert (path.stat().st_mtime_ns, path.read_bytes()) == previous
+        assert sidecar.read_bytes() == b'{"name":"Unchanged"}'
+
+
+async def test_editor_can_sync_without_a_fabricated_edit(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/issues/{issue}/metadata-editor"
+        client = authenticated_client
+        headers = csrf(client)
+        body = {
+            "library_revision": (await client.get(endpoint + "/library")).json()["revision"],
+            "edits": {},
+        }
+        opened = (await client.post(endpoint + "/preview", json=body, headers=headers)).json()
+        assert not opened["editor_changed"]
+        body.update(file_revision=opened["editor_file_revision"], sync_file=True)
+        response = await client.post(endpoint + "/preview", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview["ready"] and preview["editor_changed"] and not preview["editor_direct_save"]
+        response = await client.post(
+            endpoint + "/write", json={**body, "review_key": preview["review_key"]}, headers=headers
+        )
+        assert response.status_code == 202, response.text
+        await manager.dispatch_next()
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert "MetronInfo.xml" in archive.namelist()
+
+
 async def test_shared_editor_direct_save_is_limited_to_requested_changes(
     authenticated_client, sec_db, tmp_path, monkeypatch
 ):
@@ -774,3 +912,65 @@ async def test_editor_does_not_convert_or_mutate_referenced_files(
         assert response.status_code == 409
         assert "Convert" in response.text
         assert renamed.read_bytes() == before
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+@pytest.mark.parametrize("changed", [True, False])
+async def test_manual_refresh_updates_only_aligned_comic(
+    authenticated_client, sec_db, tmp_path, monkeypatch, diverged, changed
+):
+    from datetime import UTC, datetime
+
+    import pullbox.api.v1.issue_metadata_links as api
+    from pullbox.models import Issue, LibraryFile
+    from pullbox.models.config import SystemConfig
+    from pullbox.schemas.issue_metadata_links import IssueRefreshRead
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(
+        sec_db,
+        tmp_path,
+        comicinfo="<ComicInfo><Number>50-X</Number><Title>Original</Title></ComicInfo>",
+    ) as (path, staged, plan):
+        issue_id = plan.target.binding.metadata.issues[0].local_id
+        path.write_bytes(staged.path.read_bytes())
+        async with sec_db.begin() as session:
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            issue = await session.get(Issue, issue_id)
+            issue.title = "Different from the file" if diverged else "Original"
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+
+        async def refresh(session, ident, **kwargs):
+            obj = await session.get(Issue, ident)
+            if changed:
+                obj.title = "Updated title"
+            await session.flush()
+            return IssueRefreshRead(issue_id=ident, outcomes=[])
+
+        monkeypatch.setattr(api, "refresh_issue_from_sources", refresh)
+        before = path.read_bytes()
+        unchanged_at = path.stat().st_mtime_ns
+        response = await authenticated_client.post(
+            f"/api/v1/issues/{issue_id}/refresh-metadata", headers=csrf(authenticated_client)
+        )
+        assert response.status_code == 200, response.text
+        assert response.json().get("file_sync") == (
+            "review" if diverged else "queued" if changed else "current"
+        ), response.text
+        await manager.dispatch_next()
+        if diverged or not changed:
+            assert path.read_bytes() == before
+            assert path.stat().st_mtime_ns == unchanged_at
+            return
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("Title") == "Updated title"
+            assert (
+                ET.fromstring(archive.read("MetronInfo.xml")).findtext("Stories/Story")
+                == "Updated title"
+            )

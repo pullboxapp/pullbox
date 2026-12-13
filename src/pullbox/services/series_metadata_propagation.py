@@ -3,13 +3,15 @@
 import hashlib
 import json
 from collections import Counter
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, Text, case, cast, select, type_coerce
+from sqlalchemy import JSON, Text, case, cast, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.models import Issue, LibraryFile
+from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.schemas.series_metadata_propagation import (
     PropagationPlan,
     PropagationReceipt,
@@ -38,6 +40,9 @@ def read_plan(config: dict[str, Any]) -> PropagationPlan:
         len(ids) > 10000
         or len(set(ids)) != len(ids)
         or (plan.previous_results and plan.mode != "write")
+        or (plan.refresh_paths is not None and plan.mode != "sync")
+        or ((plan.previous_xml is not None) != (plan.mode == "sync"))
+        or any((t.file_id is not None) != (plan.mode == "sync") for t in plan.targets)
         or any((t.review_key is not None) != (plan.mode == "write") for t in plan.targets)
     ):
         raise ValueError("Invalid propagation targets")
@@ -110,7 +115,11 @@ async def job_items(session: AsyncSession, job: UtilityJob) -> list[UtilityJobIt
 
 
 async def interrupted_write_item(
-    session: AsyncSession, job: UtilityJob, receipt: "ArchivePublicationReceipt"
+    session: AsyncSession,
+    job: UtilityJob,
+    receipt: "ArchivePublicationReceipt",
+    *,
+    automatic_only: bool = False,
 ) -> UtilityJobItem | None:
     """Retries retain the publication UUID; worker item IDs are unrelated."""
     try:
@@ -118,17 +127,27 @@ async def interrupted_write_item(
     except (ValueError, TypeError):
         return None
     bound = receipt.plan.target.binding.metadata
+    fields = receipt.plan.propagation_fields
+    # Only sync may complete a missing pair or preserve an agreed edition format.
+    sync_scope = plan.mode == "sync" and (
+        (fields is None and receipt.plan.issue_only)
+        or (plan.refresh_paths is not None and fields == plan.fields - {"format"})
+    )
     if (
         receipt.plan.metadata_job_id != job.id
-        or plan.mode != "write"
+        or plan.mode not in {"write", "sync"}
+        or (automatic_only and plan.mode != "sync")
         or plan.series_id != bound.series.local_id
-        or plan.fields != receipt.plan.propagation_fields
+        or (plan.fields != fields and not sync_scope)
     ):
         return None
     for index, target in enumerate(plan.targets):
         if (
             target.operation_id == receipt.operation_id.hex
             and target.issue_id == bound.issues[0].local_id
+            and (
+                plan.mode != "sync" or target.file_id == receipt.plan.target.binding.library_file_id
+            )
         ):
             rows = (
                 await session.scalars(
@@ -231,6 +250,64 @@ async def approved_plan(
     )
 
 
+async def _resolved_sync_files(
+    session: AsyncSession,
+    plan: PropagationPlan,
+    completed_at: str | None,
+    failed: list[PropagationTarget],
+) -> set[int]:
+    """Keep the job history intact. A later publication warrants a fresh check, not dismissal."""
+    if not failed or not completed_at or plan.mode != "sync":
+        return set()
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.series_metadata_propagation_rendering import FIELDS
+
+    # SQLite CURRENT_TIMESTAMP omits ".000000", which sorts before the
+    # equivalent bound datetime string. Compare in the stored precision.
+    completed = datetime.fromisoformat(completed_at)
+    since = (
+        func.datetime(completed.replace(microsecond=0))
+        if session.get_bind().dialect.name == "sqlite"
+        else completed
+    )
+    newer = set(
+        await session.scalars(
+            select(ArchiveMetadataPublication.library_file_id)
+            .join(LibraryFile, ArchiveMetadataPublication.library_file_id == LibraryFile.id)
+            .join(Issue, LibraryFile.issue_id == Issue.id)
+            .where(
+                Issue.series_id == plan.series_id,
+                ArchiveMetadataPublication.state == PublicationState.FINALIZED,
+                ArchiveMetadataPublication.updated_at >= since,
+            )
+            .distinct()
+        )
+    )
+    resolved = set()
+    for target in failed:
+        if target.file_id not in newer:
+            continue
+        try:
+            prepared = await prepare_file_metadata(
+                session,
+                target.issue_id,
+                expected_series_id=plan.series_id,
+                propagation_fields=frozenset(FIELDS)
+                if plan.refresh_paths is not None
+                else plan.fields,
+            )
+        except (ValueError, OSError):
+            continue
+        if (
+            prepared.preview.file_id == target.file_id
+            and prepared.preview.ready
+            and not prepared.preview.conflicts
+            and not prepared.preview.changes
+        ):
+            resolved.add(target.issue_id)
+    return resolved
+
+
 async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict[str, object]:
     plan = read_plan(json.loads(job.config))
     document = JSON().with_variant(Text(), "sqlite")
@@ -259,6 +336,12 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
             .order_by(UtilityJobItem.item_index)
         )
     ).all()
+    resolved = await _resolved_sync_files(
+        session,
+        plan,
+        job.completed_at if job.is_terminal else None,
+        [plan.targets[i.target_index] for i in items if i.error_message and not i.outcome],
+    )
     counts: Counter[str] = Counter()
     targets = []
     ready_ids = []
@@ -281,10 +364,15 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
             and not item.error_message
         ):
             outcome = "cancelled"
+        if outcome == "attention" and target.issue_id in resolved:
+            outcome = "current"
         counts[outcome] += 1
         if outcome == "ready":
             ready_ids.append(target.issue_id)
         if not start <= item.item_index < stop:
+            continue
+        if target.issue_id in resolved:
+            targets.append(_summary_row(target, "current"))
             continue
         details = json.loads(item.details or "{}")
         targets.append(
@@ -319,6 +407,8 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
         "mode": plan.mode,
         "fields": sorted(plan.fields),
         "counts": dict(counts),
+        "sync_resolved": bool(resolved)
+        and counts["current"] + counts["written"] + counts["recovered"] == len(plan.targets),
         "targets": targets,
         "page": page,
         "pages": max(1, (offset + len(plan.previous_results) + 19) // 20),

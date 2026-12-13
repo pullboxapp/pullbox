@@ -29,7 +29,7 @@ from pullbox.core.series_sidecar import (
 from pullbox.models import Issue, LibraryFile, LibraryRoot, Series
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import LibraryFileStorageMode
-from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.series_sidecar import (
     SeriesSidecarPreview,
     SeriesSidecarTargetRead,
@@ -342,6 +342,7 @@ def _inspect(
     binding: SidecarBinding,
     location: SidecarLocation,
     edited_fields: frozenset[str] = frozenset(),
+    refresh_baseline: MetadataValues | None = None,
 ) -> SidecarTarget:
     if not location.managed:
         return SidecarTarget(
@@ -364,6 +365,7 @@ def _inspect(
                 previous,
                 updated_at=binding.updated_at,
                 edited_fields=edited_fields,
+                refresh_baseline=refresh_baseline,
             )
             unchanged = series_sidecar_is_current(previous, content)
             read = SeriesSidecarTargetRead(
@@ -428,11 +430,17 @@ async def read_series_sidecar_binding(session: AsyncSession, series_id: int) -> 
 
 
 async def inspect_series_sidecar_binding(
-    binding: SidecarBinding, edited_fields: frozenset[str] = frozenset()
+    binding: SidecarBinding,
+    edited_fields: frozenset[str] = frozenset(),
+    *,
+    refresh_baseline: MetadataValues | None = None,
 ) -> tuple[SidecarTarget, ...]:
     return tuple(
         await asyncio.to_thread(
-            lambda: [_inspect(binding, location, edited_fields) for location in binding.locations]
+            lambda: [
+                _inspect(binding, location, edited_fields, refresh_baseline)
+                for location in binding.locations
+            ]
         )
     )
 
@@ -616,7 +624,7 @@ class SidecarRefreshResult:
 
 
 async def sync_refreshed_series_sidecars(
-    session: AsyncSession, series_id: int
+    session: AsyncSession, series_id: int, *, previous_values: MetadataValues | None = None
 ) -> SidecarRefreshResult | None:
     """After an interactive refresh commits, publish only to eligible managed folders."""
     try:
@@ -626,7 +634,9 @@ async def sync_refreshed_series_sidecars(
             return None
         binding = await _binding(session, series_id)
         await session.commit()
-        targets = await inspect_series_sidecar_binding(binding)
+        targets = await inspect_series_sidecar_binding(
+            binding, refresh_baseline=previous_values or binding.snapshot.values
+        )
         if not targets:
             return SidecarRefreshResult("no-folders")
         result = await _write_targets(session, binding, targets)

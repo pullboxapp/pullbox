@@ -193,6 +193,7 @@ async def test_editor_reports_only_interrupted_postgres_writes_as_unconfirmed(
         None, None, RuntimeError("private driver diagnostics"), connection_invalidated=disconnected
     )
     session = Mock()
+    session.scalar = AsyncMock(return_value=None)
     session.get_bind.return_value.dialect.name = backend
     save = AsyncMock(side_effect=failure)
     monkeypatch.setattr(api, "save_series_editor", save)

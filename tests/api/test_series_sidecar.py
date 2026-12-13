@@ -172,7 +172,7 @@ async def test_refresh_without_inspection_does_not_report_invented_counts(
             (await session.get(Series, series_id)).path = None
     if scenario == "unavailable":
 
-        async def unavailable(binding):
+        async def unavailable(binding, *, refresh_baseline):
             raise OSError("Storage unavailable")
 
         monkeypatch.setattr(series_sidecar, "inspect_series_sidecar_binding", unavailable)
@@ -556,3 +556,45 @@ async def test_private_saved_artwork_url_is_not_written_into_sidecar(
     assert result.status_code == 409, result.text
     assert "private-example" not in result.text
     assert not (folder / "series.json").exists()
+
+
+@pytest.mark.parametrize("location", ["name", "snapshot", "legacy"])
+async def test_refresh_preserves_independent_sidecar_edits_for_review(
+    authenticated_client, sec_db, sidecar_target, provider_refresh, location
+):
+    from pullbox.models.config import SystemConfig
+
+    series_id, folder, _ = sidecar_target
+    async with sec_db.begin() as session:
+        session.add(SystemConfig(key="series_sidecars_on_refresh", value="true", value_type="bool"))
+    path = folder / "series.json"
+    client = authenticated_client
+    endpoint = f"/api/v1/series/{series_id}/refresh"
+    headers = csrf(client)
+    if location == "legacy":
+        data = {"metadata": {"Series": "External title"}}
+    else:
+        initial = await client.post(endpoint, headers=headers)
+        assert initial.headers["X-Pullbox-Series-Json"] == "updated"
+        data = json.loads(path.read_bytes())
+        if location == "name":
+            data["name"] = "External title"
+        else:
+            data["pullbox"]["snapshot"]["values"]["title"] = "External title"
+    path.write_text(json.dumps(data))
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    response = await client.post(endpoint, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers["X-Pullbox-Series-Json"] == "review"
+    assert json.loads(response.headers["X-Pullbox-Series-Json-Counts"]) == {
+        "updated": 0,
+        "current": 0,
+        "blocked": 1,
+    }
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    checked = (await preview(client, series_id)).json()
+    assert checked["ready"] and checked["targets"][0]["action"] == "update"
+    assert (await write(client, series_id, checked)).json()["written"] == 1
+    assert (await client.post(endpoint, headers=headers)).headers[
+        "X-Pullbox-Series-Json"
+    ] == "current"

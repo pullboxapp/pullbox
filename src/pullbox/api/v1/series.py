@@ -691,15 +691,30 @@ async def refresh_series(
             status_code=409,
             detail="Initial metadata sync is already in progress.",
         )
+    from pullbox.services.metadata_sync import before_sync, queue_series_sync
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    interactive = getattr(request.state, "auth_method", None) in {"session", "local_bypass"}
+    username = _user.username
+    before = await before_sync(session, series_id, include_sidecars=True) if interactive else None
+    queued = False
     try:
         async with source_series_refresh_transaction(session, series_id) as notices:
             record = await _load_series_response(session, series_id)
             refreshed = SeriesRefreshResponse(**record.model_dump(), notices=notices)
+            if before is not None and (after := await before_sync(session, series_id)) is not None:
+                queued = await queue_series_sync(
+                    session, _get_manager(), username, before, after, check_existing=True
+                )
     except SeriesRefreshError as exc:
         detail = " ".join((str(exc), *exc.notices))
         raise HTTPException(status_code=409, detail=detail) from exc
-    if getattr(request.state, "auth_method", None) in {"session", "local_bypass"}:
-        sidecars = await sync_refreshed_series_sidecars(session, series_id)
+    if queued:
+        _schedule_dispatch(_get_manager())
+    if interactive:
+        sidecars = await sync_refreshed_series_sidecars(
+            session, series_id, previous_values=before.values if before else None
+        )
         if sidecars is not None:
             response.headers["X-Pullbox-Series-Json"] = sidecars.outcome
             if sidecars.counts is not None:

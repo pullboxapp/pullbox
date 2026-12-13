@@ -177,13 +177,18 @@ async def test_invalid_price_can_be_corrected_without_approving_other_invalid_xm
             with pytest.raises(ArchiveMetadataRenderError) as error:
                 await prepare_file_metadata(session, issue)
         assert repairable_metadata_field_error(error.value)
-        assert "select Cover prices" in file_metadata_error(error.value)
+        assert "edit Cover prices" in file_metadata_error(error.value)
         for failure in (
             error.value,
             ArchiveMetadataRenderError("label_override_changed", "Prices"),
         ):
             message = file_metadata_error(failure)
-            assert "Write file metadata" in message and "Advanced fields" in message
+            assert (
+                "Edit metadata" in message
+                and "Review comic file" in message
+                and "Cover prices" in message
+                and "Advanced fields" not in message
+            )
         review = await preview(factory, issue)
         assert not review.ready and {c.key for c in review.conflicts} == {"xml.Prices"}
         row = next(r for r in review.editor_fields if r.key == "issue.prices")

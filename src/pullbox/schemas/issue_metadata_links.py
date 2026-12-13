@@ -1,7 +1,7 @@
 """Bounded operator commands for an existing issue's metadata providers."""
 
 from datetime import date
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -52,6 +52,9 @@ class IssueLinkPreview(BaseModel):
 
 
 class IssueRefreshRead(BaseModel):
+    file_sync: Literal["queued", "review", "current"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     issue_id: int
     outcomes: list[SourceOutcome]
     notices: list[str] = Field(default_factory=list)

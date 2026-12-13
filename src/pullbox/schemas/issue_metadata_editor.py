@@ -275,7 +275,15 @@ class IssueMetadataEditorReview(BaseModel):
 
     @model_validator(mode="after")
     def matching_input_types(self) -> Self:
-        if self.library_revision and "age_rating" in self.edits:
+        if (
+            self.library_revision
+            and "age_rating" in self.edits
+            and not (
+                isinstance(self, ManagedIssueReview)
+                and self.file_revision
+                and "content_rating" not in self.edits
+            )
+        ):
             raise ValueError("Choose an age classification, not a separate XML rating.")
         if self.confirmed_rating and "content_rating" not in self.edits:
             raise ValueError("Confirm the mapping only with a content rating edit.")
@@ -339,7 +347,46 @@ class IssueMetadataEditorReview(BaseModel):
         return fields
 
 
-class IssueMetadataEditorApproval(IssueMetadataEditorReview):
+class ManagedIssueReview(IssueMetadataEditorReview):
+    """Only the issue page may combine file sync and scoped, inspected series choices."""
+
+    file_revision: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
+    series_choices: dict[
+        Literal[
+            "series.title",
+            "series.sort_title",
+            "series.publisher",
+            "series.language",
+            "series.year_start",
+            "series.volume",
+            "series.series_type",
+            "series.issue_count",
+        ],
+        Literal["library", "ComicInfo.xml", "MetronInfo.xml"],
+    ] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    sync_file: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> Self:
+        if (self.sync_file or self.series_choices) and not (
+            self.library_revision and self.file_revision
+        ):
+            raise ValueError("Review the current library and file before choosing series values.")
+        if self.sync_file and self.edits:
+            raise ValueError("Sync applies only when no issue fields were edited.")
+        return self
+
+
+class RefreshedIssueReview(ManagedIssueReview):
+    """Internal queue receipt. The public editor cannot supply these fields."""
+
+    refreshed_fields: tuple[str, ...] = Field(min_length=1)
+    sync_file: Literal[True] = True
+
+
+class IssueMetadataEditorApproval(ManagedIssueReview):
     review_key: str = Field(pattern=r"^[a-f0-9]{64}$")
     request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 

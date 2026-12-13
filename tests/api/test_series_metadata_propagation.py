@@ -535,7 +535,8 @@ async def test_missing_pair_is_reviewable_not_silently_filled_or_written(
         await queue.dispatch_next()
         report = (await authenticated_client.get(endpoint + "/job")).json()
         assert report["counts"]["attention"] == 1, report
-        assert "Write file metadata" in report["targets"][0]["reason"]
+        assert "Edit metadata" in report["targets"][0]["reason"]
+        assert "Review comic file" in report["targets"][0]["reason"]
         assert path.read_bytes() == original
 
 
@@ -681,3 +682,106 @@ async def test_referenced_file_and_import_protection_remain_fail_closed(
         report = (await authenticated_client.get(endpoint + "/job")).json()
         assert "unfinished import" in report["targets"][0]["reason"]
         assert (path.read_bytes(), path.stat()) == original
+
+
+@pytest.mark.parametrize("enabled,diverged", [(True, False), (True, True), (False, False)])
+async def test_series_save_syncs_only_unchanged_managed_values(
+    authenticated_client, sec_db, tmp_path, queue, enabled, diverged
+):
+    from pullbox.models.config import SystemConfig
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        sid = plan.target.binding.metadata.series.local_id
+        async with sec_db.begin() as session:
+            series = await session.get(Series, sid)
+            if not diverged:
+                series.title = "Example"
+            if enabled:
+                await session.merge(
+                    SystemConfig(key="metadata_sync_comics", value="true", value_type="bool")
+                )
+        client = authenticated_client
+        url = f"/api/v1/series/{sid}/metadata-editor"
+        headers = csrf(client)
+        body = {"mode": "library_only", "edits": {"title": {"action": "set", "value": "New title"}}}
+        before = path.read_bytes()
+        opened = await client.post(url + "/preview", json=body, headers=headers)
+        assert opened.status_code == 200, opened.text
+        saved = await client.post(
+            url + "/write",
+            json={**body, "review_key": opened.json()["review_key"]},
+            headers=headers,
+        )
+        assert saved.status_code == 202, saved.text
+        assert saved.json().get("comics_queued", False) is enabled
+        assert path.read_bytes() == before
+        await queue.dispatch_next()
+        await queue.dispatch_next()
+        result = (await client.get(f"/api/v1/series/{sid}/metadata-propagation/job")).json()
+        if not enabled:
+            assert result["job"] is None and path.read_bytes() == before
+            return
+        assert result["job"] and result["mode"] == "sync", result
+        if diverged:
+            assert path.read_bytes() == before and result["counts"]["attention"] == 1
+            return
+        assert result["counts"] == {"written": 1}, result
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("Series") == mi.findtext("Series/Name") == "New title"
+            assert not ci.findtext("Summary")
+
+
+async def test_one_series_save_synchronizes_library_sidecar_and_both_documents(
+    authenticated_client, sec_db, tmp_path, queue
+):
+    import json
+
+    from pullbox.models.config import SystemConfig
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        folder = path.parent / "Example"
+        folder.mkdir()
+        path = path.rename(folder / path.name)
+        sid = plan.target.binding.metadata.series.local_id
+        async with sec_db.begin() as session:
+            series = await session.get(Series, sid)
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_path = str(path)
+            series.title = "Example"
+            series.path = str(folder)
+            series.library_root_id = file.library_root_id
+            for key in ("series_sidecars_on_refresh", "metadata_sync_comics"):
+                session.add(SystemConfig(key=key, value="true", value_type="bool"))
+        client = authenticated_client
+        url = f"/api/v1/series/{sid}/metadata-editor"
+        headers = csrf(client)
+        body = {
+            "mode": "library_and_sidecars",
+            "edits": {"title": {"action": "set", "value": "My series"}},
+        }
+        opened = await client.post(url + "/preview", json=body, headers=headers)
+        assert opened.status_code == 200, opened.text
+        saved = await client.post(
+            url + "/write",
+            json={**body, "review_key": opened.json()["review_key"]},
+            headers=headers,
+        )
+        assert saved.status_code == 202, saved.text
+        await queue.dispatch_next()
+        await queue.dispatch_next()
+        async with sec_db() as session:
+            assert (await session.get(Series, sid)).title == "My series"
+        status = (await client.get(url + "/job")).json()
+        assert status["job"]["state"] == "COMPLETED", status
+        assert json.loads((folder / "series.json").read_text())["name"] == "My series"
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("Series") == mi.findtext("Series/Name") == "My series"
+            assert not ci.findtext("Summary") and not mi.findtext("Summary")

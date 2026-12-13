@@ -13,7 +13,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from pullbox.core.exceptions import JobCancelledError
 from pullbox.core.file_safety import get_archive_size_limit_bytes
 from pullbox.schemas.issue_file_metadata import FileMetadataReview
-from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+from pullbox.schemas.issue_metadata_editor import (
+    IssueMetadataEditorReview,
+    ManagedIssueReview,
+    RefreshedIssueReview,
+)
 from pullbox.services.issue_file_metadata import file_metadata_error, write_file_metadata
 from pullbox.services.issue_metadata_override_release import RELEASE_OUTCOME, released_override
 from pullbox.services.operation_progress import (
@@ -26,6 +30,14 @@ from pullbox.services.utility_operation_progress import build_utility_operation_
 from pullbox.utilities.base_executor import ExecutionMode, ItemResult, JobExecutor, ProcessedItem
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.models import JobState, UtilityJob, UtilityJobItem
+
+
+def _editor(job: dict[str, Any]) -> IssueMetadataEditorReview:
+    if "recovery_pending_id" in job:
+        return IssueMetadataEditorReview.model_validate(job["editor"])
+    if isinstance(job["editor"], dict) and "refreshed_fields" in job["editor"]:
+        return RefreshedIssueReview.model_validate(job["editor"])
+    return ManagedIssueReview.model_validate(job["editor"])
 
 
 class FileMetadataExecutor(JobExecutor):
@@ -61,6 +73,8 @@ class FileMetadataExecutor(JobExecutor):
         ]
         if "recovery_pending_id" in job_config:
             allowed_keys.append({"issue_id", "review_key", "editor", "choices"})
+        elif job_config.get("automatic_pair") is True:
+            allowed_keys.append({"issue_id", "review_key", "automatic_pair"})
         if (
             set(metadata_config) not in allowed_keys
             or type(job_config.get("issue_id")) is not int
@@ -72,8 +86,12 @@ class FileMetadataExecutor(JobExecutor):
         try:
             choices = FileMetadataReview(choices=job_config.get("choices", {})).choices
             if "editor" in job_config:
-                editor = IssueMetadataEditorReview.model_validate(job_config["editor"])
-                if not editor.edits and "recovery_pending_id" not in job_config:
+                editor = _editor(job_config)
+                if (
+                    not editor.edits
+                    and "recovery_pending_id" not in job_config
+                    and not (isinstance(editor, ManagedIssueReview) and editor.sync_file)
+                ):
                     return ["Select at least one issue field to update."]
                 if any(not key.startswith("series.") for key in choices):
                     return ["Use the issue editor to resolve issue field differences."]
@@ -254,9 +272,19 @@ class FileMetadataExecutor(JobExecutor):
                 )
 
             recovery_id = job_config.get("recovery_pending_id")
+            editor = _editor(job_config) if "editor" in job_config else None
+            if isinstance(editor, RefreshedIssueReview):
+                from pullbox.services.metadata_sync import enabled
+
+                async with factory() as session:
+                    if not await enabled(session):
+                        raise ValueError("Comic file synchronization was turned off.")
             writer = (
                 run_direct_metadata_recovery if recovery_id is not None else write_file_metadata
             )
+            options: dict[str, Any] = {}
+            if job_config.get("automatic_pair"):
+                options["automatic_pair"] = True
             outcome = await writer(
                 factory,
                 recovery_id if recovery_id is not None else job_config["issue_id"],
@@ -267,9 +295,8 @@ class FileMetadataExecutor(JobExecutor):
                 progress=progress,
                 job_id=job_id,
                 choices=FileMetadataReview(choices=job_config.get("choices", {})).choices,
-                editor=IssueMetadataEditorReview.model_validate(job_config["editor"])
-                if "editor" in job_config
-                else None,
+                editor=editor,
+                **options,
             )
             return ProcessedItem(
                 item_data["id"],

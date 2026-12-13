@@ -12,9 +12,12 @@ from urllib.parse import urlsplit
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description_snapshot
 from pullbox.core.source_sidecars import parse_source_sidecar
-from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 
 MAX_SIDECAR_BYTES = 1024 * 1024
+_REFRESH_CONFLICT = (
+    "Existing series.json metadata differs from the library. Review the file before replacing it."
+)
 _PRIVATE_KEY = re.compile(r"(?:password|credential|api[_-]?key|access[_-]?token|secret)", re.I)
 
 
@@ -122,6 +125,17 @@ def series_sidecar_is_current(existing: bytes | None, rendered: bytes) -> bool:
     return bool(old == new)
 
 
+def _sidecar_fields(values: MetadataValues) -> dict[str, object]:
+    return {
+        "name": values.title,
+        "year": values.year_start,
+        "publisher": values.publisher,
+        "booktype": "Print" if values.series_type == "standard" else values.series_type,
+        "status": values.status,
+        "total_issues": values.issue_count,
+    }
+
+
 def render_series_sidecar(
     snapshot: MetadataSnapshot,
     aliases: tuple[str, ...],
@@ -129,6 +143,7 @@ def render_series_sidecar(
     *,
     updated_at: datetime,
     edited_fields: frozenset[str] = frozenset(),
+    refresh_baseline: MetadataValues | None = None,
 ) -> bytes:
     """Keep safe user keys; never turn sidecar IDs into verified library identities."""
     if snapshot.entity_kind is not MetadataEntityKind.SERIES:
@@ -143,6 +158,7 @@ def render_series_sidecar(
         raise ValueError(
             "Existing series.json identifies a different series. Review the match first."
         )
+    snapshot = plain_description_snapshot(snapshot)
     prior = data.get("pullbox")
     if prior is not None:
         if not isinstance(prior, dict) or prior.get("schema_version") != 1:
@@ -154,16 +170,21 @@ def render_series_sidecar(
             raise ValueError(
                 "Existing series.json provider identities disagree. Review the match first."
             )
-    snapshot = plain_description_snapshot(snapshot)
+        if refresh_baseline is not None:
+            # A provider refresh is not approval to replace independent file edits.
+            old = plain_description_snapshot(
+                snapshot.model_copy(update={"values": refresh_baseline})
+            )
+            for field in type(previous.values).model_fields:
+                saved = getattr(previous.values, field)
+                if saved is not None and saved not in (
+                    getattr(old.values, field),
+                    getattr(snapshot.values, field),
+                ):
+                    raise ValueError(_REFRESH_CONFLICT)
     values = snapshot.values
-    fields: dict[str, object] = {
-        "name": values.title,
-        "year": values.year_start,
-        "publisher": values.publisher,
-        "booktype": "Print" if values.series_type == "standard" else values.series_type,
-        "status": values.status,
-        "total_issues": values.issue_count,
-    }
+    fields = _sidecar_fields(values)
+    baseline = _sidecar_fields(refresh_baseline) if refresh_baseline else None
     if IdentityNamespace.COMICVINE.value in refs:
         fields["comicid"] = int(refs[IdentityNamespace.COMICVINE.value])
     metadata_keys = [key for key in data if key.casefold() == "metadata"]
@@ -199,6 +220,12 @@ def render_series_sidecar(
         for name, value in fields.items():
             for key in tuple(layer):
                 if key.casefold() in aliases_by_field.get(name, {name}):
+                    if (
+                        baseline is not None
+                        and name in baseline
+                        and layer[key] not in (None, baseline[name], value)
+                    ):
+                        raise ValueError(_REFRESH_CONFLICT)
                     layer[key] = value
     destination = layers[-1]
     destination.update(fields)

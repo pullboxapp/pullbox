@@ -1,0 +1,358 @@
+"""Opt-in synchronization of managed files after an interactive library change."""
+
+import re
+from typing import Literal, get_args
+from uuid import uuid4
+
+from sqlalchemy import Select, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.archive_metadata_fields import archive_format_label
+from pullbox.models import Issue, LibraryFile
+from pullbox.models.config import SystemConfig
+from pullbox.models.library import FileFormat, LibraryFileStorageMode
+from pullbox.schemas.issue_metadata_editor import (
+    LIBRARY_ISSUE_FIELDS,
+    ManagedIssueReview,
+    RefreshedIssueReview,
+)
+from pullbox.schemas.metadata_snapshot import MetadataValues
+from pullbox.schemas.series_metadata_propagation import (
+    PropagationField,
+    PropagationPlan,
+    PropagationTarget,
+)
+from pullbox.services.issue_file_metadata import (
+    PreparedFileMetadata,
+    prepare_file_metadata,
+    xml_changes_match,
+)
+from pullbox.services.issue_library_editor import issue_editor_state
+from pullbox.services.issue_metadata_editor import issue_library_revision
+from pullbox.services.metadata_series_refresh_state import (
+    RefreshEntityState,
+    read_series_refresh_state,
+)
+from pullbox.services.series_metadata_propagation import KEY, series_key
+from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
+from pullbox.utilities.job_queue import JobQueueManager
+from pullbox.utilities.models import JobType
+
+
+async def enabled(session: AsyncSession, key: str = "metadata_sync_comics") -> bool:
+    value = await session.scalar(select(SystemConfig.value).where(SystemConfig.key == key))
+    return bool(value and value.lower() in ("true", "1"))
+
+
+def managed_files(series_id: int) -> Select[int, str | None, int]:
+    return (
+        select(Issue.id, Issue.issue_number_text, LibraryFile.id)
+        .join(LibraryFile, LibraryFile.issue_id == Issue.id)
+        .where(
+            Issue.series_id == series_id,
+            LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
+            LibraryFile.file_format == FileFormat.CBZ,
+        )
+    )
+
+
+async def sync_settings(
+    session: AsyncSession, series_id: int | None = None
+) -> dict[str, bool | int]:
+    comics = await enabled(session)
+    count = 0
+    if comics and series_id is not None:
+        count = (
+            await session.scalar(
+                select(func.count()).select_from(managed_files(series_id).subquery())
+            )
+            or 0
+        )
+    return {
+        "comics": comics,
+        "sidecars": await enabled(session, "series_sidecars_on_refresh"),
+        "files": count,
+    }
+
+
+async def before_sync(
+    session: AsyncSession, series_id: int, *, include_sidecars: bool = False
+) -> RefreshEntityState | None:
+    if not await enabled(session) and not (
+        include_sidecars and await enabled(session, "series_sidecars_on_refresh")
+    ):
+        return None
+    return (await read_series_refresh_state(session, series_id, include_issues=False)).series
+
+
+def _format(values: MetadataValues) -> str | None:
+    raw = values.archive_format or values.series_type
+    return archive_format_label(raw) if raw else None
+
+
+def _expected(values: MetadataValues) -> dict[str, str]:
+    # Never replace independently edited XML just because both documents agree.
+    fields = {
+        "ComicInfo/Series[1]": values.title,
+        "MetronInfo/Series[1]/Name[1]": values.title,
+        "ComicInfo/Publisher[1]": values.publisher,
+        "MetronInfo/Publisher[1]/Name[1]": values.publisher,
+        "ComicInfo/LanguageISO[1]": values.language,
+        "MetronInfo/Series[1]/@lang": values.language,
+        "ComicInfo/Format[1]": _format(values),
+        "MetronInfo/Series[1]/Format[1]": _format(values),
+        "MetronInfo/Series[1]/SortName[1]": values.sort_title,
+        "MetronInfo/Series[1]/StartYear[1]": values.year_start,
+        "MetronInfo/Series[1]/Volume[1]": values.volume,
+        "MetronInfo/Series[1]/VolumeCount[1]": values.volume_count,
+    }
+    for index, row in enumerate(values.publication_titles or (), 1):
+        prefix = f"MetronInfo/Series[1]/AlternativeNames[1]/AlternativeName[{index}]"
+        fields[prefix] = row.name
+        fields[prefix + "/@lang"] = row.language
+    return {k: str(v) for k, v in fields.items() if v is not None}
+
+
+async def queue_series_sync(
+    session: AsyncSession,
+    manager: JobQueueManager,
+    username: str,
+    before: RefreshEntityState | None,
+    after: RefreshEntityState,
+    *,
+    check_existing: bool = False,
+) -> bool:
+    if before is None or before.local_id != after.local_id or not await enabled(session):
+        return False
+    all_fields: frozenset[PropagationField] = frozenset(get_args(PropagationField.__value__))
+    fields = frozenset(
+        k
+        for k in all_fields
+        if (
+            _format(before.values) != _format(after.values)
+            if k == "format"
+            else getattr(before.values, k) != getattr(after.values, k)
+        )
+    )
+    if not fields and not check_existing:
+        return False
+    rows = (
+        await session.execute(managed_files(after.local_id).order_by(Issue.id).limit(10001))
+    ).all()
+    if not rows:
+        return False
+    if len(rows) > 10000 or len({r[0] for r in rows}) != len(rows):
+        raise ValueError(
+            "Could not safely identify the managed comic files. Check the series library files."
+        )
+    previous = _expected(before.values)
+    refresh_paths = None
+    if check_existing:
+        refreshed = _expected(after.values)
+        refresh_paths = frozenset(
+            key
+            for key in previous.keys() | refreshed.keys()
+            if previous.get(key) != refreshed.get(key)
+        )
+    plan = PropagationPlan(
+        series_id=after.local_id,
+        series_key=await series_key(session, after.local_id),
+        mode="sync",
+        fields=all_fields if check_existing else fields,
+        previous_xml=previous,
+        refresh_paths=refresh_paths,
+        targets=tuple(
+            PropagationTarget(
+                issue_id=issue_id,
+                file_id=file_id,
+                label=f"Issue {number}",
+                operation_id=uuid4().hex,
+            )
+            for issue_id, number, file_id in rows
+        ),
+    )
+    await manager.create_job(
+        session,
+        JobType.FILE_METADATA,
+        "Synchronize series metadata",
+        {KEY: plan.model_dump(mode="json")},
+        created_by=username,
+    )
+    return True
+
+
+def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
+    """Filling an absent XML document must not pick a winner between existing values."""
+    preview = prepared.preview
+    if preview.conflicts:
+        fields = ", ".join(
+            "Summary" if c.key == "issue.description" else c.label for c in preview.conflicts
+        )
+        return f"Review {fields} in Edit metadata. The existing file was not changed."
+    if (
+        not preview.ready
+        or preview.converts_to_cbz
+        or preview.rating_confirmation
+        or not any(change.field == "Document" for change in preview.changes)
+        or len(preview.changes) >= 200
+    ):
+        return "Review the comic's embedded metadata before synchronization."
+    bound = prepared.target.binding.metadata.issues[0]
+    for key in LIBRARY_ISSUE_FIELDS:
+        previous = getattr(bound.values, key)
+        if previous != getattr(prepared.issue.values, key) and (
+            previous not in (None, "", ()) or key in bound.overrides
+        ):
+            return "Review the existing issue values in Edit metadata before synchronizing."
+    for change in preview.changes:
+        if change.before is None:
+            continue
+        # A verified Comic Vine issue marker may be appended to an existing Notes value.
+        if (
+            change.field == "ComicInfo/Notes[1]"
+            and bound.comicvine_id
+            and change.after
+            and (
+                len(change.after) < 500
+                and re.fullmatch(
+                    re.escape(change.before) + rf"\s+\[cv_issue_id:{bound.comicvine_id}\]",
+                    change.after,
+                )
+            )
+        ):
+            continue
+        return f"Review {change.document} in Edit metadata before replacing an existing value."
+    return None
+
+
+async def inspect_issue_sync(session: AsyncSession, issue_id: int) -> PreparedFileMetadata | None:
+    if not await enabled(session) or not await session.scalar(
+        select(LibraryFile.id)
+        .where(
+            LibraryFile.issue_id == issue_id,
+            LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
+            LibraryFile.file_format == FileFormat.CBZ,
+        )
+        .limit(1)
+    ):
+        return None
+    state = await issue_editor_state(session, issue_id)
+    return await prepare_file_metadata(
+        session,
+        issue_id,
+        editor=ManagedIssueReview(library_revision=issue_library_revision(state), edits={}),
+    )
+
+
+async def inspect_after_identity_review(
+    session: AsyncSession, issue_id: int
+) -> PreparedFileMetadata | None:
+    from pullbox.services.metadata_sync_identity import verify_embedded_issue
+
+    files = (
+        await session.execute(
+            select(Issue.series_id, LibraryFile.id)
+            .join(LibraryFile, LibraryFile.issue_id == Issue.id)
+            .where(
+                Issue.id == issue_id,
+                LibraryFile.storage_mode == LibraryFileStorageMode.MANAGED,
+                LibraryFile.file_format == FileFormat.CBZ,
+            )
+            .limit(2)
+        )
+    ).all()
+    if len(files) != 1:
+        return None
+    series_id, file_id = files[0]
+    if not await verify_embedded_issue(session, series_id, issue_id, file_id):
+        return None
+    return await inspect_issue_sync(session, issue_id)
+
+
+async def queue_issue_refresh(
+    session: AsyncSession,
+    manager: JobQueueManager,
+    username: str,
+    issue_id: int,
+    before: PreparedFileMetadata,
+) -> Literal["current", "review", "queued"] | None:
+    current = await issue_editor_state(session, issue_id)
+    old = before.target.binding.metadata.issues[0].values
+    fields = {
+        key
+        for key in LIBRARY_ISSUE_FIELDS
+        if getattr(old, key) != getattr(current.issues[0].values, key)
+    }
+    if not await enabled(session):
+        return None
+    if not before.preview.ready or before.preview.conflicts or before.preview.changes:
+        # The editor treats existing file-only data as a choice. Plain reconciliation
+        # can preserve it when the other document and library fields are empty.
+        candidate = await prepare_file_metadata(session, issue_id)
+        if (
+            candidate.target.fingerprint != before.target.fingerprint
+            or candidate.preview.file_id != before.preview.file_id
+            or candidate.target.path != before.target.path
+            or pair_review_reason(candidate)
+        ):
+            return "review"
+        await ensure_no_active_import_file_mutation(session)
+        await manager.create_job(
+            session,
+            JobType.FILE_METADATA,
+            f"Synchronize metadata: {candidate.preview.file_name}",
+            {
+                "issue_id": issue_id,
+                "review_key": candidate.preview.review_key,
+                "automatic_pair": True,
+            },
+            created_by=username,
+        )
+        await session.commit()
+        return "queued"
+    revision = issue_library_revision(current)
+    opened = await prepare_file_metadata(
+        session, issue_id, editor=ManagedIssueReview(library_revision=revision, edits={})
+    )
+    if (
+        opened.target.fingerprint != before.target.fingerprint
+        or opened.preview.file_id != before.preview.file_id
+        or not opened.preview.editor_file_revision
+        or opened.target.path != before.target.path
+    ):
+        return "review"
+    if opened.preview.unchanged and opened.preview.ready and not opened.preview.conflicts:
+        return "current"
+    if not fields:
+        return "review"
+    review = RefreshedIssueReview(
+        library_revision=revision,
+        edits={},
+        file_revision=opened.preview.editor_file_revision,
+        refreshed_fields=tuple(sorted(fields)),
+    )
+    plan = (await prepare_file_metadata(session, issue_id, editor=review)).preview
+    if (
+        not plan.ready
+        or plan.conflicts
+        or plan.rating_confirmation
+        or plan.converts_to_cbz
+        or not plan.changes
+        or len(plan.changes) >= 200
+        or not xml_changes_match(fields, plan.changes)
+    ):
+        return "review"
+    await ensure_no_active_import_file_mutation(session)
+    await manager.create_job(
+        session,
+        JobType.FILE_METADATA,
+        f"Synchronize metadata: {plan.file_name}",
+        {
+            "issue_id": issue_id,
+            "review_key": plan.review_key,
+            "editor": review.model_dump(mode="json"),
+        },
+        created_by=username,
+    )
+    await session.commit()
+    return "queued"

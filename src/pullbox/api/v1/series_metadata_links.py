@@ -183,6 +183,9 @@ async def editor_write(
 ) -> dict[str, object]:
     username = user.username
     try:
+        from pullbox.services.metadata_sync import before_sync, queue_series_sync
+
+        before = await before_sync(session, series_id)
         plan = await save_series_editor(
             session,
             series_id,
@@ -199,9 +202,17 @@ async def editor_write(
             {"series_id": series_id, "series_editor": PLAN.dump_python(plan, mode="json")},
             created_by=username,
         )
+        comics_queued = await queue_series_sync(
+            session, manager, username, before, plan.state.series
+        )
         await session.commit()
         _schedule_dispatch(manager)
-        return {"job_id": job.id, "state": job.state, "library_saved": True}
+        return {
+            "job_id": job.id,
+            "state": job.state,
+            "library_saved": True,
+            **({"comics_queued": True} if comics_queued else {}),
+        }
     except DBAPIError as exc:
         if not exc.connection_invalidated or session.get_bind().dialect.name != "postgresql":
             raise

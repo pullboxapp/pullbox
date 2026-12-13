@@ -85,7 +85,8 @@ def _guard_existing_metadata_pair(path: Path) -> None:
         raise ValueError(
             "This file contains MetronInfo.xml. Updating only ComicInfo.xml could leave the "
             "two documents in disagreement. The original was left unchanged. To review both, "
-            "use Write file metadata on the issue page. To convert without a metadata update, "
+            "use Edit metadata on the issue page and select Review comic file if shown. "
+            "To convert without a metadata update, "
             "turn off Embed ComicInfo.xml and start a new conversion."
         )
 

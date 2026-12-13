@@ -835,7 +835,7 @@ def prepare_issue_editor(
         ):
             raise IssueMetadataEditError(
                 "MetronInfo requires a country for every price. "
-                "Choose Library only or supply the country."
+                "Supply the country or choose Keep changes in library only."
             )
         if field == "web_links" and links and edit and edit.source != "reset":
             try:

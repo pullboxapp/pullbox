@@ -1,0 +1,85 @@
+"""Suggestions for the interactive Issue editor, never write approvals."""
+
+from collections.abc import Container
+
+from pullbox.core.metroninfo_schema import metron_credit_roles
+from pullbox.schemas.issue_file_metadata import FileMetadataConflict
+from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorField
+from pullbox.schemas.metadata_credits import parse_credits
+from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
+
+
+def _validated(key: str, text: str) -> str:
+    value = custom_issue_value(key, text)
+    if key == "credits" and any(
+        role and role.title() not in metron_credit_roles()
+        for credit in parse_credits(value)
+        for role in credit.role.split(", ")
+    ):
+        raise ValueError("Unsupported creator role")
+    return display_editor_value(value)
+
+
+def _combine(key: str, values: list[str]) -> str | None:
+    if key not in {"credits", "genres", "tags"} or len(set(values)) < 2:
+        return None
+    unique: dict[str, str] = {}
+    for text in values:
+        for line in text.splitlines():
+            # Credit normalization merges roles for an exact creator name.
+            unique.setdefault(line if key == "credits" else line.casefold(), line)
+    combined = _validated(key, "\n".join(unique.values()))
+    return None if combined in values else combined
+
+
+def suggest_sync_choices(
+    conflicts: list[FileMetadataConflict],
+    fields: list[IssueMetadataEditorField],
+    protected: Container[str],
+) -> None:
+    """Offer only lossless edits backed by the same file options as the editor."""
+    by_key = {f.xml_conflict_key or f.key: f for f in fields}
+    for row in conflicts:
+        field = by_key.get(row.key)
+        if not field or row.key.startswith("series."):
+            continue
+        key = field.key.removeprefix("issue.")
+        row.label = field.label
+        if key in {"genres", "tags"} and row.options:
+            row.note = ""
+        if (
+            not field.editable
+            or field.overridden
+            or key in protected
+            or field.reset_only
+            or not row.options
+            or row.selected
+            or row.note
+            or any(not option.selectable for option in row.options)
+        ):
+            continue
+        sources = {o.source for o in row.options if o.source != "library"}
+        options = [o for o in field.options if o.source != "library" and o.value]
+        if (
+            not options
+            or {o.source for o in options} != sources
+            or any(not o.selectable or not o.proof for o in options)
+        ):
+            continue
+        values = [o.value for o in options]
+        try:
+            if not field.current and len(set(values)) == 1 and row.key.startswith("issue."):
+                text = values[0]
+                if key == "page_count" and not text.isdecimal():
+                    continue
+                if _validated(key, text) == text:
+                    row.fill_source = (
+                        "ComicInfo.xml" if "ComicInfo.xml" in sources else "MetronInfo.xml"
+                    )
+            elif not field.current or any(o.source == "library" for o in row.options):
+                row.combined_value = _combine(
+                    key, ([field.current] if field.current else []) + values
+                )
+        except ValueError:
+            # Leave unusual or unrepresentable values for explicit review.
+            continue

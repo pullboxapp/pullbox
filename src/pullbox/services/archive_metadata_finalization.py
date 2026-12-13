@@ -139,7 +139,7 @@ async def finalize_archive_publication(
         modified_at = await _file_work(lambda stop: _check_output(receipt, inspection))
         if plan.propagation_fields is None:
             await apply_bound_archive_metadata(
-                session, plan.target.binding, plan.series, plan.issue
+                session, plan.target.binding, plan.series, plan.issue, issue_only=plan.issue_only
             )
         file = await session.get(LibraryFile, plan.target.binding.library_file_id)
         assert file is not None

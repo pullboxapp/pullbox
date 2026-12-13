@@ -73,11 +73,17 @@ async def read_metadata_job_binding(
 
 
 async def _complete_metadata_item(
-    factory: async_sessionmaker[AsyncSession], operation: UUID, job_id: str
+    factory: async_sessionmaker[AsyncSession],
+    operation: UUID,
+    job_id: str,
+    receipt: ArchivePublicationReceipt | None = None,
 ) -> None:
     async with factory.begin() as session:
         item = await session.get(UtilityJobItem, operation.hex)
         job = await session.get(UtilityJob, job_id)
+        if item is None and job and receipt is not None and receipt.operation_id == operation:
+            # Explicit propagation still requires the user to resume it after restart.
+            item = await interrupted_write_item(session, job, receipt, automatic_only=True)
         if (
             item is None
             or job is None
@@ -251,7 +257,7 @@ async def recover_file_metadata_jobs(factory: async_sessionmaker[AsyncSession]) 
                     job = await session.get(UtilityJob, receipt.plan.metadata_job_id)
                     if job is not None and job.job_type == JobType.FILE_METADATA:
                         if (
-                            receipt.plan.propagation_fields
+                            (receipt.plan.propagation_fields or receipt.plan.issue_only)
                             and isinstance(exc, ArchivePublicationError)
                             and exc.code == PUBLICATION_REVIEW
                         ):
@@ -261,5 +267,5 @@ async def recover_file_metadata_jobs(factory: async_sessionmaker[AsyncSession]) 
                         await project_utility_operation_progress(session, job)
                 continue
             await _complete_metadata_item(
-                factory, receipt.operation_id, receipt.plan.metadata_job_id
+                factory, receipt.operation_id, receipt.plan.metadata_job_id, receipt
             )
