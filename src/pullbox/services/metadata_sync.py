@@ -7,10 +7,11 @@ from uuid import uuid4
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.archive_metadata_fields import archive_format_label
+from pullbox.core.archive_metadata_fields import archive_format_label, archive_language_code
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import FileFormat, LibraryFileStorageMode
+from pullbox.schemas.issue_file_metadata import FileMetadataChange
 from pullbox.schemas.issue_metadata_editor import (
     LIBRARY_ISSUE_FIELDS,
     ManagedIssueReview,
@@ -92,13 +93,14 @@ def _format(values: MetadataValues) -> str | None:
 
 def _expected(values: MetadataValues) -> dict[str, str]:
     # Never replace independently edited XML just because both documents agree.
+    language = archive_language_code(values.language) or values.language
     fields = {
         "ComicInfo/Series[1]": values.title,
         "MetronInfo/Series[1]/Name[1]": values.title,
         "ComicInfo/Publisher[1]": values.publisher,
         "MetronInfo/Publisher[1]/Name[1]": values.publisher,
-        "ComicInfo/LanguageISO[1]": values.language,
-        "MetronInfo/Series[1]/@lang": values.language,
+        "ComicInfo/LanguageISO[1]": language,
+        "MetronInfo/Series[1]/@lang": language,
         "ComicInfo/Format[1]": _format(values),
         "MetronInfo/Series[1]/Format[1]": _format(values),
         "MetronInfo/Series[1]/SortName[1]": values.sort_title,
@@ -181,6 +183,16 @@ async def queue_series_sync(
     return True
 
 
+def safe_language_change(change: FileMetadataChange) -> bool:
+    """Only fill a missing code or normalize casing in the reconciled projection."""
+    return (
+        change.field in {"ComicInfo/LanguageISO[1]", "MetronInfo/Series[1]/@lang"}
+        and change.after is not None
+        and archive_language_code(change.after) == change.after
+        and (change.before is None or archive_language_code(change.before) == change.after)
+    )
+
+
 def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
     """Filling an absent XML document must not pick a winner between existing values."""
     preview = prepared.preview
@@ -189,15 +201,20 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
             "Summary" if c.key == "issue.description" else c.label for c in preview.conflicts
         )
         return f"Review {fields} in Edit metadata. The existing file was not changed."
+    bound = prepared.target.binding.metadata.issues[0]
+    language_only = (
+        bool(preview.changes)
+        and all(safe_language_change(change) for change in preview.changes)
+        and prepared.issue.values == bound.values
+    )
     if (
         not preview.ready
         or preview.converts_to_cbz
         or preview.rating_confirmation
-        or not any(change.field == "Document" for change in preview.changes)
+        or not (language_only or any(change.field == "Document" for change in preview.changes))
         or len(preview.changes) >= 200
     ):
         return "Review the comic's embedded metadata before synchronization."
-    bound = prepared.target.binding.metadata.issues[0]
     for key in LIBRARY_ISSUE_FIELDS:
         previous = getattr(bound.values, key)
         if previous != getattr(prepared.issue.values, key) and (
@@ -205,7 +222,7 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         ):
             return "Review the existing issue values in Edit metadata before synchronizing."
     for change in preview.changes:
-        if change.before is None:
+        if change.before is None or safe_language_change(change):
             continue
         # A verified Comic Vine issue marker may be appended to an existing Notes value.
         if (

@@ -22,7 +22,7 @@ from pullbox.core.archive_metadata import (
     MetadataFile,
     read_archive_metadata,
 )
-from pullbox.core.archive_metadata_fields import COMICINFO_ROLES
+from pullbox.core.archive_metadata_fields import COMICINFO_ROLES, archive_language_code
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -576,9 +576,22 @@ def review_metadata_pair(
 
         if any(not key.startswith("series.") for key in choices):
             raise ArchiveMetadataRenderError("invalid_choice")
+        file_language = archive_language_code(series.values.language)
         series, issue, editor_fields, editor = prepare_issue_editor(
             metadata, archive, series, issue, files, editor
         )
+        # Assembly already excludes protected blanks and conflicting file values.
+        # Only a bound, issue-only save may retain this comic's language.
+        if (
+            managed_editor
+            and isinstance(editor, ManagedIssueReview)
+            and editor.library_revision
+            and not series.values.language
+            and file_language
+        ):
+            series = series.model_copy(
+                update={"values": series.values.model_copy(update={"language": file_language})}
+            )
         # The two embedded labels describe this edition, not the library classification.
         # Preserve them only when both files agree and no explicit library format wins.
         keep_format = (

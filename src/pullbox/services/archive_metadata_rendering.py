@@ -8,7 +8,11 @@ from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ONLY_FORMATS as _COMICINFO_ONLY_FORMATS,
 )
-from pullbox.core.archive_metadata_fields import COMICINFO_ROLES, comicinfo_credits
+from pullbox.core.archive_metadata_fields import (
+    COMICINFO_ROLES,
+    archive_language_code,
+    comicinfo_credits,
+)
 from pullbox.core.archive_metadata_fields import archive_format_label as _format_text
 from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.comicinfo_text import (
@@ -109,7 +113,9 @@ def render_archive_metadata(
     if propagation_fields is not None:
         from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
 
-        return render_series_propagation(series, issue, files, propagation_fields)
+        return render_series_propagation(
+            series, issue, files, propagation_fields, preserve_file_language=True
+        )
     from pullbox.core.metadata_plain_text import plain_description_snapshot
     from pullbox.services.archive_series_metadata import archive_render_series
 
@@ -497,6 +503,8 @@ def _guard_values(
                         _format_text(existing.series_type),
                         _format_text(snapshot.values.series_type),
                     )
+                if field == "language":
+                    new = archive_language_code(new) or new
                 if (
                     field in {"title", "sort_title"}
                     and snapshot.entity_kind is MetadataEntityKind.SERIES
@@ -588,7 +596,7 @@ def _render_core(
         if field == "year_start" and series.values.year_start is not None:
             value = f"{series.values.year_start:04d}"
         set_text(parent, mi_tag, None if field == "issue_count" and value == 0 else value)
-    language = series.values.language
+    language = archive_language_code(series.values.language) or series.values.language
     set_text(ci, "LanguageISO", language)
     if language:
         parent.set("lang", language)

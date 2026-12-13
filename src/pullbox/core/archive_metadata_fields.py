@@ -27,6 +27,13 @@ ARCHIVE_FORMATS = {
 COMICINFO_ONLY_FORMATS = frozenset({"special", "compendium", "deluxe", "volume"})
 
 
+def archive_language_code(value: str | None) -> str | None:
+    """Both XML formats can share a two-letter code. Never truncate a locale."""
+    if value and len(value) == 2 and value.isascii() and value.isalpha():
+        return value.lower()
+    return None
+
+
 def normalize_comicinfo_aliases(root: ET.Element) -> None:
     """Normalize only known aliases in a parsed copy; retain duplicates for rejection."""
     aliases = {"Issue": "Number", "writer": "Writer"}

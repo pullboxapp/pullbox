@@ -14,6 +14,7 @@ from pullbox.schemas.metadata_sources import MetadataFetch, MetadataPage, Source
 from pullbox.services import metadata_series_refresh
 from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_sync import inspect_issue_sync
 from pullbox.utilities import router as utilities
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_metadata_sources_api import csrf, policy
@@ -44,6 +45,129 @@ def refresh(authenticated_client, queue, monkeypatch):
         return (await client.get(f"/api/v1/series/{sid}/metadata-propagation/job")).json()
 
     return run
+
+
+@pytest.mark.parametrize("language", ["en", "EN", "Fr"])
+async def test_language_follows_the_comic_not_the_whole_series(sec_db, tmp_path, refresh, language):
+    comicinfo = f"<ComicInfo><Number>50-X</Number><LanguageISO>{language}</LanguageISO></ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=comicinfo) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert not opened.preview.conflicts
+            assert opened.series.values.language == language.lower()
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert (
+                fromstring(archive.read("ComicInfo.xml")).findtext("LanguageISO")
+                == language.lower()
+            )
+            series = fromstring(archive.read("MetronInfo.xml")).find("Series")
+            assert series.get("lang") == language.lower()
+        async with sec_db() as session:
+            assert (await issue_editor_state(session, iid)).series.values.language is None
+            opened = await inspect_issue_sync(session, iid)
+            assert opened.preview.unchanged and not opened.preview.conflicts
+        done = path.read_bytes(), path.stat().st_mtime_ns
+        again = await refresh(sid)
+        assert again["counts"] == {"current": 1}, again["targets"]
+        assert done == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+@pytest.mark.parametrize(
+    ("ci_code", "mi_code", "library_code"),
+    [("EN", "en", None), ("EN", None, None), (None, "en", None), ("en", "en", "EN")],
+)
+async def test_refresh_normalizes_only_agreed_language_in_existing_pair(
+    sec_db, tmp_path, refresh, ci_code, mi_code, library_code
+):
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.metadata_sync import pair_review_reason
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        await seed_languages(sec_db, path, staged, plan, ci_code, mi_code)
+        if library_code:
+            await save_language(sec_db, sid, library_code)
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert opened.preview.ready and not opened.preview.conflicts
+            if not library_code:
+                assert not pair_review_reason(await prepare_file_metadata(session, iid))
+        report = await refresh(sid)
+        assert report["counts"] == {"current" if library_code else "written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("LanguageISO") == "en"
+            assert fromstring(archive.read("MetronInfo.xml")).find("Series").get("lang") == "en"
+        async with sec_db() as session:
+            assert (await issue_editor_state(session, iid)).series.values.language == library_code
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
+async def save_language(factory, sid, value):
+    from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
+    from pullbox.services.series_metadata_editor import prepare_series_editor, save_series_editor
+
+    choice = (
+        {"action": "clear", "protect_from_refresh": True}
+        if value is None
+        else {"action": "set", "value": value, "protect_from_refresh": False}
+    )
+    edit = SeriesMetadataEditorReview.model_validate(
+        {"mode": "library_only", "edits": {"language": choice}}
+    )
+    async with factory() as session:
+        key = (await prepare_series_editor(session, sid, edit)).preview.review_key
+        await save_series_editor(session, sid, edit, key)
+        await session.commit()
+
+
+async def seed_languages(factory, path, staged, plan, ci_code, mi_code, *, single=False):
+    with ZipFile(staged.path) as source, ZipFile(path, "w") as archive:
+        for entry in source.namelist():
+            data = source.read(entry)
+            if entry == "ComicInfo.xml" and ci_code:
+                data = data.replace(
+                    b"</ComicInfo>", f"<LanguageISO>{ci_code}</LanguageISO></ComicInfo>".encode()
+                )
+            if entry == "MetronInfo.xml":
+                if single:
+                    continue
+                if mi_code:
+                    data = data.replace(b"<Series ", f'<Series lang="{mi_code}" '.encode(), 1)
+                    assert b'lang="' in data
+            archive.writestr(entry, data)
+    async with factory.begin() as session:
+        file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+        file.file_size = path.stat().st_size
+        file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+
+
+@pytest.mark.parametrize("scenario", ["locked_blank", "other_library", "different_xml", "invalid"])
+async def test_language_never_overwrites_disagreements(sec_db, tmp_path, refresh, scenario):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        code = "en-US" if scenario == "invalid" else "en"
+        await seed_languages(
+            sec_db, path, staged, plan, code, "fr", single=scenario != "different_xml"
+        )
+        if scenario in {"locked_blank", "other_library"}:
+            await save_language(sec_db, sid, None if scenario == "locked_blank" else "de")
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert any(c.key == "series.language" for c in opened.preview.conflicts)
+        report = await refresh(sid)
+        assert report["counts"] == {"attention": 1}, report["targets"]
+        assert before == (path.read_bytes(), path.stat().st_mtime_ns)
 
 
 @pytest.mark.parametrize("scenario", ["empty", "conflict", "protected", "wrong_issue"])
@@ -201,10 +325,8 @@ async def test_embedded_id_needs_exact_linked_catalog_evidence(
         assert original == (path.read_bytes(), path.stat().st_mtime_ns)
 
 
-@pytest.mark.parametrize("changed", [False, True])
-async def test_issue_refresh_rechecks_missing_document_before_write(
-    sec_db, authenticated_client, queue, monkeypatch, tmp_path, changed
-):
+@pytest.fixture
+def refresh_issue(authenticated_client, queue, monkeypatch):
     import pullbox.api.v1.issue_metadata_links as api
     from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 
@@ -214,6 +336,43 @@ async def test_issue_refresh_rechecks_missing_document_before_write(
     monkeypatch.setattr(api, "refresh_issue_from_sources", unchanged)
     monkeypatch.setattr(api, "_get_manager", lambda: queue)
     monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+
+    async def run(iid):
+        result = await authenticated_client.post(
+            f"/api/v1/issues/{iid}/refresh-metadata", headers=csrf(authenticated_client)
+        )
+        assert result.status_code == 200, result.text
+        return result.json()["file_sync"]
+
+    return run
+
+
+@pytest.mark.parametrize("mi_code", ["en", "fr"])
+async def test_issue_refresh_normalizes_only_matching_file_language(
+    sec_db, queue, refresh_issue, tmp_path, mi_code
+):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        await seed_languages(sec_db, path, staged, plan, "EN", mi_code)
+        before = path.read_bytes()
+        if mi_code == "fr":
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        assert await refresh_issue(iid) == "queued"
+        await queue.dispatch_next()
+        with ZipFile(path) as archive:
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("LanguageISO") == "en"
+            assert fromstring(archive.read("MetronInfo.xml")).find("Series").get("lang") == "en"
+        async with sec_db() as session:
+            assert (await issue_editor_state(session, iid)).series.values.language is None
+        assert await refresh_issue(iid) == "current"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_issue_refresh_rechecks_missing_document_before_write(
+    sec_db, refresh_issue, queue, tmp_path, changed
+):
     async with prepared(
         sec_db,
         tmp_path,
@@ -222,10 +381,7 @@ async def test_issue_refresh_rechecks_missing_document_before_write(
         iid = plan.target.binding.metadata.issues[0].local_id
         async with sec_db.begin() as session:
             session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
-        result = await authenticated_client.post(
-            f"/api/v1/issues/{iid}/refresh-metadata", headers=csrf(authenticated_client)
-        )
-        assert result.json()["file_sync"] == "queued", result.text
+        assert await refresh_issue(iid) == "queued"
         if changed:
             with ZipFile(path, "a") as archive:
                 archive.writestr("external.txt", b"changed")

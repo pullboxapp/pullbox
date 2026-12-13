@@ -6,7 +6,11 @@ from xml.etree import ElementTree as ET
 from pydantic import ValidationError
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
-from pullbox.core.archive_metadata_fields import COMICINFO_ONLY_FORMATS, archive_format_label
+from pullbox.core.archive_metadata_fields import (
+    COMICINFO_ONLY_FORMATS,
+    archive_format_label,
+    archive_language_code,
+)
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
@@ -98,6 +102,8 @@ def render_series_propagation(
     issue: MetadataSnapshot,
     files: ArchiveMetadataFiles,
     fields: frozenset[str],
+    *,
+    preserve_file_language: bool = False,
 ) -> RenderedArchiveMetadata:
     if not fields or not fields <= FIELDS.keys():
         raise ArchiveMetadataRenderError("invalid_choice")
@@ -135,6 +141,14 @@ def render_series_propagation(
         parent = ET.SubElement(mi, "Series")
     # Unlike an explicit editor clear, a gap in the series catalog is not an
     # instruction to erase a value that either document already supplies.
+    language = archive_language_code(series.values.language) or series.values.language
+    if (
+        preserve_file_language
+        and not language
+        and not any(o.field == "language" and o.user_override for o in series.origins)
+    ):
+        # The reconciled value is absent when the two documents disagree.
+        language = archive_language_code(archive.series.language)
     embedded = {
         "publisher": (ci.findtext("Publisher"), mi.findtext("Publisher/Name")),
         "language": (ci.findtext("LanguageISO"), parent.get("lang")),
@@ -142,7 +156,7 @@ def render_series_propagation(
         "volume": (parent.findtext("Volume"),),
     }
     for field, values in embedded.items():
-        value = getattr(series.values, field)
+        value = language if field == "language" else getattr(series.values, field)
         if (
             field in fields
             and (value is None or (isinstance(value, str) and not value.strip()))
@@ -179,7 +193,6 @@ def render_series_propagation(
             set_text(ci, ci_tag, value)
         set_text(parent, mi_tag, value)
     if "language" in fields:
-        language = series.values.language
         set_text(ci, "LanguageISO", language)
         if language:
             parent.set("lang", language)

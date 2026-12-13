@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ROLES,
+    archive_language_code,
     canonical_archive_format,
     comicinfo_credits,
     normalize_comicinfo_aliases,
@@ -170,6 +171,8 @@ def _values(
                 value = normalize_issue_number_text(value)
             elif name == "series_type" and isinstance(value, str):
                 value = canonical_archive_format(value)
+            elif name == "language" and isinstance(value, str):
+                value = archive_language_code(value) or value
             normalized = MetadataValues.model_validate({name: value})
         except (ValidationError, ValueError):
             diagnostics.append(ArchiveMetadataDiagnostic(document, "invalid_field", locator))

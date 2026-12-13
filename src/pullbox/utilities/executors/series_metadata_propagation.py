@@ -61,7 +61,12 @@ async def process_projection(
     write_fields: frozenset[str] = plan.fields
     pair = False
     if plan.mode == "sync":
-        from pullbox.services.metadata_sync import _expected, enabled, pair_review_reason
+        from pullbox.services.metadata_sync import (
+            _expected,
+            enabled,
+            pair_review_reason,
+            safe_language_change,
+        )
         from pullbox.services.metadata_sync_identity import verify_embedded_issue
 
         async with context["factory"]() as session:
@@ -142,6 +147,7 @@ async def process_projection(
                     and plan.previous_xml.get(change.field) != change.before
                 )
                 for change in changes
+                if not safe_language_change(change)
             ):
                 return ProcessedItem(
                     item_data["id"],

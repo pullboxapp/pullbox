@@ -199,6 +199,13 @@ the comic without changing the shared series. An embedded provider ID
 alone cannot prove a link. Pullbox checks the verified parent catalog,
 the issue number and an existing verified issue identity first.
 
+If the series language is blank and unlocked, Pullbox keeps an agreed
+two-letter language code from either XML document for that comic only.
+It writes lowercase codes to both documents (for example, `EN` becomes
+`en`) without changing the series, its other issues or series.json.
+Different languages, protected blanks and unsupported codes such as
+`en-US` are not automatically reconciled.
+
 If creator credits differ or the two XML files disagree on a genre, for
 example, open the affected issue and choose **Edit metadata** to decide
 which values to keep. **Resolve metadata differences** lists the choices

@@ -10,10 +10,12 @@ from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.schemas.issue_file_metadata import FileMetadataChange, FileMetadataPreview
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
-from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
+from pullbox.services.archive_metadata_rendering import (
+    ArchiveMetadataRenderError,
+    render_archive_metadata,
+)
 from pullbox.services.issue_file_metadata import PreparedFileMetadata, _fields
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
-from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
 
 
 def stable_propagation_evidence(value: RefreshEntityState | ArchiveMetadataTarget) -> bytes:
@@ -74,7 +76,7 @@ def prepare_projection(
                 raise ArchiveMetadataRenderError("propagation_library_value_lost", origin.field)
     series = canonical_snapshot(bound.series, MetadataEntityKind.SERIES)
     issue = canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE)
-    pair = render_series_propagation(series, issue, files, fields)
+    pair = render_archive_metadata(series, issue, files, propagation_fields=fields)
     changes: list[FileMetadataChange] = []
     for name, original, rendered in (
         ("ComicInfo.xml", files.comicinfo.payload, pair.comicinfo),

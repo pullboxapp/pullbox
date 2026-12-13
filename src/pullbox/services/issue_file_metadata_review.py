@@ -3,7 +3,11 @@
 from datetime import UTC, date, datetime
 from typing import cast
 
-from pullbox.core.archive_metadata_fields import canonical_archive_format, comicinfo_credits
+from pullbox.core.archive_metadata_fields import (
+    archive_language_code,
+    canonical_archive_format,
+    comicinfo_credits,
+)
 from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
@@ -46,6 +50,8 @@ def _display(value: object) -> str:
 
 
 def _equal(field: str, source: FileMetadataSource, old: object, new: object) -> bool:
+    if field == "language" and isinstance(new, str):
+        new = archive_language_code(new) or new
     if field == "series_type":
         old = canonical_archive_format(str(old)) if old is not None else None
         new = canonical_archive_format(str(new)) if new is not None else None
