@@ -1030,6 +1030,50 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
         engine.dispose()
 
 
+@pytest.mark.parametrize("evidence", ["literal", "structured"])
+def test_content_appearances_upgrade_preserves_entries_and_protects_evidence(alembic_cfg, evidence):
+    cfg, url = alembic_cfg
+    previous = "x73c456f6789"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="appearances")
+            db.execute(
+                text(
+                    "INSERT INTO issue_contents(id,issue_id,source,external_id,"
+                    "issue_external_id,series_external_id,sequence_number,content_type,title_inferred,"
+                    "page_count_uncertain) VALUES(7,:id,'gcd_local','1','9000','2999',"
+                    "0,'cover',0,0)"
+                ),
+                {"id": issue},
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(text("SELECT id,cast_text FROM issue_contents")).one() == (7, None)
+            assert not db.scalar(text("SELECT count(*) FROM content_appearances"))
+            if evidence == "literal":
+                db.execute(text("UPDATE issue_contents SET cast_text='A hero?'"))
+            else:
+                db.execute(
+                    text(
+                        "INSERT INTO content_appearances(content_id,kind,position,external_id,"
+                        "resource_external_id,name) VALUES(7,'locations',0,'1','42','Paris')"
+                    )
+                )
+        with pytest.raises(RuntimeError, match="content appearances"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("PRAGMA foreign_keys=ON"))
+            db.execute(text("DELETE FROM issues WHERE id=:id"), {"id": issue})
+            assert not db.scalar(text("SELECT count(*) FROM content_appearances"))
+        command.downgrade(cfg, previous)
+        assert "content_appearances" not in inspect(engine).get_table_names()
+        assert "cast_text" not in {c["name"] for c in inspect(engine).get_columns("issue_contents")}
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.parametrize("kind", ["credits", "labels"])
 def test_content_attribution_migration_keeps_existing_entries(alembic_cfg, kind):
     cfg, url = alembic_cfg
@@ -3588,7 +3632,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["x73c456f6789"]
+        assert script.get_heads() == ["y84d567a7890"]
+        assert script.get_revision("y84d567a7890").down_revision == "x73c456f6789"
         assert script.get_revision("x73c456f6789").down_revision == "w62b345e5678"
         assert script.get_revision("w62b345e5678").down_revision == "v51a234d4567"
         assert script.get_revision("v51a234d4567").down_revision == "u40f123c3456"

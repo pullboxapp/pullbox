@@ -6,6 +6,47 @@ from sqlalchemy.orm import Mapped, mapped_column
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin
 
 
+class ContentAppearance(Base, IdentityMixin, TimestampMixin):
+    """A provider occurrence, not a unique cast member or a reading-order entry."""
+
+    __tablename__ = "content_appearances"
+    __table_args__ = (
+        UniqueConstraint("content_id", "kind", "position", name="uq_content_appearance_position"),
+        UniqueConstraint(
+            "content_id", "kind", "external_id", name="uq_content_appearance_external"
+        ),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_content_appearance_position"),
+        CheckConstraint(
+            "kind IN ('characters','teams','locations','universes')",
+            name="ck_content_appearance_kind",
+        ),
+        CheckConstraint("length(name) BETWEEN 1 AND 255", name="ck_content_appearance_name"),
+    )
+
+    content_id: Mapped[int] = mapped_column(ForeignKey("issue_contents.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    external_id: Mapped[str] = mapped_column(String(255))
+    resource_external_id: Mapped[str] = mapped_column(String(255))
+    name: Mapped[str] = mapped_column(String(255))
+    name_external_id: Mapped[str | None] = mapped_column(String(255))
+    disambiguation: Mapped[str | None] = mapped_column(String(255))
+    designation: Mapped[str | None] = mapped_column(String(255))
+    universe_external_id: Mapped[str | None] = mapped_column(String(255))
+    role_external_id: Mapped[str | None] = mapped_column(String(255))
+    role: Mapped[str | None] = mapped_column(String(255))
+    notes: Mapped[str | None] = mapped_column(Text)
+    is_flashback: Mapped[bool | None] = mapped_column(
+        Boolean(create_constraint=True, name="ck_ca_is_flashback")
+    )
+    is_origin: Mapped[bool | None] = mapped_column(
+        Boolean(create_constraint=True, name="ck_ca_is_origin")
+    )
+    is_death: Mapped[bool | None] = mapped_column(
+        Boolean(create_constraint=True, name="ck_ca_is_death")
+    )
+
+
 class ContentCredit(Base, IdentityMixin, TimestampMixin):
     """Provider attribution or literal evidence for a single indexed occurrence."""
 

@@ -323,10 +323,34 @@ class ContentAttribution(BaseModel):
         return self
 
 
+class IndexedAppearance(BaseModel):
+    """One explicit, typed link. A name alone cannot identify the entity."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    kind: Literal["characters", "teams", "locations", "universes"]
+    external_id: ContentId
+    resource_external_id: ContentId
+    name: ContentName
+    name_external_id: ContentId | None = None
+    disambiguation: ContentName | None = None
+    designation: ContentName | None = None
+    universe_external_id: ContentId | None = None
+    role_external_id: ContentId | None = None
+    role: ContentName | None = None
+    notes: str | None = Field(default=None, max_length=4096)
+    is_flashback: bool | None = None
+    is_origin: bool | None = None
+    is_death: bool | None = None
+
+
 class IndexedContent(BaseModel):
     """A single ordered occurrence, never a replacement for the issue's own fields."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    cast_text: str | None = Field(default=None, max_length=4096)
+    appearances: tuple[IndexedAppearance, ...] = Field(
+        default=(), exclude=True, max_length=4 * MAX_CONTENT_VALUES
+    )
     credits: tuple[ContentAttribution, ...] = Field(
         default=(), exclude=True, max_length=MAX_CONTENT_VALUES
     )

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import column, func, or_, select, table
 
+from pullbox.providers.metadata.gcd_content_appearances import with_appearances
 from pullbox.providers.metadata.gcd_content_attribution import attribution_columns, with_attribution
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
 from pullbox.schemas.metadata_sources import MAX_INDEXED_CONTENTS, IndexedContent
@@ -118,6 +119,6 @@ def read_contents(db: sqlite3.Connection, issue_id: int) -> tuple[IndexedContent
                     }
                 )
             )
-        return with_attribution(db, entries, result)
+        return with_appearances(db, entries, with_attribution(db, entries, result))
     except ValueError:
         return None

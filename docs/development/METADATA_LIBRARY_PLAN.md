@@ -511,8 +511,8 @@ blocks downgrade; restore a verified backup instead.
 
 The index is not an issue summary, a reading order, proof of which edition
 is owned, or a source of new library issues. XML title lists stay separate.
-Story-specific appearances, arc references and reprint relationships are
-later slices. The story UI is deferred beyond v2.0.
+Story-specific arc references and reprint relationships are later slices.
+The story UI is deferred beyond v2.0.
 
 ### M5 story credits, genres and keywords
 
@@ -529,6 +529,22 @@ Retain previous lists on missing identities, incomplete reads or overflow
 (128 per list; 2,048 structured credits and 2,048 keyword assignments per
 issue). These records do not alter the existing issue-level credit selection,
 labels, editor, API responses, comic files or reading order.
+
+### M5 story appearances
+
+On verified single-issue GCD Local refresh, keep each story's character,
+team and universe links in `content_appearances`. Use the exact appearance ID
+within its story and kind. Preserve distinct occurrences of the same name,
+the name-detail and entity IDs, character role, flashback, origin and death
+flags, explicit universe links, designations and notes. The source has no
+appearance sequence; use stable link ID order, not a reading order.
+
+Keep original free-text character evidence separately in `issue_contents.cast_text`.
+Do not turn it into identities. The November 15 GCD export does not supply
+story locations. Storage supports explicit location links, not guesses from
+issue-level places or synopses. Preserve a saved list on incomplete, malformed
+or conflicting identities or overflow (128 links per story and kind; 2,048
+per issue and kind). No user-facing story fields, XML or acquisition changes.
 
 ### M7 utility contract
 

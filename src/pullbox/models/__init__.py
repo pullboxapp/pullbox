@@ -11,7 +11,7 @@ from pullbox.models.base import Base, IdentityMixin, TimestampMixin
 from pullbox.models.blocklist import BlocklistEntry, BlocklistReason
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.config import SystemConfig
-from pullbox.models.content_attribution import ContentCredit, ContentLabel
+from pullbox.models.content_attribution import ContentAppearance, ContentCredit, ContentLabel
 from pullbox.models.creator import Creator, IssueCreator
 from pullbox.models.dashboard import DashboardMetricRollup, DashboardStorageSnapshot
 from pullbox.models.direct_acquisition import (
@@ -160,6 +160,7 @@ __all__ = [
     "Base",
     "BlocklistEntry",
     "BlocklistReason",
+    "ContentAppearance",
     "ContentCredit",
     "ContentLabel",
     "Creator",

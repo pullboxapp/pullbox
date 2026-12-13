@@ -252,6 +252,7 @@ class IssueContent(Base, IdentityMixin, TimestampMixin):
     page_count_uncertain: Mapped[bool] = mapped_column(
         Boolean(create_constraint=True, name="ck_content_uncertain")
     )
+    cast_text: Mapped[str | None] = mapped_column(Text)
 
 
 class IssueTitleEntry(Base, IdentityMixin, TimestampMixin):
