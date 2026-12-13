@@ -152,8 +152,17 @@ async def test_gcd_api_content_rating_keeps_only_bounded_printable_text(rating, 
     [
         (
             {"barcode": "75960605963804111", "price": "2.99 USD", "variant_name": "Direct Edition"},
-            {"prices": "2.99 USD", "upc": "75960605963804111", "gtin": "759606059638"},
+            {
+                "prices": "2.99 USD",
+                "upc": "75960605963804111",
+                "gtin": "759606059638",
+                "variant_name": "Direct Edition",
+            },
         ),
+        ({"variant_name": "Jahnoy Lindsay Cover"}, {"variant_name": "Jahnoy Lindsay Cover"}),
+        ({"variant_name": "Unrelated", "variant_of": 12}, {}),
+        ({"variant_name": "Unusable\nvalue"}, {}),
+        ({"variant_name": "X" * 121}, {}),
         (
             {"price": "3.99 USD; 3.99 CAD", "isbn": "0-306-40615-2"},
             {"prices": "3.99 USD\n3.99 CAD", "isbn": "0-306-40615-2", "gtin": "9780306406157"},

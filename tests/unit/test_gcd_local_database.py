@@ -260,7 +260,16 @@ async def test_gcd_edition_choices_use_only_the_linked_wolverine_printing(tmp_pa
     assert choices["gtin"] == "759606059638"
     assert "isbn" not in choices and choices["content_rating"] == "Parental Advisory"
     assert row.edition_choices.label == "Direct Edition"
+    assert choices["variant_name"] == "Direct Edition"
+    assert "printing" not in choices and "cover_type" not in choices
     assert (await adapter.issue("13")).data is None
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "UPDATE gcd_issue SET price='',barcode='',variant_name='Book Market Edition' "
+            "WHERE id=10"
+        )
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    assert _values((await adapter.issue("10")).data)["variant_name"] == "Book Market Edition"
 
 
 async def test_gcd_pages_are_complete_stable_and_search_input_is_bound(tmp_path):

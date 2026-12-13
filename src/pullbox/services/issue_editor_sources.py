@@ -37,6 +37,8 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             "series_groups",
             "legacy_number",
             "foc_date",
+            "cover_type",
+            "printing",
             "genres",
             "tags",
             "alternate_series",
@@ -55,7 +57,13 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
         if fields is None:
             continue
         value: object
-        if field == "publication_date":
+        if field == "variant_name":
+            # Only GCD's label names the actual edition. Metron's "Main listing"
+            # is context for its prices and barcodes, not a variant name.
+            if profile.source not in (MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2):
+                continue
+            value = profile.edition_choices.label if profile.edition_choices else None
+        elif field == "publication_date":
             value = profile.publication_date_choice
         elif field == "alternative_number":
             value = profile.alternative_number_choice
@@ -111,7 +119,7 @@ def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead, issue_id: 
     edition = profile.edition_choices
     if edition is None:
         return
-    for field in EDITION_FIELDS.intersection(row.values):
+    for field in EDITION_FIELDS.intersection(row.values) - {"variant_name"}:
         details = [edition.label] if edition.label else []
         if field == "gtin" and edition.gtin_from:
             details.append(f"from {edition.gtin_from}")

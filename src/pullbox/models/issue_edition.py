@@ -12,6 +12,9 @@ class IssueEdition(Base, IdentityMixin, TimestampMixin):
 
     issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
     edition_key: Mapped[str] = mapped_column(String(128))
+    variant_name: Mapped[str | None] = mapped_column(String(255))
+    cover_type: Mapped[str | None] = mapped_column(String(255))
+    printing: Mapped[str | None] = mapped_column(String(255))
 
 
 class IssueEditionIdentifier(Base, IdentityMixin, TimestampMixin):

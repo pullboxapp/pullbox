@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from pullbox.models import Base
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
@@ -85,6 +85,7 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
 
     original = await refresh()
     assert not original.values["upc"] and not original.values["prices"]
+    assert not original.values["variant_name"]
 
     async def runtimes(*args, **kwargs):
         return [runtime(source, revision=1)]
@@ -102,7 +103,10 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
     row = comparison.sources[0]
     assert row.values["prices"] == "2.99 USD"
     assert row.values["upc"] == "75960605963804111"
+    assert row.values["gtin"] == "759606059638"
     if origin.startswith("gcd"):
+        assert row.values["variant_name"] == "Direct Edition"
+        assert "variant_name" not in row.field_labels
         assert row.field_labels["upc"] == f"{label} (Direct Edition)"
         assert row.field_labels["prices"] == f"{label} (Direct Edition)"
     selected = {
@@ -112,7 +116,8 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
             "protect": False,
             "selection": {"source": origin, "proof": row.proofs[key]},
         }
-        for key in ("prices", "upc", "gtin")
+        for key in ("prices", "upc", "gtin", "variant_name")
+        if key in row.values
     }
     with pytest.raises(ValueError, match="selected source"):
         async with factory.begin() as session:
@@ -131,6 +136,65 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
             session, issue_id, review(reopened, prices=custom("3.99 USD"))
         )
     assert manual.source_labels["prices"] == "Custom"
+    if origin.startswith("gcd"):
+        assert manual.source_labels["variant_name"] == label
+
+
+async def test_edition_labels_without_codes_preserve_sibling_editions_and_detect_drift(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    _, issue_id, _ = await seed(factory)
+    edition = Base.metadata.tables["issue_editions"]
+    original = await read(factory, issue_id)
+    async with factory.begin() as session:
+        await session.execute(
+            edition.insert().values(issue_id=issue_id, edition_key="other", printing="Fourth")
+        )
+        await save_issue_library(
+            session,
+            issue_id,
+            review(
+                original,
+                variant_name=custom("Cover B"),
+                cover_type=custom("Foil"),
+                printing=custom("002"),
+            ),
+        )
+    saved = await read(factory, issue_id)
+    assert saved.values["printing"] == "002" and saved.values["cover_type"] == "Foil"
+    assert saved.values["variant_name"] == "Cover B"
+    assert {"printing", "variant_name", "cover_type"} <= set(saved.protected_fields)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue_id,
+            review(
+                saved,
+                variant_name=dict(source="clear", protect=True),
+                printing=dict(source="reset", protect=False),
+            ),
+        )
+    reopened = await read(factory, issue_id)
+    assert not reopened.values["variant_name"] and "variant_name" in reopened.protected_fields
+    assert reopened.values["printing"] == "002" and "printing" not in reopened.protected_fields
+    assert reopened.values["cover_type"] == "Foil"
+    async with factory.begin() as session:
+        assert (
+            await session.execute(
+                select(edition.c.edition_key, edition.c.printing)
+                .where(edition.c.issue_id == issue_id)
+                .order_by(edition.c.edition_key)
+            )
+        ).all() == [("library", "002"), ("other", "Fourth")]
+        await session.execute(
+            update(edition)
+            .where(edition.c.issue_id == issue_id, edition.c.edition_key == "library")
+            .values(printing="Third")
+        )
+    with pytest.raises(ValueError, match="Edition records"):
+        async with factory.begin() as session:
+            await save_issue_library(session, issue_id, review(reopened, printing=custom("First")))
 
 
 async def test_edition_without_a_file(identity_probe_db):
@@ -194,6 +258,9 @@ async def test_invalid_edition_is_atomic_and_file_safe(identity_probe_db, tmp_pa
         original = await read(factory, issue_id)
         before = path.read_bytes()
         for edits in (
+            dict(variant_name=custom("Cover A\nCover B")),
+            dict(cover_type=custom("X" * 256)),
+            dict(printing=custom("02\tCopy")),
             dict(upc=custom("036000291452"), gtin=custom("042100005264")),
             dict(isbn=custom("0-306-40615-3")),
             dict(prices=custom("USD 1.50")),
@@ -218,6 +285,9 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
         request = review(
             before,
             prices=custom("US 3.990 USD\nCA 0 CAD"),
+            variant_name=custom("Rare Cover"),
+            cover_type=custom("Silver Foil"),
+            printing=custom("Third print"),
             isbn=custom("0-306-40615-2"),
             upc=custom("036000291452 00111"),
             gtin=custom("036000291452"),
@@ -236,6 +306,8 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
             editor=request,
         )
         ci, mi = documents(path)
+        for doc in (ci, mi):
+            assert not {"Rare Cover", "Silver Foil", "Third print"}.intersection(doc.itertext())
         assert ci.findtext("GTIN") == "036000291452"
         assert (
             mi.findtext("GTIN/ISBN") == "0-306-40615-2"
@@ -246,6 +318,9 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
             ({"country": "CA"}, "0"),
         ]
         stored = await read(factory, issue_id)
+        assert stored.values["variant_name"] == "Rare Cover"
+        assert stored.values["cover_type"] == "Silver Foil"
+        assert stored.values["printing"] == "Third print"
         assert stored.values["prices"] == "US 3.990 USD\nCA 0 CAD"
         async with factory() as session:
             reopened = (

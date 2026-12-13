@@ -192,7 +192,9 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "VALUES(83,0,'Marvel [in horizontal box]'),(83,1,'Second, Inc.')"
             )
             db.execute(
-                "INSERT INTO issue_editions(id,issue_id,edition_key) VALUES (1,83,'library')"
+                "INSERT INTO issue_editions"
+                "(id,issue_id,edition_key,variant_name,cover_type,printing) "
+                "VALUES (1,83,'library','Cover B','Foil','002')"
             )
             db.execute(
                 "INSERT INTO issue_edition_identifiers"
@@ -228,7 +230,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "n738456bcdef"
+        assert report["upgrade"]["revision"] == "o849567cdef0"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

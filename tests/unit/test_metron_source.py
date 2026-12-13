@@ -347,6 +347,10 @@ async def test_metron_content_rating_uses_only_the_label_not_community_scores(ra
             {"isbn": "0-306-40615-2", "upc": "036000291452"},
         ),
         ({"variants": [{"upc": "036000291452", "price": "3.99", "price_currency": "USD"}]}, {}),
+        (
+            {"variants": [{"name": "Cover B"}], "price": "3.99", "price_currency": "USD"},
+            {"prices": "3.99 USD"},
+        ),
         ({"price": "2.99", "upc": "036000291453", "isbn": "bad"}, {}),
         ({"price": "3.99", "price_currency": "US", "upc": False}, {}),
     ],

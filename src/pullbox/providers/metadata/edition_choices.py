@@ -62,13 +62,17 @@ def _choices(
 def gcd_choices(row: Mapping[str, object]) -> EditionChoices | None:
     if row.get("variant_of") is not None or row.get("variant_of_id") is not None:
         return None
-    return _choices(
-        label=_text(row.get("variant_name"), 120),
+    label = _text(row.get("variant_name"), 120)
+    choices = _choices(
+        label=label,
         price=_text(row.get("price"), 512),
         isbn=None if row.get("no_isbn") else row.get("isbn"),
         code=None if row.get("no_barcode") else row.get("barcode"),
         generic_barcode=True,
     )
+    if label and choices is None:
+        return EditionChoices(label=label)
+    return choices
 
 
 def metron_choices(row: Mapping[str, object]) -> EditionChoices | None:

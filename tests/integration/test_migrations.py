@@ -854,6 +854,66 @@ def test_issue_appearances_upgrade_only_projects_accepted_names(alembic_cfg):
         engine.dispose()
 
 
+def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    old = "n738456bcdef"
+    command.upgrade(cfg, old)
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="edition-labels")
+            db.execute(
+                text("INSERT INTO issue_editions(id,issue_id,edition_key) VALUES(1,:id,'library')"),
+                {"id": issue},
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_edition_identifiers"
+                    "(issue_edition_id,scheme,literal,normalized) "
+                    "VALUES(1,'upc','036000291452','036000291452')"
+                )
+            )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT variant_name,cover_type,printing,literal "
+                    "FROM issue_editions e JOIN issue_edition_identifiers i "
+                    "ON e.id=i.issue_edition_id"
+                )
+            ).one() == (None, None, None, "036000291452")
+        for field in ("variant_name", "cover_type", "printing"):
+            with engine.begin() as db:
+                db.execute(text(f"UPDATE issue_editions SET {field}='002' WHERE id=1"))
+            with pytest.raises(RuntimeError, match="edition labels"):
+                command.downgrade(cfg, old)
+            with engine.begin() as db:
+                db.execute(text(f"UPDATE issue_editions SET {field}=NULL WHERE id=1"))
+        command.downgrade(cfg, old)
+        with engine.connect() as db:
+            assert (
+                db.scalar(text("SELECT literal FROM issue_edition_identifiers")) == "036000291452"
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,2,:payload)"
+                ),
+                {
+                    "id": issue,
+                    "payload": json.dumps(
+                        {"origins": [{"field": "printing", "user_override": True}]}
+                    ),
+                },
+            )
+        with pytest.raises(RuntimeError, match="edition labels"):
+            command.downgrade(cfg, old)
+    finally:
+        engine.dispose()
+
+
 def test_legacy_number_and_cutoff_start_empty_and_cannot_be_lost(alembic_cfg):
     cfg, sync_url = alembic_cfg
     old = "m627345abcde"
@@ -3135,7 +3195,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["n738456bcdef"]
+        assert script.get_heads() == ["o849567cdef0"]
+        assert script.get_revision("o849567cdef0").down_revision == "n738456bcdef"
         assert script.get_revision("n738456bcdef").down_revision == "m627345abcde"
         assert script.get_revision("m627345abcde").down_revision == "l5162349abcd"
         assert script.get_revision("l5162349abcd").down_revision == "k40512389abc"

@@ -126,6 +126,13 @@ Pullbox never guesses a country from a currency. A file write needs a country
 on every price and keeps the currency in the library. Repeated countries,
 zero amounts, decimal spelling and order are preserved.
 
+**Variant name**, **Cover type** and **Printing** describe your edition in the
+library only. A linked GCD issue can offer its name, such as Direct Edition,
+even without a barcode or price. Check it against your copy before choosing.
+Enter cover type and printing yourself. Each field can be locked or cleared
+independently. These labels do not change either XML file, the tracked issue,
+its artwork, prices or barcodes.
+
 **ISBN**, **UPC** and **GTIN** are text, not issue numbers. Enter the codes
 for the printing you want to record. Pullbox validates the check digits
 and keeps punctuation, leading zeros and UPC supplements. If a GTIN and

@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_barcodes import barcode_gtin, upc_supplement
@@ -14,7 +14,8 @@ from pullbox.schemas.metadata_issue_prices import IssuePriceEntry
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
 SCHEMES = ("isbn", "upc", "gtin")
-EDITION_FIELDS = frozenset((*SCHEMES, "prices"))
+EDITION_LABELS = ("variant_name", "cover_type", "printing")
+EDITION_FIELDS = frozenset((*SCHEMES, "prices", *EDITION_LABELS))
 
 
 def accepted_edition(snapshot: MetadataSnapshot) -> dict[str, Any]:
@@ -32,10 +33,25 @@ async def read_editions(session: AsyncSession, ids: list[int]) -> dict[int, dict
         return {}
     where = Edition.issue_id.in_(ids) & (Edition.edition_key == "library")
     result: dict[int, dict[str, Any]] = {}
-    for issue_id, scheme, literal in await session.execute(
-        select(Edition.issue_id, Code.scheme, Code.literal).join_from(Edition, Code).where(where)
+    # An edition can have labels even without a barcode or price.
+    for issue_id, scheme, literal, *labels in await session.execute(
+        select(
+            Edition.issue_id,
+            Code.scheme,
+            Code.literal,
+            Edition.variant_name,
+            Edition.cover_type,
+            Edition.printing,
+        )
+        .outerjoin_from(Edition, Code)
+        .where(where)
     ):
-        result.setdefault(issue_id, {})[scheme] = literal
+        edition = result.setdefault(issue_id, {})
+        if scheme is not None:
+            edition[scheme] = literal
+        for field, value in zip(EDITION_LABELS, labels, strict=True):
+            if value is not None:
+                edition[field] = value
     for issue_id, country, amount, currency in await session.execute(
         select(Edition.issue_id, Price.country, Price.amount, Price.currency)
         .join_from(Edition, Price)
@@ -79,6 +95,15 @@ async def write_editions(
             .tuples()
             .all()
         )
+    updates = []
+    for key, (old, new) in changes.items():
+        labels = {
+            field: new.get(field) for field in EDITION_LABELS if new.get(field) != old.get(field)
+        }
+        if labels:
+            updates.append({"id": owners[key], **labels})
+    if updates:
+        await session.execute(update(Edition), updates)
     codes: list[dict[str, Any]] = []
     prices: list[dict[str, Any]] = []
     for scheme in (*SCHEMES, "prices"):

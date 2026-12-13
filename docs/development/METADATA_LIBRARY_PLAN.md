@@ -405,6 +405,16 @@ date, not a timestamp, release date or scheduling rule. Both are library-only
 with independent provenance and locks. The current What's New summary
 provides neither. Do not substitute an alternative number or a store date.
 
+### M2 edition labels
+
+Migration `o849567cdef0` adds nullable variant name, cover type and printing
+to `issue_editions`. Only the library selection is editable. Each label has
+its own source and protection, including a protected clear. Store literal
+text, not a numeric printing index. Never infer labels from linked artwork,
+prices, identifiers, filenames or related issues. GCD Local and API may
+offer a variant name from the exact linked listing. Selecting one value
+does not choose the rest of the listing or assert ownership of a printing.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

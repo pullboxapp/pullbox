@@ -172,6 +172,9 @@ class MetadataValues(BaseModel):
     store_date: date | None = None
     foc_date: date | None = Field(default=None, exclude_if=lambda v: v is None)
     legacy_number: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    variant_name: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    cover_type: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    printing: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     indicia_publisher: str | None = Field(
         default=None, max_length=255, exclude_if=lambda v: v is None
     )
@@ -219,7 +222,14 @@ class MetadataValues(BaseModel):
     image_url: str | None = Field(default=None, max_length=500)
     credits: MetadataCredits | None = None
 
-    @field_validator("indicia_publisher", "publication_frequency", "legacy_number")
+    @field_validator(
+        "indicia_publisher",
+        "publication_frequency",
+        "legacy_number",
+        "variant_name",
+        "cover_type",
+        "printing",
+    )
     @classmethod
     def printed_issue_label(cls, value: str | None) -> str | None:
         if value is not None and (not value.isprintable() or not value or value != value.strip()):

@@ -80,6 +80,7 @@ from pullbox.services.archive_metadata_preservation import (
     preserved_roots,
 )
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
+from pullbox.services.metadata_editions import EDITION_LABELS
 from pullbox.services.metadata_editor_origins import (
     choice_proof,
     featured_choices,
@@ -366,6 +367,14 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field in EDITION_LABELS:
+        try:
+            return getattr(MetadataValues.model_validate({field: text}), field)
+        except ValidationError:
+            label = field.replace("_", " ").capitalize()
+            raise IssueMetadataEditError(
+                f"{label} must be one printable line of up to 255 characters."
+            ) from None
     if field == "legacy_number":
         try:
             return MetadataValues(legacy_number=text).legacy_number

@@ -82,6 +82,9 @@ type EditableIssueField = Literal[
     "keywords",
     "legacy_number",
     "foc_date",
+    "variant_name",
+    "cover_type",
+    "printing",
     "store_date",
     "page_count",
     "content_rating",
@@ -170,6 +173,9 @@ LIBRARY_ONLY_FIELDS = (
     "keywords",
     "legacy_number",
     "foc_date",
+    "variant_name",
+    "cover_type",
+    "printing",
 )
 
 LIBRARY_ISSUE_FIELDS = (

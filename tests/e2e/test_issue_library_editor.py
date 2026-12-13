@@ -777,6 +777,9 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     values = {
         "Cover prices": "US 3.99 USD\n4.99 CAD",
+        "Variant name": "Cover B",
+        "Cover type": "Foil",
+        "Printing": "002",
         "ISBN": "0-306-40615-2",
         "UPC": "036000291452 00111",
         "GTIN": "036000291452",
@@ -784,12 +787,16 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     for name, value in values.items():
         dialog.get_by_label("New " + name, exact=True).fill(value)
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
+    dialog.get_by_role("button", name="Protect Printing from refresh").click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     edit.click()
     for name, value in values.items():
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
+    expect(dialog.get_by_label("New Printing", exact=True)).to_be_disabled()
+    expect(dialog.get_by_label("New Variant name", exact=True)).to_be_enabled()
+    dialog.get_by_role("button", name="Protect Printing from refresh").click()
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
     for name in values:
         dialog.get_by_label("New " + name, exact=True).clear()
@@ -918,6 +925,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "publication_frequency": "monthly",
                             "cover_brands": "Marvel [in horizontal box]",
                             "keywords": "New York, NY",
+                            "variant_name": "Direct Edition",
                         },
                         "proofs": {
                             "prices": proof,
@@ -927,6 +935,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
                             "publication_frequency": "a" * 64,
                             "cover_brands": "f" * 64,
                             "keywords": "7" * 64,
+                            "variant_name": "8" * 64,
                         },
                     }
                 ],
@@ -949,6 +958,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
         ("Publication frequency", "GCD Local", "monthly"),
         ("Cover brands", "GCD Local", "Marvel [in horizontal box]"),
         ("Keywords", "GCD Local", "New York, NY"),
+        ("Variant name", "GCD Local", "Direct Edition"),
         ("UPC", label, "75960605963804111"),
         ("Cover prices", label, "2.99 USD"),
     ):
@@ -968,6 +978,7 @@ def test_issue_edition_choices_label_only_edition_fields_and_sign_the_selection(
     assert edits["publication_frequency"]["selection"] == {"source": "gcd_local", "proof": "a" * 64}
     assert edits["cover_brands"]["selection"] == {"source": "gcd_local", "proof": "f" * 64}
     assert edits["keywords"]["selection"] == {"source": "gcd_local", "proof": "7" * 64}
+    assert edits["variant_name"]["selection"] == {"source": "gcd_local", "proof": "8" * 64}
     assert "selection" not in edits["upc"]
 
 
