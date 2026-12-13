@@ -6,7 +6,7 @@ from typing import cast
 from pullbox.core.archive_metadata_fields import (
     archive_language_code,
     canonical_archive_format,
-    comicinfo_credits,
+    comicinfo_credits_match,
 )
 from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.metadata_identity import MetadataEntityKind
@@ -50,7 +50,11 @@ def _display(value: object) -> str:
 
 
 def _equal(
-    field: str, source: FileMetadataSource, old: object, new: object, *, legacy_artist: bool
+    field: str,
+    source: FileMetadataSource,
+    old: object,
+    new: object,
+    archive: ArchiveMetadataReconciliation,
 ) -> bool:
     if field == "language" and isinstance(new, str):
         new = archive_language_code(new) or new
@@ -58,7 +62,12 @@ def _equal(
         old = canonical_archive_format(str(old)) if old is not None else None
         new = canonical_archive_format(str(new)) if new is not None else None
     if field == "credits" and source == "ComicInfo.xml" and isinstance(new, tuple):
-        new = comicinfo_credits(new, legacy_artist=legacy_artist)
+        return isinstance(old, tuple) and comicinfo_credits_match(
+            old,
+            new,
+            legacy_artist=archive.files.legacy_artist_projection,
+            unpaired=not archive.files.metroninfo.payload,
+        )
     return old == new
 
 
@@ -105,14 +114,7 @@ def review_metadata_fields(
             if kind == "series" and field == "series_type" and snapshot.values.archive_format:
                 proposed = snapshot.values.archive_format
             disagrees = any(
-                source != "library"
-                and not _equal(
-                    field,
-                    source,
-                    old,
-                    proposed,
-                    legacy_artist=archive.files.legacy_artist_projection,
-                )
+                source != "library" and not _equal(field, source, old, proposed, archive)
                 for source, old in options.items()
             )
             # Partial ComicInfo dates are evidence, but not a selectable complete date.

@@ -224,3 +224,131 @@ async def test_artist_and_colorist_keep_both_roles_after_pairing(sec_db, tmp_pat
         async with sec_db() as session:
             assert (await read_issue_credits(session, [iid]))[iid] == credits
             assert (await inspect_issue_sync(session, iid)).preview.unchanged
+
+
+@pytest.mark.parametrize(
+    ("xml", "roles", "pencils"),
+    [
+        (
+            "<Penciller>George P\u00e9rez, Tom Grummett</Penciller>"
+            "<CoverArtist>Jim Aparo</CoverArtist>",
+            {
+                "Jim Aparo": "cover, penciller",
+                "George P\u00e9rez": "penciller",
+                "Tom Grummett": "penciller",
+            },
+            "George P\u00e9rez, Jim Aparo, Tom Grummett",
+        ),
+        (
+            "<CoverArtist>John Cassaday</CoverArtist><Inker>John Cassaday</Inker>",
+            {"John Cassaday": "cover, inker, penciller", "Justin Kelly": "translator"},
+            "John Cassaday",
+        ),
+        (
+            "<CoverArtist>Colin MacNeil</CoverArtist>"
+            "<Penciller>Kevin Walker, Lee Townsend</Penciller>",
+            {"Colin MacNeil": "artist, cover", "Kevin Walker": "artist", "Lee Townsend": "artist"},
+            "Kevin Walker, Lee Townsend",
+        ),
+        (
+            "<CoverArtist>Anthony Fowler, Jr., Mattia de Iulis</CoverArtist>"
+            "<Colorist>Mattia de Iulis</Colorist>",
+            {"Anthony Fowler, Jr.": "cover", "Mattia de Iulis": "artist, colorist, cover"},
+            None,
+        ),
+    ],
+    ids=["batman", "legion", "judge-dredd", "wonder-woman"],
+)
+async def test_verified_cover_omission_preserves_roles(
+    sec_db, tmp_path, refresh, xml, roles, pencils
+):
+    credits = parse_credits([MetadataCredit(name=name, role=role) for name, role in roles.items()])
+    async with legacy_copy(sec_db, tmp_path, provisional=False, count=2, credits=xml) as (
+        path,
+        sid,
+        iid,
+    ):
+        async with sec_db.begin() as session:
+            await write_issue_credits(session, {iid: credits})
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert not opened.preview.conflicts
+            assert not pair_review_reason(opened)
+            assert opened.issue.values.credits == credits
+        assert path.read_bytes() == before
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Penciller") == pencils
+            assert ci.findtext("CoverArtist") == fromstring(
+                f"<ComicInfo>{xml}</ComicInfo>"
+            ).findtext("CoverArtist")
+            if "Justin Kelly" in roles:
+                assert ci.findtext("Translator") == "Justin Kelly"
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert {
+                c.findtext("Creator"): ", ".join(r.text.lower() for r in c.findall("Roles/Role"))
+                for c in mi.findall("Credits/Credit")
+            } == roles
+        async with sec_db() as session:
+            assert (await read_issue_credits(session, [iid]))[iid] == credits
+            assert (await inspect_issue_sync(session, iid)).preview.unchanged
+        saved = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert saved == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+async def test_matching_cover_artist_skips_legacy_proof(sec_db, tmp_path, monkeypatch):
+    from pullbox.services import legacy_credit_sync
+
+    async def unnecessary_proof(*args, **kwargs):
+        pytest.fail("Agreed credits must not trigger a registration lookup or archive hash")
+
+    xml = "<CoverArtist>Alex Lins</CoverArtist>"
+    async with legacy_copy(sec_db, tmp_path, provisional=False, count=2, credits=xml) as (
+        _,
+        _,
+        iid,
+    ):
+        async with sec_db.begin() as session:
+            await write_issue_credits(
+                session, {iid: (MetadataCredit(name="Alex Lins", role="artist, cover"),)}
+            )
+        monkeypatch.setattr(legacy_credit_sync, "artist_projection_digest", unnecessary_proof)
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert not opened.legacy_artist_projection
+            assert not opened.preview.conflicts
+
+
+@pytest.mark.parametrize("case", ["incomplete", "extra", "wrong_name", "unverified", "paired"])
+async def test_cover_credit_does_not_explain_other_differences(sec_db, tmp_path, case):
+    credits = parse_credits(
+        [
+            MetadataCredit(name="Jim Aparo", role="cover, penciller"),
+            MetadataCredit(name="Tom Grummett", role="penciller"),
+        ]
+    )
+    xml = "<CoverArtist>Jim Aparo</CoverArtist>"
+    if case != "incomplete":
+        xml += "<Penciller>Tom Grummett</Penciller>"
+    if case == "extra":
+        xml += "<Inker>Jim Aparo</Inker>"
+    if case == "wrong_name":
+        xml = xml.replace("Jim Aparo", "Someone Else")
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        provisional=case == "unverified",
+        count=2,
+        credits=xml,
+        paired=case == "paired",
+    ) as (_, _, iid):
+        async with sec_db.begin() as session:
+            await write_issue_credits(session, {iid: credits})
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert any(c.key == "issue.credits" for c in opened.preview.conflicts)

@@ -12,6 +12,8 @@ from pullbox.core.archive_metadata_fields import (
     COMICINFO_ROLES,
     archive_language_code,
     comicinfo_credits,
+    comicinfo_credits_match,
+    cover_import_credits,
 )
 from pullbox.core.archive_metadata_fields import archive_format_label as _format_text
 from pullbox.core.catalog_page_count import CatalogPageCount
@@ -136,7 +138,9 @@ def render_archive_metadata(
             or not set(previous.identities) <= set(current.identities)
         ):
             raise ArchiveMetadataRenderError("invalid_baseline")
-    archive = reconcile_archive_metadata(files, story_baseline=issue)
+    archive = reconcile_archive_metadata(
+        files, story_baseline=issue, import_credits=issue.values.credits
+    )
     _identities(series, issue, archive)
     if any(item.code != "unmapped_content" for item in archive.diagnostics):
         raise ArchiveMetadataRenderError("invalid_input")
@@ -498,10 +502,14 @@ def _guard_values(
                     and document == "ComicInfo"
                     and snapshot.values.credits is not None
                 ):
-                    new = comicinfo_credits(
+                    if comicinfo_credits_match(
+                        old,
                         snapshot.values.credits,
                         legacy_artist=archive.files.legacy_artist_projection,
-                    )
+                        unpaired=not archive.files.metroninfo.payload,
+                    ):
+                        continue
+                    new = comicinfo_credits(snapshot.values.credits)
                 if field == "series_type":
                     old, new = (
                         _format_text(existing.series_type),
@@ -723,7 +731,18 @@ def _render_credits(
             for tag in COMICINFO_ROLES:
                 set_text(ci, tag, None)
         return
-    if not archive.files.legacy_artist_projection:
+    if archive.files.legacy_artist_projection:
+        if (
+            not archive.files.metroninfo.payload
+            and archive.comicinfo.issue.credits == cover_import_credits(credits, original=True)
+        ):
+            corrected = cover_import_credits(credits, original=False)
+            for tag in ("Penciller", "Translator"):
+                role = COMICINFO_ROLES[tag]
+                names = [c.name for c in corrected if role in c.role.split(", ")]
+                if names:
+                    set_text(ci, tag, ", ".join(names))
+    else:
         for tag, role in COMICINFO_ROLES.items():
             names = [credit.name for credit in credits if role in credit.role.split(", ")]
             set_text(ci, tag, ", ".join(names))

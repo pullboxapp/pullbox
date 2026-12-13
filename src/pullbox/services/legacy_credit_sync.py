@@ -1,12 +1,18 @@
 """Recognize the old Artist projection only on a proven, unchanged managed copy."""
 
 import asyncio
+from dataclasses import replace
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
-from pullbox.core.archive_metadata_fields import COMICINFO_ROLES, comicinfo_credits
+from pullbox.core.archive_metadata_fields import (
+    COMICINFO_ROLES,
+    comicinfo_credits,
+    comicinfo_credits_match,
+    cover_import_credits,
+)
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.models import LibraryFile
@@ -30,22 +36,46 @@ def _matches(files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]) -
         metron_credit_roles()
     ):
         return False
+    archive = reconcile_archive_metadata(files)
+    existing = archive.comicinfo.issue.credits
+    if not existing or existing == comicinfo_credits(credits):
+        return False
+    if files.metroninfo.payload:
+        # The publication journal and digest must independently verify this pair.
+        return archive.metroninfo.issue.credits == credits and comicinfo_credits_match(
+            existing, credits, legacy_artist=True
+        )
     # The importer supported fewer fields than today's editor. Require both
     # its actual output and an unambiguous round trip through the XML reader.
-    expected = creator_roles_to_comicinfo_fields((c.name, c.role) for c in credits)
     try:
         root = parse_metadata_xml(files.comicinfo.payload, root_name="ComicInfo")
     except MetadataXmlError:
         return False
-    if any(root.findtext(tag) != expected.get(tag) for tag in COMICINFO_ROLES):
+    if any(len(root.findall(tag)) > 1 for tag in COMICINFO_ROLES):
         return False
-    archive = reconcile_archive_metadata(files)
-    existing = archive.comicinfo.issue.credits
-    return (
-        existing != comicinfo_credits(credits)
-        and existing == comicinfo_credits(credits, legacy_artist=True)
-        and (not files.metroninfo.payload or archive.metroninfo.issue.credits == credits)
-    )
+    expected = creator_roles_to_comicinfo_fields((c.name, c.role) for c in credits)
+    if any(
+        root.findtext(tag) != expected.get(tag) for tag in COMICINFO_ROLES if tag != "Penciller"
+    ):
+        return False
+    if root.findtext("Penciller") != expected.get("Penciller"):
+        # Before e53614c6, the importer skipped the entire Penciller role if
+        # any role for the same person mentioned the cover. Require an exact replay.
+        older = creator_roles_to_comicinfo_fields(
+            (c.name, c.role) for c in credits if "cover" not in c.role
+        )
+        if root.findtext("Penciller") != older.get("Penciller"):
+            return False
+        projected = cover_import_credits(credits, original=True)
+    else:
+        projected = comicinfo_credits(credits, legacy_artist=True)
+    if any("," in c.name for c in credits):
+        # Only consider structured name boundaries after every original field matched.
+        archive = reconcile_archive_metadata(
+            replace(files, legacy_artist_projection=True), import_credits=credits
+        )
+        existing = archive.comicinfo.issue.credits
+    return existing == projected
 
 
 async def artist_projection_digest(
@@ -104,7 +134,10 @@ async def verified_artist_projection(
     if (
         target.path.suffix.casefold() != ".cbz"
         or not credits
-        or not any("artist" in c.role.split(", ") for c in credits)
+        or not any(
+            "artist" in roles or {"cover", "penciller"} <= roles
+            for roles in (set(c.role.split(", ")) for c in credits)
+        )
         or "credits" in issue.overrides
         or (
             issue.baseline

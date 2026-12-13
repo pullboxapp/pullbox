@@ -73,3 +73,33 @@ def comicinfo_credits(
             if (roles := [role for role in credit.role.split(", ") if role in supported])
         )
     )
+
+
+def cover_import_credits(
+    credits: tuple[MetadataCredit, ...], *, original: bool
+) -> tuple[MetadataCredit, ...]:
+    """The old writer excluded cover contributors from Penciller and had no Translator."""
+    projected = []
+    for credit in credits:
+        roles = set(credit.role.split(", "))
+        if "cover" in roles:
+            # Never invent a Penciller credit for a generic cover artist.
+            roles.discard("artist")
+            if original:
+                roles.discard("penciller")
+        if original:
+            roles.discard("translator")
+        projected.append(MetadataCredit(name=credit.name, role=", ".join(sorted(roles))))
+    return comicinfo_credits(tuple(projected), legacy_artist=True)
+
+
+def comicinfo_credits_match(
+    existing: tuple[MetadataCredit, ...],
+    credits: tuple[MetadataCredit, ...],
+    *,
+    legacy_artist: bool,
+    unpaired: bool = False,
+) -> bool:
+    if existing == comicinfo_credits(credits, legacy_artist=legacy_artist):
+        return True
+    return legacy_artist and existing == cover_import_credits(credits, original=unpaired)

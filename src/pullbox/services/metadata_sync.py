@@ -7,7 +7,11 @@ from uuid import uuid4
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.archive_metadata_fields import archive_format_label, archive_language_code
+from pullbox.core.archive_metadata_fields import (
+    archive_format_label,
+    archive_language_code,
+    cover_import_credits,
+)
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import FileFormat, LibraryFileStorageMode
@@ -214,6 +218,19 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if prepared.legacy_artist_projection and change.field == "ComicInfo/Penciller[1]":
+        credits = prepared.target.binding.metadata.issues[0].values.credits
+        if not credits or credits != prepared.issue.values.credits:
+            return False
+
+        def pencils(original: bool) -> str:
+            return ", ".join(
+                c.name
+                for c in cover_import_credits(credits, original=original)
+                if "penciller" in c.role.split(", ")
+            )
+
+        return change.before == pencils(True) and change.after == pencils(False)
     return (
         safe_language_change(change)
         or proven_count_change(prepared, change)

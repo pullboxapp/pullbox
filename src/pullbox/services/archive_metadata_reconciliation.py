@@ -13,7 +13,7 @@ from pullbox.core.archive_metadata_fields import (
     COMICINFO_ROLES,
     archive_language_code,
     canonical_archive_format,
-    comicinfo_credits,
+    comicinfo_credits_match,
     normalize_comicinfo_aliases,
 )
 from pullbox.core.comicinfo_sanitizer import references_stale_retailer
@@ -90,6 +90,7 @@ def reconcile_archive_metadata(
     *,
     story_baseline: MetadataSnapshot | None = None,
     reviewing_stories: bool = False,
+    import_credits: tuple[MetadataCredit, ...] | None = None,
 ) -> ArchiveMetadataReconciliation:
     """Return shared values and explicit disagreements, never authority or write permission."""
     metron = _read_document(
@@ -98,7 +99,10 @@ def reconcile_archive_metadata(
         independent_stories=reviewing_stories
         or bool(story_baseline and story_baseline.independent_story_titles),
     )
-    comic = _read_document(files.comicinfo, "ComicInfo.xml", metron.issue.credits)
+    structured = metron.issue.credits
+    if files.legacy_artist_projection and not files.metroninfo.payload:
+        structured = import_credits
+    comic = _read_document(files.comicinfo, "ComicInfo.xml", structured)
     differences: list[ArchiveMetadataDifference] = []
     series = _shared_values(comic.series, metron.series, "series", differences)
     issue = _shared_values(
@@ -151,7 +155,7 @@ def _shared_values(
             name == "credits"
             and comic.credits is not None
             and metron.credits is not None
-            and comic.credits == comicinfo_credits(metron.credits, legacy_artist=legacy_artist)
+            and comicinfo_credits_match(comic.credits, metron.credits, legacy_artist=legacy_artist)
         ):
             values[name] = metron.credits
             continue

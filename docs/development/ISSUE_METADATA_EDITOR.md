@@ -213,6 +213,13 @@ MetronInfo keeps **Artist**. After a paired save, only the verified output
 of that save can carry this exception forward. It does not apply to
 protected credits, a changed file or a different set of contributors.
 
+One older importer also omitted a contributor from **Penciller** whenever
+they had a cover credit. If the entire credit list matches that importer,
+Pullbox can restore an explicit library **Penciller** credit alongside the
+existing names and fill a missing **Translator**. A cover or generic artist
+credit alone never adds someone to **Penciller**. Names containing commas
+are checked against the full credited names, not split on punctuation alone.
+
 If creator credits differ or the two XML files disagree on a genre, for
 example, open the affected issue and choose **Edit metadata** to decide
 which values to keep. **Resolve metadata differences** lists the choices

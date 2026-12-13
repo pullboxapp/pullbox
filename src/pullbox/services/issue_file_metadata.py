@@ -981,6 +981,7 @@ def _prepare(
     archive = reconcile_archive_metadata(
         files,
         story_baseline=binding.metadata.issues[0].baseline,
+        import_credits=binding.metadata.issues[0].values.credits,
         reviewing_stories=editor is not None and "story_titles" in editor.reviewed_xml_fields,
     )
     normalize_format = "series.series_type" not in choices and equivalent_standard_format(
