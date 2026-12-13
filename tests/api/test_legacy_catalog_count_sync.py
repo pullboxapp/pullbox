@@ -37,7 +37,7 @@ pytest_plugins = ["conftest_security"]
 
 
 @asynccontextmanager
-async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=False):
+async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=False, credits=""):
     async with prepared(factory, tmp_path) as (path, _, plan):
         sid = plan.target.binding.metadata.series.local_id
         iid = plan.target.binding.metadata.issues[0].local_id
@@ -47,7 +47,7 @@ async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=Fa
             archive.writestr("page.jpg", b"page bytes")
             archive.writestr(
                 "ComicInfo.xml",
-                f"<ComicInfo><Number>50-X</Number><Count>{count}</Count></ComicInfo>",
+                f"<ComicInfo><Number>50-X</Number><Count>{count}</Count>{credits}</ComicInfo>",
             )
             if paired:
                 archive.writestr(

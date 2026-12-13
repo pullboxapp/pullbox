@@ -324,6 +324,7 @@ def render_archive_metadata(
         ci,
         mi,
         story_baseline=issue,
+        legacy_artist_projection=files.legacy_artist_projection,
         reviewed_summary=issue.values.description if "description" in protected else None,
     )
 
@@ -497,7 +498,10 @@ def _guard_values(
                     and document == "ComicInfo"
                     and snapshot.values.credits is not None
                 ):
-                    new = comicinfo_credits(snapshot.values.credits)
+                    new = comicinfo_credits(
+                        snapshot.values.credits,
+                        legacy_artist=archive.files.legacy_artist_projection,
+                    )
                 if field == "series_type":
                     old, new = (
                         _format_text(existing.series_type),
@@ -719,11 +723,12 @@ def _render_credits(
             for tag in COMICINFO_ROLES:
                 set_text(ci, tag, None)
         return
-    for tag, role in COMICINFO_ROLES.items():
-        names = [credit.name for credit in credits if role in credit.role.split(", ")]
-        set_text(ci, tag, ", ".join(names))
-    if not comicinfo_credits(credits):
-        ET.SubElement(ci, "Writer")
+    if not archive.files.legacy_artist_projection:
+        for tag, role in COMICINFO_ROLES.items():
+            names = [credit.name for credit in credits if role in credit.role.split(", ")]
+            set_text(ci, tag, ", ".join(names))
+        if not comicinfo_credits(credits):
+            ET.SubElement(ci, "Writer")
     previous = archive.metroninfo.issue.credits
     if previous == credits:
         return
@@ -774,6 +779,7 @@ def _validated_pair(
     mi: ET.Element,
     *,
     story_baseline: MetadataSnapshot | None = None,
+    legacy_artist_projection: bool = False,
     original_comicinfo: bytes | None = None,
     reviewed_summary: str | None = None,
 ) -> RenderedArchiveMetadata:
@@ -792,6 +798,7 @@ def _validated_pair(
         ArchiveMetadataFiles(
             MetadataFile("ComicInfo.xml", 1, result.comicinfo),
             MetadataFile("MetronInfo.xml", 1, result.metroninfo),
+            legacy_artist_projection=legacy_artist_projection,
         ),
         story_baseline=story_baseline,
     )

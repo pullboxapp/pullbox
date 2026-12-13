@@ -393,6 +393,7 @@ class PreparedFileMetadata:
     shared_choices: SharedXmlChoices | None = None
     effective_editor: IssueMetadataEditorReview | None = None
     previous_catalog_count: int | None = None
+    legacy_artist_projection: bool = False
     equivalent_standard_format: bool = False
 
 
@@ -467,6 +468,15 @@ async def prepare_file_metadata(
                 max_solid_scan_bytes=MAX_METADATA_BYTES if kind in {"cbz", "zip"} else limit,
             )
         )
+        from pullbox.services.legacy_credit_sync import verified_artist_projection
+
+        if (
+            not (choices and "issue.credits" in choices)
+            and not (editor and "credits" in editor.edits)
+            and (propagation_fields is None or files.metroninfo.payload)
+            and await verified_artist_projection(session, target, files)
+        ):
+            files = replace(files, legacy_artist_projection=True)
         previous_count = None
         count_review = False
         managed = isinstance(editor, ManagedIssueReview) and editor.library_revision
@@ -514,6 +524,7 @@ async def prepare_file_metadata(
             prepared,
             approved_resource_limit=approved_resource_limit,
             previous_catalog_count=previous_count,
+            legacy_artist_projection=files.legacy_artist_projection,
         )
     except (ArchiveError, BadZipFile) as exc:
         raise ArchiveMetadataBindingError("archive_unreadable") from exc
@@ -1242,6 +1253,7 @@ async def write_file_metadata(
             progress_callback=progress,
             shared_choices=prepared.shared_choices,
             reviewed_xml_fields=editor.reviewed_xml_fields if editor else frozenset(),
+            legacy_artist_projection=prepared.legacy_artist_projection,
             propagation_fields=propagation_fields,
         ) as staged:
             plan = await prepare_archive_publication(
@@ -1251,6 +1263,7 @@ async def write_file_metadata(
                 issue,
                 propagation_fields=propagation_fields,
                 previous_catalog_count=prepared.previous_catalog_count,
+                legacy_artist_projection=prepared.legacy_artist_projection,
             )
             if automatic_pair or (
                 isinstance(editor, ManagedIssueReview) and editor.library_revision

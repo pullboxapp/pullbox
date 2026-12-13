@@ -7,7 +7,7 @@ import io
 import tarfile
 import threading
 import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from stat import S_IFMT, S_ISREG
 from typing import IO, TYPE_CHECKING
@@ -46,6 +46,8 @@ class MetadataFile:
 class ArchiveMetadataFiles:
     comicinfo: MetadataFile
     metroninfo: MetadataFile
+    # Set only by managed-file verification, never from the XML itself.
+    legacy_artist_projection: bool = field(default=False, kw_only=True)
 
 
 def read_archive_metadata(

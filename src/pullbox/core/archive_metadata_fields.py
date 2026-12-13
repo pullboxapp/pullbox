@@ -56,12 +56,19 @@ def canonical_archive_format(value: str) -> str:
     return value
 
 
-def comicinfo_credits(credits: tuple[MetadataCredit, ...]) -> tuple[MetadataCredit, ...]:
+def comicinfo_credits(
+    credits: tuple[MetadataCredit, ...], *, legacy_artist: bool = False
+) -> tuple[MetadataCredit, ...]:
     """Project supported roles, without losing rich roles in the canonical record."""
     supported = set(COMICINFO_ROLES.values())
+    if legacy_artist:
+        supported.add("artist")
     return parse_credits(
         tuple(
-            {"name": credit.name, "role": ", ".join(roles)}
+            {
+                "name": credit.name,
+                "role": ", ".join("penciller" if role == "artist" else role for role in roles),
+            }
             for credit in credits
             if (roles := [role for role in credit.role.split(", ") if role in supported])
         )

@@ -6,6 +6,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable
 from copy import copy
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -59,6 +60,7 @@ def write_cbz_metadata(
     metadata_state: SeriesRefreshState | None = None,
     shared_choices: SharedXmlChoices | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
+    legacy_artist_projection: bool = False,
     propagation_fields: frozenset[str] | None = None,
 ) -> bool:
     """Write a verified pair in one CBZ construction, off the event loop.
@@ -119,6 +121,8 @@ def write_cbz_metadata(
         ) as source:
             entries = source.entries
             files = read_open_metadata_members(entries, source.open)
+            if legacy_artist_projection:
+                files = replace(files, legacy_artist_projection=True)
             if metadata_state is not None:
                 if (
                     len(metadata_state.issues) != 1

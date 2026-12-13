@@ -238,5 +238,6 @@ def render_series_propagation(
         ci,
         mi,
         story_baseline=issue,
+        legacy_artist_projection=files.legacy_artist_projection,
         original_comicinfo=files.comicinfo.payload if titles_only else None,
     )

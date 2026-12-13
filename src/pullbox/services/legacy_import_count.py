@@ -1,4 +1,4 @@
-"""Prove the ComicInfo count came from an unchanged managed import."""
+"""Prove ComicInfo came from an unchanged managed import."""
 
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +25,11 @@ from pullbox.services.import_file_edit_history import EDIT_KEY
 
 
 async def legacy_import_digest(
-    session: AsyncSession, target: ArchiveMetadataTarget, *, previous: int | None = None
+    session: AsyncSession,
+    target: ArchiveMetadataTarget,
+    *,
+    previous: int | None = None,
+    require_matched_issue: bool = False,
 ) -> str | None:
     binding = target.binding
     series = binding.metadata.series
@@ -103,6 +107,8 @@ async def legacy_import_digest(
         return None
 
     provisional = imported.match_method == "import_reconcile_provisional_issue"
+    if provisional and require_matched_issue:
+        return None
     if (
         previous
         and previous > (series.values.issue_count or 0)

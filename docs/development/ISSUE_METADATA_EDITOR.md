@@ -206,6 +206,13 @@ It writes lowercase codes to both documents (for example, `EN` becomes
 Different languages, protected blanks and unsupported codes such as
 `en-US` are not automatically reconciled.
 
+Older managed imports used ComicInfo's **Penciller** field for **Artist**.
+Pullbox keeps that field without adding a second library role when the
+import record, issue identity, checksum and complete credit list agree.
+MetronInfo keeps **Artist**. After a paired save, only the verified output
+of that save can carry this exception forward. It does not apply to
+protected credits, a changed file or a different set of contributors.
+
 If creator credits differ or the two XML files disagree on a genre, for
 example, open the affected issue and choose **Edit metadata** to decide
 which values to keep. **Resolve metadata differences** lists the choices

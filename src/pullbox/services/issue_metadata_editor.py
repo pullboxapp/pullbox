@@ -962,6 +962,9 @@ def prepare_issue_editor(
                 keeps_average=proposed.community_rating == options.get("MetronInfo.xml"),
             )
         differs = any(value != current for value in options.values())
+        if field == "credits" and files.legacy_artist_projection:
+            # Keep the literal file choice visible without suggesting an extra role.
+            differs = False
         if field == "age_rating" and isinstance(current, SharedAgeRating):
             differs = (ci.findtext("AgeRating"), mi.findtext("AgeRating")) != current.labels
         arc_draft: tuple[IssueArcEntry, ...] = ()

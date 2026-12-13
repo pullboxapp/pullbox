@@ -101,7 +101,13 @@ def reconcile_archive_metadata(
     comic = _read_document(files.comicinfo, "ComicInfo.xml", metron.issue.credits)
     differences: list[ArchiveMetadataDifference] = []
     series = _shared_values(comic.series, metron.series, "series", differences)
-    issue = _shared_values(comic.issue, metron.issue, "issue", differences)
+    issue = _shared_values(
+        comic.issue,
+        metron.issue,
+        "issue",
+        differences,
+        legacy_artist=files.legacy_artist_projection,
+    )
     if metron.issue.cover_date is not None:
         incoming = metron.issue.cover_date
         parts = (incoming.year, incoming.month, incoming.day)
@@ -135,6 +141,8 @@ def _shared_values(
     metron: MetadataValues,
     entity: str,
     differences: list[ArchiveMetadataDifference],
+    *,
+    legacy_artist: bool = False,
 ) -> MetadataValues:
     values: dict[str, object] = {}
     for name in MetadataValues.model_fields:
@@ -143,7 +151,7 @@ def _shared_values(
             name == "credits"
             and comic.credits is not None
             and metron.credits is not None
-            and comic.credits == comicinfo_credits(metron.credits)
+            and comic.credits == comicinfo_credits(metron.credits, legacy_artist=legacy_artist)
         ):
             values[name] = metron.credits
             continue

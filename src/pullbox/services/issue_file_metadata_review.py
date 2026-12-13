@@ -49,14 +49,16 @@ def _display(value: object) -> str:
     return value.isoformat() if isinstance(value, date) else str(value)
 
 
-def _equal(field: str, source: FileMetadataSource, old: object, new: object) -> bool:
+def _equal(
+    field: str, source: FileMetadataSource, old: object, new: object, *, legacy_artist: bool
+) -> bool:
     if field == "language" and isinstance(new, str):
         new = archive_language_code(new) or new
     if field == "series_type":
         old = canonical_archive_format(str(old)) if old is not None else None
         new = canonical_archive_format(str(new)) if new is not None else None
     if field == "credits" and source == "ComicInfo.xml" and isinstance(new, tuple):
-        new = comicinfo_credits(new)
+        new = comicinfo_credits(new, legacy_artist=legacy_artist)
     return old == new
 
 
@@ -103,7 +105,14 @@ def review_metadata_fields(
             if kind == "series" and field == "series_type" and snapshot.values.archive_format:
                 proposed = snapshot.values.archive_format
             disagrees = any(
-                source != "library" and not _equal(field, source, old, proposed)
+                source != "library"
+                and not _equal(
+                    field,
+                    source,
+                    old,
+                    proposed,
+                    legacy_artist=archive.files.legacy_artist_projection,
+                )
                 for source, old in options.items()
             )
             # Partial ComicInfo dates are evidence, but not a selectable complete date.

@@ -6,7 +6,7 @@ import os
 import stat
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 from typing import Literal
@@ -64,9 +64,17 @@ class ArchivePublicationPlan(BaseModel):
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     propagation_fields: frozenset[str] | None = None
     previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    legacy_artist_projection: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.legacy_artist_projection and (
+            self.import_owner is not None
+            or len(self.target.binding.metadata.issues) != 1
+            or not self.issue.values.credits
+            or self.issue.values.credits != self.target.binding.metadata.issues[0].values.credits
+        ):
+            raise ValueError("Invalid legacy artist projection")
         if self.previous_catalog_count is not None and (
             not self.series.values.issue_count
             or self.previous_catalog_count == self.series.values.issue_count
@@ -182,11 +190,19 @@ async def prepare_archive_publication(
     *,
     propagation_fields: frozenset[str] | None = None,
     previous_catalog_count: int | None = None,
+    legacy_artist_projection: bool = False,
 ) -> ArchivePublicationPlan:
     """Hash verified evidence outside DB sessions; change only the private stage mode."""
     return await _file_work(
         lambda stop: _prepare(
-            target, staged, series, issue, stop, propagation_fields, previous_catalog_count
+            target,
+            staged,
+            series,
+            issue,
+            stop,
+            propagation_fields,
+            previous_catalog_count,
+            legacy_artist_projection,
         )
     )
 
@@ -199,6 +215,7 @@ def _prepare(
     stop: Event,
     propagation_fields: frozenset[str] | None = None,
     previous_catalog_count: int | None = None,
+    legacy_artist_projection: bool = False,
 ) -> ArchivePublicationPlan:
     _check_cancelled(stop)
     bound = target.binding.metadata
@@ -220,6 +237,8 @@ def _prepare(
     target.check_unchanged()
     staged.check_unchanged()
     files = read_archive_metadata(staged.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES)
+    if legacy_artist_projection:
+        files = replace(files, legacy_artist_projection=True)
     try:
         pair = render_archive_metadata(series, issue, files, propagation_fields=propagation_fields)
         if pair.comicinfo != files.comicinfo.payload or pair.metroninfo != files.metroninfo.payload:
@@ -228,6 +247,8 @@ def _prepare(
             original = read_archive_metadata(
                 target.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES
             )
+            if legacy_artist_projection:
+                original = replace(original, legacy_artist_projection=True)
             expected = render_archive_metadata(
                 series, issue, original, propagation_fields=propagation_fields
             )
@@ -253,6 +274,7 @@ def _prepare(
         issue=issue,
         propagation_fields=propagation_fields,
         previous_catalog_count=previous_catalog_count,
+        legacy_artist_projection=legacy_artist_projection,
     )
     _encode(plan)
     return plan
@@ -423,6 +445,11 @@ async def publish_archive_publication(
             await require_count_proof(
                 session, plan.target, plan.previous_catalog_count, plan.source_digest
             )
+        if plan.legacy_artist_projection:
+            from pullbox.services.legacy_credit_sync import artist_projection_digest
+
+            if await artist_projection_digest(session, plan.target) != plan.source_digest:
+                raise ArchivePublicationError("approval_changed")
         await _file_work(lambda stop: _publish_files(plan, stop))
         row.state = PublicationState.PUBLISHED
         row.revision += 1

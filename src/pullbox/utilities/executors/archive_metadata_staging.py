@@ -54,6 +54,7 @@ class _StagingRequest(BaseModel):
     metadata_state: SeriesRefreshState | None = None
     shared_choices: SharedXmlChoices | None = None
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset()
+    legacy_artist_projection: bool = Field(default=False, strict=True)
     propagation_fields: frozenset[str] | None = None
 
 
@@ -101,6 +102,7 @@ async def stage_cbz_metadata_interruptible(
     metadata_state: SeriesRefreshState | None = None,
     shared_choices: SharedXmlChoices | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
+    legacy_artist_projection: bool = False,
     propagation_fields: frozenset[str] | None = None,
 ) -> AsyncIterator[StagedArchiveMetadata]:
     """Stage a verified pair, then yield to the independently authorized owner.
@@ -130,6 +132,7 @@ async def stage_cbz_metadata_interruptible(
         metadata_state=metadata_state,
         shared_choices=shared_choices,
         reviewed_xml_fields=reviewed_xml_fields,
+        legacy_artist_projection=legacy_artist_projection,
         propagation_fields=propagation_fields,
     )
     encoded = request.model_dump_json().encode("utf-8")
@@ -269,6 +272,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             metadata_state=request.metadata_state,
             shared_choices=request.shared_choices,
             reviewed_xml_fields=request.reviewed_xml_fields,
+            legacy_artist_projection=request.legacy_artist_projection,
             propagation_fields=request.propagation_fields,
         )
         _check_fingerprint(request.source_path, request.source_fingerprint)
