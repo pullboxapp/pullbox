@@ -296,6 +296,14 @@ nullable `issues.alternate_series`, `issues.alternate_number` and
 `alternative_number`, the tracked issue number or a reading list. Editing
 these fields cannot change membership, acquisition or reading order.
 
+### M2 issue series groups
+
+Migration `e8a9bcde2345` projects previously accepted ComicInfo labels to
+`issue_series_groups` in their saved order. Each issue owns up to 128 group
+names, with a single source and refresh lock on the list. Do not infer them
+from a series, collection title or arc. Reading a file offers a choice without
+changing the library. A library save does not modify either XML document.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

@@ -303,6 +303,34 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     expect(dialog).not_to_be_visible()
 
 
+def test_library_series_groups_keep_order_and_lock_without_a_file(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    groups = dialog.get_by_label("New Series groups", exact=True)
+    expect(groups).to_be_visible()
+    collection = dialog.get_by_label("New Collection title", exact=True)
+    original = collection.input_value()
+    groups.fill("Ultimate Universe Trades\nEvent books")
+    lock = dialog.get_by_role("button", name="Protect Series groups from refresh")
+    lock.click()
+    save = dialog.get_by_role("button", name="Save changes")
+    save.click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(groups).to_have_value("Ultimate Universe Trades\nEvent books")
+    expect(groups).to_be_disabled()
+    expect(collection).to_have_value(original)
+    lock.click()
+    groups.clear()
+    save.click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(groups).to_have_value("")
+
+
 def test_library_crossover_is_independent_of_alternative_issue_number(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

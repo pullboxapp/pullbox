@@ -149,6 +149,10 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "WHERE id=83"
             )
             db.execute(
+                "INSERT INTO issue_series_groups(issue_id,position,name) "
+                "VALUES(83,0,'Ultimate Universe Trades'),(83,1,'Event books')"
+            )
+            db.execute(
                 "INSERT INTO issue_cover_brands(issue_id,position,name) "
                 "VALUES(83,0,'Marvel [in horizontal box]'),(83,1,'Second, Inc.')"
             )
@@ -174,13 +178,14 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 75
+    assert len(report["verified_tables"]) == 76
+    assert report["verified_tables"]["issue_series_groups"] == (0 if old_layout else 2)
     assert report["verified_tables"]["imprints"] == (0 if old_layout else 1)
     assert report["verified_tables"]["issue_cover_brands"] == (0 if old_layout else 2)
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "d7f89abc1234"
+        assert report["upgrade"]["revision"] == "e8a9bcde2345"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

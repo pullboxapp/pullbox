@@ -728,6 +728,7 @@ _EDITOR_XML_PATHS = {
     "ComicInfo/MainCharacterOrTeam[1]": "main_character_or_team",
     "ComicInfo/BlackAndWhite[1]": "black_and_white",
     "ComicInfo/AlternateSeries[1]": "alternate_series",
+    "ComicInfo/SeriesGroup[1]": "series_groups",
     "ComicInfo/AlternateNumber[1]": "alternate_number",
     "ComicInfo/AlternateCount[1]": "alternate_count",
     "ComicInfo/Manga[1]": "manga",

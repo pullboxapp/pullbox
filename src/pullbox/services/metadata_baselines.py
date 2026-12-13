@@ -15,7 +15,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Base, Issue, Series, StoryArc, StoryArcExternalIdentity
-from pullbox.models.issue import IssueCoverBrand
+from pullbox.models.issue import IssueCoverBrand, IssueSeriesGroup
 from pullbox.models.metadata_baseline import (
     IssueMetadataBaseline,
     SeriesMetadataBaseline,
@@ -200,6 +200,32 @@ async def _lock_targets(session: AsyncSession, writes: Sequence[MetadataBaseline
             )
 
 
+def accepted_series_groups(snapshot: MetadataSnapshot) -> tuple[str, ...] | None:
+    if snapshot.values.series_groups and any(
+        origin.field == "series_groups" and (origin.user_override or origin.provider_managed)
+        for origin in snapshot.origins
+    ):
+        return snapshot.values.series_groups
+    return None
+
+
+async def _write_issue_labels(
+    session: AsyncSession,
+    model: type[IssueCoverBrand] | type[IssueSeriesGroup],
+    changes: dict[int, tuple[str, ...]],
+) -> None:
+    if not changes:
+        return
+    await session.execute(delete(model).where(model.issue_id.in_(list(changes))))
+    labels = [
+        {"issue_id": issue_id, "position": position, "name": name}
+        for issue_id, names in changes.items()
+        for position, name in enumerate(names)
+    ]
+    if labels:
+        await session.execute(insert(model), labels)
+
+
 async def _save_group(
     session: AsyncSession, kind: MetadataEntityKind, group: list[tuple[MetadataBaselineWrite, str]]
 ) -> list[SavedMetadataBaseline]:
@@ -235,6 +261,7 @@ async def _save_group(
     results = []
     edition_changes = {}
     brand_changes: dict[int, tuple[str, ...]] = {}
+    group_changes: dict[int, tuple[str, ...]] = {}
     imprint_changes: dict[int, str | None] = {}
     for item, payload in group:
         row = saved.get(item.local_id)
@@ -248,20 +275,25 @@ async def _save_group(
             new = accepted_edition(item.snapshot)
             old = {}
             previous_brands = None
+            previous_groups = None
             previous_imprint = None
             if row and any(
                 f'"{field}"' in row.snapshot_json
-                for field in (*EDITION_FIELDS, "cover_brands", "imprint")
+                for field in (*EDITION_FIELDS, "cover_brands", "imprint", "series_groups")
             ):
                 previous = MetadataSnapshot.model_validate_json(row.snapshot_json)
                 old = accepted_edition(previous)
                 previous_brands = previous.values.cover_brands
+                previous_groups = accepted_series_groups(previous)
                 previous_imprint = accepted_imprint(previous)
             imprint = accepted_imprint(item.snapshot)
             if previous_imprint != imprint:
                 imprint_changes[item.local_id] = imprint
             if previous_brands != item.snapshot.values.cover_brands:
                 brand_changes[item.local_id] = item.snapshot.values.cover_brands or ()
+            groups = accepted_series_groups(item.snapshot)
+            if previous_groups != groups:
+                group_changes[item.local_id] = groups or ()
             if old != new:
                 edition_changes[item.local_id] = old, new
         values = {
@@ -284,15 +316,6 @@ async def _save_group(
         await session.execute(insert(table), additions)
     await write_editions(session, edition_changes)
     await write_imprints(session, imprint_changes)
-    if brand_changes:
-        await session.execute(
-            delete(IssueCoverBrand).where(IssueCoverBrand.issue_id.in_(list(brand_changes)))
-        )
-        brands = [
-            {"issue_id": issue_id, "position": position, "name": name}
-            for issue_id, names in brand_changes.items()
-            for position, name in enumerate(names)
-        ]
-        if brands:
-            await session.execute(insert(IssueCoverBrand), brands)
+    await _write_issue_labels(session, IssueCoverBrand, brand_changes)
+    await _write_issue_labels(session, IssueSeriesGroup, group_changes)
     return results

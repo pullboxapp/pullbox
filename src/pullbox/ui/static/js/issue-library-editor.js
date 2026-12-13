@@ -14,6 +14,8 @@ function issueLibraryEditor(id, managed) {
       reason: "The issue's place in the crossover, such as 003-B."},
     {key: "alternate_count", label: "Crossover total", input_type: "text",
       reason: "Number of issues in the crossover. Use -1 for unknown or leave blank to clear."},
+    {key: "series_groups", label: "Series groups", input_type: "textarea", max_length: 32767,
+      reason: "One group per line, without commas. These labels do not change the issue's series or story arcs."},
     {key: "collection_title", label: "Collection title", input_type: "text", max_length: 4096,
       reason: "The collection this issue belongs to. This does not rename the issue or series."},
     {key: "black_and_white", label: "Black and white", input_type: "select"},

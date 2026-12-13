@@ -372,6 +372,50 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_series_groups_upgrade_preserves_only_accepted_ordered_labels(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "d7f89abc1234")
+    engine = create_engine(sync_url)
+    try:
+        ids = []
+        with engine.begin() as db:
+            for index, origin in enumerate(
+                [{"user_override": True}, {"provider_managed": True}, {}]
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"group{index}")
+                ids.append(issue)
+                payload = json.dumps(
+                    {
+                        "values": {"series_groups": ["Zeta", "Alpha"]},
+                        "origins": [{"field": "series_groups", **origin}],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT issue_id,position,name FROM issue_series_groups "
+                    "ORDER BY issue_id,position"
+                )
+            ).all() == [
+                (ids[0], 0, "Zeta"),
+                (ids[0], 1, "Alpha"),
+                (ids[1], 0, "Zeta"),
+                (ids[1], 1, "Alpha"),
+            ]
+        with pytest.raises(RuntimeError, match="series groups"):
+            command.downgrade(cfg, "d7f89abc1234")
+    finally:
+        engine.dispose()
+
+
 def test_crossover_upgrade_preserves_only_accepted_fields(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "c6e789ab0123")
@@ -2462,7 +2506,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["d7f89abc1234"]
+        assert script.get_heads() == ["e8a9bcde2345"]
+        assert script.get_revision("e8a9bcde2345").down_revision == "d7f89abc1234"
         assert script.get_revision("d7f89abc1234").down_revision == "c6e789ab0123"
         assert script.get_revision("c6e789ab0123").down_revision == "b5d6789af012"
         assert script.get_revision("b5d6789af012").down_revision == "a4c56789ef01"

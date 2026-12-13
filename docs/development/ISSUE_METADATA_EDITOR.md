@@ -3,7 +3,8 @@
 ## User Workflow
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
-a file. **Library only** is the default. Edit the title, alternative issue number, crossover details,
+a file. **Library only** is the default. Edit the title, alternative issue number,
+crossover details, series groups,
 collection title, black and white, manga, manga volume, main character or team,
 summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
@@ -29,6 +30,11 @@ value, -1 means unknown, and 0 remains zero. Each field can be copied from
 ComicInfo.xml, edited or protected separately. A file save changes only the
 corresponding AlternateSeries, AlternateNumber or AlternateCount tag. It does
 not link a series, update Story Arc membership or change reading order.
+
+**Series groups** are labels for this issue, not links to other series or arcs.
+Type one group per line or choose the list in ComicInfo.xml. The list keeps
+its order and has one saved source and one refresh lock. A file save writes
+the list to ComicInfo's SeriesGroup tag, leaving Metron's collection title alone.
 
 **Collection title** and **Manga volume** are issue labels. Type them directly
 or select a value from MetronInfo.xml on a managed comic. Neither is inferred

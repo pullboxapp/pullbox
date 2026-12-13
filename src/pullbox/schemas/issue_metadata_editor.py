@@ -169,6 +169,7 @@ LIBRARY_ONLY_FIELDS = (
 LIBRARY_ISSUE_FIELDS = (
     "title",
     "alternative_number",
+    "series_groups",
     "alternate_series",
     "alternate_number",
     "alternate_count",

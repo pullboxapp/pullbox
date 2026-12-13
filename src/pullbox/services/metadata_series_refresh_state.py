@@ -9,7 +9,7 @@ from pullbox.core.exceptions import NotFoundError
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
-from pullbox.models.issue import IssueCoverBrand
+from pullbox.models.issue import IssueCoverBrand, IssueSeriesGroup
 from pullbox.models.metadata_baseline import IssueMetadataBaseline, SeriesMetadataBaseline
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
@@ -21,7 +21,10 @@ from pullbox.models.publisher import Imprint, Publisher
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
-from pullbox.services.metadata_baselines import MetadataBaselineConflictError
+from pullbox.services.metadata_baselines import (
+    MetadataBaselineConflictError,
+    accepted_series_groups,
+)
 from pullbox.services.metadata_catalog_checkpoints import (
     CatalogCheckpoint,
     read_catalog_checkpoints,
@@ -85,6 +88,23 @@ class SeriesRefreshState:
     policies: tuple[SourcePolicyRead, ...]
     checkpoints: tuple[CatalogCheckpoint, ...] = ()
     catalog_exclusions: tuple[CatalogExcludedIssue, ...] = ()
+
+
+async def _read_issue_labels(
+    session: AsyncSession,
+    model: type[IssueCoverBrand] | type[IssueSeriesGroup],
+    issue_ids: list[int],
+) -> dict[int, list[str]]:
+    labels: dict[int, list[str]] = {}
+    if issue_ids:
+        rows = await session.execute(
+            select(model.issue_id, model.name)
+            .where(model.issue_id.in_(issue_ids))
+            .order_by(model.issue_id, model.position)
+        )
+        for owner, label in rows:
+            labels.setdefault(owner, []).append(label)
+    return labels
 
 
 def _baseline(payload: str | None, kind: MetadataEntityKind) -> MetadataSnapshot | None:
@@ -258,18 +278,16 @@ async def read_series_refresh_state(
             if payload and any(f'"{key}"' in payload for key in EDITION_FIELDS)
         ],
     )
-    branded = [
-        issue.id for issue, _, payload, _ in members if payload and '"cover_brands"' in payload
-    ]
-    brands: dict[int, list[str]] = {}
-    if branded:
-        brand_rows = await session.execute(
-            select(IssueCoverBrand.issue_id, IssueCoverBrand.name)
-            .where(IssueCoverBrand.issue_id.in_(branded))
-            .order_by(IssueCoverBrand.issue_id, IssueCoverBrand.position)
-        )
-        for owner, label in brand_rows:
-            brands.setdefault(owner, []).append(label)
+    brands = await _read_issue_labels(
+        session,
+        IssueCoverBrand,
+        [issue.id for issue, _, payload, _ in members if payload and '"cover_brands"' in payload],
+    )
+    groups = await _read_issue_labels(
+        session,
+        IssueSeriesGroup,
+        [issue.id for issue, _, payload, _ in members if payload and '"series_groups"' in payload],
+    )
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
@@ -278,6 +296,10 @@ async def read_series_refresh_state(
             if (tuple(brands.get(issue.id, ())) or None) != previous.values.cover_brands:
                 raise ValueError(
                     "Cover brands no longer match the saved issue. Review before saving."
+                )
+            if (tuple(groups.get(issue.id, ())) or None) != accepted_series_groups(previous):
+                raise ValueError(
+                    "Series groups no longer match the saved issue. Review before saving."
                 )
             selected = editions.get(issue.id, {})
             if selected != accepted_edition(previous):
@@ -319,6 +341,7 @@ async def read_series_refresh_state(
             imprint=imprint if imprint is not None else issue_values.get("imprint"),
             publication_frequency=issue.publication_frequency,
             cover_brands=brands.get(issue.id),
+            series_groups=groups.get(issue.id),
             store_date=issue.store_date,
             page_count=issue.catalog_pages,
             image_url=issue.cover_url,

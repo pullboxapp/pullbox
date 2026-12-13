@@ -124,6 +124,20 @@ class IssueCoverBrand(Base, IdentityMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(255))
 
 
+class IssueSeriesGroup(Base, IdentityMixin, TimestampMixin):
+    """An ordered ComicInfo label, not a series link or story arc membership."""
+
+    __tablename__ = "issue_series_groups"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "position", name="uq_issue_series_group_position"),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_series_group_position"),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    position: Mapped[int]
+    name: Mapped[str] = mapped_column(String(255))
+
+
 class Issue(Base, IdentityMixin, TimestampMixin):
     __tablename__ = "issues"
     __table_args__ = (
