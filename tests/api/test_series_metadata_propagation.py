@@ -735,6 +735,91 @@ async def test_series_save_syncs_only_unchanged_managed_values(
             assert not ci.findtext("Summary")
 
 
+@pytest.mark.parametrize(
+    ("changed", "diverged", "outcome"),
+    [
+        (True, False, "written"),
+        (False, False, "current"),
+        (False, "title", "attention"),
+        (True, "title", "attention"),
+        (True, "year", "attention"),
+        (False, "edition", "current"),
+        (True, "edition", "written"),
+    ],
+)
+async def test_refresh_synchronizes_changed_series_fields(
+    authenticated_client, sec_db, tmp_path, queue, monkeypatch, changed, diverged, outcome
+):
+    from pullbox.models.config import SystemConfig
+    from pullbox.services import metadata_series_refresh
+    from pullbox.utilities import router as utilities
+
+    monkeypatch.setattr(utilities, "_get_manager", lambda: queue)
+    monkeypatch.setattr(utilities, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        await seed_pair(sec_db, path, staged, plan)
+        sid = plan.target.binding.metadata.series.local_id
+        if diverged == "edition":
+            with ZipFile(path) as archive:
+                entries = {name: archive.read(name) for name in archive.namelist()}
+            for doc in ("ComicInfo.xml", "MetronInfo.xml"):
+                assert b"Single Issue" in entries[doc]
+                entries[doc] = entries[doc].replace(b"Single Issue", b"Limited Series")
+            with ZipFile(path, "w") as archive:
+                for name, data in entries.items():
+                    archive.writestr(name, data)
+        async with sec_db.begin() as session:
+            if diverged == "edition":
+                file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+                file.file_size = path.stat().st_size
+                file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            series = await session.get(Series, sid)
+            series.title = "Other title" if diverged == "title" else "Example"
+            if diverged == "year":
+                series.year_start = 1986
+            await session.merge(
+                SystemConfig(key="metadata_sync_comics", value="true", value_type="bool")
+            )
+
+        async def refresh(session, series_id, *, defer_unverified):
+            assert defer_unverified
+            series = await session.get(Series, series_id)
+            if changed:
+                series.title = "Updated series"
+            await session.flush()
+            return metadata_series_refresh.SeriesCatalogRefresh(series, ())
+
+        monkeypatch.setattr(metadata_series_refresh, "refresh_series_catalog_from_sources", refresh)
+        client = authenticated_client
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        response = await client.post(f"/api/v1/series/{sid}/refresh", headers=csrf(client))
+        assert response.status_code == 200, response.text
+        await queue.dispatch_next()
+        report = (await client.get(f"/api/v1/series/{sid}/metadata-propagation/job")).json()
+        assert report["job"] and report["counts"] == {outcome: 1}, report
+        if outcome == "attention":
+            row = report["targets"][0]
+            assert not report["retryable"]
+            assert row["file_name"] == path.name and row["changes"], row
+            assert any(change["field"] == "ComicInfo/Series[1]" for change in row["changes"])
+            if diverged == "year":
+                assert any(change["field"].endswith("/StartYear[1]") for change in row["changes"])
+        if outcome != "written":
+            assert before == (path.read_bytes(), path.stat().st_mtime_ns)
+            return
+        with ZipFile(path) as archive:
+            if diverged == "edition":
+                for doc in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert b"Limited Series" in archive.read(doc)
+            assert (
+                ET.fromstring(archive.read("ComicInfo.xml")).findtext("Series") == "Updated series"
+            )
+            assert (
+                ET.fromstring(archive.read("MetronInfo.xml")).findtext("Series/Name")
+                == "Updated series"
+            )
+
+
 async def test_one_series_save_synchronizes_library_sidecar_and_both_documents(
     authenticated_client, sec_db, tmp_path, queue
 ):

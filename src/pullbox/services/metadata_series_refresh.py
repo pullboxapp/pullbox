@@ -21,6 +21,7 @@ from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.schemas.metadata_sources import (
     MetadataDomain,
+    ProviderIssueRead,
     ProviderSeriesRead,
     SourceCapability,
     SourceOutcome,
@@ -155,7 +156,9 @@ async def source_series_refresh_transaction(
         raise SeriesRefreshError("Finish pending library changes before refreshing metadata.")
     covers = await resolve_covers_dir(session)
     try:
-        result = await refresh_series_catalog_from_sources(session, series_id)
+        result = await refresh_series_catalog_from_sources(
+            session, series_id, defer_unverified=True
+        )
         cover_url = result.series.cover_url
         yield result.notices
         await session.commit()
@@ -222,6 +225,7 @@ async def refresh_series_catalog_from_sources(
     *,
     registry: MetadataSourceRegistry | None = None,
     replace_managed: bool = True,
+    defer_unverified: bool = False,
 ) -> SeriesCatalogRefresh:
     """Release only a clean read transaction; leave the atomic write to the caller.
 
@@ -342,6 +346,7 @@ async def refresh_series_catalog_from_sources(
                     "Cached release issue matches changed during refresh. Retry the refresh."
                 )
             snapshot = enrich_series_snapshot(snapshot, rechecked_facts, now=now)
+            deferred: list[ProviderIssueRead] = []
             result = await _apply(
                 session,
                 current,
@@ -350,9 +355,13 @@ async def refresh_series_catalog_from_sources(
                 now,
                 replace_managed=replace_managed,
                 release_facts=rechecked_issues,
+                deferred_matches=deferred if defer_unverified else None,
             )
+            # The next refresh still needs to check these IDs, even if the provider
+            # reports no new changes since this catalog read.
+            partial = {row.source for row in deferred}
             for bundle in bundles:
-                if bundle.catalog_started_at is None:
+                if bundle.catalog_started_at is None or bundle.series.source in partial:
                     continue
                 checkpoint = next(
                     (item for item in current.checkpoints if item.source is bundle.series.source),
@@ -388,7 +397,7 @@ async def refresh_series_catalog_from_sources(
             completed=frozenset(bundle.series.source for bundle in bundles),
             previously_used=_previous_sources(before),
         )
-        return replace(result, outcomes=outcomes, notices=notices)
+        return replace(result, outcomes=outcomes, notices=notices + _unverified_notices(deferred))
     except SeriesRefreshError:
         raise
     except IssueCatalogConflictError as exc:
@@ -405,6 +414,20 @@ async def refresh_series_catalog_from_sources(
             "Metadata refresh timed out. No library metadata was changed; retry later.",
             retry_after_seconds=300,
         ) from exc
+
+
+def _unverified_notices(rows: list[ProviderIssueRead]) -> tuple[str, ...]:
+    if not rows:
+        return ()
+    notices = [
+        f"Issue #{row.issue_number_text} was not linked to {SOURCE_LABELS[row.source]} "
+        f"issue ID {row.external_id}. No shared issue ID was available. Open the issue and choose "
+        "Link provider under Metadata Sources to compare them."
+        for row in rows[:3]
+    ]
+    if len(rows) > 3:
+        notices.append(f"{len(rows) - 3} more provider matches could not be verified.")
+    return tuple(notices)
 
 
 async def _catalogs(
@@ -558,6 +581,7 @@ async def _apply(
     *,
     replace_managed: bool,
     release_facts: tuple[IssueReleaseFacts, ...] = (),
+    deferred_matches: list[ProviderIssueRead] | None = None,
 ) -> SeriesCatalogRefresh:
     series = await session.get(Series, state.series.local_id)
     assert series is not None
@@ -579,6 +603,7 @@ async def _apply(
             now,
             complete=True,
             reconcile_crosswalks=True,
+            deferred_matches=deferred_matches,
             replace_managed=replace_managed,
             release_facts=release_facts,
         )
