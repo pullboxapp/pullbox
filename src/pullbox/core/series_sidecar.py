@@ -144,6 +144,7 @@ def render_series_sidecar(
     updated_at: datetime,
     edited_fields: frozenset[str] = frozenset(),
     refresh_baseline: MetadataValues | None = None,
+    previous_catalog: MetadataSnapshot | None = None,
 ) -> bytes:
     """Keep safe user keys; never turn sidecar IDs into verified library identities."""
     if snapshot.entity_kind is not MetadataEntityKind.SERIES:
@@ -172,6 +173,21 @@ def render_series_sidecar(
             )
         if refresh_baseline is not None:
             # A provider refresh is not approval to replace independent file edits.
+            if (
+                previous_catalog is not None
+                and previous.identities == previous_catalog.identities
+                and previous.values.issue_count == previous_catalog.values.issue_count
+                and 0 < (previous.values.issue_count or 0) < (snapshot.values.issue_count or 0)
+                and any(
+                    item.field == "issue_count" and item in previous_catalog.origins
+                    for item in previous.origins
+                )
+            ):
+                # The ordinary comparison below still checks every top-level and
+                # nested count alias, and every unrelated field, independently.
+                refresh_baseline = refresh_baseline.model_copy(
+                    update={"issue_count": previous.values.issue_count}
+                )
             old = plain_description_snapshot(
                 snapshot.model_copy(update={"values": refresh_baseline})
             )

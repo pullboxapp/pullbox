@@ -63,17 +63,26 @@ class ArchivePublicationPlan(BaseModel):
     metadata_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     propagation_fields: frozenset[str] | None = None
+    previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.previous_catalog_count is not None and (
+            self.previous_catalog_count >= (self.series.values.issue_count or 0)
+            or self.import_owner is not None
+        ):
+            raise ValueError("Invalid catalog count advance")
         if self.propagation_fields is not None:
             from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
             from pullbox.services.series_metadata_propagation_rendering import FIELDS
 
             bound = self.target.binding.metadata
+            selected = self.propagation_fields - {"issue_count"}
             if (
-                not self.propagation_fields
-                or not self.propagation_fields <= FIELDS.keys()
+                not selected
+                or not selected <= FIELDS.keys()
+                or ("issue_count" in self.propagation_fields)
+                != (self.previous_catalog_count is not None)
                 or self.import_owner is not None
                 or self.series != canonical_snapshot(bound.series, MetadataEntityKind.SERIES)
                 or self.issue != canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE)
@@ -169,10 +178,13 @@ async def prepare_archive_publication(
     issue: MetadataSnapshot,
     *,
     propagation_fields: frozenset[str] | None = None,
+    previous_catalog_count: int | None = None,
 ) -> ArchivePublicationPlan:
     """Hash verified evidence outside DB sessions; change only the private stage mode."""
     return await _file_work(
-        lambda stop: _prepare(target, staged, series, issue, stop, propagation_fields)
+        lambda stop: _prepare(
+            target, staged, series, issue, stop, propagation_fields, previous_catalog_count
+        )
     )
 
 
@@ -183,6 +195,7 @@ def _prepare(
     issue: MetadataSnapshot,
     stop: Event,
     propagation_fields: frozenset[str] | None = None,
+    previous_catalog_count: int | None = None,
 ) -> ArchivePublicationPlan:
     _check_cancelled(stop)
     bound = target.binding.metadata
@@ -236,6 +249,7 @@ def _prepare(
         series=series,
         issue=issue,
         propagation_fields=propagation_fields,
+        previous_catalog_count=previous_catalog_count,
     )
     _encode(plan)
     return plan
@@ -400,6 +414,12 @@ async def publish_archive_publication(
 
             await require_unowned_metadata_file(session, plan.target.binding.library_file_id)
         await revalidate_archive_metadata_target(session, plan.target)
+        if plan.previous_catalog_count is not None:
+            from pullbox.services.catalog_count_sync import require_count_proof
+
+            await require_count_proof(
+                session, plan.target, plan.previous_catalog_count, plan.source_digest
+            )
         await _file_work(lambda stop: _publish_files(plan, stop))
         row.state = PublicationState.PUBLISHED
         row.revision += 1

@@ -65,6 +65,7 @@ async def process_projection(
             _expected,
             enabled,
             pair_review_reason,
+            proven_count_change,
             safe_language_change,
         )
         from pullbox.services.metadata_sync_identity import verify_embedded_issue
@@ -84,6 +85,7 @@ async def process_projection(
                         target.issue_id,
                         propagation_fields=None if pair else inspect_fields,
                         expected_series_id=plan.series_id,
+                        check_catalog_count=plan.refresh_paths is not None,
                     )
                     break
                 except ArchiveMetadataRenderError as exc:
@@ -115,6 +117,9 @@ async def process_projection(
                     after_state={"file_name": prepared.preview.file_name},
                 )
             changes = prepared.preview.changes
+            if prepared.previous_catalog_count is not None:
+                write_fields = write_fields | {"issue_count"}
+                inspect_fields = inspect_fields | {"issue_count"}
             if not pair and plan.refresh_paths is not None:
                 ci, mi = "ComicInfo/Format[1]", "MetronInfo/Series[1]/Format[1]"
                 old = {row.field: row.before for row in changes}
@@ -147,7 +152,7 @@ async def process_projection(
                     and plan.previous_xml.get(change.field) != change.before
                 )
                 for change in changes
-                if not safe_language_change(change)
+                if not safe_language_change(change) and not proven_count_change(prepared, change)
             ):
                 return ProcessedItem(
                     item_data["id"],

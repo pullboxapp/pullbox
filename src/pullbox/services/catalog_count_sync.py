@@ -1,0 +1,204 @@
+"""Evidence for advancing a previously published issue count, never for inferring one."""
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models import Issue, LibraryFile, Series
+from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
+from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.models.series import IssueCatalogState
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
+from pullbox.services.archive_metadata_publication import (
+    ArchivePublicationError,
+    _digest,
+    _file_work,
+    _receipt,
+)
+from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState
+
+COUNT_PATHS = frozenset({"ComicInfo/Count[1]", "MetronInfo/Series[1]/IssueCount[1]"})
+
+
+def managed_count(snapshot: MetadataSnapshot, *, derived: bool = False) -> bool:
+    # Older published snapshots attributed the count directly to the catalog source.
+    return any(
+        origin.field == "issue_count"
+        and not origin.user_override
+        and (origin.derivation == "catalog" or (not derived and origin.source is not None))
+        for origin in snapshot.origins
+    )
+
+
+async def complete_count(session: AsyncSession, parent: RefreshEntityState) -> bool:
+    """Check the saved catalog, not an advisory provider total or the number of files."""
+    count = parent.values.issue_count
+    baseline = parent.baseline
+    if (
+        not count
+        or not baseline
+        or baseline.values.issue_count != count
+        or not managed_count(baseline, derived=True)
+        or "issue_count" in parent.overrides
+        or not baseline.identities
+        or not set(baseline.identities) <= set(parent.identities)
+    ):
+        return False
+    series = await session.get(Series, parent.local_id, populate_existing=True)
+    if (
+        series is None
+        or series.issue_catalog_state != IssueCatalogState.COMPLETE
+        or series.issue_catalog_error
+        or series.catalog_exclusions
+        or series.issue_count != count
+    ):
+        return False
+    verified = (
+        select(IssueExternalIdentity.id)
+        .where(
+            IssueExternalIdentity.issue_id == Issue.id,
+            IssueExternalIdentity.identity_namespace.in_(
+                [ref.namespace for ref in baseline.identities]
+            ),
+            IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+        )
+        .exists()
+    )
+    total, confirmed = (
+        await session.execute(
+            select(func.count(), func.count().filter(verified))
+            .select_from(Issue)
+            .where(Issue.series_id == parent.local_id)
+        )
+    ).one()
+    return bool(total == confirmed == count)
+
+
+async def previous_output(
+    session: AsyncSession, target: ArchiveMetadataTarget, previous: int
+) -> str | None:
+    binding = target.binding
+    parent = binding.metadata.series
+    issue = binding.metadata.issues[0]
+    if not 0 < previous < (parent.values.issue_count or 0):
+        return None
+    row = (
+        await session.execute(
+            select(ArchiveMetadataPublication, LibraryFile.file_hash)
+            .join(LibraryFile, LibraryFile.id == ArchiveMetadataPublication.library_file_id)
+            .where(
+                LibraryFile.id == binding.library_file_id,
+                ArchiveMetadataPublication.state == PublicationState.FINALIZED,
+            )
+            .order_by(ArchiveMetadataPublication.id.desc())
+            .limit(1)
+        )
+    ).first()
+    if not row:
+        return None
+    try:
+        plan = _receipt(row[0]).plan
+    except ArchivePublicationError:
+        return None
+    old = plan.target.binding
+    if (
+        plan.output_digest != row[1]
+        or plan.target.path != target.path
+        or old.library_file_id != binding.library_file_id
+        or old.library_root_id != binding.library_root_id
+        or old.metadata.series.local_id != parent.local_id
+        or len(old.metadata.issues) != 1
+        or old.metadata.issues[0].local_id != issue.local_id
+        or not plan.series.identities
+        or not set(plan.series.identities) <= set(parent.identities)
+        or not plan.issue.identities
+        or not set(plan.issue.identities) <= set(issue.identities)
+        or plan.issue.values.issue_number_text != issue.values.issue_number_text
+        or plan.series.values.issue_count != previous
+        or (plan.propagation_fields is not None and "issue_count" not in plan.propagation_fields)
+        or (not managed_count(plan.series) and plan.previous_catalog_count is None)
+        or not await complete_count(session, parent)
+    ):
+        return None
+    return plan.output_digest
+
+
+async def earlier_series_snapshot(
+    session: AsyncSession, parent: RefreshEntityState
+) -> MetadataSnapshot | None:
+    """Find independent evidence for a sidecar left behind by a previous refresh."""
+    baseline = parent.baseline
+    if not baseline or not managed_count(baseline, derived=True):
+        return None
+    origin = next(row for row in baseline.origins if row.field == "issue_count")
+    row = await session.scalar(
+        select(ArchiveMetadataPublication)
+        .join(LibraryFile, LibraryFile.id == ArchiveMetadataPublication.library_file_id)
+        .join(Issue, Issue.id == LibraryFile.issue_id)
+        .where(
+            Issue.series_id == parent.local_id,
+            ArchiveMetadataPublication.state == PublicationState.FINALIZED,
+            ArchiveMetadataPublication.created_at <= origin.observed_at,
+        )
+        .order_by(ArchiveMetadataPublication.id.desc())
+        .limit(1)
+    )
+    if row is None:
+        return None
+    try:
+        plan = _receipt(row).plan
+    except ArchivePublicationError:
+        return None
+    old = plan.target.binding.metadata.series
+    if (
+        old.local_id != parent.local_id
+        or not 0 < (old.values.issue_count or 0) < (parent.values.issue_count or 0)
+        or not old.baseline
+        or old.baseline.values.issue_count != old.values.issue_count
+        or not managed_count(old.baseline)
+        or not old.baseline.identities
+        or not set(old.baseline.identities) <= set(parent.identities)
+        or not await complete_count(session, parent)
+    ):
+        return None
+    return old.baseline
+
+
+async def inspect_count(
+    session: AsyncSession, target: ArchiveMetadataTarget, files: ArchiveMetadataFiles
+) -> tuple[bool, int | None]:
+    """Return (disagrees, proven previous count). Never infer ownership from XML."""
+    import asyncio
+
+    if not files.comicinfo.payload or not files.metroninfo.payload:
+        return False, None
+    metadata = target.binding.metadata
+    archive = await asyncio.to_thread(
+        reconcile_archive_metadata, files, story_baseline=metadata.issues[0].baseline
+    )
+    ci = archive.comicinfo.series.issue_count
+    mi = archive.metroninfo.series.issue_count
+    current = metadata.series.values.issue_count
+    if ci in (None, current) and mi in (None, current):
+        return False, None
+    if not ci or ci != mi or not current or ci >= current:
+        return True, None
+    digest = await previous_output(session, target, ci)
+    await session.commit()
+    if (
+        digest
+        and await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop)) == digest
+    ):
+        return True, ci
+    return True, None
+
+
+async def require_count_proof(
+    session: AsyncSession, target: ArchiveMetadataTarget, previous: int, source_digest: str
+) -> None:
+    digest = await previous_output(session, target, previous)
+    if digest != source_digest:
+        raise ArchivePublicationError("approval_changed")

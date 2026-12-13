@@ -23,6 +23,7 @@ from pullbox.schemas.series_metadata_propagation import (
     PropagationPlan,
     PropagationTarget,
 )
+from pullbox.services.catalog_count_sync import COUNT_PATHS
 from pullbox.services.issue_file_metadata import (
     PreparedFileMetadata,
     prepare_file_metadata,
@@ -193,6 +194,15 @@ def safe_language_change(change: FileMetadataChange) -> bool:
     )
 
 
+def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    return (
+        prepared.previous_catalog_count is not None
+        and change.field in COUNT_PATHS
+        and change.before == str(prepared.previous_catalog_count)
+        and change.after == str(prepared.target.binding.metadata.series.values.issue_count)
+    )
+
+
 def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
     """Filling an absent XML document must not pick a winner between existing values."""
     preview = prepared.preview
@@ -202,16 +212,19 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         )
         return f"Review {fields} in Edit metadata. The existing file was not changed."
     bound = prepared.target.binding.metadata.issues[0]
-    language_only = (
+    safe_corrections = (
         bool(preview.changes)
-        and all(safe_language_change(change) for change in preview.changes)
+        and all(
+            safe_language_change(change) or proven_count_change(prepared, change)
+            for change in preview.changes
+        )
         and prepared.issue.values == bound.values
     )
     if (
         not preview.ready
         or preview.converts_to_cbz
         or preview.rating_confirmation
-        or not (language_only or any(change.field == "Document" for change in preview.changes))
+        or not (safe_corrections or any(change.field == "Document" for change in preview.changes))
         or len(preview.changes) >= 200
     ):
         return "Review the comic's embedded metadata before synchronization."
@@ -222,7 +235,11 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         ):
             return "Review the existing issue values in Edit metadata before synchronizing."
     for change in preview.changes:
-        if change.before is None or safe_language_change(change):
+        if (
+            change.before is None
+            or safe_language_change(change)
+            or proven_count_change(prepared, change)
+        ):
             continue
         # A verified Comic Vine issue marker may be appended to an existing Notes value.
         if (
@@ -305,7 +322,7 @@ async def queue_issue_refresh(
     if not before.preview.ready or before.preview.conflicts or before.preview.changes:
         # The editor treats existing file-only data as a choice. Plain reconciliation
         # can preserve it when the other document and library fields are empty.
-        candidate = await prepare_file_metadata(session, issue_id)
+        candidate = await prepare_file_metadata(session, issue_id, check_catalog_count=True)
         if (
             candidate.target.fingerprint != before.target.fingerprint
             or candidate.preview.file_id != before.preview.file_id

@@ -70,6 +70,7 @@ class SidecarBinding:
     updated_at: datetime
     locations: tuple[SidecarLocation, ...]
     evidence: bytes
+    previous_catalog: MetadataSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,9 @@ class PreparedSeriesSidecar:
     preview: SeriesSidecarPreview
 
 
-async def _binding(session: AsyncSession, series_id: int) -> SidecarBinding:
+async def _binding(
+    session: AsyncSession, series_id: int, *, check_catalog_count: bool = False
+) -> SidecarBinding:
     if session.new or session.dirty or session.deleted:
         raise ValueError("Finish pending library changes before previewing series metadata.")
     state = await read_series_refresh_state(session, series_id, include_issues=False)
@@ -237,6 +240,11 @@ async def _binding(session: AsyncSession, series_id: int) -> SidecarBinding:
         ),
         sort_keys=True,
     ).encode()
+    previous_catalog = None
+    if check_catalog_count:
+        from pullbox.services.catalog_count_sync import earlier_series_snapshot
+
+        previous_catalog = await earlier_series_snapshot(session, state.series)
     return SidecarBinding(
         series_id,
         snapshot,
@@ -244,6 +252,7 @@ async def _binding(session: AsyncSession, series_id: int) -> SidecarBinding:
         series.updated_at,
         tuple(locations),
         evidence,
+        previous_catalog,
     )
 
 
@@ -366,6 +375,7 @@ def _inspect(
                 updated_at=binding.updated_at,
                 edited_fields=edited_fields,
                 refresh_baseline=refresh_baseline,
+                previous_catalog=binding.previous_catalog,
             )
             unchanged = series_sidecar_is_current(previous, content)
             read = SeriesSidecarTargetRead(
@@ -424,9 +434,11 @@ def _inspect_all(binding: SidecarBinding) -> list[SidecarTarget]:
     return [_inspect(binding, location) for location in binding.locations]
 
 
-async def read_series_sidecar_binding(session: AsyncSession, series_id: int) -> SidecarBinding:
+async def read_series_sidecar_binding(
+    session: AsyncSession, series_id: int, *, check_catalog_count: bool = False
+) -> SidecarBinding:
     """Read the bounded binding without committing the caller's transaction."""
-    return await _binding(session, series_id)
+    return await _binding(session, series_id, check_catalog_count=check_catalog_count)
 
 
 async def inspect_series_sidecar_binding(
@@ -632,7 +644,7 @@ async def sync_refreshed_series_sidecars(
         if setting is None or setting.value.lower() not in {"true", "1"}:
             await session.rollback()
             return None
-        binding = await _binding(session, series_id)
+        binding = await read_series_sidecar_binding(session, series_id, check_catalog_count=True)
         await session.commit()
         targets = await inspect_series_sidecar_binding(
             binding, refresh_baseline=previous_values or binding.snapshot.values
@@ -686,7 +698,12 @@ async def _write_target(
         await session.execute(
             select(Series.id).where(Series.id == binding.series_id).with_for_update()
         )
-        if await _binding(session, binding.series_id) != binding:
+        if (
+            await _binding(
+                session, binding.series_id, check_catalog_count=binding.previous_catalog is not None
+            )
+            != binding
+        ):
             raise ValueError("The series metadata or locations changed. Preview again.")
         await require_no_archive_publication(
             session, Path(target.location.directory), include_descendants=True

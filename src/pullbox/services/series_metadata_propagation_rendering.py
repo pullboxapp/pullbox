@@ -105,12 +105,22 @@ def render_series_propagation(
     *,
     preserve_file_language: bool = False,
 ) -> RenderedArchiveMetadata:
-    if not fields or not fields <= FIELDS.keys():
+    # Catalog count is an internal refresh projection, not a selectable field.
+    selected = fields - {"issue_count"}
+    if not selected or not selected <= FIELDS.keys():
         raise ArchiveMetadataRenderError("invalid_choice")
     if not files.comicinfo.payload or not files.metroninfo.payload:
         raise ArchiveMetadataRenderError("propagation_pair_required")
     archive = reconcile_archive_metadata(files, story_baseline=issue)
     _identities(series, issue, archive)
+    if "issue_count" in fields:
+        previous = archive.comicinfo.series.issue_count
+        if (
+            not previous
+            or previous != archive.metroninfo.series.issue_count
+            or previous > (series.values.issue_count or 0)
+        ):
+            raise ArchiveMetadataRenderError("catalog_count_review")
     if any(item.code != "unmapped_content" for item in archive.diagnostics):
         raise ArchiveMetadataRenderError("invalid_input")
     for document in (archive.comicinfo, archive.metroninfo):
@@ -174,6 +184,7 @@ def render_series_propagation(
         ("year_start", None, "StartYear"),
         ("volume", None, "Volume"),
         ("volume_count", None, "VolumeCount"),
+        ("issue_count", "Count", "IssueCount"),
     ):
         if field not in fields:
             continue

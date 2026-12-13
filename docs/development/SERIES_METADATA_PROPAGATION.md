@@ -41,6 +41,17 @@ for a file that needs attention.
 - Fields: series name, publisher, language, publication format, sort name, start year,
   volume, total volumes and alternate publication titles. Start year and volume use the existing Metron series mappings, not
   issue dates or issue numbering.
+- Issue count is not a selectable propagation field. Refresh can advance
+  ComicInfo `Count` and MetronInfo `Series/IssueCount` together when the
+  saved catalog is complete and verified, both values match a smaller
+  count Pullbox previously published, and the managed comic still matches
+  that publication's SHA-256 and identities. Imported counts without that
+  evidence, decreases, and conflicting values require review. No file
+  count changes the library catalog.
+- A series refresh can catch up an older `series.json` count when its saved
+  series identity, count and provenance match the earlier library snapshot
+  in a finalized publication. Other metadata differences and pending file
+  operations still block replacement. Issue refresh does not write sidecars.
 - **Total volumes** writes only MetronInfo's series volume count. A missing library
   value does not erase an embedded count. To remove it, erase **Total volumes**
   and explicitly lock the empty field, save the series

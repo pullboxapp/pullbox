@@ -188,6 +188,12 @@ def file_metadata_error(exc: BaseException) -> str:
             "Remove that name from your proposed list, or correct its IDs in the source, "
             "then preview again. No file was changed."
         )
+    if code == "catalog_count_review":
+        return (
+            "The embedded issue count differs from the library catalog. "
+            "Pullbox could not confirm an earlier count it wrote. "
+            "Review Issue count in Edit metadata before replacing it."
+        )
     if code == "propagation_pair_required":
         return (
             "This file needs a reconciled XML pair first. Open its issue page, "
@@ -386,6 +392,7 @@ class PreparedFileMetadata:
     approved_resource_limit: int | None = None
     shared_choices: SharedXmlChoices | None = None
     effective_editor: IssueMetadataEditorReview | None = None
+    previous_catalog_count: int | None = None
 
 
 async def prepare_file_metadata(
@@ -397,6 +404,7 @@ async def prepare_file_metadata(
     editor: IssueMetadataEditorReview | None = None,
     propagation_fields: frozenset[str] | None = None,
     expected_series_id: int | None = None,
+    check_catalog_count: bool = False,
 ) -> PreparedFileMetadata:
     """Release the clean read transaction before archive I/O; never fetch providers."""
     if session.new or session.dirty or session.deleted:
@@ -458,6 +466,24 @@ async def prepare_file_metadata(
                 max_solid_scan_bytes=MAX_METADATA_BYTES if kind in {"cbz", "zip"} else limit,
             )
         )
+        previous_count = None
+        count_review = False
+        managed = isinstance(editor, ManagedIssueReview) and editor.library_revision
+        if (
+            check_catalog_count
+            or managed
+            or (propagation_fields and "issue_count" in propagation_fields)
+        ):
+            from pullbox.services.catalog_count_sync import inspect_count
+
+            differs, previous_count = await inspect_count(session, target, files)
+            if propagation_fields is not None:
+                if previous_count is not None:
+                    propagation_fields = propagation_fields | {"issue_count"}
+                elif "issue_count" in propagation_fields:
+                    raise ArchiveMetadataRenderError("approval_changed")
+                else:
+                    count_review = differs
         if propagation_fields is not None:
             from pullbox.services.series_metadata_propagation_preview import prepare_projection
             from pullbox.services.series_metadata_propagation_rendering import (
@@ -470,14 +496,23 @@ async def prepare_file_metadata(
                 prepared = await asyncio.to_thread(
                     prepare_projection, target, files, propagation_fields
                 )
+                # Let identity verification and unsafe XML take precedence over count review.
+                if count_review:
+                    raise ArchiveMetadataRenderError("catalog_count_review")
             except ProtectedPublicationTitlesError:
                 # Evidence returned for a blocked preview must belong to the same file and issue.
                 await asyncio.to_thread(target.check_unchanged)
                 await revalidate_archive_metadata_binding(session, binding)
                 raise
         else:
-            prepared = await asyncio.to_thread(_prepare, target, files, choices or {}, editor)
-        prepared = replace(prepared, approved_resource_limit=approved_resource_limit)
+            prepared = await asyncio.to_thread(
+                _prepare, target, files, choices or {}, editor, previous_count=previous_count
+            )
+        prepared = replace(
+            prepared,
+            approved_resource_limit=approved_resource_limit,
+            previous_catalog_count=previous_count,
+        )
     except (ArchiveError, BadZipFile) as exc:
         raise ArchiveMetadataBindingError("archive_unreadable") from exc
     await asyncio.to_thread(target.check_unchanged)
@@ -905,6 +940,8 @@ def _prepare(
     files: ArchiveMetadataFiles,
     choices: FileMetadataChoices,
     editor: IssueMetadataEditorReview | None = None,
+    *,
+    previous_count: int | None = None,
 ) -> PreparedFileMetadata:
     binding = target.binding
     managed = editor if isinstance(editor, ManagedIssueReview) else None
@@ -912,6 +949,8 @@ def _prepare(
         if choices:
             raise ArchiveMetadataRenderError("invalid_choice")
         choices = {key: source for key, source in managed.series_choices.items()}
+    if previous_count is not None:
+        choices = {**choices, "series.issue_count": "library"}
     converts = target.path.suffix.casefold() in {".cbr", ".cb7", ".pdf"}
     archive = reconcile_archive_metadata(
         files,
@@ -933,6 +972,8 @@ def _prepare(
             managed_editor=True,
         )
     )
+    if previous_count is not None:
+        conflicts = [row for row in conflicts if row.key != "series.issue_count"]
     if (
         managed
         and managed.library_revision
@@ -1127,7 +1168,12 @@ async def write_file_metadata(
     await check_control()
     async with factory() as session:
         prepared = await prepare_file_metadata(
-            session, issue_id, choices=choices, editor=editor, propagation_fields=propagation_fields
+            session,
+            issue_id,
+            choices=choices,
+            editor=editor,
+            propagation_fields=propagation_fields,
+            check_catalog_count=automatic_pair,
         )
         if automatic_pair:
             from pullbox.services.metadata_sync import enabled, pair_review_reason
@@ -1174,7 +1220,12 @@ async def write_file_metadata(
             propagation_fields=propagation_fields,
         ) as staged:
             plan = await prepare_archive_publication(
-                target, staged, series, issue, propagation_fields=propagation_fields
+                target,
+                staged,
+                series,
+                issue,
+                propagation_fields=propagation_fields,
+                previous_catalog_count=prepared.previous_catalog_count,
             )
             if automatic_pair or (
                 isinstance(editor, ManagedIssueReview) and editor.library_revision

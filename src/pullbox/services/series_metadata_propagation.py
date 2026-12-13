@@ -128,6 +128,10 @@ async def interrupted_write_item(
         return None
     bound = receipt.plan.target.binding.metadata
     fields = receipt.plan.propagation_fields
+    if fields and receipt.plan.previous_catalog_count is not None:
+        if plan.mode != "sync" or plan.refresh_paths is None:
+            return None
+        fields = fields - {"issue_count"}
     # Only sync may complete a missing pair or preserve an agreed edition format.
     sync_scope = plan.mode == "sync" and (
         (fields is None and receipt.plan.issue_only)
@@ -292,6 +296,7 @@ async def _resolved_sync_files(
                 session,
                 target.issue_id,
                 expected_series_id=plan.series_id,
+                check_catalog_count=plan.refresh_paths is not None,
                 propagation_fields=frozenset(FIELDS)
                 if plan.refresh_paths is not None
                 else plan.fields,
