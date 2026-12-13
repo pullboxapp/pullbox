@@ -303,6 +303,40 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     expect(dialog).not_to_be_visible()
 
 
+def test_library_labels_can_be_saved_and_locked_independently(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    tags = dialog.get_by_label("New Tags", exact=True)
+    genres = dialog.get_by_label("New Genres", exact=True)
+    expect(tags).to_be_visible()
+    tags.fill("Noir\nSigned")
+    genres.fill("Crime\nNoir")
+    dialog.get_by_role("button", name="Protect Genres from refresh").click()
+    save = dialog.get_by_role("button", name="Save changes")
+    save.click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(tags).to_have_value("Noir\nSigned")
+    expect(genres).to_be_disabled()
+    tags.clear()
+    save.click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(tags).to_have_value("")
+    expect(genres).to_have_value("Crime\nNoir")
+    expect(genres).to_be_disabled()
+    dialog.get_by_role("button", name="Protect Genres from refresh").click()
+    genres.clear()
+    save.click()
+    expect(dialog).not_to_be_visible()
+    edit.click()
+    expect(genres).to_be_enabled()
+    expect(genres).to_have_value("")
+
+
 def test_library_series_groups_keep_order_and_lock_without_a_file(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

@@ -128,6 +128,8 @@ async def test_series_groups_survive_refresh_independently_of_brands(identity_pr
             source="custom", value="Ultimate Universe Trades\nEvent books", protect=True
         ),
         cover_brands=dict(source="custom", value="Marvel", protect=True),
+        genres=dict(source="custom", value="Drama\nCrime", protect=True),
+        tags=dict(source="custom", value="Signed", protect=False),
     )
     async with factory.begin() as session:
         await save_issue_library(session, issue, draft)
@@ -146,6 +148,8 @@ async def test_series_groups_survive_refresh_independently_of_brands(identity_pr
         )
     after = await read(factory, issue)
     assert after.values["series_groups"] == "" and after.values["cover_brands"] == "Marvel"
+    assert after.values["genres"] == "Drama\nCrime" and "genres" in after.protected_fields
+    assert after.values["tags"] == "Signed" and "tags" not in after.protected_fields
 
 
 async def test_grouping_is_issue_only_and_keeps_series_and_resource_ids(

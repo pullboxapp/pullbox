@@ -4,7 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. **Library only** is the default. Edit the title, alternative issue number,
-crossover details, series groups,
+crossover details, series groups, genres, tags,
 collection title, black and white, manga, manga volume, main character or team,
 summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
@@ -35,6 +35,12 @@ not link a series, update Story Arc membership or change reading order.
 Type one group per line or choose the list in ComicInfo.xml. The list keeps
 its order and has one saved source and one refresh lock. A file save writes
 the list to ComicInfo's SeriesGroup tag, leaving Metron's collection title alone.
+
+**Genres** and **Tags** each have their own ordered list, source and lock.
+Enter one label per line without commas or choose a list from ComicInfo.xml
+or MetronInfo.xml. The same label can be both a tag and a genre. Clearing one
+list does not clear the other. A file save preserves Metron resource IDs only
+for retained labels in the same list.
 
 **Collection title** and **Manga volume** are issue labels. Type them directly
 or select a value from MetronInfo.xml on a managed comic. Neither is inferred

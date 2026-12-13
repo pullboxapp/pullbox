@@ -6,14 +6,17 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
+from sqlalchemy import text
 
 from pullbox.models import LibraryFile
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_issue_metadata_editor import (
     edit,
     no_control,
@@ -44,6 +47,77 @@ async def preview(factory, issue_id, edits=None):
     review = IssueMetadataEditorReview.model_validate({"edits": edits or {}})
     async with factory() as session:
         return (await prepare_file_metadata(session, issue_id, editor=review)).preview
+
+
+async def test_library_labels_are_ordered_independent_and_keep_xml_sources(
+    identity_probe_db, tmp_path
+):
+    _, factory, _ = identity_probe_db
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        issue = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            factory,
+            plan,
+            path,
+            "Noir, Signed",
+            '<Tag id="5">Noir</Tag>',
+            mi_extra='<Genres><Genre id="9">Crime</Genre><Genre id="3">Noir</Genre></Genres>',
+        )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        initial = await read(factory, issue)
+        assert initial.values["tags"] == initial.values["genres"] == ""
+        async with factory() as session:
+            fields = (
+                await prepare_file_metadata(session, issue, editor=review(initial))
+            ).preview.editor_fields
+
+        def copy(key, doc):
+            field = next(f for f in fields if f.key == "issue." + key)
+            option = next(o for o in field.options if o.source == doc)
+            assert option.selectable and option.proof
+            return dict(
+                source="custom",
+                value=option.value,
+                protect=True,
+                selection=dict(source=doc, proof=option.proof),
+            )
+
+        draft = review(
+            initial, tags=copy("tags", "ComicInfo.xml"), genres=copy("genres", "MetronInfo.xml")
+        )
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, draft)
+        saved = await read(factory, issue)
+        assert saved.values["tags"] == "Noir\nSigned"
+        assert saved.values["genres"] == "Crime\nNoir"
+        assert saved.source_labels["tags"] == "ComicInfo.xml"
+        assert saved.source_labels["genres"] == "MetronInfo.xml"
+        assert {"tags", "genres"} <= set(saved.protected_fields)
+        query = text(
+            "SELECT l.kind,l.position,n.name FROM issue_labels l "
+            "JOIN issue_label_names n ON n.id=l.label_id "
+            "WHERE l.issue_id=:id ORDER BY l.kind,l.position"
+        )
+        async with factory.begin() as session:
+            assert (await session.execute(query, {"id": issue})).all() == [
+                ("genres", 0, "Crime"),
+                ("genres", 1, "Noir"),
+                ("tags", 0, "Noir"),
+                ("tags", 1, "Signed"),
+            ]
+            await save_issue_library(
+                session, issue, review(saved, tags=dict(source="clear", protect=False))
+            )
+        cleared = await read(factory, issue)
+        assert cleared.values["tags"] == "" and "tags" not in cleared.protected_fields
+        assert cleared.values["genres"] == "Crime\nNoir"
+        assert cleared.source_labels["genres"] == "MetronInfo.xml"
+        async with factory() as session:
+            assert (await session.execute(query, {"id": issue})).all() == [
+                ("genres", 0, "Crime"),
+                ("genres", 1, "Noir"),
+            ]
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
 async def test_genre_edit_preserves_ids_by_field_and_requires_fresh_review(

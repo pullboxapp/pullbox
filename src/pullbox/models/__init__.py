@@ -51,7 +51,15 @@ from pullbox.models.import_job import (
     ImportSourceType,
 )
 from pullbox.models.indexer import IndexerConfig, IndexerSource, IndexerType
-from pullbox.models.issue import Issue, IssueCoverBrand, IssueSeriesGroup, IssueStatus, IssueType
+from pullbox.models.issue import (
+    Issue,
+    IssueCoverBrand,
+    IssueLabel,
+    IssueLabelName,
+    IssueSeriesGroup,
+    IssueStatus,
+    IssueType,
+)
 from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier, IssueEditionPrice
 from pullbox.models.library import (
     FileFormat,
@@ -198,6 +206,8 @@ __all__ = [
     "IssueEditionPrice",
     "IssueExternalIdentity",
     "IssueIdentityEvent",
+    "IssueLabel",
+    "IssueLabelName",
     "IssueMetadataBaseline",
     "IssueReaderState",
     "IssueSeriesGroup",

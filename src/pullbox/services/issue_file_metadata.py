@@ -729,6 +729,8 @@ _EDITOR_XML_PATHS = {
     "ComicInfo/BlackAndWhite[1]": "black_and_white",
     "ComicInfo/AlternateSeries[1]": "alternate_series",
     "ComicInfo/SeriesGroup[1]": "series_groups",
+    "ComicInfo/Genre[1]": "genres",
+    "ComicInfo/Tags[1]": "tags",
     "ComicInfo/AlternateNumber[1]": "alternate_number",
     "ComicInfo/AlternateCount[1]": "alternate_count",
     "ComicInfo/Manga[1]": "manga",
@@ -776,6 +778,10 @@ def _only_requested_changes(
         return False
     for change in changes:
         field = _EDITOR_XML_PATHS.get(change.field)
+        if re.fullmatch(r"MetronInfo/Genres\[1\]/Genre\[\d+\]", change.field):
+            field = "genres"
+        if re.fullmatch(r"MetronInfo/Tags\[1\]/Tag\[\d+\]", change.field):
+            field = "tags"
         if re.fullmatch(r"MetronInfo/Prices\[1\]/Price\[\d+\](?:/@country)?", change.field):
             field = "prices"
         if re.fullmatch(

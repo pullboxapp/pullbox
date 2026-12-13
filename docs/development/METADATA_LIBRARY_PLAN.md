@@ -304,6 +304,14 @@ names, with a single source and refresh lock on the list. Do not infer them
 from a series, collection title or arc. Reading a file offers a choice without
 changing the library. A library save does not modify either XML document.
 
+### M2 issue tags and genres
+
+Migration `f9b0cdef3456` projects accepted lists into `issue_labels` in
+issue, kind and position order. Only exact spellings share an immutable
+`issue_label_names` row. They do not share a provider identity, provenance
+or refresh lock. Do not infer issue labels from the series, a story, a
+folder or an unaccepted file value.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

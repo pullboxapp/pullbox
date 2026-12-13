@@ -31,6 +31,7 @@ from pullbox.services.metadata_catalog_checkpoints import (
 )
 from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, read_editions
+from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, read_issue_labels
 from pullbox.services.metadata_sources import read_source_policies
 
 SERIES_FIELDS = frozenset(
@@ -288,6 +289,14 @@ async def read_series_refresh_state(
         IssueSeriesGroup,
         [issue.id for issue, _, payload, _ in members if payload and '"series_groups"' in payload],
     )
+    labels = await read_issue_labels(
+        session,
+        [
+            issue.id
+            for issue, _, payload, _ in members
+            if payload and any(f'"{field}"' in payload for field in LABEL_FIELDS)
+        ],
+    )
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
@@ -301,6 +310,13 @@ async def read_series_refresh_state(
                 raise ValueError(
                     "Series groups no longer match the saved issue. Review before saving."
                 )
+            for field in LABEL_FIELDS:
+                names = labels.get((issue.id, field))
+                if tuple(names or ()) != accepted_labels(previous, field):
+                    raise ValueError(
+                        f"{field.capitalize()} changed. Review the issue before saving."
+                    )
+                issue_values[field] = names
             selected = editions.get(issue.id, {})
             if selected != accepted_edition(previous):
                 raise ValueError(

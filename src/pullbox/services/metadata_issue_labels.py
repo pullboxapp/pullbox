@@ -1,0 +1,67 @@
+"""Issue-owned tag and genre lists share spelling, never type or resource identity."""
+
+from itertools import batched
+
+from sqlalchemy import delete, insert, select, tuple_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.models import IssueLabel, IssueLabelName
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+
+LABEL_FIELDS = ("genres", "tags")
+
+
+def accepted_labels(snapshot: MetadataSnapshot | None, field: str) -> tuple[str, ...]:
+    if snapshot and any(
+        origin.field == field and (origin.user_override or origin.provider_managed)
+        for origin in snapshot.origins
+    ):
+        return getattr(snapshot.values, field) or ()
+    return ()
+
+
+async def write_issue_labels(
+    session: AsyncSession, changes: dict[tuple[int, str], tuple[str, ...]]
+) -> None:
+    if not changes:
+        return
+    ids: dict[str, int] = {}
+    # Two issues can acquire the same spelling concurrently. Never rename a shared row.
+    upsert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    for chunk in batched(sorted({s for values in changes.values() for s in values}), 500):
+        await session.execute(
+            upsert(IssueLabelName)
+            .values([{"name": name} for name in chunk])
+            .on_conflict_do_nothing(index_elements=[IssueLabelName.name])
+        )
+        for name, key in await session.execute(
+            select(IssueLabelName.name, IssueLabelName.id).where(IssueLabelName.name.in_(chunk))
+        ):
+            ids[name] = key
+    await session.execute(
+        delete(IssueLabel).where(tuple_(IssueLabel.issue_id, IssueLabel.kind).in_(list(changes)))
+    )
+    rows = [
+        {"issue_id": issue, "kind": kind, "position": pos, "label_id": ids[name]}
+        for (issue, kind), values in changes.items()
+        for pos, name in enumerate(values)
+    ]
+    if rows:
+        await session.execute(insert(IssueLabel), rows)
+
+
+async def read_issue_labels(
+    session: AsyncSession, issue_ids: list[int]
+) -> dict[tuple[int, str], list[str]]:
+    results: dict[tuple[int, str], list[str]] = {}
+    for chunk in batched(issue_ids, 500):
+        for issue, kind, name in await session.execute(
+            select(IssueLabel.issue_id, IssueLabel.kind, IssueLabelName.name)
+            .join(IssueLabelName, IssueLabelName.id == IssueLabel.label_id)
+            .where(IssueLabel.issue_id.in_(chunk))
+            .order_by(IssueLabel.issue_id, IssueLabel.kind, IssueLabel.position)
+        ):
+            results.setdefault((issue, kind), []).append(name)
+    return results

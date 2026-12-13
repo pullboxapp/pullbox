@@ -170,6 +170,8 @@ LIBRARY_ISSUE_FIELDS = (
     "title",
     "alternative_number",
     "series_groups",
+    "genres",
+    "tags",
     "alternate_series",
     "alternate_number",
     "alternate_count",

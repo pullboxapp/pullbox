@@ -372,6 +372,44 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_issue_labels_upgrade_shares_names_not_ownership(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "e8a9bcde2345")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            for index, key in enumerate(("tags", "genres")):
+                _, issue = _seed_reader_state_owner(db, slug=f"label{index}")
+                payload = json.dumps(
+                    {
+                        "values": {"tags": ["Signed", "Noir"], "genres": ["Noir"]},
+                        "origins": [
+                            {"field": key, "user_override" if index else "provider_managed": True}
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT COUNT(*) FROM issue_label_names")) == 2
+            assert db.execute(
+                text(
+                    "SELECT l.kind,l.position,n.name FROM issue_labels l "
+                    "JOIN issue_label_names n ON n.id=l.label_id ORDER BY l.kind,l.position"
+                )
+            ).all() == [("genres", 0, "Noir"), ("tags", 0, "Signed"), ("tags", 1, "Noir")]
+        with pytest.raises(RuntimeError, match="issue labels"):
+            command.downgrade(cfg, "e8a9bcde2345")
+    finally:
+        engine.dispose()
+
+
 def test_series_groups_upgrade_preserves_only_accepted_ordered_labels(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "d7f89abc1234")
@@ -2506,7 +2544,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["e8a9bcde2345"]
+        assert script.get_heads() == ["f9b0cdef3456"]
+        assert script.get_revision("f9b0cdef3456").down_revision == "e8a9bcde2345"
         assert script.get_revision("e8a9bcde2345").down_revision == "d7f89abc1234"
         assert script.get_revision("d7f89abc1234").down_revision == "c6e789ab0123"
         assert script.get_revision("c6e789ab0123").down_revision == "b5d6789af012"

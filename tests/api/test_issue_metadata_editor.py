@@ -369,6 +369,8 @@ async def test_shared_editor_direct_save_is_limited_to_requested_changes(
             "store_date": {**title, "value": "2006-04-12"},
             "page_count": {**title, "value": "32"},
             "credits": {**title, "value": "New Writer | Writer"},
+            "tags": {**title, "value": "Signed\nNoir"},
+            "genres": {**title, "value": "Noir\nMystery"},
             "isbn": {**title, "value": "0-306-40615-2"},
             "upc": {**title, "value": "036000291452 00111"},
             "gtin": {**title, "value": "036000291452"},
@@ -400,10 +402,17 @@ async def test_shared_editor_direct_save_is_limited_to_requested_changes(
         saved = (await client.get(endpoint + "/library")).json()
         assert not set(edits).intersection(saved["protected_fields"])
         assert saved["values"]["title"] == "Updated title"
+        assert saved["values"]["tags"] == "Signed\nNoir"
+        assert saved["values"]["genres"] == "Noir\nMystery"
         with ZipFile(path) as archive:
             assert archive.read("page.jpg") == b"page bytes"
+            comicinfo = ET.fromstring(archive.read("ComicInfo.xml"))
+            assert comicinfo.findtext("Tags") == "Signed, Noir"
+            assert comicinfo.findtext("Genre") == "Noir, Mystery"
             assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("Title") == "Updated title"
             metron = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert [n.text for n in metron.findall("Tags/Tag")] == ["Signed", "Noir"]
+            assert [n.text for n in metron.findall("Genres/Genre")] == ["Noir", "Mystery"]
             assert metron.findtext("Stories/Story") == "Updated title"
             assert metron.findtext("Credits/Credit/Creator") == "New Writer"
 

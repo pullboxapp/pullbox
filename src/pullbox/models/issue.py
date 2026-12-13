@@ -124,6 +124,32 @@ class IssueCoverBrand(Base, IdentityMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(255))
 
 
+class IssueLabelName(Base, IdentityMixin, TimestampMixin):
+    """Shared literal spelling, never a claim that two provider resources are identical."""
+
+    __tablename__ = "issue_label_names"
+
+    name: Mapped[str] = mapped_column(String(255), unique=True)
+
+
+class IssueLabel(Base, IdentityMixin, TimestampMixin):
+    """Independent ordered lists of tags and genres on an issue."""
+
+    __tablename__ = "issue_labels"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "kind", "position", name="uq_issue_label_position"),
+        UniqueConstraint("issue_id", "kind", "label_id", name="uq_issue_label_name"),
+        CheckConstraint("kind IN ('tags', 'genres')", name="ck_issue_label_kind"),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_label_position"),
+        Index("ix_issue_labels_label_kind", "label_id", "kind"),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    label_id: Mapped[int] = mapped_column(ForeignKey("issue_label_names.id", ondelete="RESTRICT"))
+    position: Mapped[int] = mapped_column(Integer)
+
+
 class IssueSeriesGroup(Base, IdentityMixin, TimestampMixin):
     """An ordered ComicInfo label, not a series link or story arc membership."""
 

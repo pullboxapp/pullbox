@@ -222,7 +222,9 @@ def test_populated_release_backup_to_postgresql(legacy, tmp_path, revision, majo
     assert report["verified_tables"]["issue_edition_identifiers"] == int(revision == EDGE)
     assert report["verified_tables"]["library_files"] == 1
     assert report["verified_tables"]["issues"] == 1
-    assert len(report["verified_tables"]) == 76
+    assert len(report["verified_tables"]) == 78
+    assert report["verified_tables"]["issue_label_names"] == 0
+    assert report["verified_tables"]["issue_labels"] == 0
     assert report["verified_tables"]["issue_series_groups"] == 0
     assert report["verified_tables"]["imprints"] == 0
     assert report["verified_tables"]["issue_cover_brands"] == 0

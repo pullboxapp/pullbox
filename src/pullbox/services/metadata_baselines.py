@@ -25,6 +25,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, write_editions
 from pullbox.services.metadata_imprints import accepted_imprint, write_imprints
+from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, write_issue_labels
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
 _MODELS: dict[
@@ -262,6 +263,7 @@ async def _save_group(
     edition_changes = {}
     brand_changes: dict[int, tuple[str, ...]] = {}
     group_changes: dict[int, tuple[str, ...]] = {}
+    label_changes: dict[tuple[int, str], tuple[str, ...]] = {}
     imprint_changes: dict[int, str | None] = {}
     for item, payload in group:
         row = saved.get(item.local_id)
@@ -276,10 +278,17 @@ async def _save_group(
             old = {}
             previous_brands = None
             previous_groups = None
+            previous = None
             previous_imprint = None
             if row and any(
                 f'"{field}"' in row.snapshot_json
-                for field in (*EDITION_FIELDS, "cover_brands", "imprint", "series_groups")
+                for field in (
+                    *EDITION_FIELDS,
+                    "cover_brands",
+                    "imprint",
+                    "series_groups",
+                    *LABEL_FIELDS,
+                )
             ):
                 previous = MetadataSnapshot.model_validate_json(row.snapshot_json)
                 old = accepted_edition(previous)
@@ -294,6 +303,10 @@ async def _save_group(
             groups = accepted_series_groups(item.snapshot)
             if previous_groups != groups:
                 group_changes[item.local_id] = groups or ()
+            for field in LABEL_FIELDS:
+                names = accepted_labels(item.snapshot, field)
+                if names != accepted_labels(previous, field):
+                    label_changes[item.local_id, field] = names
             if old != new:
                 edition_changes[item.local_id] = old, new
         values = {
@@ -318,4 +331,5 @@ async def _save_group(
     await write_imprints(session, imprint_changes)
     await _write_issue_labels(session, IssueCoverBrand, brand_changes)
     await _write_issue_labels(session, IssueSeriesGroup, group_changes)
+    await write_issue_labels(session, label_changes)
     return results
