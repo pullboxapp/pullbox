@@ -372,6 +372,69 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_issue_universe_upgrade_keeps_only_accepted_ordered_pairs(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "g0c1def45678")
+    engine = create_engine(sync_url)
+    try:
+        snapshots = []
+        with engine.begin() as db:
+            for i, mode in enumerate(
+                ("user_override", "provider_managed", "embedded_documents", "user_override")
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"universe{i}")
+                pairs = [
+                    {"name": "Earth", "designation": "001"},
+                    {"name": "Earth", "designation": "Prime"},
+                    {"name": "Elsewhere"},
+                ]
+                payload = json.dumps(
+                    {
+                        "values": {"universes": pairs if i < 3 else None},
+                        "origins": [
+                            {"field": "universes", mode: ["MetronInfo.xml"] if i == 2 else True}
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,4,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+                snapshots.append((issue, 4, payload))
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT issue_id,position,name,designation FROM issue_universes "
+                    "ORDER BY issue_id,position"
+                )
+            ).all() == [
+                (issue, pos, name, designation)
+                for issue, _, _ in snapshots[:2]
+                for pos, name, designation in [
+                    (0, "Earth", "001"),
+                    (1, "Earth", "Prime"),
+                    (2, "Elsewhere", None),
+                ]
+            ]
+            assert (
+                db.execute(
+                    text(
+                        "SELECT issue_id,revision,snapshot_json FROM issue_metadata_baselines "
+                        "ORDER BY issue_id"
+                    )
+                ).all()
+                == snapshots
+            )
+        with pytest.raises(RuntimeError, match="universes"):
+            command.downgrade(cfg, "g0c1def45678")
+    finally:
+        engine.dispose()
+
+
 def test_issue_appearances_upgrade_only_projects_accepted_names(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "f9b0cdef3456")
@@ -2593,7 +2656,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["g0c1def45678"]
+        assert script.get_heads() == ["h1d2ef056789"]
+        assert script.get_revision("h1d2ef056789").down_revision == "g0c1def45678"
         assert script.get_revision("g0c1def45678").down_revision == "f9b0cdef3456"
         assert script.get_revision("f9b0cdef3456").down_revision == "e8a9bcde2345"
         assert script.get_revision("e8a9bcde2345").down_revision == "d7f89abc1234"

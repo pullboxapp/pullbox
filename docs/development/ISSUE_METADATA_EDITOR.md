@@ -438,6 +438,13 @@ XML correction does not query a provider or change the library rating label.
 Lock it to protect the correction from refresh. To use a different age
 classification, edit Content rating instead of overriding File rating.
 
+The library stores each universe name and optional designation together,
+in the order shown. You can save them without a comic. For example, Earth
+with designation 001 and Earth with designation Prime are separate entries.
+Choosing a MetronInfo.xml list copies both parts, not its formatted label.
+Only an explicitly reviewed file write can change the XML; ComicInfo.xml
+has no corresponding universe field.
+
 Genres, characters, teams, locations, and tags preserve the selected order.
 Characters, teams and locations are queryable library lists even without a
 comic. Selecting a provider list retains its unambiguous typed resource IDs;

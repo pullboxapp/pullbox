@@ -337,6 +337,15 @@ characters. Never merge identities by spelling, classify free-text GCD
 appearances, or infer a main character or team. These are issue-level
 associations, not indexed stories or evidence of reading order.
 
+### M2 issue universes and designations
+
+Migration `h1d2ef056789` projects accepted lists into `issue_universes`.
+Each ordered row belongs to one issue and pairs a name with an optional
+text designation. Keep leading zeroes, punctuation and the difference
+between a name alone and the same name with a designation. Do not infer
+a shared identity from either. The baseline retains the source and lock,
+including a protected empty list. The upgrade never opens a comic.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

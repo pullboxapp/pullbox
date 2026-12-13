@@ -337,6 +337,46 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     expect(dialog).not_to_be_visible()
 
 
+def test_issue_universe_pairs_reopen_in_order_without_a_file(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
+    save = dialog.get_by_role("button", name="Save changes", exact=True)
+    lock = dialog.get_by_role("button", name="Protect Universes from refresh")
+    first = dialog.get_by_label("Universe designation 1", exact=True)
+    second = dialog.get_by_label("Universe designation 2", exact=True)
+    edit.click()
+    extra.click()
+    dialog.get_by_label("Universe name 1", exact=True).fill("Earth")
+    first.fill("001")
+    dialog.get_by_role("button", name="Add universe entry", exact=True).click()
+    dialog.get_by_label("Universe name 2", exact=True).fill("Earth")
+    second.fill("Prime")
+    dialog.get_by_role("button", name="Move universe 2 up", exact=True).click()
+    expect(first).to_have_value("Prime")
+    lock.click()
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    extra.click()
+    expect(first).to_be_disabled()
+    expect(first).to_have_value("Prime")
+    expect(second).to_have_value("001")
+    lock.click()
+    dialog.get_by_role("button", name="Remove universe 1", exact=True).click()
+    expect(first).to_have_value("001")
+    dialog.get_by_role("button", name="Remove universe 1", exact=True).click()
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    extra.click()
+    expect(first).to_be_enabled()
+    expect(first).to_have_value("")
+    expect(dialog.get_by_label("Universe name 1", exact=True)).to_have_value("")
+
+
 def test_library_labels_can_be_saved_and_locked_independently(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

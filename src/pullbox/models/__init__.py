@@ -60,6 +60,7 @@ from pullbox.models.issue import (
     IssueSeriesGroup,
     IssueStatus,
     IssueType,
+    IssueUniverse,
 )
 from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier, IssueEditionPrice
 from pullbox.models.library import (
@@ -216,6 +217,7 @@ __all__ = [
     "IssueStatus",
     "IssueStoryArc",
     "IssueType",
+    "IssueUniverse",
     "ItemState",
     "JobState",
     "JobType",

@@ -34,6 +34,7 @@ from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, read_editions
 from pullbox.services.metadata_issue_appearances import accepted_appearances, read_appearances
 from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, read_issue_labels
+from pullbox.services.metadata_issue_universes import accepted_universes, read_universes
 from pullbox.services.metadata_sources import read_source_policies
 
 SERIES_FIELDS = frozenset(
@@ -307,6 +308,10 @@ async def read_series_refresh_state(
             if payload and any(f'"{field}"' in payload for field in APPEARANCE_FIELDS)
         ],
     )
+    universes = await read_universes(
+        session,
+        [issue.id for issue, _, payload, _ in members if payload and '"universes"' in payload],
+    )
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
@@ -336,6 +341,10 @@ async def read_series_refresh_state(
                     )
                 if rows:
                     issue_values[field] = tuple(row[1] for row in rows)
+            pairs = tuple(universes.get(issue.id, ()))
+            if pairs != accepted_universes(previous):
+                raise ValueError("Universes changed. Review the issue before saving.")
+            issue_values["universes"] = pairs or None
             selected = editions.get(issue.id, {})
             if selected != accepted_edition(previous):
                 raise ValueError(

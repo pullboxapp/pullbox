@@ -179,6 +179,26 @@ class IssueAppearance(Base, IdentityMixin, TimestampMixin):
     resource_id: Mapped[str | None] = mapped_column(String(32))
 
 
+class IssueUniverse(Base, IdentityMixin, TimestampMixin):
+    """An ordered name and optional designation, not a globally unique universe."""
+
+    __tablename__ = "issue_universes"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "position", name="uq_issue_universe_position"),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_universe_position"),
+        CheckConstraint("length(name) BETWEEN 1 AND 4096", name="ck_issue_universe_name"),
+        CheckConstraint(
+            "designation IS NULL OR length(designation) BETWEEN 1 AND 4096",
+            name="ck_issue_universe_designation",
+        ),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    position: Mapped[int]
+    name: Mapped[str] = mapped_column(String(4096))
+    designation: Mapped[str | None] = mapped_column(String(4096))
+
+
 class IssueSeriesGroup(Base, IdentityMixin, TimestampMixin):
     """An ordered ComicInfo label, not a series link or story arc membership."""
 
