@@ -139,6 +139,7 @@ async def compare_issue_sources(
                     profile,
                     member.values.issue_number_text,
                     before.series.values.year_start,
+                    store_date=member.values.store_date,
                 )
                 return True
             return (

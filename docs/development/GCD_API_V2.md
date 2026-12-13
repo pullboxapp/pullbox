@@ -37,6 +37,16 @@ lab qualification recorded under Verification And Manual Test.
   This is not a v2.0 release blocker. An arc detail's `stories[].issue` references
   are not a substitute for a verified issue catalog.
 
+For a reviewed **issue link** (not a Story Arc entry), GCD Local must verify
+the linked series is a completed standalone publication and the selected
+`[nn]` ID is its only canonical issue. The library must contain only #1.
+This works across formats, including omnibuses, without assigning a number
+to GCD or identifying the owned printing. If the series start years differ,
+the saved Store date must exactly match a confirmed GCD Local on-sale date
+in GCD's publication year. A cover year or a variant date alone cannot qualify.
+The same proof applies to GCD API choices, issue refresh and editor comparisons.
+Changing the Store date invalidates an outstanding unnumbered preview.
+
 With the flag enabled, Metadata settings offers a masked GCD API token field,
 explicit enable/disable, token removal, and revision-checked saves. Credentials
 use a production-only encrypted system setting saved with the source policy.

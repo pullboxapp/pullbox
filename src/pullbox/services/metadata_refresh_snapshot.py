@@ -201,6 +201,7 @@ async def fetch_metadata_snapshot(
                     candidate,
                     current.issue_number_text if current else None,
                     reviewed_issue_year,
+                    store_date=current.store_date if current else None,
                 )
                 # Assemble descriptive fields under the proven library designation.
                 # GCD supplied no number: never attribute the local #1 to the provider.

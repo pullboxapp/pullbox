@@ -4,19 +4,158 @@ import os
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import date
 
 import pytest
 from sqlalchemy import select
 
 from pullbox.models import Issue, Series
-from pullbox.models.issue import IssueStatus
+from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.series import SeriesType
 from tests.api.test_gcd_local import activate, gcd_dump
 from tests.api.test_metadata_sources_api import csrf
 from tests.api.test_series_metadata_links import confirmation
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 pytest_plugins = ["conftest_security"]
+
+
+@pytest.fixture
+async def omnibus(authenticated_client, sec_db, tmp_path, request):
+    """One issue, two printings and a series start before the actual release."""
+    path = gcd_dump(tmp_path / "gcd.db")
+    case = getattr(request, "param", None)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_series ADD COLUMN is_singleton INTEGER;
+            ALTER TABLE gcd_series ADD COLUMN publishing_format TEXT;
+            INSERT INTO gcd_series VALUES
+                (209077,'Dark Nights: Death Metal Omnibus','Dark Nights',2024,2024,1,1,1,0,0,1,'',1,
+                 'collected edition');
+            INSERT INTO gcd_issue VALUES
+                (2610396,209077,'[nn]','',1,0,NULL,'','2024-04-00','2024-02-20',992),
+                (2610895,209077,'[nn]','',2,0,2610396,'','2024-04-00','2024-02-20',992);
+        """)
+        if case != "old_dump":
+            db.execute("ALTER TABLE gcd_issue ADD COLUMN on_sale_date_uncertain INTEGER DEFAULT 0")
+        if case == "uncertain":
+            db.execute("UPDATE gcd_issue SET on_sale_date_uncertain=1")
+        if case == "different_year":
+            db.execute("UPDATE gcd_series SET year_began=2025 WHERE id=209077")
+        if case == "second_issue":
+            db.execute("UPDATE gcd_issue SET variant_of_id=NULL WHERE id=2610895")
+        if case == "not_singleton":
+            db.execute("UPDATE gcd_series SET is_singleton=0 WHERE id=209077")
+        if case == "ongoing":
+            db.execute("UPDATE gcd_series SET is_current=1 WHERE id=209077")
+    assert (await activate(authenticated_client, path)).status_code == 200
+    async with sec_db.begin() as session:
+        series = Series(
+            title="Dark Nights: Death Metal Omnibus",
+            sort_title="dark nights",
+            year_start=2023,
+            year_end=2024,
+            series_type=SeriesType.OMNIBUS,
+        )
+        session.add(series)
+        await session.flush()
+        session.add(
+            SeriesExternalIdentity(
+                series_id=series.id,
+                identity_namespace="gcd",
+                external_id="209077",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+        issue = Issue(
+            series_id=series.id,
+            issue_number=1,
+            issue_number_text="1",
+            issue_type=IssueType.HC,
+            release_date=date(2024, 2, 1),
+            store_date=date(2024, 2, 20),
+        )
+        session.add(issue)
+        await session.flush()
+        return issue.id
+
+
+async def _preview_omnibus(client, issue, source="gcd_local", identifier="2610396"):
+    return await client.post(
+        f"/api/v1/issues/{issue}/metadata-links/preview",
+        json={"source": source, "external_id": identifier},
+        headers=csrf(client),
+    )
+
+
+async def test_unnumbered_omnibus_uses_exact_sale_date_through_refresh(
+    authenticated_client, sec_db, omnibus
+):
+    client = authenticated_client
+    base = f"/api/v1/issues/{omnibus}"
+    result = await _preview_omnibus(client, omnibus)
+    assert result.status_code == 200, result.text
+    receipt = await client.post(
+        base + "/metadata-links/confirm", json=confirmation(result.json()), headers=csrf(client)
+    )
+    assert receipt.status_code == 200, receipt.text
+    compared = await client.get(base + "/metadata-editor/sources")
+    assert compared.status_code == 200
+    assert compared.json()["sources"][0]["values"]["store_date"] == "2024-02-20"
+    refreshed = await client.post(base + "/refresh-metadata", headers=csrf(client))
+    assert refreshed.status_code == 200, refreshed.text
+    async with sec_db() as session:
+        issue = await session.get(Issue, omnibus)
+        assert (issue.issue_number_text, issue.page_count, issue.store_date) == (
+            "1",
+            992,
+            date(2024, 2, 20),
+        )
+        assert (await session.get(Series, issue.series_id)).year_start == 2023
+        assert (await session.scalar(select(IssueExternalIdentity))).external_id == "2610396"
+
+
+@pytest.mark.parametrize(
+    "omnibus",
+    ["uncertain", "old_dump", "different_year", "second_issue", "not_singleton", "ongoing"],
+    indirect=True,
+)
+async def test_unnumbered_omnibus_date_cannot_replace_standalone_proof(
+    authenticated_client, omnibus
+):
+    result = await _preview_omnibus(authenticated_client, omnibus)
+    assert result.status_code == 409, result.text
+
+
+@pytest.mark.parametrize("store_date", [None, date(2024, 2, 21)])
+async def test_unnumbered_omnibus_needs_more_than_cover_or_end_year(
+    authenticated_client, sec_db, omnibus, store_date
+):
+    async with sec_db.begin() as session:
+        (await session.get(Issue, omnibus)).store_date = store_date
+    result = await _preview_omnibus(authenticated_client, omnibus)
+    assert result.status_code == 409, result.text
+    assert "Store date" in result.json()["detail"]
+
+
+async def test_unnumbered_omnibus_rechecks_sale_date_on_confirmation(
+    authenticated_client, sec_db, omnibus
+):
+    client = authenticated_client
+    preview = await _preview_omnibus(client, omnibus)
+    assert preview.status_code == 200, preview.text
+    async with sec_db.begin() as session:
+        (await session.get(Issue, omnibus)).store_date = date(2024, 2, 21)
+    result = await client.post(
+        f"/api/v1/issues/{omnibus}/metadata-links/confirm",
+        json=confirmation(preview.json()),
+        headers=csrf(client),
+    )
+    assert result.status_code == 409, result.text
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
 @pytest.fixture
@@ -176,11 +315,7 @@ async def test_confirm_rejects_changed_one_shot_evidence(
         assert await session.scalar(select(IssueExternalIdentity)) is None
 
 
-@pytest.mark.parametrize("civil_war", ["one-shot; giveaway", "graphic novel"], indirect=True)
-@pytest.mark.parametrize("identifier", [300965, 300966])
-async def test_gcd_api_requires_exact_local_standalone_member(
-    authenticated_client, sec_app, monkeypatch, civil_war, identifier
-):
+async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale=""):
     import httpx
 
     from pullbox.api.deps import get_settings_dep
@@ -189,7 +324,6 @@ async def test_gcd_api_requires_exact_local_standalone_member(
     from tests.api.test_metadata_sources_api import policy
     from tests.unit.test_gcd_api_v2 import TOKEN, issue_row, source
 
-    client = authenticated_client
     settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
     sec_app.dependency_overrides[get_settings_dep] = lambda: settings
     saved = await client.put(
@@ -202,10 +336,44 @@ async def test_gcd_api_requires_exact_local_standalone_member(
     def handle(request):
         assert request.url.path == f"/api/v2/issues/{identifier}/"
         row = issue_row(identifier, "[nn]")
-        row["series"] = {"id": 18798}
+        row["series"] = {"id": parent}
+        row["on_sale_date"] = sale
         return httpx.Response(200, json=row)
 
     monkeypatch.setattr(sources, "GcdApiV2Source", lambda credential: source(handle))
+
+
+@pytest.mark.parametrize(
+    "identifier,sale,expected",
+    [
+        (2610396, "2024-02-20", 200),
+        (2610396, "2024-02-21", 409),
+        (2610895, "2024-02-20", 409),
+    ],
+)
+async def test_unnumbered_omnibus_api_requires_canonical_issue_and_consistent_dates(
+    authenticated_client, sec_app, monkeypatch, omnibus, identifier, sale, expected
+):
+    client = authenticated_client
+    await _stub_api(client, sec_app, monkeypatch, identifier, 209077, sale)
+    result = await _preview_omnibus(client, omnibus, "gcd_api_v2", str(identifier))
+    assert result.status_code == expected, result.text
+    if expected == 200:
+        confirmed = await client.post(
+            f"/api/v1/issues/{omnibus}/metadata-links/confirm",
+            json=confirmation(result.json()),
+            headers=csrf(client),
+        )
+        assert confirmed.status_code == 200, confirmed.text
+
+
+@pytest.mark.parametrize("civil_war", ["one-shot; giveaway", "graphic novel"], indirect=True)
+@pytest.mark.parametrize("identifier", [300965, 300966])
+async def test_gcd_api_requires_exact_local_standalone_member(
+    authenticated_client, sec_app, monkeypatch, civil_war, identifier
+):
+    client = authenticated_client
+    await _stub_api(client, sec_app, monkeypatch, identifier, 18798)
     base = f"/api/v1/issues/{civil_war}/metadata-links"
     result = await client.post(
         base + "/preview",

@@ -189,19 +189,22 @@ class GcdLocalSource:
         """Require explicit one-shot format and one canonical issue in the linked volume."""
         return await self._standalone_issue(series_id, year, require_one_shot=True)
 
-    async def unnumbered_issue_id(self, series_id: str, year: int) -> str | None:
+    async def unnumbered_issue_id(
+        self, series_id: str, year: int, *, store_date: date | None = None
+    ) -> str | None:
         """A standalone publication need not be marketed as a one-shot to link its issue."""
-        member = await self._standalone_issue(series_id, year, require_one_shot=False)
+        member = await self._standalone_issue(
+            series_id, year, require_one_shot=False, store_date=store_date
+        )
         return member[0] if member and member[1] == "[nn]" else None
 
     async def _standalone_issue(
-        self, series_id: str, year: int, *, require_one_shot: bool
+        self, series_id: str, year: int, *, require_one_shot: bool, store_date: date | None = None
     ) -> tuple[str, str] | None:
 
         def read(db: sqlite3.Connection) -> tuple[str, str] | None:
             query = series_query().where(
                 SERIES.c.id == series_id,
-                SERIES.c.year_began == year,
                 SERIES.c.is_current == 0,
                 column("is_singleton") == 1,
             )
@@ -217,7 +220,27 @@ class GcdLocalSource:
                 formats = publication.casefold().split(";")
                 if not any(term.strip() in {"one-shot", "one shot"} for term in formats):
                     return None
-            issues = rows(db, issue_query().where(ISSUE.c.series_id == series_id).limit(2))
+            members = issue_query().where(ISSUE.c.series_id == series_id).limit(2)
+            if matches[0]["year_began"] != year:
+                # A volume may be announced before publication. Only an exact, certain
+                # on-sale date can bridge the years for an issue link, never a download.
+                if (
+                    require_one_shot
+                    or store_date is None
+                    or store_date.year != matches[0]["year_began"]
+                ):
+                    return None
+                columns = {
+                    r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")
+                }
+                if "on_sale_date_uncertain" not in columns:
+                    return None
+                members = members.where(
+                    ISSUE.c.on_sale_date == store_date.isoformat(),
+                    literal_column("gcd_issue.on_sale_date_uncertain") == 0,
+                    ISSUE.c.variant_of_id.is_(None),
+                )
+            issues = rows(db, members)
             if len(issues) != 1:
                 return None
             return str(issues[0]["id"]), str(issues[0]["number"])

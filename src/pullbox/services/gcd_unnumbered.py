@@ -1,5 +1,7 @@
 """Exact standalone evidence for GCD's unnumbered designation, never a number alias."""
 
+from datetime import date
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,11 +61,17 @@ async def verify_unnumbered_issue(
     candidate: ProviderIssueRead,
     local_number: str | None,
     series_year: int | None,
+    *,
+    store_date: date | None,
 ) -> None:
     catalog = _catalog(registry)
     if is_gcd_unnumbered(candidate) and local_number == "1" and series_year is not None:
         try:
-            member_id = await catalog.unnumbered_issue_id(candidate.series_external_id, series_year)
+            member_id = await catalog.unnumbered_issue_id(
+                candidate.series_external_id,
+                series_year,
+                store_date=store_date if candidate.store_date in (None, store_date) else None,
+            )
         except MetadataSourceError as exc:
             raise ValueError(
                 "GCD Local could not verify this issue. Check the catalog in Metadata settings."
@@ -72,6 +80,7 @@ async def verify_unnumbered_issue(
             return
     raise ValueError(
         "GCD lists this issue as unnumbered. To link it to library #1, GCD Local must "
-        "identify the linked series as a standalone publication for that year and "
-        "list this exact issue as its only issue. Check the series link and year."
+        "verify the linked series as a standalone publication with this exact issue as its "
+        "only base issue. Check the series link and year. If the years differ, the issue's "
+        "Store date must match GCD Local's confirmed on-sale date in the GCD publication year."
     )

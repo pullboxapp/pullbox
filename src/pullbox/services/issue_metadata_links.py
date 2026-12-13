@@ -3,7 +3,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -71,6 +71,7 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS, link_review_fa
 class IssueLinkContext:
     current: IssueLinkCurrent
     series_year: int | None
+    store_date: date | None
     parents: tuple[tuple[ExternalIdentityRef, State | None, int], ...]
     other_claims: tuple[tuple[str, str, str, int], ...]
 
@@ -112,6 +113,7 @@ def _context_from_state(state: SeriesRefreshState, source: MetadataSource) -> Is
             else None,
         ),
         state.series.values.year_start,
+        issue.values.store_date,
         state.series.claims,
         claims,
     )
@@ -140,7 +142,11 @@ def _revision(
         "revision": revision,
     }
     if proof is not None:
-        payload["unnumbered_one_shot"] = (context.series_year, proof)
+        payload["unnumbered_one_shot"] = (
+            context.series_year,
+            context.store_date.isoformat() if context.store_date else None,
+            proof,
+        )
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -272,7 +278,11 @@ async def preview_issue_link(
     proof = None
     if unnumbered:
         await verify_unnumbered_issue(
-            registry, candidate, context.current.issue_number_text, context.series_year
+            registry,
+            candidate,
+            context.current.issue_number_text,
+            context.series_year,
+            store_date=context.store_date,
         )
         proof = proof_token(registry)
     if any(
