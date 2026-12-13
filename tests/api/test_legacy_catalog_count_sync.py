@@ -1,0 +1,305 @@
+"""A managed import can prove ownership of an older ComicInfo count."""
+
+import os
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from uuid import uuid4
+from zipfile import ZipFile
+
+import pytest
+from defusedxml.ElementTree import fromstring
+from sqlalchemy import select
+
+from pullbox.core.library_file_ownership import build_managed_placement_signature
+from pullbox.models import Issue, LibraryFile, Series
+from pullbox.models.config import SystemConfig
+from pullbox.models.import_job import ImportedFile, ImportedSeries, ImportJob, ImportJobAction
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    IssueIdentityEvent,
+    SeriesExternalIdentity,
+)
+from pullbox.models.series import IssueCatalogState
+from pullbox.services import issue_file_metadata
+from pullbox.services.archive_metadata_publication import ArchivePublicationError
+from pullbox.services.import_file_edit_history import EDIT_KEY
+from pullbox.services.issue_library_editor import issue_editor_state
+from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.metadata_series_refresh import _with_derived
+from pullbox.services.metadata_sync import inspect_issue_sync
+from tests.api.test_automatic_metadata_sync import refresh as refresh
+from tests.api.test_issue_archive_metadata import sec_db as sec_db
+from tests.api.test_series_metadata_propagation import queue as queue
+from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
+
+pytest_plugins = ["conftest_security"]
+
+
+@asynccontextmanager
+async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=False):
+    async with prepared(factory, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        fid = plan.target.binding.library_file_id
+        old_id = None if provisional else 400
+        with ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", b"page bytes")
+            archive.writestr(
+                "ComicInfo.xml",
+                f"<ComicInfo><Number>50-X</Number><Count>{count}</Count></ComicInfo>",
+            )
+            if paired:
+                archive.writestr(
+                    "MetronInfo.xml",
+                    "<MetronInfo><Series><Name>Example</Name><IssueCount>1</IssueCount>"
+                    "</Series><Number>50-X</Number></MetronInfo>",
+                )
+        signature = build_managed_placement_signature(path)
+        async with factory.begin() as session:
+            file = await session.get(LibraryFile, fid)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            file.source_signature = signature
+            file.naming_snapshot = {
+                "series": {"id": sid, "comicvine_id": 300, "library_root_id": file.library_root_id},
+                "issue": {"id": iid, "comicvine_id": old_id, "issue_number_text": "50-X"},
+                "target_path": str(path),
+            }
+            series = await session.get(Series, sid)
+            series.comicvine_id = 300
+            series.issue_catalog_state = IssueCatalogState.COMPLETE
+            series.issue_count = 2
+            (await session.get(Issue, iid)).comicvine_id = 400
+            claim = dict(
+                identity_namespace="comicvine",
+                verification_state="verified",
+                evidence_kind="legacy_backfill",
+            )
+            session.add(SeriesExternalIdentity(series_id=sid, external_id="300", **claim))
+            session.add(IssueExternalIdentity(issue_id=iid, external_id="400", **claim))
+            session.add(
+                IssueIdentityEvent(
+                    issue_id=iid,
+                    external_id="400",
+                    event_key="a" * 64,
+                    request_fingerprint="b" * 64,
+                    request_json="{}",
+                    **claim,
+                )
+            )
+            sibling = Issue(series_id=sid, issue_number=51, issue_number_text="51")
+            job = ImportJob(
+                source_path="/incoming",
+                source_type="FILESYSTEM",
+                status="COMPLETED",
+                update_embedded_comicinfo_from_match=True,
+            )
+            session.add_all(
+                [
+                    sibling,
+                    job,
+                    SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"),
+                ]
+            )
+            await session.flush()
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=sibling.id,
+                    identity_namespace="metron",
+                    external_id="43",
+                    verification_state="verified",
+                    evidence_kind="provider_result",
+                )
+            )
+            group = ImportedSeries(
+                import_job_id=job.id,
+                series_id=sid,
+                status="IMPORTED",
+                raw_series_name="Example",
+                cv_id=300,
+            )
+            session.add(group)
+            await session.flush()
+            imported = ImportedFile(
+                import_job_id=job.id,
+                import_series_id=group.id,
+                file_format="cbz",
+                file_path="/incoming/example.cbz",
+                file_name=path.name,
+                status="IMPORTED",
+                issue_number_raw="50-X",
+                matched_issue_id=iid,
+                library_file_id=fid,
+                matched_issue_cv_id=old_id,
+                comicvine_issue_id=old_id,
+                match_method="import_reconcile_provisional_issue"
+                if provisional
+                else "comicvine_id",
+                diagnostics={"kind": "provider_missing_issue_placeholder"}
+                if provisional
+                else {
+                    "comicinfo_enrichment": {
+                        "status": "complete",
+                        "issue_id": iid,
+                        "issue_cv_id": 400,
+                        "library_file_id": fid,
+                    }
+                },
+            )
+            session.add(imported)
+            await session.flush()
+            session.add(
+                ImportJobAction(
+                    import_job_id=job.id,
+                    sequence_no=1,
+                    phase="import",
+                    action_type="library_file_registered",
+                    payload={
+                        "library_file_id": fid,
+                        "imported_file_id": imported.id,
+                        "destination_signature": signature,
+                        "destination_path": str(path),
+                        "storage_mode": "managed",
+                        "transfer_method": "copy",
+                        "converted": False,
+                        "embedded_comicinfo_updated": True,
+                        "embedded_comicinfo_enrichment_deferred": not provisional,
+                    },
+                )
+            )
+            await session.flush()
+            parent = (await issue_editor_state(session, iid)).series
+            baseline = plan.series.model_copy(update={"identities": parent.identities})
+            snapshot = _with_derived(baseline, "issue_count", 2, datetime.now(UTC))
+            await save_metadata_baselines(session, [MetadataBaselineWrite(sid, snapshot)])
+        yield path, sid, iid
+
+
+@pytest.mark.parametrize("provisional", [True, False])
+async def test_verified_legacy_copy_advances_count_once(sec_db, tmp_path, refresh, provisional):
+    async with legacy_copy(sec_db, tmp_path, provisional=provisional) as (path, sid, iid):
+        async with sec_db() as session:
+            result = await inspect_issue_sync(session, iid)
+            assert not result.preview.conflicts
+            assert result.previous_catalog_count == 1
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        async with sec_db() as session:
+            imported = await session.scalar(select(ImportedFile))
+            assert imported.diagnostics[EDIT_KEY]["library_file_id"] == imported.library_file_id
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("Count") == "2"
+            assert fromstring(archive.read("MetronInfo.xml")).findtext("Series/IssueCount") == "2"
+        done = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert done == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "content",
+        "registration",
+        "relinked",
+        "renumbered",
+        "incomplete",
+        "not_written",
+        "pending",
+        "duplicate",
+        "higher",
+        "paired",
+        "edited",
+        "converted",
+    ],
+)
+async def test_legacy_copy_with_uncertain_history_keeps_review(sec_db, tmp_path, refresh, case):
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        provisional=case != "pending",
+        count=3 if case == "higher" else 1,
+        paired=case == "paired",
+    ) as (path, sid, iid):
+        async with sec_db.begin() as session:
+            action = await session.scalar(select(ImportJobAction))
+            imported = await session.scalar(select(ImportedFile))
+            if case == "content":
+                info = path.stat()
+                with ZipFile(path) as source:
+                    xml = source.read("ComicInfo.xml")
+                with ZipFile(path, "w") as archive:
+                    archive.writestr("page.jpg", b"page edits")
+                    archive.writestr("ComicInfo.xml", xml)
+                assert path.stat().st_size == info.st_size
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            elif case == "registration":
+                action.payload = dict(action.payload, imported_file_id=999)
+            elif case == "relinked":
+                (await session.scalar(select(IssueIdentityEvent))).external_id = "401"
+            elif case == "renumbered":
+                imported.issue_number_raw = "49"
+            elif case == "incomplete":
+                (await session.get(Series, sid)).issue_catalog_state = IssueCatalogState.PARTIAL
+            elif case == "not_written":
+                action.payload = dict(action.payload, embedded_comicinfo_updated=False)
+            elif case == "converted":
+                action.payload = dict(action.payload, converted=True)
+            elif case == "pending":
+                imported.diagnostics = {"comicinfo_enrichment": {"status": "pending"}}
+            elif case == "edited":
+                imported.diagnostics = {**imported.diagnostics, EDIT_KEY: {"schema_version": 1}}
+            elif case == "duplicate":
+                session.add(
+                    ImportJobAction(
+                        import_job_id=action.import_job_id,
+                        sequence_no=2,
+                        phase="import",
+                        action_type=action.action_type,
+                        payload=action.payload,
+                    )
+                )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        async with sec_db() as session:
+            result = await inspect_issue_sync(session, iid)
+            assert any(c.key == "series.issue_count" for c in result.preview.conflicts)
+        assert (await refresh(sid))["counts"] == {"attention": 1}
+        assert before == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+async def test_registration_rechecked_before_replacement(sec_db, tmp_path, monkeypatch):
+    async with legacy_copy(sec_db, tmp_path) as (path, _, iid):
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        async with sec_db() as session:
+            result = await issue_file_metadata.prepare_file_metadata(
+                session, iid, check_catalog_count=True
+            )
+        assert result.previous_catalog_count == 1
+        publish = issue_file_metadata.publish_archive_publication
+        reached = False
+
+        async def invalidate_after_staging(session, operation):
+            nonlocal reached
+            async with sec_db.begin() as writer:
+                action = await writer.scalar(select(ImportJobAction))
+                action.payload = dict(action.payload, embedded_comicinfo_updated=False)
+            reached = True
+            return await publish(session, operation)
+
+        monkeypatch.setattr(
+            issue_file_metadata, "publish_archive_publication", invalidate_after_staging
+        )
+        with pytest.raises(ArchivePublicationError, match="approval_changed"):
+            await issue_file_metadata.write_file_metadata(
+                sec_db,
+                iid,
+                result.preview.review_key,
+                uuid4(),
+                limit=1000000,
+                automatic_pair=True,
+                check_control=no_control,
+                progress=no_progress,
+            )
+        assert reached
+        assert before == (path.read_bytes(), path.stat().st_mtime_ns)

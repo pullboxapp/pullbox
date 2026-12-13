@@ -18,6 +18,7 @@ from pullbox.services.archive_metadata_publication import (
     _receipt,
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+from pullbox.services.legacy_import_count import legacy_import_digest
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
 COUNT_PATHS = frozenset({"ComicInfo/Count[1]", "MetronInfo/Series[1]/IssueCount[1]"})
@@ -78,8 +79,13 @@ async def complete_count(session: AsyncSession, parent: RefreshEntityState) -> b
 
 
 async def previous_output(
-    session: AsyncSession, target: ArchiveMetadataTarget, previous: int
+    session: AsyncSession,
+    target: ArchiveMetadataTarget,
+    previous: int,
+    *,
+    paired: bool | None = None,
 ) -> str | None:
+    """Inspect only the source's proof type; at publication recheck by exact source hash."""
     binding = target.binding
     parent = binding.metadata.series
     issue = binding.metadata.issues[0]
@@ -98,6 +104,12 @@ async def previous_output(
         )
     ).first()
     if not row:
+        if paired is not True:
+            digest = await legacy_import_digest(session, target)
+            if digest and await complete_count(session, parent):
+                return digest
+        return None
+    if paired is False:
         return None
     try:
         plan = _receipt(row[0]).plan
@@ -173,7 +185,12 @@ async def inspect_count(
     """Return (disagrees, proven previous count). Never infer ownership from XML."""
     import asyncio
 
-    if not files.comicinfo.payload or not files.metroninfo.payload:
+    if not files.comicinfo.payload:
+        return False, None
+    paired = bool(files.metroninfo.payload)
+    if not paired and (
+        files.comicinfo.diagnostics or files.metroninfo.entry_count or files.metroninfo.diagnostics
+    ):
         return False, None
     metadata = target.binding.metadata
     archive = await asyncio.to_thread(
@@ -184,9 +201,9 @@ async def inspect_count(
     current = metadata.series.values.issue_count
     if ci in (None, current) and mi in (None, current):
         return False, None
-    if not ci or ci != mi or not current or ci >= current:
+    if not ci or (paired and ci != mi) or not current or ci >= current:
         return True, None
-    digest = await previous_output(session, target, ci)
+    digest = await previous_output(session, target, ci, paired=paired)
     await session.commit()
     if (
         digest

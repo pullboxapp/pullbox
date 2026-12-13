@@ -469,7 +469,8 @@ async def prepare_file_metadata(
         previous_count = None
         count_review = False
         managed = isinstance(editor, ManagedIssueReview) and editor.library_revision
-        if (
+        # An unpaired projection must fall back to full pair review. Hash only on that pass.
+        if (propagation_fields is None or files.metroninfo.payload) and (
             check_catalog_count
             or managed
             or (propagation_fields and "issue_count" in propagation_fields)
