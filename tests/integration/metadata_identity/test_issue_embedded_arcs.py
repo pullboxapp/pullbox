@@ -5,20 +5,115 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 
 from pullbox.models.story_arc import IssueStoryArc, StoryArc
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import save_issue_library
+from pullbox.services.metadata_series_refresh import refresh_series_from_sources
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_issue_metadata_editor import (
     edit,
     no_control,
     no_progress,
 )
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
+from tests.integration.metadata_identity.test_series_adoption import (
+    configured_sources,  # noqa: F401
+)
+from tests.integration.metadata_identity.test_series_refresh import (
+    RefreshAdapter,
+    refresh_registry,
+    seed,
+)
+
+
+async def stored_arcs(factory, issue):
+    async with factory() as session:
+        return (
+            await session.execute(
+                text(
+                    "SELECT position,name,arc_position FROM issue_arc_references "
+                    "WHERE issue_id=:id ORDER BY position"
+                ),
+                {"id": issue},
+            )
+        ).all()
+
+
+async def test_embedded_arc_order_is_not_the_chapter_position(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    series, issue, data = await seed(factory)
+    initial = await read(factory, issue)
+    pairs = [dict(name="Main", position=None), dict(name="Event", position=9999999999)]
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue,
+            review(initial, story_arcs=dict(source="custom", value=pairs, protect=False)),
+        )
+    assert await stored_arcs(factory, issue) == [(0, "Main", None), (1, "Event", 9999999999)]
+    pairs.reverse()
+    pairs[0]["position"] = 4
+    current = await read(factory, issue)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue,
+            review(current, story_arcs=dict(source="custom", value=pairs, protect=True)),
+        )
+        assert not await session.scalar(
+            select(IssueStoryArc.issue_id).where(IssueStoryArc.issue_id == issue)
+        )
+    async with factory() as session:
+        assert await refresh_series_from_sources(
+            session, series, registry=refresh_registry(RefreshAdapter(data))
+        )
+        await session.commit()
+    saved = await read(factory, issue)
+    assert saved.structured["story_arcs"] == pairs
+    assert "story_arcs" in saved.protected_fields
+    assert await stored_arcs(factory, issue) == [(0, "Event", 4), (1, "Main", None)]
+    with pytest.raises(IntegrityError):
+        async with factory.begin() as session:
+            await session.execute(
+                text("UPDATE issue_arc_references SET arc_position=0 WHERE issue_id=:id"),
+                {"id": issue},
+            )
+    async with factory.begin() as session:
+        await save_issue_library(
+            session, issue, review(saved, story_arcs=dict(source="clear", protect=True))
+        )
+    assert await stored_arcs(factory, issue) == []
+    cleared = await read(factory, issue)
+    assert "story_arcs" not in cleared.structured and "story_arcs" in cleared.protected_fields
+
+
+async def test_changed_arc_position_does_not_silently_overwrite_review(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    _, issue, _ = await seed(factory)
+    initial = await read(factory, issue)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue,
+            review(
+                initial,
+                story_arcs=dict(
+                    source="custom", value=[dict(name="Event", position=3)], protect=False
+                ),
+            ),
+        )
+        await session.execute(
+            text("UPDATE issue_arc_references SET arc_position=2 WHERE issue_id=:id"), {"id": issue}
+        )
+    with pytest.raises(ValueError, match="Embedded story arcs changed"):
+        await read(factory, issue)
 
 
 async def test_edit_arc_pairs_preserves_ids_pages_and_tracked_order(identity_probe_db, tmp_path):
@@ -52,6 +147,7 @@ async def test_edit_arc_pairs_preserves_ids_pages_and_tracked_order(identity_pro
         assert (await preview(factory, issue, custom)).ready
         assert path.read_bytes() == original
         await edit(factory, issue, custom)
+        assert await stored_arcs(factory, issue) == [(0, "Keep", 3), (1, "New | Side story", None)]
         with ZipFile(path) as z:
             ci = ET.fromstring(z.read("ComicInfo.xml"))
             mi = ET.fromstring(z.read("MetronInfo.xml"))

@@ -337,6 +337,32 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     expect(dialog).not_to_be_visible()
 
 
+def test_embedded_arcs_reopen_with_optional_positions_and_lock(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
+    edit.click()
+    extra.click()
+    first = dialog.get_by_label("Arc name 1", exact=True)
+    first.fill("Main event")
+    dialog.get_by_label("Arc position 1", exact=True).fill("14")
+    dialog.get_by_role("button", name="Add arc entry", exact=True).click()
+    second = dialog.get_by_label("Arc name 2", exact=True)
+    second.fill("Side story")
+    dialog.get_by_role("button", name="Protect Embedded story arcs from refresh").click()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    extra.click()
+    expect(first).to_have_value("Main event")
+    expect(first).to_be_disabled()
+    expect(dialog.get_by_label("Arc position 1", exact=True)).to_have_value("14")
+    expect(second).to_have_value("Side story")
+    expect(dialog.get_by_label("Arc position 2", exact=True)).to_have_value("")
+
+
 def test_issue_primary_link_follows_url_and_can_be_unset(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

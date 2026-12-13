@@ -356,6 +356,16 @@ observation does not create rows. The migration validates links without
 fetching them, rejects invalid accepted lists without printing URLs, and
 does not open archives or change provider identities.
 
+### M2 embedded story arcs
+
+Migration `j3f4012789ab` projects accepted issue tags into
+`issue_arc_references`. The zero-based list position is separate from the
+optional positive `arc_position` of that comic within the named arc. A blank
+position remains unknown. Preserve the list's provenance and refresh lock
+in the baseline, including a protected clear. Do not infer a provider ID,
+create a tracked Story Arc, or change chapter order from a name. The upgrade
+does not open archives or copy unreviewed file observations.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

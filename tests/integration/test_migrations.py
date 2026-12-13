@@ -372,6 +372,95 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_issue_arc_reference_upgrade_preserves_order_not_membership(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "i2e3f016789a")
+    engine = create_engine(sync_url)
+    try:
+        saved = []
+        with engine.begin() as db:
+            for i, mode in enumerate(
+                ("user_override", "provider_managed", "embedded_documents", "user_override")
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"arc-tags{i}")
+                pairs = [dict(name="Event", position=9999999999), dict(name="Side story")]
+                payload = json.dumps(
+                    {
+                        "values": {"story_arcs": pairs if i < 3 else None},
+                        "origins": [
+                            {"field": "story_arcs", mode: ["MetronInfo.xml"] if i == 2 else True}
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,3,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+                saved.append((issue, 3, payload))
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT issue_id,position,name,arc_position FROM issue_arc_references "
+                    "ORDER BY issue_id,position"
+                )
+            ).all() == [
+                (saved[0][0], 0, "Event", 9999999999),
+                (saved[0][0], 1, "Side story", None),
+                (saved[1][0], 0, "Event", 9999999999),
+                (saved[1][0], 1, "Side story", None),
+            ]
+            assert (
+                db.execute(
+                    text(
+                        "SELECT issue_id,revision,snapshot_json "
+                        "FROM issue_metadata_baselines ORDER BY issue_id"
+                    )
+                ).all()
+                == saved
+            )
+            assert not db.scalar(text("SELECT count(*) FROM issue_story_arcs"))
+            assert not db.scalar(text("SELECT count(*) FROM story_arcs"))
+        with pytest.raises(RuntimeError, match="arc references"):
+            command.downgrade(cfg, "i2e3f016789a")
+    finally:
+        engine.dispose()
+
+
+def test_issue_arc_reference_upgrade_rejects_duplicates_atomically(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "i2e3f016789a")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="bad-arc-ref")
+            payload = json.dumps(
+                {
+                    "values": {"story_arcs": [dict(name="Same"), dict(name="same")]},
+                    "origins": [dict(field="story_arcs", user_override=True)],
+                }
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,1,:payload)"
+                ),
+                {"id": issue, "payload": payload},
+            )
+        with pytest.raises(ValueError, match="arc references"):
+            command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "i2e3f016789a"
+            assert not db.scalar(
+                text("SELECT count(*) FROM sqlite_schema WHERE name='issue_arc_references'")
+            )
+    finally:
+        engine.dispose()
+
+
 def test_issue_link_upgrade_keeps_only_accepted_references_and_primary(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "h1d2ef056789")
@@ -2747,7 +2836,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["i2e3f016789a"]
+        assert script.get_heads() == ["j3f4012789ab"]
+        assert script.get_revision("j3f4012789ab").down_revision == "i2e3f016789a"
         assert script.get_revision("i2e3f016789a").down_revision == "h1d2ef056789"
         assert script.get_revision("h1d2ef056789").down_revision == "g0c1def45678"
         assert script.get_revision("g0c1def45678").down_revision == "f9b0cdef3456"

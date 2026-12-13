@@ -54,6 +54,7 @@ from pullbox.models.indexer import IndexerConfig, IndexerSource, IndexerType
 from pullbox.models.issue import (
     Issue,
     IssueAppearance,
+    IssueArcReference,
     IssueCoverBrand,
     IssueLabel,
     IssueLabelName,
@@ -202,6 +203,7 @@ __all__ = [
     "IndexerType",
     "Issue",
     "IssueAppearance",
+    "IssueArcReference",
     "IssueCatalogState",
     "IssueCoverBrand",
     "IssueCreator",

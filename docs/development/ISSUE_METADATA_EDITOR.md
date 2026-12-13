@@ -355,6 +355,12 @@ distinction for this issue even if only one story remains or the list is
 cleared. It does not approve a different ComicInfo issue title, change the
 pages, or qualify a story-only extract as complete.
 
+**Embedded story arcs** are descriptive tags on this issue, not tracked
+reading lists. For example, an issue can be chapter 14 of one arc and have
+no known position in another. The library retains the order of the names
+and each optional position independently. Locking or clearing this field
+does not change any tracked chapters.
+
 ComicInfo uses one comma-separated list of arc names and one of positions. If
 any position is unknown, Pullbox writes the names but omits the ComicInfo
 position list; MetronInfo retains each known position on the correct arc.

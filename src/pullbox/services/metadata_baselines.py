@@ -31,6 +31,11 @@ from pullbox.services.metadata_issue_appearances import (
     accepted_appearances,
     write_appearances,
 )
+from pullbox.services.metadata_issue_arc_references import (
+    ArcReferences,
+    accepted_arc_references,
+    write_arc_references,
+)
 from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, write_issue_labels
 from pullbox.services.metadata_issue_references import (
     References,
@@ -282,6 +287,7 @@ async def _save_group(
     label_changes: dict[tuple[int, str], tuple[str, ...]] = {}
     appearance_changes: AppearanceLists = {}
     universe_changes: dict[int, UniversePairs] = {}
+    arc_changes: dict[int, ArcReferences] = {}
     reference_changes: dict[int, References] = {}
     imprint_changes: dict[int, str | None] = {}
     for item, payload in group:
@@ -309,6 +315,7 @@ async def _save_group(
                     *LABEL_FIELDS,
                     *APPEARANCE_FIELDS,
                     "universes",
+                    "story_arcs",
                     "web_links",
                 )
             ):
@@ -337,6 +344,9 @@ async def _save_group(
             universes = accepted_universes(item.snapshot)
             if universes != accepted_universes(previous):
                 universe_changes[item.local_id] = universes
+            arcs = accepted_arc_references(item.snapshot)
+            if arcs != accepted_arc_references(previous):
+                arc_changes[item.local_id] = arcs
             references = accepted_references(item.snapshot)
             if references != accepted_references(previous):
                 reference_changes[item.local_id] = references
@@ -367,5 +377,6 @@ async def _save_group(
     await write_issue_labels(session, label_changes)
     await write_appearances(session, appearance_changes)
     await write_universes(session, universe_changes)
+    await write_arc_references(session, arc_changes)
     await write_references(session, reference_changes)
     return results

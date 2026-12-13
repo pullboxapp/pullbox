@@ -7,6 +7,7 @@ from datetime import date  # noqa: TC003 - SQLAlchemy needs this at runtime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -180,6 +181,26 @@ class IssueAppearance(Base, IdentityMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(255))
     source: Mapped[str | None] = mapped_column(String(32))
     resource_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class IssueArcReference(Base, IdentityMixin, TimestampMixin):
+    """An issue's descriptive arc tag, independent of tracked Story Arc membership."""
+
+    __tablename__ = "issue_arc_references"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "position", name="uq_issue_arc_ref_position"),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_arc_ref_position"),
+        CheckConstraint("length(name) BETWEEN 1 AND 500", name="ck_issue_arc_ref_name"),
+        CheckConstraint(
+            "arc_position IS NULL OR arc_position BETWEEN 1 AND 9999999999",
+            name="ck_issue_arc_ref_chapter",
+        ),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    position: Mapped[int]
+    name: Mapped[str] = mapped_column(String(500))
+    arc_position: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class IssueReferenceLink(Base, IdentityMixin, TimestampMixin):
