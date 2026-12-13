@@ -39,6 +39,7 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
             "foc_date",
             "cover_type",
             "printing",
+            "edition_format",
             "distributor_sku",
             "genres",
             "tags",

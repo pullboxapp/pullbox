@@ -778,6 +778,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     values = {
         "Cover prices": "US 3.99 USD\n4.99 CAD",
         "Variant name": "Cover B",
+        "Edition format": "Trade paperback",
         "Cover type": "Foil",
         "Printing": "002",
         "Distributor SKU": "001a-A/13",
@@ -789,6 +790,7 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         dialog.get_by_label("New " + name, exact=True).fill(value)
     dialog.get_by_role("button", name="Protect UPC from refresh").click()
     dialog.get_by_role("button", name="Protect Printing from refresh").click()
+    dialog.get_by_role("button", name="Protect Edition format from refresh").click()
     dialog.get_by_role("button", name="Protect Distributor SKU from refresh").click()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
@@ -797,6 +799,8 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
         expect(dialog.get_by_label("New " + name, exact=True)).to_have_value(value)
     expect(dialog.get_by_label("New UPC", exact=True)).to_be_disabled()
     expect(dialog.get_by_label("New Printing", exact=True)).to_be_disabled()
+    expect(dialog.get_by_label("New Edition format", exact=True)).to_be_disabled()
+    dialog.get_by_role("button", name="Protect Edition format from refresh").click()
     expect(dialog.get_by_label("New Distributor SKU", exact=True)).to_be_disabled()
     dialog.get_by_role("button", name="Protect Distributor SKU from refresh").click()
     expect(dialog.get_by_label("New Variant name", exact=True)).to_be_enabled()
@@ -809,7 +813,12 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     assert not errors
 
 
-def test_sku_only_uses_library_save_even_for_a_comic_with_a_file(authed_page, seeded_server):
+@pytest.mark.parametrize(
+    "label,value", [("Distributor SKU", "001a-B/2026.12-Variant"), ("Edition format", "Hardcover")]
+)
+def test_edition_field_only_uses_library_save_even_for_a_comic_with_a_file(
+    authed_page, seeded_server, label, value
+):
     page = authed_page
     page.route(
         "**/issues/1/metadata-editor/preview",
@@ -820,8 +829,8 @@ def test_sku_only_uses_library_save_even_for_a_comic_with_a_file(authed_page, se
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
-    sku = dialog.get_by_label("New Distributor SKU", exact=True)
-    expect(sku).to_have_value("")
+    field = dialog.get_by_label(f"New {label}", exact=True)
+    expect(field).to_have_value("")
     actions = []
 
     def record_action(req):
@@ -829,17 +838,17 @@ def test_sku_only_uses_library_save_even_for_a_comic_with_a_file(authed_page, se
             actions.append((req.method, req.url.split("/")[-1]))
 
     page.on("request", record_action)
-    sku.fill("001a-B/2026.12-Variant")
+    field.fill(value)
     save = dialog.get_by_role("button", name="Save changes")
     save.click()
     expect(dialog).to_be_hidden()
     assert actions == [("PATCH", "library")]
     edit.click()
-    expect(sku).to_have_value("001a-B/2026.12-Variant")
+    expect(field).to_have_value(value)
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     assert actions == [("PATCH", "library"), ("POST", "preview")]
     actions.clear()
-    sku.clear()
+    field.clear()
     save.click()
     expect(dialog).to_be_hidden()
     assert actions == [("PATCH", "library")]

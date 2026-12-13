@@ -854,6 +854,58 @@ def test_issue_appearances_upgrade_only_projects_accepted_names(alembic_cfg):
         engine.dispose()
 
 
+def test_edition_format_preserves_existing_editions_and_refuses_data_loss(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    old = "p95a678def01"
+    command.upgrade(cfg, old)
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="edition-format")
+            db.execute(
+                text(
+                    "INSERT INTO issue_editions(id,issue_id,edition_key,printing) "
+                    "VALUES(1,:id,'library','Second printing')"
+                ),
+                {"id": issue},
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(text("SELECT printing,edition_format FROM issue_editions")).one() == (
+                "Second printing",
+                None,
+            )
+            db.execute(text("UPDATE issue_editions SET edition_format='Hardcover'"))
+        with pytest.raises(RuntimeError, match="edition format"):
+            command.downgrade(cfg, old)
+        with engine.begin() as db:
+            assert db.scalar(text("SELECT edition_format FROM issue_editions")) == "Hardcover"
+            db.execute(text("UPDATE issue_editions SET edition_format=NULL"))
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,2,:payload)"
+                ),
+                {
+                    "id": issue,
+                    "payload": json.dumps(
+                        {"origins": [{"field": "edition_format", "user_override": True}]}
+                    ),
+                },
+            )
+        with pytest.raises(RuntimeError, match="edition format"):
+            command.downgrade(cfg, old)
+        with engine.begin() as db:
+            db.execute(
+                text("DELETE FROM issue_metadata_baselines WHERE issue_id=:id"), {"id": issue}
+            )
+        command.downgrade(cfg, old)
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT printing FROM issue_editions")) == "Second printing"
+    finally:
+        engine.dispose()
+
+
 def test_edition_sku_upgrade_preserves_codes_and_refuses_data_loss(alembic_cfg):
     cfg, sync_url = alembic_cfg
     old = "o849567cdef0"
@@ -3260,7 +3312,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["p95a678def01"]
+        assert script.get_heads() == ["q06b789ef012"]
+        assert script.get_revision("q06b789ef012").down_revision == "p95a678def01"
         assert script.get_revision("p95a678def01").down_revision == "o849567cdef0"
         assert script.get_revision("o849567cdef0").down_revision == "n738456bcdef"
         assert script.get_revision("n738456bcdef").down_revision == "m627345abcde"

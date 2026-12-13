@@ -15,6 +15,7 @@ class IssueEdition(Base, IdentityMixin, TimestampMixin):
     variant_name: Mapped[str | None] = mapped_column(String(255))
     cover_type: Mapped[str | None] = mapped_column(String(255))
     printing: Mapped[str | None] = mapped_column(String(255))
+    edition_format: Mapped[str | None] = mapped_column(String(255))
 
 
 class IssueEditionIdentifier(Base, IdentityMixin, TimestampMixin):

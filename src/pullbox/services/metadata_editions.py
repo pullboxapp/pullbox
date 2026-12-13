@@ -14,7 +14,7 @@ from pullbox.schemas.metadata_issue_prices import IssuePriceEntry
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
 IDENTIFIER_FIELDS = {"isbn": "isbn", "upc": "upc", "gtin": "gtin", "sku": "distributor_sku"}
-EDITION_LABELS = ("variant_name", "cover_type", "printing")
+EDITION_LABELS = ("variant_name", "cover_type", "printing", "edition_format")
 EDITION_FIELDS = frozenset((*IDENTIFIER_FIELDS.values(), "prices", *EDITION_LABELS))
 
 
@@ -42,6 +42,7 @@ async def read_editions(session: AsyncSession, ids: list[int]) -> dict[int, dict
             Edition.variant_name,
             Edition.cover_type,
             Edition.printing,
+            Edition.edition_format,
         )
         .outerjoin_from(Edition, Code)
         .where(where)

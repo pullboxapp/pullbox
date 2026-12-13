@@ -425,6 +425,15 @@ or use the code to identify or link issues. Neither provider comparisons
 nor archive writes supply this field. A downgrade must not discard a code
 or a protected blank.
 
+### M2 edition format
+
+Migration `q06b789ef012` adds nullable `issue_editions.edition_format`.
+Keep the accepted edition description independent of the issue type used
+for naming and the series format used for XML synchronization. A series
+format is not evidence of the issue's printing. Do not backfill this field
+or infer it from a title, provider series, file extension or cover.
+Preserve existing edition labels and independently protected clears.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

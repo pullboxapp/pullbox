@@ -175,6 +175,7 @@ class MetadataValues(BaseModel):
     variant_name: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     cover_type: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     printing: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    edition_format: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
     distributor_sku: str | None = Field(default=None, max_length=40, exclude_if=lambda v: v is None)
     indicia_publisher: str | None = Field(
         default=None, max_length=255, exclude_if=lambda v: v is None
@@ -230,6 +231,7 @@ class MetadataValues(BaseModel):
         "variant_name",
         "cover_type",
         "printing",
+        "edition_format",
         "distributor_sku",
     )
     @classmethod

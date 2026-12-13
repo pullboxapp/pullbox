@@ -105,6 +105,7 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
     assert row.values["upc"] == "75960605963804111"
     assert row.values["gtin"] == "759606059638"
     assert "distributor_sku" not in row.values
+    assert "edition_format" not in row.values
     if origin.startswith("gcd"):
         assert row.values["variant_name"] == "Direct Edition"
         assert "variant_name" not in row.field_labels
@@ -128,8 +129,15 @@ async def test_edition_choices_are_signed_and_never_auto_applied(
                 review(original, prices={**selected["prices"], "value": "3.99 USD"}),
             )
     async with factory.begin() as session:
-        await save_issue_library(session, issue_id, review(original, **selected))
+        await save_issue_library(
+            session,
+            issue_id,
+            review(original, edition_format=custom("Trade paperback"), **selected),
+        )
     reopened = await refresh()
+    assert reopened.values["edition_format"] == "Trade paperback"
+    assert reopened.source_labels["edition_format"] == "Custom"
+    assert "edition_format" in reopened.protected_fields
     for key in selected:
         assert reopened.source_labels[key] == label and reopened.values[key] == row.values[key]
     async with factory.begin() as session:
@@ -196,6 +204,50 @@ async def test_edition_labels_without_codes_preserve_sibling_editions_and_detect
     with pytest.raises(ValueError, match="Edition records"):
         async with factory.begin() as session:
             await save_issue_library(session, issue_id, review(reopened, printing=custom("First")))
+
+
+async def test_edition_format_is_independent_of_classification_and_sibling_printings(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    _, issue_id, _ = await seed(factory)
+    edition = Base.metadata.tables["issue_editions"]
+    issue = Base.metadata.tables["issues"].c
+    classification = select(issue.issue_type).where(issue.id == issue_id)
+    before = await read(factory, issue_id)
+    assert not before.values["edition_format"]
+    async with factory.begin() as session:
+        original_type = await session.scalar(classification)
+        await save_issue_library(
+            session, issue_id, review(before, edition_format=custom("Oversized hardcover"))
+        )
+        await session.execute(
+            edition.insert().values(
+                issue_id=issue_id, edition_key="other", edition_format="Digital"
+            )
+        )
+    saved = await read(factory, issue_id)
+    assert saved.values["edition_format"] == "Oversized hardcover"
+    assert saved.source_labels["edition_format"] == "Custom"
+    assert "edition_format" in saved.protected_fields
+    assert {k: v for k, v in saved.values.items() if k != "edition_format"} == {
+        k: v for k, v in before.values.items() if k != "edition_format"
+    }
+    async with factory.begin() as session:
+        assert await session.scalar(classification) == original_type
+        await save_issue_library(
+            session, issue_id, review(saved, edition_format={"source": "clear", "protect": True})
+        )
+    cleared = await read(factory, issue_id)
+    assert not cleared.values["edition_format"] and "edition_format" in cleared.protected_fields
+    async with factory() as session:
+        assert (
+            await session.execute(
+                select(edition.c.edition_key, edition.c.edition_format)
+                .where(edition.c.issue_id == issue_id)
+                .order_by(edition.c.edition_key)
+            )
+        ).all() == [("library", None), ("other", "Digital")]
 
 
 async def test_distributor_sku_does_not_replace_the_retail_barcode(identity_probe_db):
@@ -299,6 +351,8 @@ async def test_invalid_edition_is_atomic_and_file_safe(identity_probe_db, tmp_pa
             dict(variant_name=custom("Cover A\nCover B")),
             dict(cover_type=custom("X" * 256)),
             dict(printing=custom("02\tCopy")),
+            dict(edition_format=custom("Hardcover\nPaperback")),
+            dict(edition_format=custom("A" * 256)),
             dict(distributor_sku=custom("ABC\n123")),
             dict(distributor_sku=custom("0" * 41)),
             dict(upc=custom("036000291452"), gtin=custom("042100005264")),
@@ -328,6 +382,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
             variant_name=custom("Rare Cover"),
             cover_type=custom("Silver Foil"),
             printing=custom("Third print"),
+            edition_format=custom("Oversized hardcover"),
             distributor_sku=custom("001a-A/13"),
             isbn=custom("0-306-40615-2"),
             upc=custom("036000291452 00111"),
@@ -350,6 +405,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
         for doc in (ci, mi):
             assert not {"Rare Cover", "Silver Foil", "Third print"}.intersection(doc.itertext())
             assert "001a-A/13" not in "".join(doc.itertext())
+            assert "Oversized hardcover" not in "".join(doc.itertext())
         assert ci.findtext("GTIN") == "036000291452"
         assert (
             mi.findtext("GTIN/ISBN") == "0-306-40615-2"
@@ -363,6 +419,7 @@ async def test_file_save_keeps_currency_in_library_and_reopens_cleanly(identity_
         assert stored.values["variant_name"] == "Rare Cover"
         assert stored.values["cover_type"] == "Silver Foil"
         assert stored.values["printing"] == "Third print"
+        assert stored.values["edition_format"] == "Oversized hardcover"
         assert stored.values["distributor_sku"] == "001a-A/13"
         assert stored.values["prices"] == "US 3.990 USD\nCA 0 CAD"
         async with factory() as session:

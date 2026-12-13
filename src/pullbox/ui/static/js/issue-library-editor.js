@@ -52,6 +52,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Use the wording printed in this issue, such as monthly or twice a year."},
     {key: "variant_name", label: "Variant name", input_type: "text", max_length: 255,
       reason: "Library only. Choose the name that matches your copy, such as Direct Edition or Cover B."},
+    {key: "edition_format", label: "Edition format", input_type: "text", max_length: 255,
+      reason: "Library only. Enter the format of this copy, such as hardcover or trade paperback. This does not change the issue type."},
     {key: "cover_type", label: "Cover type", input_type: "text", max_length: 255,
       reason: "Library only. Describe the cover, such as foil or cardstock."},
     {key: "printing", label: "Printing", input_type: "text", max_length: 255,
@@ -526,7 +528,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
-          "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing", "distributor_sku"].includes(key)
+          "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing",
+          "edition_format", "distributor_sku"].includes(key)
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;
       const original = this.original;

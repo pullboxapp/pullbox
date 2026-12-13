@@ -10,6 +10,7 @@ collection title, black and white, manga, manga volume, main character or team,
 summary, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
+variant name, edition format, cover type, printing, distributor SKU,
 cover prices, ISBN, UPC or GTIN. The lock protects a value
 (including a blank) from refresh. Undo restores the saved value without changing
 the lock. Closing with unsaved changes asks whether to discard them.
@@ -132,6 +133,12 @@ even without a barcode or price. Check it against your copy before choosing.
 Enter cover type and printing yourself. Each field can be locked or cleared
 independently. These labels do not change either XML file, the tracked issue,
 its artwork, prices or barcodes.
+
+**Edition format** describes this copy, for example `Trade paperback` or
+`Oversized hardcover`. Use **Cover type** for a finish such as `Foil`.
+Enter the format manually; a series can have more than one format. This
+library-only field does not change the series format, issue type, filename
+or the Format tag in either XML document.
 
 **Distributor SKU** is the distributor's order code for this edition.
 Enter up to 40 printable characters on one line. Pullbox keeps the exact
