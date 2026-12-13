@@ -346,6 +346,16 @@ between a name alone and the same name with a designation. Do not infer
 a shared identity from either. The baseline retains the source and lock,
 including a protected empty list. The upgrade never opens a comic.
 
+### M2 issue reference links
+
+Migration `i2e3f016789a` projects accepted descriptive URLs into `issue_links`
+in issue and position order. A partial unique index allows at most one
+primary URL per issue, independent of position. The source and refresh lock
+belong to the whole list, including a protected clear. An unaccepted file
+observation does not create rows. The migration validates links without
+fetching them, rejects invalid accepted lists without printing URLs, and
+does not open archives or change provider identities.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

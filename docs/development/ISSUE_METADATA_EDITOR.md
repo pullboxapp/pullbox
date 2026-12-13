@@ -418,10 +418,15 @@ MetronInfo. Projection uses the ISBN-13 or full UPC without the supplement
 Checksum validation cannot prove the number belongs to this edition. Barcodes
 are never used to create a provider link.
 
-**Reference links.** The [ComicInfo Web field](https://anansi-project.github.io/docs/comicinfo/documentation#web)
+**Reference links.** The library saves descriptive URLs in order, with or
+without a comic. Mark one as primary or leave all unchecked. The flag moves
+with its URL, independently of the list's refresh lock. These references
+do not link providers or start downloads.
+
+The [ComicInfo Web field](https://anansi-project.github.io/docs/comicinfo/documentation#web)
 stores multiple URLs separated by spaces; MetronInfo also supports one optional
 primary link. Choosing ComicInfo keeps the existing Metron primary if that URL
-remains in the list. Moving a row does not make it primary. Clear removes only
+remains in the list. Clear removes only
 descriptive links, never provider URLs or IDs. If a protected provider URL is
 primary, it stays primary. The editor does not visit these URLs. Lists containing
 credentials, ambiguous text or opaque XML are left alone rather than copied.

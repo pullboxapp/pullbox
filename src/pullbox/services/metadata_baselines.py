@@ -32,6 +32,11 @@ from pullbox.services.metadata_issue_appearances import (
     write_appearances,
 )
 from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, write_issue_labels
+from pullbox.services.metadata_issue_references import (
+    References,
+    accepted_references,
+    write_references,
+)
 from pullbox.services.metadata_issue_universes import (
     UniversePairs,
     accepted_universes,
@@ -277,6 +282,7 @@ async def _save_group(
     label_changes: dict[tuple[int, str], tuple[str, ...]] = {}
     appearance_changes: AppearanceLists = {}
     universe_changes: dict[int, UniversePairs] = {}
+    reference_changes: dict[int, References] = {}
     imprint_changes: dict[int, str | None] = {}
     for item, payload in group:
         row = saved.get(item.local_id)
@@ -303,6 +309,7 @@ async def _save_group(
                     *LABEL_FIELDS,
                     *APPEARANCE_FIELDS,
                     "universes",
+                    "web_links",
                 )
             ):
                 previous = MetadataSnapshot.model_validate_json(row.snapshot_json)
@@ -330,6 +337,9 @@ async def _save_group(
             universes = accepted_universes(item.snapshot)
             if universes != accepted_universes(previous):
                 universe_changes[item.local_id] = universes
+            references = accepted_references(item.snapshot)
+            if references != accepted_references(previous):
+                reference_changes[item.local_id] = references
             if old != new:
                 edition_changes[item.local_id] = old, new
         values = {
@@ -357,4 +367,5 @@ async def _save_group(
     await write_issue_labels(session, label_changes)
     await write_appearances(session, appearance_changes)
     await write_universes(session, universe_changes)
+    await write_references(session, reference_changes)
     return results

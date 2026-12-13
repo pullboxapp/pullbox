@@ -372,6 +372,97 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_issue_link_upgrade_keeps_only_accepted_references_and_primary(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "h1d2ef056789")
+    engine = create_engine(sync_url)
+    a, b = "https://publisher.example/one", "https://publisher.example/two%20pages"
+    try:
+        snapshots = []
+        with engine.begin() as db:
+            for i, mode in enumerate(
+                ("user_override", "provider_managed", "embedded_documents", "user_override")
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"reference{i}")
+                links = [{"url": a}, {"url": b, "primary": i == 0}]
+                payload = json.dumps(
+                    {
+                        "values": {"web_links": links if i < 3 else None},
+                        "origins": [
+                            {"field": "web_links", mode: ["ComicInfo.xml"] if i == 2 else True}
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,2,:payload)"
+                    ),
+                    {"id": issue, "payload": payload},
+                )
+                snapshots.append((issue, 2, payload))
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT issue_id,position,url,is_primary FROM issue_links "
+                    "ORDER BY issue_id,position"
+                )
+            ).all() == [
+                (snapshots[0][0], 0, a, False),
+                (snapshots[0][0], 1, b, True),
+                (snapshots[1][0], 0, a, False),
+                (snapshots[1][0], 1, b, False),
+            ]
+            assert (
+                db.execute(
+                    text(
+                        "SELECT issue_id,revision,snapshot_json "
+                        "FROM issue_metadata_baselines ORDER BY issue_id"
+                    )
+                ).all()
+                == snapshots
+            )
+        with pytest.raises(RuntimeError, match="reference links"):
+            command.downgrade(cfg, "h1d2ef056789")
+    finally:
+        engine.dispose()
+
+
+def test_invalid_issue_link_upgrade_rolls_back_without_disclosing_the_url(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "h1d2ef056789")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="bad-reference")
+            payload = json.dumps(
+                {
+                    "values": {
+                        "web_links": [{"url": "https://example.org/?token=private-fixture"}]
+                    },
+                    "origins": [{"field": "web_links", "user_override": True}],
+                }
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,1,:payload)"
+                ),
+                {"id": issue, "payload": payload},
+            )
+        with pytest.raises(ValueError, match="reference links") as caught:
+            command.upgrade(cfg, "head")
+        assert "private-fixture" not in str(caught.value)
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "h1d2ef056789"
+            assert not db.scalar(
+                text("SELECT count(*) FROM sqlite_schema WHERE name='issue_links'")
+            )
+    finally:
+        engine.dispose()
+
+
 def test_issue_universe_upgrade_keeps_only_accepted_ordered_pairs(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "g0c1def45678")
@@ -2656,7 +2747,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["h1d2ef056789"]
+        assert script.get_heads() == ["i2e3f016789a"]
+        assert script.get_revision("i2e3f016789a").down_revision == "h1d2ef056789"
         assert script.get_revision("h1d2ef056789").down_revision == "g0c1def45678"
         assert script.get_revision("g0c1def45678").down_revision == "f9b0cdef3456"
         assert script.get_revision("f9b0cdef3456").down_revision == "e8a9bcde2345"

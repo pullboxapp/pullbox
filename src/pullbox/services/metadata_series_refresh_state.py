@@ -34,6 +34,7 @@ from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, read_editions
 from pullbox.services.metadata_issue_appearances import accepted_appearances, read_appearances
 from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, read_issue_labels
+from pullbox.services.metadata_issue_references import accepted_references, read_references
 from pullbox.services.metadata_issue_universes import accepted_universes, read_universes
 from pullbox.services.metadata_sources import read_source_policies
 
@@ -312,10 +313,15 @@ async def read_series_refresh_state(
         session,
         [issue.id for issue, _, payload, _ in members if payload and '"universes"' in payload],
     )
+    references = await read_references(session, [issue.id for issue, _, _, _ in members])
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
         issue_values = previous.values.model_dump() if previous else {}
+        links = tuple(references.get(issue.id, ()))
+        if links != accepted_references(previous):
+            raise ValueError("Reference links changed. Review the issue before saving.")
+        issue_values["web_links"] = links or None
         if previous:
             if (tuple(brands.get(issue.id, ())) or None) != previous.values.cover_brands:
                 raise ValueError(

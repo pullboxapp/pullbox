@@ -337,6 +337,51 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     expect(dialog).not_to_be_visible()
 
 
+def test_issue_primary_link_follows_url_and_can_be_unset(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
+    save = dialog.get_by_role("button", name="Save changes", exact=True)
+    lock = dialog.get_by_role("button", name="Protect Reference links from refresh")
+    first = dialog.get_by_label("Primary link 1", exact=True)
+    second = dialog.get_by_label("Primary link 2", exact=True)
+    url = dialog.get_by_label("Reference URL 1", exact=True)
+
+    def save_and_reopen():
+        save.click()
+        expect(dialog).to_be_hidden()
+        edit.click()
+        extra.click()
+
+    edit.click()
+    extra.click()
+    url.fill("https://publisher.example/edition")
+    first.check()
+    dialog.get_by_role("button", name="Add link entry", exact=True).click()
+    dialog.get_by_label("Reference URL 2", exact=True).fill("https://writer.example/interview")
+    second.check()
+    expect(first).not_to_be_checked()
+    dialog.get_by_role("button", name="Move link 2 up", exact=True).click()
+    lock.click()
+    save_and_reopen()
+    expect(url).to_have_value("https://writer.example/interview")
+    expect(first).to_be_checked()
+    expect(first).to_be_disabled()
+    expect(second).not_to_be_checked()
+    lock.click()
+    first.uncheck()
+    save_and_reopen()
+    expect(first).not_to_be_checked()
+    expect(second).not_to_be_checked()
+    dialog.get_by_role("button", name="Remove link 2", exact=True).click()
+    dialog.get_by_role("button", name="Remove link 1", exact=True).click()
+    save_and_reopen()
+    expect(url).to_have_value("")
+    expect(first).not_to_be_checked()
+
+
 def test_issue_universe_pairs_reopen_in_order_without_a_file(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")

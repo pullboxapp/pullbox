@@ -4,18 +4,111 @@ from zipfile import ZipFile
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
+from pullbox.services.issue_library_editor import save_issue_library
 from pullbox.services.issue_metadata_editor import IssueMetadataEditError
+from pullbox.services.metadata_series_refresh import refresh_series_from_sources
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_comicinfo_text_editor import documents
+from tests.integration.metadata_identity.test_issue_content_rating import read, review
 from tests.integration.metadata_identity.test_issue_metadata_editor import edit
 from tests.integration.metadata_identity.test_issue_tag_editor import preview, source
+from tests.integration.metadata_identity.test_series_adoption import (
+    configured_sources,  # noqa: F401
+)
+from tests.integration.metadata_identity.test_series_refresh import (
+    RefreshAdapter,
+    refresh_registry,
+    seed,
+)
 
 A = "https://publisher.example/edition"
 B = "https://author.example/interview"
 C = "https://publisher.example/bonus%20art"
 MI_ID = "https://metron.cloud/issue/42/"
+
+
+async def saved_links(factory, issue):
+    async with factory() as session:
+        return (
+            await session.execute(
+                text(
+                    "SELECT position,url,is_primary FROM issue_links "
+                    "WHERE issue_id=:issue ORDER BY position"
+                ),
+                {"issue": issue},
+            )
+        ).all()
+
+
+async def test_reference_primary_is_optional_and_moves_with_its_url(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    series, issue, data = await seed(factory)
+
+    async def save(urls, primary=None, protect=False):
+        initial = await read(factory, issue)
+        rows = [dict(url=url, primary=url == primary) for url in urls]
+        edit = dict(source="custom", value=rows, protect=protect)
+        async with factory.begin() as session:
+            await save_issue_library(session, issue, review(initial, web_links=edit))
+        assert await saved_links(factory, issue) == [
+            (i, url, url == primary) for i, url in enumerate(urls)
+        ]
+
+    await save([A, B])
+    await save([A, B], A)
+    await save([A, B], B)
+    await save([B, A], B, protect=True)
+    async with factory() as session:
+        assert await refresh_series_from_sources(
+            session, series, registry=refresh_registry(RefreshAdapter(data))
+        )
+        await session.commit()
+    saved = await read(factory, issue)
+    assert saved.structured["web_links"] == [
+        {"url": B, "primary": True},
+        {"url": A, "primary": False},
+    ]
+    assert "web_links" in saved.protected_fields
+    with pytest.raises(IntegrityError):
+        async with factory.begin() as session:
+            await session.execute(
+                text("UPDATE issue_links SET is_primary=true WHERE issue_id=:id"), {"id": issue}
+            )
+    async with factory.begin() as session:
+        await save_issue_library(
+            session, issue, review(saved, web_links=dict(source="clear", protect=True))
+        )
+    assert await saved_links(factory, issue) == []
+    cleared = await read(factory, issue)
+    assert "web_links" not in cleared.structured and "web_links" in cleared.protected_fields
+
+
+async def test_primary_only_drift_cannot_be_silently_replaced(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    _, issue, _ = await seed(factory)
+    current = await read(factory, issue)
+    async with factory.begin() as session:
+        saved = await save_issue_library(
+            session,
+            issue,
+            review(
+                current,
+                web_links=dict(source="custom", value=[dict(url=C, primary=True)], protect=False),
+            ),
+        )
+        await session.execute(
+            text("UPDATE issue_links SET is_primary=false WHERE issue_id=:id"), {"id": issue}
+        )
+    with pytest.raises(ValueError, match="Reference links changed"):
+        async with factory.begin() as session:
+            await save_issue_library(
+                session, issue, review(saved, web_links=dict(source="clear", protect=False))
+            )
+    assert await saved_links(factory, issue) == [(0, C, False)]
 
 
 async def test_edit_cannot_turn_separate_urls_into_legacy_import_evidence(
@@ -62,11 +155,13 @@ async def test_edit_clear_and_recheck_web_links_preserves_provider_evidence(
         assert row.editable and row.input_type == "links"
         assert [(r.url, r.primary) for r in row.link_draft] == [(A, True), (B, False)]
         assert ci_id not in str(row.options) and MI_ID not in str(row.options)
+        assert await saved_links(factory, issue) == []
         choices = {
             "web_links": {"source": "custom", "value": [{"url": C, "primary": True}, {"url": B}]}
         }
         assert (await preview(factory, issue, choices)).ready and path.read_bytes() == before
         await edit(factory, issue, choices)
+        assert await saved_links(factory, issue) == [(0, C, True), (1, B, False)]
         ci, mi = documents(path)
         assert ci.findtext("Web").split() == [ci_id, C, B]
         assert [(n.text, n.get("primary")) for n in mi.findall("URLs/URL")] == [
@@ -83,6 +178,7 @@ async def test_edit_clear_and_recheck_web_links_preserves_provider_evidence(
         )
         assert saved.overridden and not saved.differs
         await edit(factory, issue, {"web_links": {"source": "clear"}})
+        assert await saved_links(factory, issue) == []
         ci, mi = documents(path)
         assert ci.findtext("Web") == ci_id and [
             (n.text, n.get("primary")) for n in mi.findall("URLs/URL")
@@ -132,6 +228,8 @@ async def test_primary_identity_stays_primary_and_invalid_choices_do_not_write(
                 )
         assert path.read_bytes() == before
         await edit(factory, issue, {"web_links": {"source": "ComicInfo.xml"}})
+        assert await saved_links(factory, issue) == [(0, B, False)]
+        assert (await read(factory, issue)).source_labels["web_links"] == "ComicInfo.xml"
         assert [(n.text, n.get("primary")) for n in documents(path)[1].findall("URLs/URL")] == [
             (MI_ID, "1"),
             (B, None),
