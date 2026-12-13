@@ -511,8 +511,24 @@ blocks downgrade; restore a verified backup instead.
 
 The index is not an issue summary, a reading order, proof of which edition
 is owned, or a source of new library issues. XML title lists stay separate.
-Story-specific credits, appearances, genres, keywords, arc and reprint
-relationships are later slices. The story UI is deferred beyond v2.0.
+Story-specific appearances, arc references and reprint relationships are
+later slices. The story UI is deferred beyond v2.0.
+
+### M5 story credits, genres and keywords
+
+On that same GCD Local read, collect attribution for the indexed entries
+in batches. `content_credits` preserves role order, credit ID, creator and
+name IDs, the credited name, role detail, signature, uncertainty and source
+notes. Free-text role notes are literal evidence, not creator identities.
+Name matches alone never merge credits.
+
+`content_labels` keeps each entry's semicolon-separated genres and GCD story
+keywords in order. Resolve keywords by the exact GCD story content type and
+entry ID, not by issue, series or title. Only literal spellings are shared.
+Retain previous lists on missing identities, incomplete reads or overflow
+(128 per list; 2,048 structured credits and 2,048 keyword assignments per
+issue). These records do not alter the existing issue-level credit selection,
+labels, editor, API responses, comic files or reading order.
 
 ### M7 utility contract
 

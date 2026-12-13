@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import IssueContent
 from pullbox.schemas.metadata_sources import ProviderIssueRead
+from pullbox.services.metadata_content_attribution import save_content_attribution
 
 
 async def save_issue_contents(
@@ -30,15 +31,15 @@ async def save_issue_contents(
     for entry in entries:
         current = saved.get(entry.external_id)
         if current is None:
-            session.add(
-                IssueContent(
-                    issue_id=issue_id,
-                    source=profile.source.value,
-                    issue_external_id=profile.external_id,
-                    series_external_id=profile.series_external_id,
-                    **entry.model_dump(),
-                )
+            current = IssueContent(
+                issue_id=issue_id,
+                source=profile.source.value,
+                issue_external_id=profile.external_id,
+                series_external_id=profile.series_external_id,
+                **entry.model_dump(),
             )
+            session.add(current)
+            saved[entry.external_id] = current
             continue
         for key, value in entry.model_dump(exclude_none=True).items():
             if key == "title_inferred" and entry.title is None:
@@ -46,3 +47,6 @@ async def save_issue_contents(
             if key == "page_count_uncertain" and entry.page_count_thousandths is None:
                 continue
             setattr(current, key, value)
+    if any(entry.credits or entry.genres or entry.keywords for entry in entries):
+        await session.flush()
+        await save_content_attribution(session, {saved[e.external_id].id: e for e in entries})

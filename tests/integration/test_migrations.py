@@ -1030,6 +1030,60 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
         engine.dispose()
 
 
+@pytest.mark.parametrize("kind", ["credits", "labels"])
+def test_content_attribution_migration_keeps_existing_entries(alembic_cfg, kind):
+    cfg, url = alembic_cfg
+    previous = "w62b345e5678"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="attribution")
+            db.execute(
+                text(
+                    "INSERT INTO issue_contents(id,issue_id,source,external_id,"
+                    "issue_external_id,series_external_id,sequence_number,content_type,title_inferred,"
+                    "page_count_uncertain) VALUES(7,:id,'gcd_local','1','9000','2999',"
+                    "0,'cover',0,0)"
+                ),
+                {"id": issue},
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.scalar(text("SELECT id FROM issue_contents")) == 7
+            assert not db.scalar(text("SELECT count(*) FROM content_credits"))
+            assert not db.scalar(text("SELECT count(*) FROM content_labels"))
+            db.execute(text("INSERT INTO issue_label_names(id,name) VALUES(9,'rain')"))
+            if kind == "credits":
+                db.execute(
+                    text(
+                        "INSERT INTO content_credits(content_id,position,role,literal_text)"
+                        " VALUES(7,0,'script','Unverified')"
+                    )
+                )
+            else:
+                db.execute(
+                    text(
+                        "INSERT INTO content_labels(content_id,kind,position,label_id,external_id)"
+                        " VALUES(7,'keywords',0,9,'21')"
+                    )
+                )
+        with pytest.raises(RuntimeError, match="content attribution"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("PRAGMA foreign_keys=ON"))
+            db.execute(text("DELETE FROM issues WHERE id=:id"), {"id": issue})
+            assert not db.scalar(text("SELECT count(*) FROM content_credits"))
+            assert not db.scalar(text("SELECT count(*) FROM content_labels"))
+            assert db.scalar(text("SELECT name FROM issue_label_names WHERE id=9")) == "rain"
+        command.downgrade(cfg, previous)
+        assert not {"content_labels", "content_credits"}.intersection(
+            inspect(engine).get_table_names()
+        )
+    finally:
+        engine.dispose()
+
+
 def test_issue_contents_additive_and_downgrade_guard(alembic_cfg):
     cfg, url = alembic_cfg
     previous = "v51a234d4567"
@@ -3534,7 +3588,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["w62b345e5678"]
+        assert script.get_heads() == ["x73c456f6789"]
+        assert script.get_revision("x73c456f6789").down_revision == "w62b345e5678"
         assert script.get_revision("w62b345e5678").down_revision == "v51a234d4567"
         assert script.get_revision("v51a234d4567").down_revision == "u40f123c3456"
         assert script.get_revision("u40f123c3456").down_revision == "t39e012b2345"

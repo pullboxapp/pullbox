@@ -273,12 +273,67 @@ class EditionChoices(BaseModel):
 
 
 MAX_INDEXED_CONTENTS = 256
+MAX_CONTENT_VALUES = 128
+ContentId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
+ContentName = Annotated[str, Field(min_length=1, max_length=255)]
+
+
+class ContentKeyword(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    external_id: ContentId
+    name: ContentName
+
+
+class ContentAttribution(BaseModel):
+    """An exact GCD credit, or an opaque role note with no claimed identity."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    role: str = Field(min_length=1, max_length=100)
+    external_id: ContentId | None = None
+    role_external_id: ContentId | None = None
+    creator_external_id: ContentId | None = None
+    name_external_id: ContentId | None = None
+    creator_name: ContentName | None = None
+    credit_name: ContentName | None = None
+    literal_text: str | None = Field(default=None, min_length=1, max_length=4096)
+    credited_as: ContentName | None = None
+    signed_as: ContentName | None = None
+    signature_external_id: ContentId | None = None
+    sourced_by: ContentName | None = None
+    uncertain: bool | None = None
+    is_credited: bool | None = None
+    is_signed: bool | None = None
+    is_sourced: bool | None = None
+
+    @model_validator(mode="after")
+    def check_attribution(self) -> Self:
+        if self.literal_text is not None:
+            if self.model_fields_set - {"literal_text", "role"}:
+                raise ValueError("A literal credit is not a verified creator.")
+        elif not all(
+            (
+                self.external_id,
+                self.role_external_id,
+                self.creator_external_id,
+                self.name_external_id,
+                self.creator_name,
+            )
+        ):
+            raise ValueError("Incomplete story credit.")
+        return self
 
 
 class IndexedContent(BaseModel):
     """A single ordered occurrence, never a replacement for the issue's own fields."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    credits: tuple[ContentAttribution, ...] = Field(
+        default=(), exclude=True, max_length=MAX_CONTENT_VALUES
+    )
+    genres: tuple[ContentName, ...] = Field(default=(), exclude=True, max_length=MAX_CONTENT_VALUES)
+    keywords: tuple[ContentKeyword, ...] = Field(
+        default=(), exclude=True, max_length=MAX_CONTENT_VALUES
+    )
     external_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
     sequence_number: int = Field(ge=0, le=2147483647)
     content_type: str = Field(min_length=1, max_length=255)

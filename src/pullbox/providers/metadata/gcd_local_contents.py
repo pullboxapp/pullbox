@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import column, func, or_, select, table
 
+from pullbox.providers.metadata.gcd_content_attribution import attribution_columns, with_attribution
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
 from pullbox.schemas.metadata_sources import MAX_INDEXED_CONTENTS, IndexedContent
 
@@ -75,6 +76,7 @@ def read_contents(db: sqlite3.Connection, issue_id: int) -> tuple[IndexedContent
                 story.title_inferred,
                 story.page_count,
                 story.page_count_uncertain,
+                *attribution_columns(db),
                 # SQLite substr() stops at an embedded NUL; reject rather than store a prefix.
                 or_(*(func.instr(value, func.char(0)) > 0 for value in text_fields.values())).label(
                     "invalid_text"
@@ -116,6 +118,6 @@ def read_contents(db: sqlite3.Connection, issue_id: int) -> tuple[IndexedContent
                     }
                 )
             )
-        return tuple(result)
+        return with_attribution(db, entries, result)
     except ValueError:
         return None

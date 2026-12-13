@@ -24,15 +24,11 @@ def accepted_labels(snapshot: MetadataSnapshot | None, field: str) -> tuple[str,
     return ()
 
 
-async def write_labels(
-    session: AsyncSession, changes: dict[tuple[int, str], tuple[str, ...]], *, series: bool
-) -> None:
-    if not changes:
-        return
+async def label_ids(session: AsyncSession, names: set[str]) -> dict[str, int]:
     ids: dict[str, int] = {}
-    # Issues and series can acquire the same spelling concurrently. Never rename a shared row.
+    # Different owners can acquire the same spelling concurrently. Never rename a shared row.
     upsert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
-    for chunk in batched(sorted({s for values in changes.values() for s in values}), 500):
+    for chunk in batched(sorted(names), 500):
         await session.execute(
             upsert(IssueLabelName)
             .values([{"name": name} for name in chunk])
@@ -42,6 +38,15 @@ async def write_labels(
             select(IssueLabelName.name, IssueLabelName.id).where(IssueLabelName.name.in_(chunk))
         ):
             ids[name] = key
+    return ids
+
+
+async def write_labels(
+    session: AsyncSession, changes: dict[tuple[int, str], tuple[str, ...]], *, series: bool
+) -> None:
+    if not changes:
+        return
+    ids = await label_ids(session, {s for values in changes.values() for s in values})
     model, owner = (
         (SeriesLabel, SeriesLabel.series_id) if series else (IssueLabel, IssueLabel.issue_id)
     )
