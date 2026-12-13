@@ -21,6 +21,7 @@ from pullbox.core.comicinfo_text import (
     descriptive_text,
     selectable_single_line,
 )
+from pullbox.core.featured_names import APPEARANCE_FIELDS
 from pullbox.core.issue_barcodes import BARCODE_HELP, barcode_gtin
 from pullbox.core.issue_community_rating import RATING_HELP, shared_score
 from pullbox.core.issue_notes import NOTES_LIMIT, safe_notes_prose
@@ -39,7 +40,7 @@ from pullbox.schemas.metadata_issue_links import IssueWebLinks
 from pullbox.schemas.metadata_issue_prices import IssuePriceList
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
 from pullbox.schemas.metadata_labels import CoverBrands, IssueLabels, MetronTitleList
-from pullbox.schemas.metadata_sources import EditorSource, MetadataDomain
+from pullbox.schemas.metadata_sources import AppearanceIds, EditorSource, MetadataDomain
 from pullbox.schemas.series_publication_titles import SeriesPublicationTitles
 
 type EmbeddedDocument = Literal["ComicInfo.xml", "MetronInfo.xml"]
@@ -349,6 +350,7 @@ class FieldOrigin(BaseModel):
     provider_managed: bool = Field(default=False, exclude_if=lambda value: not value)
     # A manual choice describes where the value came from, not who controls refresh.
     copied_from: EditorSource | None = Field(default=None, exclude_if=lambda value: value is None)
+    resource_ids: AppearanceIds = Field(default=(), exclude_if=lambda v: not v)
     derivation: Literal["classification", "lifecycle", "catalog", "normalization"] | None = None
     embedded_documents: tuple[EmbeddedDocument, ...] = ()
     passive_release: PassiveReleaseOrigin | None = None
@@ -384,6 +386,22 @@ class MetadataSnapshot(BaseModel):
             identities[identity.namespace] = identity
         fields = set()
         for origin in self.origins:
+            if origin.resource_ids:
+                known = [key for key in origin.resource_ids if key]
+                if (
+                    self.entity_kind != MetadataEntityKind.ISSUE
+                    or origin.field not in APPEARANCE_FIELDS
+                    or origin.copied_from
+                    not in (
+                        MetadataSource.COMICVINE_API,
+                        MetadataSource.METRON_API,
+                        MetadataSource.GCD_LOCAL,
+                    )
+                    or len(origin.resource_ids) != len(getattr(self.values, origin.field) or ())
+                    or not known
+                    or len(set(known)) != len(known)
+                ):
+                    raise ValueError("Appearance identifiers must match their selected list")
             if (
                 origin.field not in MetadataValues.model_fields
                 or origin.field in fields

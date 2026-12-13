@@ -323,6 +323,20 @@ issue, kind and position order. Only exact spellings share an immutable
 or refresh lock. Do not infer issue labels from the series, a story, a
 folder or an unaccepted file value.
 
+### M2 issue characters, teams and locations
+
+Migration `g0c1def45678` copies accepted names into `issue_appearances`, ordered
+by issue, kind and position. Each list keeps its own origin and refresh lock
+in the baseline. An intentional blank has no rows and retains its protection.
+The upgrade never opens comics or assigns resource IDs from names.
+
+An explicit provider selection can carry ordered IDs from Comic Vine API,
+Metron or GCD Local. Sign the IDs together with the list, issue and linked
+parent. GCD keys identify character or group **name details**, not canonical
+characters. Never merge identities by spelling, classify free-text GCD
+appearances, or infer a main character or team. These are issue-level
+associations, not indexed stories or evidence of reading order.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

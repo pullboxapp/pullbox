@@ -48,8 +48,21 @@ async def test_comicvine_cast_uses_one_existing_detail_request():
         assert "characters" not in _values(profile)  # A comma would split the name.
         assert _values(profile)["teams"] == "Titans"
         assert _values(profile)["locations"] == "Gotham"
+        assert profile.resource_ids == {"teams": ("2",), "locations": ("3",)}
     finally:
         await adapter.close()
+
+
+def test_only_unambiguous_ids_are_bound_to_an_exact_list():
+    detail = metron_normalization.issue_detail(
+        dict(
+            ROW,
+            characters=[{"id": 42, "name": "Jo"}, {"name": "Sam"}],
+            locations=[{"id": False, "name": "Town"}],
+            teams=[{"id": 10, "name": "A"}, {"id": 10, "name": "B"}],
+        )
+    )
+    assert detail.resource_ids == {"characters": ("42", None)}
 
 
 def test_metron_suggestions_are_bounded_valid_names_from_detail_only():
@@ -134,6 +147,7 @@ async def test_gcd_local_cast_only_uses_active_stories_for_the_requested_issue(t
     detail = (await adapter.issue("10")).data
     assert _values(detail)["characters"] == "Wolverine"
     assert _values(detail)["teams"] == "X-Men"
+    assert detail.resource_ids == {"characters": ("101",), "teams": ("111",)}
     assert detail.featured_names == (
         ("character", "Wolverine"),
         ("team", "X-Men"),

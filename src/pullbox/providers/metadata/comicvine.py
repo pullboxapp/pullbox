@@ -305,6 +305,9 @@ def _issue_metadata_from_item(
     image_data = item.get("image")
     cover_url = image_data.get("medium_url") if isinstance(image_data, dict) else None
     issue_number, issue_number_text = _parse_issue_number_fields(item.get("issue_number"))
+    lists, ids = list_choices(
+        item.get("character_credits"), item.get("team_credits"), item.get("location_credits")
+    )
     return IssueMetadata(
         provider_id=str(item.get("id", fallback_provider_id)),
         series_provider_id=series_provider_id,
@@ -317,9 +320,8 @@ def _issue_metadata_from_item(
         page_count=None,
         comicvine_url=item.get("site_detail_url"),
         creators=_extract_creators(item.get("person_credits")),
-        list_choices=list_choices(
-            item.get("character_credits"), item.get("team_credits"), item.get("location_credits")
-        ),
+        list_choices=lists,
+        resource_ids=ids,
         character_names=resource_names(item.get("character_credits")),
         team_names=resource_names(item.get("team_credits")),
         story_arcs=_extract_story_arcs(item.get("story_arc_credits")),

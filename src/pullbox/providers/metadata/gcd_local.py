@@ -497,7 +497,7 @@ class GcdLocalSource:
             profile = _issue(found[0], self.snapshot, credits.get(identifier))
             row = dict(found[0])
             profile.edition_choices = gcd_choices(row)
-            profile.featured_names = local_cast(db, identifier)
+            profile.featured_names, profile.resource_ids = local_cast(db, identifier)
             local_publication_details(db, profile, row)
             profile.publication_date_choice = gcd_publication_date(
                 row.get("publication_date"), row.get("key_date")

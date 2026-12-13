@@ -8,6 +8,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.featured_names import APPEARANCE_FIELDS
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -25,6 +26,11 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, write_editions
 from pullbox.services.metadata_imprints import accepted_imprint, write_imprints
+from pullbox.services.metadata_issue_appearances import (
+    AppearanceLists,
+    accepted_appearances,
+    write_appearances,
+)
 from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, write_issue_labels
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
@@ -264,6 +270,7 @@ async def _save_group(
     brand_changes: dict[int, tuple[str, ...]] = {}
     group_changes: dict[int, tuple[str, ...]] = {}
     label_changes: dict[tuple[int, str], tuple[str, ...]] = {}
+    appearance_changes: AppearanceLists = {}
     imprint_changes: dict[int, str | None] = {}
     for item, payload in group:
         row = saved.get(item.local_id)
@@ -288,6 +295,7 @@ async def _save_group(
                     "imprint",
                     "series_groups",
                     *LABEL_FIELDS,
+                    *APPEARANCE_FIELDS,
                 )
             ):
                 previous = MetadataSnapshot.model_validate_json(row.snapshot_json)
@@ -307,6 +315,11 @@ async def _save_group(
                 names = accepted_labels(item.snapshot, field)
                 if names != accepted_labels(previous, field):
                     label_changes[item.local_id, field] = names
+            before = accepted_appearances(previous)
+            after = accepted_appearances(item.snapshot)
+            for field in APPEARANCE_FIELDS:
+                if before.get(field) != after.get(field):
+                    appearance_changes[item.local_id, field] = after.get(field, [])
             if old != new:
                 edition_changes[item.local_id] = old, new
         values = {
@@ -332,4 +345,5 @@ async def _save_group(
     await _write_issue_labels(session, IssueCoverBrand, brand_changes)
     await _write_issue_labels(session, IssueSeriesGroup, group_changes)
     await write_issue_labels(session, label_changes)
+    await write_appearances(session, appearance_changes)
     return results

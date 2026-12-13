@@ -439,6 +439,10 @@ Lock it to protect the correction from refresh. To use a different age
 classification, edit Content rating instead of overriding File rating.
 
 Genres, characters, teams, locations, and tags preserve the selected order.
+Characters, teams and locations are queryable library lists even without a
+comic. Selecting a provider list retains its unambiguous typed resource IDs;
+changing only the lock keeps them. Manual replacements and file choices do
+not inherit provider IDs. The file writer still treats XML IDs separately.
 A comma inside one Metron name is not two ComicInfo entries: review the
 original and explicitly replace or clear it. Within each field, an
 exact retained label keeps its Metron resource ID, a renamed label starts

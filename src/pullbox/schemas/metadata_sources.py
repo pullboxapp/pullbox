@@ -60,6 +60,10 @@ class SourceStatus(enum.StrEnum):
 
 
 type EditorSource = MetadataSource | Literal["series.json", "ComicInfo.xml", "MetronInfo.xml"]
+type AppearanceIds = Annotated[
+    tuple[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,31}$")] | None, ...],
+    Field(max_length=MAX_NAMES),
+]
 
 
 class EditorSelection(BaseModel):
@@ -67,6 +71,7 @@ class EditorSelection(BaseModel):
 
     source: EditorSource
     proof: str = Field(pattern=r"^[a-f0-9]{64}$")
+    resource_ids: AppearanceIds = Field(default=(), exclude_if=lambda v: not v)
 
 
 class FeaturedChoice(BaseModel):
@@ -84,6 +89,7 @@ class ComparisonSource(BaseModel):
     values: dict[str, str] = Field(default_factory=dict)
     field_labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     proofs: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    resource_ids: dict[str, AppearanceIds] = Field(default_factory=dict, exclude_if=lambda v: not v)
     featured_choices: tuple[FeaturedChoice, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
@@ -260,6 +266,7 @@ class EditionChoices(BaseModel):
 
 
 class ProviderIssueRead(BaseModel):
+    resource_ids: dict[str, AppearanceIds] = Field(default_factory=dict, exclude_if=lambda v: not v)
     list_choices: dict[str, tuple[str, ...]] = Field(
         default_factory=dict, exclude_if=lambda v: not v
     )

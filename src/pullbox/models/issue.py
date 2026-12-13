@@ -150,6 +150,35 @@ class IssueLabel(Base, IdentityMixin, TimestampMixin):
     position: Mapped[int] = mapped_column(Integer)
 
 
+class IssueAppearance(Base, IdentityMixin, TimestampMixin):
+    """One accepted issue-level name, not a global identity inferred from spelling."""
+
+    __tablename__ = "issue_appearances"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "kind", "position", name="uq_issue_appearance_position"),
+        UniqueConstraint("issue_id", "kind", "name", name="uq_issue_appearance_name"),
+        CheckConstraint(
+            "kind IN ('characters','teams','locations')", name="ck_issue_appearance_kind"
+        ),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_appearance_position"),
+        CheckConstraint(
+            "(source IS NULL AND resource_id IS NULL) OR "
+            "(source IS NOT NULL AND source IN ('comicvine_api','metron_api','gcd_local') "
+            "AND resource_id IS NOT NULL AND length(resource_id) BETWEEN 1 AND 32)",
+            name="ck_issue_appearance_resource",
+        ),
+        Index("ix_issue_appearances_kind_name", "kind", "name"),
+        Index("ix_issue_appearances_resource", "source", "kind", "resource_id"),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    position: Mapped[int]
+    name: Mapped[str] = mapped_column(String(255))
+    source: Mapped[str | None] = mapped_column(String(32))
+    resource_id: Mapped[str | None] = mapped_column(String(32))
+
+
 class IssueSeriesGroup(Base, IdentityMixin, TimestampMixin):
     """An ordered ComicInfo label, not a series link or story arc membership."""
 

@@ -1,6 +1,7 @@
 """The optional section edits issue metadata, even without a local archive."""
 
 import pytest
+from sqlalchemy import text
 
 from pullbox.services.issue_library_editor import save_issue_library
 from tests.integration.metadata_identity.test_issue_content_rating import read, review
@@ -10,11 +11,24 @@ from tests.integration.metadata_identity.test_series_adoption import (
 from tests.integration.metadata_identity.test_series_refresh import seed
 
 
+async def appearances(factory, issue):
+    async with factory() as session:
+        return (
+            await session.execute(
+                text(
+                    "SELECT kind,position,name,source,resource_id FROM issue_appearances "
+                    "WHERE issue_id=:id ORDER BY kind,position"
+                ),
+                {"id": issue},
+            )
+        ).all()
+
+
 async def test_library_only_extra_fields_round_trip_without_a_file(identity_probe_db):
     _, factory, _ = identity_probe_db
     _, issue, _ = await seed(factory)
     old = await read(factory, issue)
-    text = dict(
+    plain = dict(
         scan_information="Revised scan",
         community_rating="4.25",
         reprints="A\nB",
@@ -29,13 +43,19 @@ async def test_library_only_extra_fields_round_trip_without_a_file(identity_prob
         web_links=[dict(url="https://example.org/page", primary=True)],
     )
     edits = {
-        k: dict(source="custom", value=v, protect=k != "teams") for k, v in (text | rows).items()
+        k: dict(source="custom", value=v, protect=k != "teams") for k, v in (plain | rows).items()
     }
     async with factory.begin() as session:
         await save_issue_library(session, issue, review(old, **edits))
     saved = await read(factory, issue)
-    assert {k: saved.values[k] for k in text} == text
+    assert {k: saved.values[k] for k in plain} == plain
     assert saved.structured == rows
+    assert await appearances(factory, issue) == [
+        ("characters", 0, "Alex", None, None),
+        ("characters", 1, "Jo", None, None),
+        ("locations", 0, "Mars", None, None),
+        ("teams", 0, "Guardians", None, None),
+    ]
     assert set(saved.protected_fields) & edits.keys() == edits.keys() - {"teams"}
     async with factory.begin() as session:
         with pytest.raises(ValueError, match="changed"):
@@ -54,6 +74,94 @@ async def test_library_only_extra_fields_round_trip_without_a_file(identity_prob
     assert not cleared.values["characters"] and cleared.source_labels["characters"] == "None"
     assert "characters" in cleared.protected_fields and "story_arcs" not in cleared.protected_fields
     assert cleared.structured == rows
+    assert await appearances(factory, issue) == [
+        ("locations", 0, "Mars", None, None),
+        ("teams", 0, "Guardians", None, None),
+    ]
+    async with factory.begin() as session:
+        await session.execute(
+            text("UPDATE issue_appearances SET name='Earth' WHERE kind='locations'")
+        )
+    with pytest.raises(ValueError, match="Locations changed"):
+        await read(factory, issue)
+
+
+async def test_signed_appearance_ids_follow_provider_selection_not_spelling(identity_probe_db):
+    from pullbox.core.metadata_identity import MetadataEntityKind
+    from pullbox.schemas.metadata_sources import ComparisonSource, SourceStatus
+    from pullbox.services.issue_editor_sources import _apply_choices
+    from pullbox.services.metadata_editor_origins import sign_comparison
+    from pullbox.services.metadata_series_refresh import refresh_series_from_sources
+    from tests.integration.metadata_identity.test_series_refresh import (
+        RefreshAdapter,
+        refresh_registry,
+    )
+
+    _, factory, _ = identity_probe_db
+    series, issue, data = await seed(factory, count=2)
+    async with factory() as session:
+        other = await session.scalar(text("SELECT max(id) FROM issues"))
+    for local, profile, native in zip((issue, other), data.issues, ("21", "35"), strict=True):
+        profile.list_choices = {"characters": ("Alex", "Jo")}
+        profile.resource_ids = {"characters": (native, "8")}
+        row = ComparisonSource(source=profile.source, label="Metron", status=SourceStatus.OK)
+        _apply_choices(row, profile, local)
+        sign_comparison(
+            row, MetadataEntityKind.ISSUE, local, profile.external_id, profile.series_external_id
+        )
+        old = await read(factory, local)
+
+        def selected(ids, old=old, row=row):
+            return review(
+                old,
+                characters=dict(
+                    source="custom",
+                    value=row.values["characters"],
+                    protect=False,
+                    selection=dict(
+                        source=row.source, proof=row.proofs["characters"], resource_ids=ids
+                    ),
+                ),
+            )
+
+        with pytest.raises(ValueError, match="selected source"):
+            async with factory.begin() as session:
+                await save_issue_library(session, local, selected(("8", native)))
+        async with factory.begin() as session:
+            saved = await save_issue_library(
+                session, local, selected(row.resource_ids["characters"])
+            )
+            locked = await save_issue_library(
+                session, local, review(saved, characters=dict(source="library", protect=True))
+            )
+        assert locked.source_labels["characters"] == "Metron"
+        assert await appearances(factory, local) == [
+            ("characters", 0, "Alex", "metron_api", native),
+            ("characters", 1, "Jo", "metron_api", "8"),
+        ]
+    async with factory() as session:
+        refreshed = await refresh_series_from_sources(
+            session, series, registry=refresh_registry(RefreshAdapter(data, session=session))
+        )
+        assert refreshed is not None
+    latest = await read(factory, other)
+    assert "characters" in latest.protected_fields
+    assert latest.source_labels["characters"] == "Metron"
+    assert (await appearances(factory, other))[0][-1] == "35"
+    async with factory.begin() as session:
+        latest = await save_issue_library(
+            session, other, review(latest, characters=dict(source="reset", protect=False))
+        )
+    assert "characters" not in latest.protected_fields
+    assert (await appearances(factory, other))[0][-1] == "35"
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            other,
+            review(latest, characters=dict(source="custom", value="Sam", protect=False)),
+        )
+    assert await appearances(factory, other) == [("characters", 0, "Sam", None, None)]
+    assert (await appearances(factory, issue))[0][-1] == "21"
 
 
 async def test_embedded_rows_bind_proof_to_designation_and_retain_origin(
@@ -178,6 +286,10 @@ async def test_signed_file_choices_retain_source_and_independent_locks(identity_
             and after.source_labels["characters"] == "ComicInfo.xml"
         )
         assert "characters" not in after.protected_fields
+        assert await appearances(factory, issue) == [
+            ("characters", 0, "Alex", None, None),
+            ("characters", 1, "Jo", None, None),
+        ]
         async with factory() as session:
             result = (await prepare_file_metadata(session, issue, editor=review(after))).preview
         assert next(f for f in result.editor_fields if f.key == "issue.age_rating").overridden

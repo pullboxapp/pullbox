@@ -254,7 +254,7 @@ def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value)
     row = object_row(value)
     result.edition_choices = metron_choices(row)
-    result.list_choices = list_choices(
+    result.list_choices, result.resource_ids = list_choices(
         row.get("characters"), row.get("teams"), row.get("locations")
     )
     result.featured_names = cast_names(

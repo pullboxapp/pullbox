@@ -53,6 +53,7 @@ from pullbox.models.import_job import (
 from pullbox.models.indexer import IndexerConfig, IndexerSource, IndexerType
 from pullbox.models.issue import (
     Issue,
+    IssueAppearance,
     IssueCoverBrand,
     IssueLabel,
     IssueLabelName,
@@ -198,6 +199,7 @@ __all__ = [
     "IndexerSource",
     "IndexerType",
     "Issue",
+    "IssueAppearance",
     "IssueCatalogState",
     "IssueCoverBrand",
     "IssueCreator",

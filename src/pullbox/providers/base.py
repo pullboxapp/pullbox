@@ -100,6 +100,7 @@ class IssueMetadata:
     story_arcs: list[dict[str, str]] = field(default_factory=list)
     issue_number_text: str | None = None
     list_choices: dict[str, tuple[str, ...]] = field(default_factory=dict, kw_only=True)
+    resource_ids: dict[str, tuple[str | None, ...]] = field(default_factory=dict, kw_only=True)
     character_names: list[str] = field(default_factory=list, kw_only=True)
     team_names: list[str] = field(default_factory=list, kw_only=True)
 

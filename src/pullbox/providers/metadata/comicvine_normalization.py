@@ -65,6 +65,7 @@ def issue(source: MetadataSource, row: IssueMetadata) -> ProviderIssueRead:
         key = None
     return ProviderIssueRead(
         list_choices=row.list_choices,
+        resource_ids=row.resource_ids,
         featured_names=cast_names(row.character_names, row.team_names),
         credits=parse_credits(
             [{"name": credit.get("name"), "role": credit.get("role")} for credit in row.creators]

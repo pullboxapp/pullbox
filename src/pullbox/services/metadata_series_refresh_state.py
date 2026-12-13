@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.featured_names import APPEARANCE_FIELDS
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
@@ -31,6 +32,7 @@ from pullbox.services.metadata_catalog_checkpoints import (
 )
 from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_editions import EDITION_FIELDS, accepted_edition, read_editions
+from pullbox.services.metadata_issue_appearances import accepted_appearances, read_appearances
 from pullbox.services.metadata_issue_labels import LABEL_FIELDS, accepted_labels, read_issue_labels
 from pullbox.services.metadata_sources import read_source_policies
 
@@ -297,6 +299,14 @@ async def read_series_refresh_state(
             if payload and any(f'"{field}"' in payload for field in LABEL_FIELDS)
         ],
     )
+    appearances = await read_appearances(
+        session,
+        [
+            issue.id
+            for issue, _, payload, _ in members
+            if payload and any(f'"{field}"' in payload for field in APPEARANCE_FIELDS)
+        ],
+    )
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
@@ -317,6 +327,15 @@ async def read_series_refresh_state(
                         f"{field.capitalize()} changed. Review the issue before saving."
                     )
                 issue_values[field] = names
+            expected = accepted_appearances(previous)
+            for field in APPEARANCE_FIELDS:
+                rows = appearances.get((issue.id, field), [])
+                if rows != expected.get(field, []):
+                    raise ValueError(
+                        f"{field.capitalize()} changed. Review the issue before saving."
+                    )
+                if rows:
+                    issue_values[field] = tuple(row[1] for row in rows)
             selected = editions.get(issue.id, {})
             if selected != accepted_edition(previous):
                 raise ValueError(

@@ -4,7 +4,7 @@ import hmac
 import json
 
 from pullbox.core.config_resolver import get_application_secret
-from pullbox.core.featured_names import FeaturedNames
+from pullbox.core.featured_names import FeaturedNames, ResourceIds
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_snapshot import FieldOrigin
 from pullbox.schemas.metadata_sources import (
@@ -26,12 +26,23 @@ def choice_proof(
     source: EditorSource,
     external_id: str = "",
     parent_id: str = "",
+    resource_ids: ResourceIds = (),
 ) -> str:
     """Attest only to the displayed value. This never authorizes an edit or a write."""
     if kind == MetadataEntityKind.STORY_ARC:
         value = " ".join(value.split()) if field == "title" else value.strip()
     data = json.dumps(
-        ["editor-choice-v1", kind, local_id, field, source, external_id, parent_id, value]
+        [
+            "editor-choice-v1",
+            kind,
+            local_id,
+            field,
+            source,
+            external_id,
+            parent_id,
+            value,
+            *resource_ids,
+        ]
     ).encode()
     return hmac.digest(get_application_secret().encode(), data, "sha256").hex()
 
@@ -72,7 +83,16 @@ def sign_comparison(
     parent_id: str = "",
 ) -> None:
     row.proofs = {
-        field: choice_proof(kind, local_id, field, value, row.source, external_id, parent_id)
+        field: choice_proof(
+            kind,
+            local_id,
+            field,
+            value,
+            row.source,
+            external_id,
+            parent_id,
+            row.resource_ids.get(field, ()),
+        )
         for field, value in row.values.items()
         if value
     }
@@ -100,7 +120,9 @@ def verified_selection(
             raise ValueError(
                 "The provider link changed. Reopen the editor and choose a source again."
             )
-    expected = choice_proof(kind, local_id, field, value, source, external_id, parent_id)
+    expected = choice_proof(
+        kind, local_id, field, value, source, external_id, parent_id, selection.resource_ids
+    )
     if not value or not hmac.compare_digest(expected, selection.proof):
         raise ValueError(
             "This value no longer matches the selected source. Choose it again or edit it manually."

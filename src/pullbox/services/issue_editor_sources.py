@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.featured_names import MAX_NAMES
+from pullbox.core.featured_names import APPEARANCE_FIELDS, MAX_NAMES
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
@@ -89,6 +89,13 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
 
 def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead, issue_id: int) -> None:
     row.values = _values(profile)
+    row.resource_ids = {
+        key: ids
+        for key, ids in profile.resource_ids.items()
+        if key in APPEARANCE_FIELDS
+        and key in row.values
+        and len(ids) == len(row.values[key].splitlines())
+    }
     row.featured_choices = featured_choices(
         profile.featured_names,
         issue_id,

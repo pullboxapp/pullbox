@@ -104,6 +104,7 @@ def test_featured_names_are_individual_explicit_choices(authed_page, seeded_serv
                 "label": "Metron",
                 "values": {"characters": "Logan\nStorm"},
                 "proofs": {"characters": "9" * 64},
+                "resource_ids": {"characters": ["73", "91"]},
                 "featured_choices": [option("metron_api", "character", "Wolverine", "b")],
             }
         else:
@@ -193,7 +194,7 @@ def test_featured_names_are_individual_explicit_choices(authed_page, seeded_serv
             source="custom",
             value="Logan\nStorm",
             protect=False,
-            selection={"source": "metron_api", "proof": "9" * 64},
+            selection={"source": "metron_api", "proof": "9" * 64, "resource_ids": ["73", "91"]},
         ),
         "main_character_or_team": {
             "source": "custom",

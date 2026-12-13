@@ -19,7 +19,7 @@ from pullbox.core.comicinfo_text import (
     embedded_comicinfo_value,
     selectable_single_line,
 )
-from pullbox.core.featured_names import cast_names
+from pullbox.core.featured_names import ResourceIds, cast_names
 from pullbox.core.issue_barcodes import (
     BARCODE_HELP,
     NATIVE_BARCODES,
@@ -295,6 +295,14 @@ def _choice_value(value: object) -> str:
     return display_editor_value(value)
 
 
+def _selected_ids(edit: IssueMetadataEdit, previous: FieldOrigin | None) -> ResourceIds:
+    if edit.selection:
+        return edit.selection.resource_ids
+    if previous and edit.source in {"library", "reset"}:
+        return previous.resource_ids
+    return ()
+
+
 def issue_edit_source(
     state: SeriesRefreshState, field: str, edit: IssueMetadataEdit, previous: FieldOrigin | None
 ) -> EditorSource | None:
@@ -515,6 +523,7 @@ def apply_library_field(
         user_override=bool(edit.protect),
         provider_managed=not edit.protect,
         copied_from=issue_edit_source(state, key, edit, origins.get(key)),
+        resource_ids=_selected_ids(edit, origins.get(key)),
     )
 
 
@@ -827,6 +836,7 @@ def prepare_issue_editor(
                 user_override=locked,
                 provider_managed=not locked,
                 copied_from=issue_edit_source(metadata, field, edit, previous),
+                resource_ids=_selected_ids(edit, previous),
             )
         if field == "gtin":
             generic = barcode_gtin(
