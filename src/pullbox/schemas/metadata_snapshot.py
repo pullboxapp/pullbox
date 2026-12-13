@@ -148,6 +148,14 @@ class MetadataValues(BaseModel):
 
     title: str | None = Field(default=None, max_length=MAX_TITLE_LENGTH)
     sort_title: str | None = Field(default=None, max_length=500)
+    year_first_published: int | None = Field(
+        default=None, strict=True, ge=1, le=9999, exclude_if=lambda v: v is None
+    )
+    year_first_published_uncertain: bool | None = Field(
+        default=None, strict=True, exclude_if=lambda v: v is None
+    )
+    disambiguation: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    arc_notes: str | None = Field(default=None, max_length=20000, exclude_if=lambda v: v is None)
     publication_titles: SeriesPublicationTitles | None = Field(
         default=None, exclude_if=lambda v: v is None
     )

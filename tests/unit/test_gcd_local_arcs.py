@@ -90,6 +90,49 @@ async def test_gcd_arcs_are_native_distinct_and_readonly_with_no_curated_order_c
     assert [item.name for item in tmp_path.iterdir()] == ["gcd.db"]
 
 
+@pytest.mark.parametrize(
+    "year,flag,expected",
+    [
+        (2006, 0, (2006, False)),
+        (2006, 1, (2006, True)),
+        (None, 0, (None, None)),
+        (10000, 1, (None, None)),
+        (2006, 3, (2006, None)),
+    ],
+)
+async def test_arc_publication_detail_keeps_exact_and_unknown_distinct(
+    tmp_path, year, flag, expected
+):
+    path = arc_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE gcd_story_arc ADD COLUMN year_first_published INTEGER")
+        db.execute("ALTER TABLE gcd_story_arc ADD COLUMN year_first_published_uncertain INTEGER")
+        db.execute(
+            "UPDATE gcd_story_arc SET sort_name='War, Civil', notes='A & B', "
+            "year_first_published=?, year_first_published_uncertain=? WHERE id=4",
+            (year, flag),
+        )
+    result = await (await registry(path)).story_arc(Source.GCD_LOCAL, "4")
+    assert result.status is SourceStatus.OK
+    arc = result.data
+    assert (arc.year_first_published, arc.year_first_published_uncertain) == expected
+    assert (arc.sort_title, arc.language, arc.disambiguation, arc.arc_notes) == (
+        "War, Civil",
+        "en",
+        "Marvel",
+        "A & B",
+    )
+    assert arc.title == "Civil War [Marvel]" and arc.description.endswith("A &amp; B")
+
+
+async def test_arc_publication_older_dump_has_no_inferred_date(tmp_path):
+    arc = (
+        await (await registry(arc_dump(tmp_path / "gcd.db"))).story_arc(Source.GCD_LOCAL, "4")
+    ).data
+    assert arc.year_first_published is None and arc.year_first_published_uncertain is None
+    assert arc.language == "en" and arc.arc_notes is None
+
+
 async def test_unknown_gcd_designation_still_requires_review(tmp_path):
     path = arc_dump(tmp_path / "gcd.db")
     with closing(sqlite3.connect(path)) as db, db:
@@ -265,3 +308,5 @@ async def test_arc_descriptive_text_is_bounded_before_materialization(tmp_path):
         found = rows(db, arc_query())
     assert max(len(row["description"]) for row in found) == 20000
     assert max(len(row["notes"]) for row in found) == 20000
+    arc = (await (await registry(path)).story_arc(Source.GCD_LOCAL, "4")).data
+    assert arc.arc_notes is None, "Do not treat truncated display prose as complete notes"

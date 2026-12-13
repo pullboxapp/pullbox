@@ -16,8 +16,15 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataValues,
     field_domain,
 )
+from pullbox.schemas.metadata_sources import ProviderStoryArcRead
 from pullbox.schemas.story_arc_editor import ArcEditorField, ArcEditorPatch, ArcEditorState
-from pullbox.services.metadata_arc_baselines import verified_arc_identities
+from pullbox.services.metadata_arc_baselines import (
+    PUBLICATION_FIELDS,
+    arc_publication,
+    paired_publication_year,
+    verified_arc_identities,
+)
+from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import (
     MetadataBaselineWrite,
     load_metadata_baseline,
@@ -28,6 +35,7 @@ from pullbox.services.metadata_editor_origins import (
     retained_source,
     verified_selection,
 )
+from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.story_arc_catalog_persistence import publisher_id
 from pullbox.services.story_arc_service import (
     StoryArcConflictError,
@@ -40,7 +48,11 @@ FIELDS: tuple[ArcEditorField, ...] = ("title", "publisher", "description")
 
 
 async def arc_metadata_editor(
-    session: AsyncSession, arc_id: int, patch: ArcEditorPatch | None = None
+    session: AsyncSession,
+    arc_id: int,
+    patch: ArcEditorPatch | None = None,
+    *,
+    profiles: tuple[ProviderStoryArcRead, ...] = (),
 ) -> ArcEditorState:
     if patch is not None:
         # Claim before reading placements or the baseline, even on SQLite.
@@ -98,13 +110,45 @@ async def arc_metadata_editor(
         | set(selections)
         | {key for key, value in protection.items() if value != (key in protected)}
     )
-    if edited:
+    if edited or profiles:
         identities = await verified_arc_identities(session, arc_id)
         if previous and not set(previous.identities).issubset(identities):
             raise StoryArcConflictError(
                 "The saved metadata belongs to different provider links. "
                 "Review the links before editing."
             )
+        now = datetime.now(UTC)
+        values = (
+            previous.values
+            if previous
+            else MetadataValues.model_validate(
+                {**current, "image_url": arc.cover_url, **arc_publication(arc)}
+            )
+        )
+        publication_changed = False
+        if profiles:
+            # These facts come only from fresh verified details, never the editor payload.
+            original = arc_publication(arc)
+            publication = assemble_metadata(
+                KIND,
+                identities,
+                profiles,
+                await read_source_policies(session),
+                now=now,
+                previous=previous,
+                current=values.model_copy(update=original),
+                replace_managed=True,
+                fields=frozenset(PUBLICATION_FIELDS),
+            )
+            publication = paired_publication_year(arc, publication, profiles, now)
+            facts = arc_publication(publication.values)
+            if facts != original:
+                publication_changed = True
+                for field, value in facts.items():
+                    setattr(arc, field, value)
+                    origins.pop(field, None)
+                origins.update((o.field, o) for o in publication.origins if o.field in facts)
+                values = values.model_copy(update=facts)
         if "title" in changed:
             if locked:
                 raise StoryArcConflictError(
@@ -116,12 +160,6 @@ async def arc_metadata_editor(
             arc.publisher_id = await publisher_id(session, changed["publisher"])
         if "description" in changed:
             arc.description = changed["description"]
-        values = (
-            previous.values
-            if previous
-            else MetadataValues.model_validate({**current, "image_url": arc.cover_url})
-        )
-        now = datetime.now(UTC)
         current.update(changed)
         for key in sorted(edited):
             protect = protection.get(key, key in protected)
@@ -157,11 +195,12 @@ async def arc_metadata_editor(
             values=values.model_copy(update={key: current[key] for key in edited}),
             origins=tuple(origins.values()),
         )
-        await save_metadata_baselines(
-            session, [MetadataBaselineWrite(arc_id, snapshot, saved.revision if saved else 0)]
-        )
-        arc.revision += 1
-        await session.flush()
+        if edited or publication_changed:
+            await save_metadata_baselines(
+                session, [MetadataBaselineWrite(arc_id, snapshot, saved.revision if saved else 0)]
+            )
+            arc.revision += 1
+            await session.flush()
     labels: dict[str, str | None] = {}
     for key in FIELDS:
         origin = origins.get(key)

@@ -19,6 +19,7 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.publisher import Publisher
 from pullbox.schemas.metadata_snapshot import MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
+from pullbox.services.metadata_arc_baselines import arc_publication
 from pullbox.services.metadata_assembly import MetadataAssemblyError
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
@@ -67,6 +68,7 @@ async def read_arc_refresh_state(session: AsyncSession, arc_id: int) -> ArcRefre
             "metadata_baseline_conflict", "Metadata baseline needs review; preview the arc again"
         ) from exc
     values = saved.snapshot.values.model_dump() if saved else {}
+    values.update(arc_publication(arc))
     values.update(
         title=arc.name,
         description=arc.description,

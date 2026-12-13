@@ -3,8 +3,9 @@
 from fastapi import APIRouter, HTTPException, Request
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
-from pullbox.schemas.metadata_sources import Comparison, SourceStatus
+from pullbox.schemas.metadata_sources import Comparison, ProviderStoryArcRead, SourceStatus
 from pullbox.schemas.story_arc_editor import ArcEditorPatch, ArcEditorState
+from pullbox.services.metadata_arc_baselines import PUBLICATION_FIELDS
 from pullbox.services.metadata_baselines import MetadataBaselineConflictError
 from pullbox.services.story_arc_editor_sources import compare_arc_sources
 from pullbox.services.story_arc_metadata_editor import FIELDS, arc_metadata_editor
@@ -14,9 +15,14 @@ router = APIRouter()
 PATH = "/story-arcs/{arc_id}/metadata-editor"
 
 
-async def _editor(session: DbSession, arc_id: int, patch: ArcEditorPatch | None) -> ArcEditorState:
+async def _editor(
+    session: DbSession,
+    arc_id: int,
+    patch: ArcEditorPatch | None,
+    profiles: tuple[ProviderStoryArcRead, ...] = (),
+) -> ArcEditorState:
     try:
-        state = await arc_metadata_editor(session, arc_id, patch)
+        state = await arc_metadata_editor(session, arc_id, patch, profiles=profiles)
         if patch is not None:
             await session.commit()
         return state
@@ -72,11 +78,12 @@ async def refresh_editor(
 ) -> ArcEditorState:
     before = await _editor(session, arc_id, None)
     try:
+        profiles: list[ProviderStoryArcRead] = []
         comparison = await compare_arc_sources(
             session,
             arc_id,
             remote=True,
-            include_local=True,
+            refresh_profiles=profiles,
             gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         )
         sources = [
@@ -98,7 +105,12 @@ async def refresh_editor(
                         changes[field] = value
                         selections[field] = {"source": row.source, "proof": row.proofs[field]}
                     break
-        if not changes:
+        profiles = [
+            profile
+            for profile in profiles
+            if any(getattr(profile, key) is not None for key in PUBLICATION_FIELDS)
+        ]
+        if not changes and not profiles:
             return before
         patch = ArcEditorPatch.model_validate(
             {
@@ -112,4 +124,4 @@ async def refresh_editor(
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, "Check the provider links before refreshing.") from exc
-    return await _editor(session, arc_id, patch)
+    return await _editor(session, arc_id, patch, tuple(profiles))

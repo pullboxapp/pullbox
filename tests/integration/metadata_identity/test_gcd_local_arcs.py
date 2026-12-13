@@ -23,6 +23,86 @@ async def preview(path):
     )
 
 
+async def test_arc_publication_add_and_refresh_preserve_reviewed_order(identity_probe_db, tmp_path):
+    from pullbox.schemas.story_arc_editor import ArcEditorPatch
+    from pullbox.services.metadata_arc_refresh import read_arc_refresh_state
+    from pullbox.services.story_arc_metadata_editor import arc_metadata_editor
+
+    _, factory, _ = identity_probe_db
+    path = arc_dump(tmp_path / "gcd.db")
+    library = tmp_path / "comics"
+    library.mkdir()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            ALTER TABLE gcd_story_arc ADD COLUMN year_first_published INTEGER;
+            ALTER TABLE gcd_story_arc ADD COLUMN year_first_published_uncertain INTEGER;
+            UPDATE gcd_story_arc SET year_first_published=2006,year_first_published_uncertain=0,
+              sort_name='War, Civil',notes='Printed separately' WHERE id=4;
+        """)
+    async with factory.begin() as session:
+        root_id = (await _root(session, library)).id
+        session.add(MetadataSourceConfig(source="gcd_local", enabled=True, priority=4, revision=1))
+    first = await preview(path)
+    service = catalog_writer(first)
+    async with factory.begin() as session:
+        arc = await service.add(
+            session, first, ordered_issue_provider_ids=["11", "10", "15"], library_root_id=root_id
+        )
+        arc_id = arc.id
+    facts = dict(
+        sort_title="War, Civil",
+        language="en",
+        year_first_published=2006,
+        year_first_published_uncertain=False,
+        disambiguation="Marvel",
+        arc_notes="Printed separately",
+    )
+    async with factory.begin() as session:
+        arc = await session.get(StoryArc, arc_id)
+        state = (await read_arc_refresh_state(session, arc_id)).entity
+        for k, v in facts.items():
+            assert (
+                getattr(arc, k)
+                == getattr(state.values, k)
+                == getattr(state.baseline.values, k)
+                == v
+            )
+            assert (
+                next(o for o in state.baseline.origins if o.field == k).source is Source.GCD_LOCAL
+            )
+        edited = await arc_metadata_editor(
+            session,
+            arc_id,
+            ArcEditorPatch(
+                expected_revision=arc.revision,
+                description="Local description",
+                protection={"description": True},
+            ),
+        )
+        assert set(edited.source_labels) == {"title", "description", "publisher"}
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "UPDATE gcd_story_arc SET year_first_published=2007, "
+            "year_first_published_uncertain=NULL, notes='New note' WHERE id=4"
+        )
+    updated = await preview(path)
+    async with factory.begin() as session:
+        await service.refresh(session, arc_id, updated, expected_revision=edited.revision)
+    async with factory() as session:
+        arc = await session.get(StoryArc, arc_id)
+        state = (await read_arc_refresh_state(session, arc_id)).entity
+        assert arc.year_first_published == 2007 and arc.year_first_published_uncertain is None
+        assert state.baseline.values.year_first_published_uncertain is None
+        assert not any(o.field == "year_first_published_uncertain" for o in state.baseline.origins)
+        assert arc.arc_notes == "New note" and arc.description == "Local description"
+        assert list(
+            await session.scalars(
+                select(IssueStoryArc.source_issue_id).order_by(IssueStoryArc.sequence_number)
+            )
+        ) == ["11", "10", "15"]
+    assert not list(library.iterdir())
+
+
 async def test_unnumbered_gcd_chapters_keep_order_without_adopting_library_issues(
     identity_probe_db, tmp_path
 ):

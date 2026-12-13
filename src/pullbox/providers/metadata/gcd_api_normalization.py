@@ -170,13 +170,15 @@ def story_arc(value: object) -> ProviderStoryArcRead:
     identifier = external_id(row.get("id"))
     # The detail's primary stories exclude some reprints and are not a member catalog.
     # Only the paginated native issue endpoint establishes complete membership.
+    notes = _text(row.get("notes"), limit=20000)
     return ProviderStoryArcRead(
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=identifier,
         title=_text(row.get("name"), required=True) or "",
-        description=_description(row.get("notes")),
+        description=html.escape(notes) if notes else None,
         resource_url=f"https://www.comics.org/story_arc/{identifier}/",
+        arc_notes=notes if notes and "\x00" not in notes else None,
         source_updated_at=_updated(row.get("modified")),
         warnings=[
             "GCD publication order is a starting point, not a curated reading order. "

@@ -6,12 +6,13 @@ import html
 import re
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import case, column, func, not_, or_, select, table
+from sqlalchemy import Integer, case, column, func, not_, or_, select, table
 
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.providers.metadata.gcd_local_database import (
     HAS_PAGE_CERTAINTY,
     ISSUE,
+    LANGUAGE,
     SERIES,
     GcdDatabaseError,
     GcdSnapshot,
@@ -148,16 +149,39 @@ def arc_row(
     )
 
 
-def find_arc(db: sqlite3.Connection, identifier: str) -> sqlite3.Row | None:
+def find_arc(
+    db: sqlite3.Connection, identifier: str, *, details: bool = False
+) -> sqlite3.Row | None:
     require_arcs(db)
-    found = rows(db, arc_query().where(ARC.c.id == identifier))
+    query = arc_query().where(ARC.c.id == identifier)
+    if details:
+        query = query.outerjoin(LANGUAGE, LANGUAGE.c.id == ARC.c.language_id).add_columns(
+            func.substr(ARC.c.sort_name, 1, 501).label("sort_name"),
+            func.substr(LANGUAGE.c.code, 1, 101).label("language"),
+            (func.length(ARC.c.notes) <= 20000).label("complete_notes"),
+        )
+        # The first-publication columns are absent from older compatible dumps.
+        available = {
+            r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_story_arc')")
+        }
+        for key in ("year_first_published", "year_first_published_uncertain"):
+            if key in available:
+                value = column(key, Integer)
+                query = query.add_columns(case((func.typeof(value) == "integer", value)).label(key))
+    found = rows(db, query)
     return found[0] if found else None
+
+
+def _arc_text(value: object, limit: int) -> str | None:
+    if isinstance(value, str) and value.strip() and len(value) <= limit and "\x00" not in value:
+        return value.strip()
+    return None
 
 
 def read_arc(
     db: sqlite3.Connection, snapshot: GcdSnapshot, identifier: str
 ) -> ProviderStoryArcRead | None:
-    found = find_arc(db, identifier)
+    found = find_arc(db, identifier, details=True)
     if found is None:
         return None
     validate_members(db, identifier)
@@ -168,7 +192,20 @@ def read_arc(
         raise GcdDatabaseError(
             "The GCD arc exceeds the membership limit.", SourceStatus.INCOMPATIBLE_RESPONSE
         )
-    return arc_row(found, snapshot, [str(member["id"]) for member in members])
+    arc = arc_row(found, snapshot, [str(member["id"]) for member in members])
+    arc.sort_title = _arc_text(found["sort_name"], 500)
+    arc.language = _arc_text(found["language"], 100)
+    arc.disambiguation = _arc_text(found["disambiguation"], 255)
+    if found["complete_notes"]:
+        arc.arc_notes = _arc_text(found["notes"], 20000)
+    row = dict(found)
+    year = row.get("year_first_published")
+    flag = row.get("year_first_published_uncertain")
+    if type(year) is int and 1 <= year <= 9999:
+        arc.year_first_published = year
+        if type(flag) is int and flag in (0, 1):
+            arc.year_first_published_uncertain = bool(flag)
+    return arc
 
 
 def read_members(

@@ -76,6 +76,9 @@ async def test_search_and_detail_keep_native_identity_without_treating_stories_a
         arc = (await client.story_arc("0004")).data
         assert arc.title == "Civil War" and arc.cross_identities == [] and arc.image_url is None
         assert arc.description == "&lt;script&gt;untrusted&lt;/script&gt;"
+        assert arc.arc_notes == arc_row()["notes"]
+        assert arc.year_first_published is None and arc.year_first_published_uncertain is None
+        assert arc.disambiguation is None and arc.sort_title is None and arc.language is None
         assert arc.issue_external_ids is None and arc.declared_issue_count is None
         assert not arc.membership_complete and len(arc.warnings) == 2
         assert arc.resource_url == "https://www.comics.org/story_arc/4/"

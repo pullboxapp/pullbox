@@ -144,6 +144,12 @@ class StoryArc(Base, IdentityMixin, TimestampMixin):
 
     comicvine_id: Mapped[int | None] = mapped_column(unique=True, index=True)
     name: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
+    sort_title: Mapped[str | None] = mapped_column(String(500))
+    language: Mapped[str | None] = mapped_column(String(100))
+    year_first_published: Mapped[int | None]
+    year_first_published_uncertain: Mapped[bool | None]
+    disambiguation: Mapped[str | None] = mapped_column(String(255))
+    arc_notes: Mapped[str | None] = mapped_column(Text)
     normalized_name: Mapped[str] = mapped_column(
         String(500), nullable=False, server_default="__legacy__"
     )

@@ -325,6 +325,16 @@ class ProviderStoryArcRead(BaseModel):
     identity_namespace: IdentityNamespace
     external_id: str
     title: str
+    sort_title: str | None = Field(default=None, max_length=500, exclude_if=lambda v: v is None)
+    language: str | None = Field(default=None, max_length=100, exclude_if=lambda v: v is None)
+    year_first_published: int | None = Field(
+        default=None, strict=True, ge=1, le=9999, exclude_if=lambda v: v is None
+    )
+    year_first_published_uncertain: bool | None = Field(
+        default=None, strict=True, exclude_if=lambda v: v is None
+    )
+    disambiguation: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    arc_notes: str | None = Field(default=None, max_length=20000, exclude_if=lambda v: v is None)
     description: str | None = None
     resource_url: str | None = None
     image_url: str | None = None

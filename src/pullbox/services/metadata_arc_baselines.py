@@ -17,9 +17,11 @@ from pullbox.models import Issue, Series, StoryArc, StoryArcExternalIdentity
 from pullbox.models.publisher import Publisher
 from pullbox.schemas.metadata_snapshot import (
     FieldOrigin,
+    MetadataSnapshot,
     MetadataValues,
     field_domain,
 )
+from pullbox.schemas.metadata_sources import ProviderStoryArcRead
 from pullbox.services.metadata_assembly import MetadataCandidate, assemble_metadata
 from pullbox.services.metadata_baselines import (
     MetadataBaselineWrite,
@@ -31,6 +33,51 @@ from pullbox.services.metadata_series_adoption import persist_adoption_series_ba
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.story_arc_catalog_types import StoryArcCatalogPreview
 from pullbox.services.story_arc_service import StoryArcService
+
+PUBLICATION_FIELDS = (
+    "sort_title",
+    "language",
+    "year_first_published",
+    "year_first_published_uncertain",
+    "disambiguation",
+    "arc_notes",
+)
+
+
+def arc_publication(record: StoryArc | MetadataValues) -> dict[str, object]:
+    return {field: getattr(record, field) for field in PUBLICATION_FIELDS}
+
+
+def paired_publication_year(
+    arc: StoryArc,
+    snapshot: MetadataSnapshot,
+    candidates: Sequence[MetadataCandidate],
+    now: datetime,
+) -> MetadataSnapshot:
+    """Do not transfer certainty between years during gap filling or replacement."""
+    flag = "year_first_published_uncertain"
+    year = snapshot.values.year_first_published
+    if snapshot.values.year_first_published_uncertain is None:
+        return snapshot
+    origin = next((o for o in snapshot.origins if o.field == flag), None)
+    reported_year = arc.year_first_published
+    if origin and origin.source and origin.observed_at == now:
+        reported_year = next(
+            (
+                c.year_first_published
+                for c in candidates
+                if isinstance(c, ProviderStoryArcRead) and c.source == origin.source
+            ),
+            None,
+        )
+    if year is not None and year == reported_year:
+        return snapshot
+    return snapshot.model_copy(
+        update={
+            "values": snapshot.values.model_copy(update={flag: None}),
+            "origins": tuple(o for o in snapshot.origins if o.field != flag),
+        }
+    )
 
 
 async def verified_arc_identities(
@@ -73,8 +120,11 @@ async def persist_arc_metadata(
     if not created:
         # The caller has claimed the arc revision. Discard a stale identity-map
         # view before comparing user edits with the last committed baseline.
-        await session.refresh(arc, ["name", "description", "publisher_id", "cover_url"])
+        await session.refresh(
+            arc, ["name", "description", "publisher_id", "cover_url", *PUBLICATION_FIELDS]
+        )
         values = saved.snapshot.values.model_dump() if saved else {}
+        values.update(arc_publication(arc))
         values.update(
             title=arc.name,
             description=arc.description,
@@ -88,10 +138,11 @@ async def persist_arc_metadata(
     retain_name = not created and await StoryArcService._has_managed_placements(
         session, story_arc_id=arc.id
     )
+    profiles = candidates if candidates is not None else [evidence.arc]
     snapshot = assemble_metadata(
         kind,
         identities,
-        candidates if candidates is not None else [evidence.arc],
+        profiles,
         await read_source_policies(session),
         now=now,
         current=current,
@@ -99,6 +150,9 @@ async def persist_arc_metadata(
         replace_managed=replace_managed,
         fields=frozenset(MetadataValues.model_fields) - {"title"} if retain_name else None,
     )
+    snapshot = paired_publication_year(arc, snapshot, profiles, now)
+    for field, value in arc_publication(snapshot.values).items():
+        setattr(arc, field, value)
     if retain_name and evidence.arc.title.strip() != arc.name:
         snapshot = snapshot.model_copy(
             update={"diagnostics": (*snapshot.diagnostics, "title_retained_for_managed_placements")}

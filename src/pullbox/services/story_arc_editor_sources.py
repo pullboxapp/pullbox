@@ -35,8 +35,9 @@ async def compare_arc_sources(
     *,
     remote: bool,
     gcd_api_enabled: bool,
-    include_local: bool = False,
+    refresh_profiles: list[ProviderStoryArcRead] | None = None,
 ) -> Comparison:
+    include_local = refresh_profiles is not None
     active_revision = select(StoryArc.revision).where(
         StoryArc.id == arc_id, StoryArc.lifecycle == StoryArcLifecycle.ACTIVE
     )
@@ -98,6 +99,8 @@ async def compare_arc_sources(
                 if result.data is not None and matches(result.data, source):
                     row.values = _values(result.data)
                     row.checked_at = started
+                    if refresh_profiles is not None:
+                        refresh_profiles.append(result.data)
                     if source not in local:
                         fetched.append(result.data)
                 else:

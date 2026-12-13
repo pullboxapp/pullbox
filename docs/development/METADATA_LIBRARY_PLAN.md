@@ -456,6 +456,21 @@ explicit year certainty where supplied. Metron can offer an explicit imprint.
 These are comparison choices, not automatic replacements. Do not infer
 frequency from a publication format or a flag about available issue data.
 
+### Story Arc publication details
+
+Store sort title, language, first publication year, year uncertainty,
+disambiguation and notes on the Story Arc and in its metadata baseline.
+GCD Local supplies these when present. The GCD API supplies notes, not a
+publication year. Missing years stay unknown: neither a chapter date nor
+an issue or series year proves when the arc first appeared. Explicit false
+means an exact year. A different year cannot inherit the old certainty.
+
+The upgrade leaves existing arcs unchanged. Add, catalog refresh and
+**Refresh metadata** use verified provider detail already fetched for that
+operation. Comparison alone does not accept values. The editor still only
+accepts Title, Publisher and Description. These facts do not rename files,
+change chapter membership or reorder the reading list.
+
 ### M3 issue and Story Arc comparisons
 
 Migration `r17c890f0123` adds `issue_provider_observations` and

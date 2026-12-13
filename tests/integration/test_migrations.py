@@ -337,11 +337,10 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
     engine = create_engine(url)
     try:
         with Session(engine) as db, db.begin():
-            kept = StoryArc(name="Retained arc")
-            removed = StoryArc(name="Removed arc")
-            db.add_all([kept, removed])
-            db.flush()
-            kept_id, old_id = kept.id, removed.id
+            # Seed the historical layout without depending on current ORM columns.
+            insert_arc = text("INSERT INTO story_arcs (name) VALUES (:name) RETURNING id")
+            kept_id = db.scalar(insert_arc, {"name": "Retained arc"})
+            old_id = db.scalar(insert_arc, {"name": "Removed arc"})
             db.add(IssueStoryArc(story_arc_id=kept_id, sequence_number=1, source_ordinal=1))
 
         def schema():
@@ -1027,6 +1026,44 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
             )
         with pytest.raises(RuntimeError, match="edition labels"):
             command.downgrade(cfg, old)
+    finally:
+        engine.dispose()
+
+
+def test_arc_publication_upgrade_keeps_existing_arcs_and_refuses_loss(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    previous = "t39e012b2345"
+    command.upgrade(cfg, previous)
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _seed_story_arc_placement_parents(db, slug="publication")
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(
+                text(
+                    "SELECT name, sort_title, language, year_first_published, "
+                    "year_first_published_uncertain,disambiguation,arc_notes FROM story_arcs"
+                )
+            ).one() == ("Placement publication", *([None] * 6))
+            assert db.scalar(text("SELECT count(*) FROM issue_story_arcs")) == 1
+            db.execute(
+                text(
+                    "UPDATE story_arcs SET year_first_published=2006, "
+                    "year_first_published_uncertain=0"
+                )
+            )
+        with pytest.raises(RuntimeError, match="Story Arc publication"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "UPDATE story_arcs SET year_first_published=NULL, "
+                    "year_first_published_uncertain=NULL"
+                )
+            )
+        command.downgrade(cfg, previous)
+        assert "arc_notes" not in {c["name"] for c in inspect(engine).get_columns("story_arcs")}
     finally:
         engine.dispose()
 
@@ -3403,7 +3440,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["t39e012b2345"]
+        assert script.get_heads() == ["u40f123c3456"]
+        assert script.get_revision("u40f123c3456").down_revision == "t39e012b2345"
         assert script.get_revision("t39e012b2345").down_revision == "s28d901a1234"
         assert script.get_revision("s28d901a1234").down_revision == "r17c890f0123"
         assert script.get_revision("r17c890f0123").down_revision == "q06b789ef012"

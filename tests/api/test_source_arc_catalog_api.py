@@ -1275,6 +1275,102 @@ async def test_registry_command_keeps_comicvine_compatibility_columns(
     assert provider.close.await_count == 6 and not fixture["calls"]
 
 
+async def test_arc_publication_refresh_only_from_fresh_verified_details(
+    authenticated_client, arc_command_setup, sec_db, monkeypatch
+):
+    from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
+    from pullbox.providers.metadata.gcd_api_normalization import story_arc
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_baselines import load_metadata_baseline
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from pullbox.services.metadata_sources import SourceRuntime, default_policy
+
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    arc_id = added.json()["id"]
+    url = f"/story-arcs/{arc_id}/metadata-editor"
+    before = (await client.get(url)).json()
+    async with sec_db.begin() as db:
+        db.add(
+            StoryArcExternalIdentity(
+                story_arc_id=arc_id,
+                source="gcd",
+                namespace="story_arc",
+                external_id="904",
+                verification_state=IdentityVerificationState.VERIFIED,
+            )
+        )
+        db.add(MetadataSourceConfig(source="gcd_api_v2", enabled=True, priority=4, revision=1))
+    patch = {
+        "expected_revision": before["revision"],
+        "protection": {"description": True, "title": True},
+    }
+    locked = await client.patch(url, json=patch, headers=headers)
+    assert locked.status_code == 200
+    hidden = {
+        "sort_title",
+        "language",
+        "year_first_published",
+        "year_first_published_uncertain",
+        "disambiguation",
+        "arc_notes",
+    }
+    assert hidden.isdisjoint(locked.json())
+    assert (
+        await client.patch(
+            url,
+            json={"expected_revision": locked.json()["revision"], "arc_notes": "no"},
+            headers=headers,
+        )
+    ).status_code == 422
+    calls = []
+    source = MetadataSource.GCD_API_V2
+    profile = story_arc({"id": 904, "name": "Remote title", "notes": "Original publisher note"})
+
+    async def runtime(*args, **kwargs):
+        policy = default_policy(source).model_copy(
+            update={"enabled": True, "credential_configured": True, "revision": 1}
+        )
+        return [SourceRuntime(policy)]
+
+    async def details(self, provider, external_id):
+        calls.append((provider, external_id))
+        return MetadataFetch(status=SourceStatus.OK, data=profile)
+
+    monkeypatch.setattr("pullbox.services.story_arc_editor_sources.load_source_runtime", runtime)
+    monkeypatch.setattr(MetadataSourceRegistry, "source_availability", lambda *a: None)
+    monkeypatch.setattr(MetadataSourceRegistry, "story_arc", details)
+    values = (await client.post(url + "/sources", json={}, headers=headers)).json()["sources"][0][
+        "values"
+    ]
+    assert hidden.isdisjoint(values)
+    async with sec_db() as db:
+        assert (await db.get(StoryArc, arc_id)).arc_notes is None
+    result = await client.post(url + "/refresh", json={}, headers=headers)
+    assert result.status_code == 200, result.text
+    assert (
+        result.json()["title"] == before["title"]
+        and result.json()["description"] == before["description"]
+    )
+    assert result.json()["revision"] == locked.json()["revision"] + 1
+    async with sec_db() as db:
+        saved = await load_metadata_baseline(db, MetadataEntityKind.STORY_ARC, arc_id)
+        assert (
+            (await db.get(StoryArc, arc_id)).arc_notes
+            == saved.snapshot.values.arc_notes
+            == "Original publisher note"
+        )
+        assert next(o for o in saved.snapshot.origins if o.field == "arc_notes").source is source
+    assert (await client.post(url + "/refresh", json={}, headers=headers)).json() == result.json()
+    profile.external_id = "905"
+    assert (await client.post(url + "/refresh", json={}, headers=headers)).status_code == 409
+    assert calls == [(source, "904")] * 4
+
+
 async def test_arc_refresh_preserves_locks_and_reads_only_details(
     authenticated_client, arc_command_setup
 ):
