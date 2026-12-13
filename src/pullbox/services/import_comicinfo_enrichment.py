@@ -7,8 +7,9 @@ import hashlib
 import inspect
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import joinedload
 
+from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.core.sqlite_lock import (
     SQLITE_LOCK_RETRY_ATTEMPTS,
@@ -36,10 +38,12 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import Series
 from pullbox.services.import_comicinfo_metadata import is_retryable_provider_error
-from pullbox.services.import_comicinfo_pair import ImportPairReviewError
+from pullbox.services.import_comicinfo_pair import ImportPairReviewError, render_open_import_pair
+from pullbox.services.import_file_preparation import apply_comicinfo_to_imported_artifact
 from pullbox.services.import_metadata_priority import wait_for_comicinfo_turn
 from pullbox.services.import_metadata_progress import track_import_metadata_progress
 from pullbox.services.metadata_sources import read_source_policies
+from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -73,6 +77,25 @@ class PreparedComicInfoEnrichment:
     library_file_name: str
     issue_id: int
     issue_cv_id: int | None
+    output_signature: dict[str, int | str] | None = None
+
+
+def apply_deferred_comicinfo(path: Path, payload: dict[str, Any]) -> dict[str, int | str] | None:
+    """Hash the private output, never a later observation of the library path."""
+    signature: dict[str, int | str] = {}
+
+    def capture(stage: Path) -> None:
+        signature.update(build_managed_placement_signature(stage))
+        signature["resolved_path"] = str(path)
+
+    apply_comicinfo_to_imported_artifact(
+        path,
+        payload,
+        embedder=partial(
+            embed_comicinfo_in_cbz, pair_renderer=render_open_import_pair, before_publish=capture
+        ),
+    )
+    return signature or None
 
 
 def reset_comicinfo_enrichment_gate() -> None:
@@ -224,7 +247,7 @@ async def _run_import_comicinfo_enrichment_while_fenced(
                 return
 
             if inspect.iscoroutinefunction(apply_comicinfo):
-                await apply_comicinfo(prepared.artifact_path, prepared.payload)
+                apply_result = await apply_comicinfo(prepared.artifact_path, prepared.payload)
             else:
                 apply_result = await asyncio.to_thread(
                     apply_comicinfo,
@@ -232,7 +255,9 @@ async def _run_import_comicinfo_enrichment_while_fenced(
                     prepared.payload,
                 )
                 if inspect.isawaitable(apply_result):
-                    await apply_result
+                    apply_result = await apply_result
+            if isinstance(apply_result, dict):
+                prepared = replace(prepared, output_signature=apply_result)
 
             await _mark_pending_file_complete_with_retry(
                 session_factory,
@@ -611,10 +636,26 @@ async def _mark_pending_file_complete_with_retry(
                 library_file = await session.get(LibraryFile, prepared.library_file_id)
                 if library_file is None:
                     raise ValueError(f"Library file {prepared.library_file_id} no longer exists")
+                output = prepared.output_signature
                 try:
-                    artifact_stat = await asyncio.to_thread(prepared.artifact_path.stat)
+                    artifact_stat = await asyncio.to_thread(prepared.artifact_path.lstat)
                 except FileNotFoundError:
                     artifact_stat = None
+                if output and (
+                    not artifact_stat
+                    or library_file.file_path != str(prepared.artifact_path)
+                    or library_file.issue_id != prepared.issue_id
+                    or imported_file.library_file_id not in (None, library_file.id)
+                    or imported_file.matched_issue_id not in (None, prepared.issue_id)
+                    or (output["device"], output["inode"], output["size"], output["mtime_ns"])
+                    != (
+                        artifact_stat.st_dev,
+                        artifact_stat.st_ino,
+                        artifact_stat.st_size,
+                        artifact_stat.st_mtime_ns,
+                    )
+                ):
+                    raise ValueError("The deferred ComicInfo output changed before registration.")
                 if artifact_stat is not None:
                     library_file.file_size = artifact_stat.st_size
                     library_file.file_modified_at = datetime.fromtimestamp(
@@ -626,6 +667,8 @@ async def _mark_pending_file_complete_with_retry(
                     imported_file,
                     status="complete",
                     completed_at=datetime.now(UTC).isoformat(),
+                    output_signature=output,
+                    output_count=prepared.payload.get("Count") if output else None,
                 )
                 await log_event(
                     session,

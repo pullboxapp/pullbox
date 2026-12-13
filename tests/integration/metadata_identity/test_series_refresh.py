@@ -864,6 +864,67 @@ async def comicvine_count_disagreement(identity_probe_db):
     return factory, series_id, original, adapters, instance
 
 
+@pytest.mark.parametrize("case", ["full", "protected", "cached", "missing_member"])
+async def test_full_catalog_confirms_unchanged_unattributed_count_only_when_unlocked(
+    comicvine_count_disagreement, case, monkeypatch
+):
+    from pullbox.services import metadata_series_refresh
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+
+    factory, series_id, _, adapters, instance = comicvine_count_disagreement
+    protected = case == "protected"
+    fetch = metadata_series_refresh.fetch_source_series_bundle
+
+    async def read_catalog(*args, **kwargs):
+        result = await fetch(*args, **kwargs)
+        if case == "cached":
+            return replace(result, catalog_started_at=None)
+        if case == "missing_member":
+            return replace(result, issues=result.issues[:-1], catalog_total=4)
+        return result
+
+    monkeypatch.setattr(metadata_series_refresh, "fetch_source_series_bundle", read_catalog)
+    async with factory.begin() as session:
+        saved = await load_metadata_baseline(session, Kind.SERIES, series_id)
+        snapshot = saved.snapshot
+        origins = tuple(
+            origin.model_copy(
+                update={
+                    "source": None,
+                    "source_updated_at": None,
+                    "derivation": None,
+                    "user_override": protected,
+                }
+            )
+            if origin.field == "issue_count"
+            else origin
+            for origin in snapshot.origins
+        )
+        await save_metadata_baselines(
+            session,
+            [
+                MetadataBaselineWrite(
+                    series_id, snapshot.model_copy(update={"origins": origins}), saved.revision
+                )
+            ],
+        )
+    async with factory() as session:
+        if case == "missing_member":
+            with pytest.raises(SeriesRefreshError):
+                await refresh_series_from_sources(session, series_id, registry=instance)
+        else:
+            await refresh_series_from_sources(session, series_id, registry=instance)
+            await session.commit()
+    async with factory() as session:
+        refreshed = await load_metadata_baseline(session, Kind.SERIES, series_id)
+        origin = next(o for o in refreshed.snapshot.origins if o.field == "issue_count")
+        assert refreshed.snapshot.values.issue_count == 5
+        assert origin.user_override is protected
+        assert origin.derivation == ("catalog" if case == "full" else None)
+        assert origin.source is None
+        assert ("issues", "42", 1) in adapters[Source.COMICVINE_LOCAL].calls
+
+
 @pytest.mark.parametrize("summary_count", [4, 1000001, 1000000000])
 async def test_refresh_accepts_complete_catalog_with_stale_summary_without_fallback(
     comicvine_count_disagreement, summary_count

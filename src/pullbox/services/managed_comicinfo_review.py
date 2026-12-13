@@ -21,6 +21,7 @@ from pullbox.utilities.comicinfo import (
 class ManagedComicInfoReview:
     details: dict[str, object] | None = None
     validate_members: Callable[[list[ZipInfo]], None] | None = None
+    before_publish: Callable[[Path], None] | None = None
 
     def render(
         self, archive: ZipFile, payload: dict[str, Any], path: Path
@@ -57,6 +58,7 @@ class ManagedComicInfoReview:
             progress_callback=progress_callback,
             pair_renderer=self.render,
             exclusive_copy=True,
+            before_publish=self.before_publish,
         )
 
     def record(self, file: LibraryFile) -> None:

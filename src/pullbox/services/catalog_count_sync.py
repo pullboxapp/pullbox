@@ -21,7 +21,7 @@ from pullbox.services.archive_metadata_publication import (
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.legacy_import_count import legacy_import_digest
 from pullbox.services.metadata_catalog_checkpoints import load_catalog_checkpoint
-from pullbox.services.metadata_series_refresh_state import RefreshEntityState
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 
 COUNT_PATHS = frozenset({"ComicInfo/Count[1]", "MetronInfo/Series[1]/IssueCount[1]"})
 
@@ -112,6 +112,86 @@ async def complete_count(
     return bool(total == confirmed == count)
 
 
+def pack_output_receipt(
+    file: LibraryFile, digest: str, metadata: SeriesRefreshState | None, count: int | None
+) -> dict[str, object]:
+    """Only the paired pack writer has a locked, verified identity set for each member."""
+    receipt: dict[str, object] = {
+        "writer": "paired" if metadata else "comicinfo",
+        "sha256": digest,
+        "library_file_id": file.id,
+        "library_root_id": file.library_root_id,
+        "path": file.file_path,
+        "issue_id": file.issue_id,
+    }
+    if metadata is None or not count:
+        return receipt
+    parent, issue = metadata.series, metadata.issues[0]
+    receipt["catalog"] = {
+        "series_id": parent.local_id,
+        "issue_number": issue.values.issue_number_text,
+        "issue_count": count,
+        "claims": sorted(
+            [ref.entity_kind.value, ref.namespace.value, ref.external_id, revision]
+            for entity in (parent, issue)
+            for ref, _, revision in entity.claims
+        ),
+    }
+    return receipt
+
+
+def record_pack_output(
+    file: LibraryFile, signature: dict[str, int | str], metadata: SeriesRefreshState | None
+) -> None:
+    if any(
+        file.source_signature.get(key) != signature[key]
+        for key in ("device", "inode", "size", "mtime_ns")
+    ):
+        raise ValueError("Pack output changed during registration.")
+    count = None
+    if metadata:
+        parent = metadata.series
+        if (
+            parent.baseline
+            and parent.baseline.values.issue_count == parent.values.issue_count
+            and managed_count(parent.baseline, derived=True)
+        ):
+            count = parent.values.issue_count
+    receipt = pack_output_receipt(file, str(signature["content_digest"]), metadata, count)
+    file.naming_snapshot = {**file.naming_snapshot, "direct_pack_output": receipt}
+
+
+async def _pack_digest(
+    session: AsyncSession, target: ArchiveMetadataTarget, previous: int
+) -> str | None:
+    binding = target.binding
+    file = await session.scalar(
+        select(LibraryFile)
+        .where(
+            LibraryFile.id == binding.library_file_id,
+            LibraryFile.library_root_id == binding.library_root_id,
+            LibraryFile.issue_id == binding.metadata.issues[0].local_id,
+            LibraryFile.file_path == str(target.path),
+        )
+        .execution_options(populate_existing=True)
+    )
+    if not file or not isinstance(file.naming_snapshot, dict):
+        return None
+    receipt = file.naming_snapshot.get("direct_pack_output")
+    if not isinstance(receipt, dict):
+        return None
+    digest = receipt.get("sha256")
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or file.file_hash not in (None, digest)
+        or receipt != pack_output_receipt(file, digest, binding.metadata, previous)
+        or not await complete_count(session, binding.metadata.series)
+    ):
+        return None
+    return digest
+
+
 async def previous_output(
     session: AsyncSession,
     target: ArchiveMetadataTarget,
@@ -139,10 +219,12 @@ async def previous_output(
         )
     ).first()
     if not row:
+        if paired is not False and previous < current:
+            digest = await _pack_digest(session, target, previous)
+            if digest or paired is True:
+                return digest
         if paired is not True or previous > current:
-            digest = await legacy_import_digest(
-                session, target, overcount=previous if previous > current else None
-            )
+            digest = await legacy_import_digest(session, target, previous=previous)
             if digest and await complete_count(session, parent, legacy_previous=previous):
                 return digest
         return None

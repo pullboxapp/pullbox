@@ -552,11 +552,24 @@ async def _catalogs(
 
 
 def _with_derived(
-    snapshot: MetadataSnapshot, field: str, value: object, now: datetime
+    snapshot: MetadataSnapshot,
+    field: str,
+    value: object,
+    now: datetime,
+    *,
+    confirm_unattributed_count: bool = False,
 ) -> MetadataSnapshot:
-    if getattr(snapshot.values, field) == value:
-        return snapshot
     origins = {item.field: item for item in snapshot.origins}
+    if getattr(snapshot.values, field) == value:
+        origin = origins.get(field)
+        if (
+            field != "issue_count"
+            or not confirm_unattributed_count
+            or not origin
+            or origin
+            != FieldOrigin(field=field, domain=origin.domain, observed_at=origin.observed_at)
+        ):
+            return snapshot
     origins[field] = FieldOrigin(
         field=field,
         domain=field_domain(snapshot.entity_kind, field),
@@ -641,7 +654,21 @@ async def _apply(
             release_facts=release_facts,
         )
     series.issue_count = len(state.issues) + len(created)
-    snapshot = _with_derived(snapshot, "issue_count", series.issue_count, now)
+    # Only a fresh catalog covering the entire library can establish missing
+    # provenance. apply_issue_batch has verified the parent, IDs and numbers.
+    confirmed = (
+        not deferred_matches
+        and not state.catalog_exclusions
+        and any(
+            bundle.catalog_started_at is not None
+            and not bundle.excluded_issues
+            and bundle.catalog_total == series.issue_count
+            for bundle in bundles
+        )
+    )
+    snapshot = _with_derived(
+        snapshot, "issue_count", series.issue_count, now, confirm_unattributed_count=confirmed
+    )
     origins = {item.field: item for item in snapshot.origins}
     status_origin = origins.get("status")
     if (

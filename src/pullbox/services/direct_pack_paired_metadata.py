@@ -16,7 +16,10 @@ from sqlalchemy import select
 from pullbox.core.archive_format import archive_format
 from pullbox.core.file_publication import publish_file_without_overwrite
 from pullbox.core.issue_numbers import format_issue_number
-from pullbox.core.library_file_ownership import build_file_identity_signature
+from pullbox.core.library_file_ownership import (
+    build_file_identity_signature,
+    build_managed_placement_signature,
+)
 from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt, DirectArtifactAttempt
 from pullbox.models.download import DownloadHistory
@@ -103,6 +106,7 @@ class StagedPackMember:
     pack_signature: dict[str, int | str]
     root_directories: tuple[tuple[str, int, int], ...]
     cancellation_check: ControlCheck
+    output_signature: dict[str, int | str]
     published: list[Path] = field(default_factory=list)
 
     async def materialize(self, source: Path, target: Path, *_args: Any, **_kwargs: Any) -> bool:
@@ -220,8 +224,9 @@ async def stage_direct_pack_metadata(
                             "member in the retained pack, then retry import."
                         ),
                     ) from exc
+                output = await asyncio.to_thread(build_managed_placement_signature, staged.path)
                 staged_members[item.issue_id] = StagedPackMember(
-                    plan, staged, source_pack, signature, directories, cancellation_check
+                    plan, staged, source_pack, signature, directories, cancellation_check, output
                 )
             await cancellation_check()
             for model, local_id in (

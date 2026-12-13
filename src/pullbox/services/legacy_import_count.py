@@ -25,7 +25,7 @@ from pullbox.services.import_file_edit_history import EDIT_KEY
 
 
 async def legacy_import_digest(
-    session: AsyncSession, target: ArchiveMetadataTarget, *, overcount: int | None = None
+    session: AsyncSession, target: ArchiveMetadataTarget, *, previous: int | None = None
 ) -> str | None:
     binding = target.binding
     series = binding.metadata.series
@@ -103,8 +103,10 @@ async def legacy_import_digest(
         return None
 
     provisional = imported.match_method == "import_reconcile_provisional_issue"
-    if overcount is not None and (
-        not provisional or not await _placeholder_total(session, target, imported, overcount)
+    if (
+        previous
+        and previous > (series.values.issue_count or 0)
+        and (not provisional or not await _placeholder_total(session, target, imported, previous))
     ):
         return None
     original_id = None if provisional else issue.comicvine_id
@@ -137,6 +139,35 @@ async def legacy_import_digest(
             or enrichment.get("library_file_id") != binding.library_file_id
         ):
             return None
+        # A later write has its own proof. Never repurpose the rollback signature.
+        output = enrichment.get("output_signature")
+        if output is not None:
+            if (
+                not isinstance(output, dict)
+                or type(enrichment.get("output_count")) is not int
+                or enrichment["output_count"] != previous
+            ):
+                return None
+            return _current_digest(target, output)
+    return _current_digest(target, signature)
+
+
+def _current_digest(target: ArchiveMetadataTarget, signature: dict[str, object]) -> str | None:
+    if (signature.get("size"), signature.get("mtime_ns")) != target.fingerprint[2:4]:
+        return None
+    return _signature_digest(target, signature)
+
+
+def _signature_digest(target: ArchiveMetadataTarget, signature: dict[str, object]) -> str | None:
+    digest = signature.get("content_digest")
+    if (
+        signature.get("schema_version") != 1
+        or signature.get("resolved_path") != str(target.path)
+        or signature.get("content_digest_algorithm") != "sha256"
+        or not isinstance(digest, str)
+        or len(digest) != 64
+    ):
+        return None
     return digest
 
 
@@ -203,7 +234,6 @@ def _placement_digest(
     action: dict[str, object],
     signature: dict[str, object],
 ) -> str | None:
-    digest = signature.get("content_digest")
     if (
         type(action.get("imported_file_id")) is not int
         or action["imported_file_id"] != imported_id
@@ -215,15 +245,9 @@ def _placement_digest(
         or "metadata_publication" in action
         or action.get("destination_path") != str(target.path)
         or action.get("destination_signature") != signature
-        or signature.get("schema_version") != 1
-        or signature.get("resolved_path") != str(target.path)
-        or (signature.get("size"), signature.get("mtime_ns")) != target.fingerprint[2:4]
-        or signature.get("content_digest_algorithm") != "sha256"
-        or not isinstance(digest, str)
-        or len(digest) != 64
     ):
         return None
-    return digest
+    return _signature_digest(target, signature)
 
 
 async def _original_backfill(session: AsyncSession, issue_id: int, cv_id: int) -> bool:

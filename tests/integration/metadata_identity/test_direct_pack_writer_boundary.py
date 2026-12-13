@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import threading
 from contextlib import asynccontextmanager
@@ -16,10 +17,10 @@ from defusedxml import ElementTree
 from sqlalchemy import select
 
 from pullbox.config import get_settings
-from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
-from pullbox.models import Issue, LibraryFile, LibraryRoot
+from pullbox.models import Issue, LibraryFile, LibraryRoot, Series
 from pullbox.models.config import SystemConfig
 from pullbox.models.direct_acquisition import (
     DirectAcquisitionAttempt,
@@ -31,6 +32,7 @@ from pullbox.models.issue import IssueStatus
 from pullbox.models.library import FileFormat
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.pending_match import PendingMatch
+from pullbox.models.series import IssueCatalogState
 from pullbox.services import (
     direct_acquisition_executor,
     direct_artifact_post_processing,
@@ -165,6 +167,7 @@ async def test_direct_legacy_import_keeps_existing_pair(
                 for name in ("page-1.jpg", "page-2.jpg", "MetronInfo.xml"):
                     assert comic.read(name) == members[name]
                 if count == 12:
+                    assert "direct_pack_output" not in file.naming_snapshot
                     assert comic.read("ComicInfo.xml") == members["ComicInfo.xml"], (
                         "conflicting XML rewrite"
                     )
@@ -278,6 +281,10 @@ async def test_direct_pack_writer_obeys_direct_flag_independently_of_import_flag
         ].id
         for file, issue_id, number in zip(files, issue_ids, (5, 6), strict=True):
             assert file.issue_id == issue_id
+            proof = file.naming_snapshot["direct_pack_output"]
+            assert proof["issue_id"] == issue_id and proof["library_file_id"] == file.id
+            assert proof["writer"] == ("paired" if writer_flags[1] else "comicinfo")
+            assert proof["sha256"] == hashlib.sha256(Path(file.file_path).read_bytes()).hexdigest()
             assert (await session.get(Issue, issue_id)).status is IssueStatus.OWNED
             with ZipFile(file.file_path) as archive:
                 if writer_flags[1]:
@@ -293,6 +300,71 @@ async def test_direct_pack_writer_obeys_direct_flag_independently_of_import_flag
                 ) == str(number)
                 assert archive.read("page.jpg") == f"page for issue {number}".encode()
     assert not source.exists(), "Completed pack ownership permits normal quarantine cleanup"
+
+
+@pytest.mark.parametrize("writer_flags", [(False, True)], indirect=True)
+async def test_pack_count_growth_requires_same_member_and_verified_catalog(
+    identity_probe_db, tmp_path, writer_flags
+):
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+    from pullbox.services.metadata_series_refresh import _with_derived
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+    from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
+
+    _, factory, _ = identity_probe_db
+    attempt, artifact, ids, _ = await seed_two_member_pack(factory, tmp_path)
+    async with factory.begin() as session:
+        sid = (await session.get(Issue, ids[0])).series_id
+        state = (await read_series_refresh_state(session, sid)).series
+        snapshot = canonical_snapshot(state, MetadataEntityKind.SERIES)
+        series = await session.get(Series, sid)
+        series.issue_count = 2
+        series.issue_catalog_state = IssueCatalogState.COMPLETE
+        original = _with_derived(snapshot, "issue_count", 2, datetime.now(UTC))
+        await save_metadata_baselines(session, [MetadataBaselineWrite(sid, original)])
+    result = await execute(factory, tmp_path, attempt, artifact)
+    assert result.state is DirectAcquisitionState.COMPLETED
+    async with factory.begin() as session:
+        series = await session.get(Series, sid)
+        series.issue_count = 3
+        new = Issue(series_id=sid, issue_number=7, issue_number_text="7")
+        session.add(new)
+        await session.flush()
+        session.add(
+            IssueExternalIdentity(
+                issue_id=new.id,
+                identity_namespace="metron",
+                external_id="44",
+                verification_state="verified",
+                evidence_kind="provider_result",
+            )
+        )
+        updated = _with_derived(original, "issue_count", 3, datetime.now(UTC))
+        await save_metadata_baselines(session, [MetadataBaselineWrite(sid, updated, 1)])
+    async with factory() as session:
+        for iid in ids:
+            preview = await prepare_file_metadata(session, iid, check_catalog_count=True)
+            assert preview.previous_catalog_count == 2
+            assert preview.preview.ready
+    async with factory.begin() as session:
+        first, second = (await session.scalars(select(LibraryFile).order_by(LibraryFile.id))).all()
+        first.naming_snapshot = {
+            **first.naming_snapshot,
+            "direct_pack_output": second.naming_snapshot["direct_pack_output"],
+        }
+        second.naming_snapshot = {
+            **second.naming_snapshot,
+            "direct_pack_output": {
+                **second.naming_snapshot["direct_pack_output"],
+                "sha256": "0" * 64,
+            },
+        }
+    async with factory() as session:
+        for iid in ids:
+            preview = await prepare_file_metadata(session, iid, check_catalog_count=True)
+            assert preview.previous_catalog_count is None
+            assert any(c.key == "series.issue_count" for c in preview.preview.conflicts)
 
 
 @pytest.mark.asyncio

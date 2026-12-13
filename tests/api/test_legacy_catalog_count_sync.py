@@ -4,7 +4,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from defusedxml.ElementTree import fromstring
@@ -266,6 +266,64 @@ async def test_legacy_copy_with_uncertain_history_keeps_review(sec_db, tmp_path,
             assert any(c.key == "series.issue_count" for c in result.preview.conflicts)
         assert (await refresh(sid))["counts"] == {"attention": 1}
         assert before == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+@pytest.mark.parametrize("case", ["intact", "lost", "different_count", "replaced"])
+async def test_deferred_count_proof_is_separate_from_rollback(sec_db, tmp_path, refresh, case):
+    from tests.integration.metadata_identity.test_import_metadata_enrichment import import_service
+
+    async with legacy_copy(sec_db, tmp_path, provisional=False) as (path, sid, iid):
+        original = build_managed_placement_signature(path)
+        async with sec_db.begin() as session:
+            imported = await session.scalar(select(ImportedFile))
+            details = imported.diagnostics["comicinfo_enrichment"]
+            imported.diagnostics = {"comicinfo_enrichment": {**details, "status": "pending"}}
+        service = import_service()
+        service._build_comicinfo_payload_for_issue.return_value = {
+            "Number": "50-X",
+            "Count": 1,
+            "Series": "Example",
+        }
+        await service.recover_pending_comicinfo_enrichment(sec_db)
+        current = build_managed_placement_signature(path)
+        assert original["content_digest"] != current["content_digest"]
+        async with sec_db.begin() as session:
+            imported = await session.scalar(select(ImportedFile))
+            file = await session.get(LibraryFile, imported.library_file_id)
+            registration = await session.scalar(select(ImportJobAction))
+            assert (
+                registration.payload["destination_signature"] == file.source_signature == original
+            )
+            details = dict(imported.diagnostics["comicinfo_enrichment"])
+            assert details["status"] == "complete"
+            assert details["output_signature"] == current
+            assert details["output_count"] == 1
+            if case == "lost":
+                del details["output_signature"]
+            elif case == "different_count":
+                details["output_count"] = 9
+            elif case == "replaced":
+                stat = path.stat()
+                with ZipFile(path) as archive:
+                    xml = archive.read("ComicInfo.xml")
+                with ZipFile(path, "w") as archive:
+                    archive.writestr("page.jpg", b"page edits")
+                    archive.writestr("ComicInfo.xml", xml, compress_type=ZIP_DEFLATED)
+                assert path.stat().st_size == stat.st_size
+                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            imported.diagnostics = {"comicinfo_enrichment": details}
+        before = path.read_bytes()
+        async with sec_db() as session:
+            result = await inspect_issue_sync(session, iid)
+            assert result.previous_catalog_count == (1 if case == "intact" else None)
+        if case == "intact":
+            assert (await refresh(sid))["counts"] == {"written": 1}
+            with ZipFile(path) as archive:
+                assert fromstring(archive.read("ComicInfo.xml")).findtext("Count") == "2"
+                assert archive.read("page.jpg") == b"page bytes"
+        else:
+            assert (await refresh(sid))["counts"] == {"attention": 1}
+            assert path.read_bytes() == before
 
 
 async def test_registration_rechecked_before_replacement(sec_db, tmp_path, monkeypatch):

@@ -18,6 +18,7 @@ from sqlalchemy.orm import joinedload
 from pullbox.config import get_settings
 from pullbox.core.exceptions import JobCancelledError
 from pullbox.core.issue_numbers import format_issue_number
+from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.models.download import DownloadState
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile
@@ -286,6 +287,7 @@ async def run_direct_artifact_pack_post_processing(
         if cancel_event is not None and cancel_event.is_set():
             raise JobCancelledError("Direct pack import cancelled")
 
+    from pullbox.services.catalog_count_sync import record_pack_output
     from pullbox.services.direct_pack_paired_metadata import stage_direct_pack_metadata
 
     imported_results: list[ManualIssueImportResult] = []
@@ -307,17 +309,22 @@ async def run_direct_artifact_pack_post_processing(
         try:
             for prepared in prepared_imports:
                 await check_cancelled()
-                review = ManagedComicInfoReview()
+                member = staged_members.get(prepared.issue_id)
+                output = member.output_signature if member else {}
+
+                def capture(stage: Path, proof: dict[str, int | str] = output) -> None:
+                    proof.update(build_managed_placement_signature(stage))
+
+                review = ManagedComicInfoReview(before_publish=capture)
                 legacy_embed = (
-                    prepared.issue_id not in staged_members
-                    and prepared.ingest_policy.update_embedded_comicinfo_from_match
+                    member is None and prepared.ingest_policy.update_embedded_comicinfo_from_match
                 )
                 imported = await execute_manual_issue_import(
                     session,
                     prepared,
                     use_paired_metadata=False,
                     operator_selected_file=False,
-                    staged_pack_member=staged_members.get(prepared.issue_id),
+                    staged_pack_member=member,
                     legacy_materializer=review.materialize if legacy_embed else None,
                     preserve_source=legacy_embed,
                     cancellation_check=check_cancelled,
@@ -330,6 +337,10 @@ async def run_direct_artifact_pack_post_processing(
                     Path(imported.library_file.file_path),
                     prepared.source_path,
                 )
+                if output and not review.details:
+                    record_pack_output(
+                        imported.library_file, output, member.plan.metadata if member else None
+                    )
             await check_cancelled()
         except BaseException:
             # The executor rolls database state back. Remove any files copied before a later

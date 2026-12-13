@@ -35,6 +35,7 @@ from pullbox.services.import_catalog_hydration import (
     run_pending_catalog_hydration,
 )
 from pullbox.services.import_comicinfo_enrichment import (
+    apply_deferred_comicinfo,
     run_pending_import_comicinfo_enrichment,
     schedule_import_comicinfo_enrichment,
 )
@@ -772,7 +773,7 @@ class ImportService(
             session_factory,
             job_id=job_id,
             build_comicinfo_payload=self._build_comicinfo_payload_for_issue,
-            apply_comicinfo=self._apply_comicinfo_to_imported_artifact,
+            apply_comicinfo=apply_deferred_comicinfo,
             log_event=self._log_event,
             prefetch_issue_metadata=self._metadata_service.prefetch_issue_metadata_batch,
             metadata_writer=(
@@ -800,7 +801,7 @@ class ImportService(
         return await run_pending_import_comicinfo_enrichment(
             session_factory,
             build_comicinfo_payload=self._build_comicinfo_payload_for_issue,
-            apply_comicinfo=self._apply_comicinfo_to_imported_artifact,
+            apply_comicinfo=apply_deferred_comicinfo,
             log_event=self._log_event,
             prefetch_issue_metadata=self._metadata_service.prefetch_issue_metadata_batch,
             metadata_writer=(

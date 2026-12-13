@@ -349,6 +349,7 @@ def embed_comicinfo_in_cbz(
     temp_path: Path | None = None,
     progress_callback: ComicInfoProgressCallback | None = None,
     pair_renderer: ComicInfoPairRenderer | None = None,
+    before_publish: Callable[[Path], None] | None = None,
 ) -> bool:
     """Embed or merge ComicInfo.xml in a CBZ archive.
 
@@ -428,6 +429,8 @@ def embed_comicinfo_in_cbz(
 
         # Atomic replace
         preserve_archive_mode(tmp_fd, source_mode)
+        if before_publish is not None:
+            before_publish(tmp_path)
         shutil.move(str(tmp_path), str(cbz_path))
 
         logger.info(
@@ -484,6 +487,7 @@ def materialize_cbz_with_comicinfo(
     progress_callback: ComicInfoProgressCallback | None = None,
     pair_renderer: ComicInfoPairRenderer | None = None,
     exclusive_copy: bool = False,
+    before_publish: Callable[[Path], None] | None = None,
 ) -> bool:
     """Copy/move a source CBZ to a target CBZ while writing authoritative ComicInfo.xml."""
     if source_path.suffix.lower() != ".cbz" or target_path.suffix.lower() != ".cbz":
@@ -536,6 +540,8 @@ def materialize_cbz_with_comicinfo(
                 _write_materialized_members(src, temp_output_path, xml_content, progress_callback)
 
         preserve_archive_mode(tmp_fd, source_stat.st_mode)
+        if before_publish is not None and merge_mode != "preserved_archive":
+            before_publish(temp_output_path)
         if exclusive_copy:
             if _archive_identity(source_path.lstat()) != identity:
                 raise OSError("The archive changed during placement.")
