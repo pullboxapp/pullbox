@@ -34,6 +34,7 @@ async def apply_series_metadata_values(
 
 def apply_issue_metadata_values(issue: Issue, values: MetadataValues) -> None:
     issue.title, issue.description = values.title, values.description
+    issue.description_kind = values.description_kind
     issue.notes = values.notes
     issue.alternative_number = values.alternative_number
     issue.legacy_number = values.legacy_number

@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self, get_args
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from pullbox.core.comicinfo_text import FLAG_CHOICES
+from pullbox.core.issue_summary import SummaryType
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, IssuePriceList
@@ -74,6 +75,7 @@ type EditableIssueField = Literal[
     "notes",
     "title",
     "description",
+    "description_kind",
     "cover_date",
     "publication_date",
     "indicia_publisher",
@@ -168,6 +170,7 @@ EDITOR_XML_FIELDS: dict[EditorXmlField, EditorConflictField] = {
 
 
 LIBRARY_ONLY_FIELDS = (
+    "description_kind",
     "publication_date",
     "indicia_publisher",
     "cover_brands",
@@ -234,7 +237,9 @@ class IssueLibraryRead(BaseModel):
     community_rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     structured: dict[str, StructuredRows] = Field(default_factory=dict)
     revision: str
-    flag_choices: dict[str, tuple[str, ...]] = Field(default_factory=FLAG_CHOICES.copy)
+    flag_choices: dict[str, tuple[str, ...]] = Field(
+        default_factory=lambda: {**FLAG_CHOICES, "description_kind": tuple(SummaryType)}
+    )
     classification_labels: dict[AgeClassification, tuple[str, str] | None] = Field(
         default_factory=lambda: {
             entry: rating.labels if (rating := entry.file_rating) else None

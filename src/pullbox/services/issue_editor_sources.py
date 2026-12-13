@@ -35,6 +35,7 @@ def _values(profile: ProviderIssueRead) -> dict[str, str]:
     values = {}
     for field in LIBRARY_ISSUE_FIELDS:
         if field in {
+            "description_kind",
             "series_groups",
             "legacy_number",
             "foc_date",

@@ -1031,6 +1031,57 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
         engine.dispose()
 
 
+def test_summary_type_does_not_guess_or_drop_classifications(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    previous = "r17c890f0123"
+    command.upgrade(cfg, previous)
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="summary-kind")
+            db.execute(
+                text("UPDATE issues SET description='Existing text' WHERE id=:id"), {"id": issue}
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(
+                text("SELECT description, description_kind FROM issues WHERE id=:id"),
+                {"id": issue},
+            ).one() == ("Existing text", None)
+            with pytest.raises(IntegrityError):
+                db.execute(
+                    text("UPDATE issues SET description_kind='guessed' WHERE id=:id"), {"id": issue}
+                )
+            db.execute(
+                text("UPDATE issues SET description_kind='solicitation' WHERE id=:id"),
+                {"id": issue},
+            )
+        with pytest.raises(RuntimeError, match="summary type"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("UPDATE issues SET description_kind=NULL WHERE id=:id"), {"id": issue})
+        command.downgrade(cfg, previous)
+        assert "description_kind" not in {c["name"] for c in inspect(engine).get_columns("issues")}
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,2,:payload)"
+                ),
+                {
+                    "id": issue,
+                    "payload": json.dumps(
+                        {"origins": [{"field": "description_kind", "user_override": True}]}
+                    ),
+                },
+            )
+        with pytest.raises(RuntimeError, match="summary type"):
+            command.downgrade(cfg, previous)
+    finally:
+        engine.dispose()
+
+
 def test_legacy_number_and_cutoff_start_empty_and_cannot_be_lost(alembic_cfg):
     cfg, sync_url = alembic_cfg
     old = "m627345abcde"
@@ -3312,7 +3363,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["r17c890f0123"]
+        assert script.get_heads() == ["s28d901a1234"]
+        assert script.get_revision("s28d901a1234").down_revision == "r17c890f0123"
         assert script.get_revision("r17c890f0123").down_revision == "q06b789ef012"
         assert script.get_revision("q06b789ef012").down_revision == "p95a678def01"
         assert script.get_revision("p95a678def01").down_revision == "o849567cdef0"

@@ -179,6 +179,7 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
             )
     row = comparison.sources[0]
     assert "description" not in row.values
+    assert "description_kind" not in row.values
     assert "legacy_number" not in row.values and "foc_date" not in row.values
     choices = {
         "notes": ROW["notes"],
@@ -316,6 +317,49 @@ def test_legacy_number_and_cutoff_validation(field, raw, hint):
         custom_issue_value(field, raw)
 
 
+@pytest.mark.parametrize("raw", ["advertising", "Synopsis", "solicitation ", ""])
+def test_summary_type_rejects_unsupported_labels(raw):
+    with pytest.raises(IssueMetadataEditError, match="summary type"):
+        custom_issue_value("description_kind", raw)
+
+
+async def test_summary_type_is_an_independent_protected_library_choice(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    before = await read(factory, issue_id)
+    assert before.values["description_kind"] == ""
+    async with factory.begin() as session:
+        saved = await save_issue_library(
+            session,
+            issue_id,
+            review(before, description_kind=dict(source="custom", value="synopsis", protect=True)),
+        )
+    assert saved.values["description"] == before.values["description"]
+    assert saved.source_labels["description_kind"] == "Custom"
+    assert "description_kind" in saved.protected_fields
+    async with factory() as session:
+        await refresh_issue_from_sources(
+            session,
+            issue_id,
+            gcd_api_enabled=True,
+            registry=reader(
+                IssueAdapter(gcd_api_normalization.issue_detail(ROW)), gcd_api_enabled=True
+            ),
+        )
+        await session.commit()
+    current = await read(factory, issue_id)
+    assert current.values["description_kind"] == "synopsis"
+    async with factory.begin() as session:
+        issue = await session.get(Issue, issue_id)
+        assert issue.description_kind == "synopsis"
+        cleared = await save_issue_library(
+            session, issue_id, review(current, description_kind=dict(source="clear", protect=True))
+        )
+    assert not cleared.values["description_kind"]
+    assert "description_kind" in cleared.protected_fields
+    assert cleared.values["description"] == current.values["description"]
+
+
 async def test_legacy_number_and_cutoff_are_independent_library_facts(identity_probe_db):
     _, factory, _ = identity_probe_db
     issue_id, _ = await seed_gcd_link(factory)
@@ -383,6 +427,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
             "keywords": "Library keyword\nNew York, NY",
             "legacy_number": "007-B",
             "foc_date": "2024-02-29",
+            "description_kind": "solicitation",
         }
         draft = review(
             original,
@@ -412,6 +457,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
                 assert b"Quarterly except October" not in data
                 assert b"Library keyword" not in data
                 assert b"007-B" not in data and b"2024-02-29" not in data
+                assert b"solicitation" not in data
                 assert (
                     b"New title" in data and b"Printed Corp." not in data and b"Logo A" not in data
                 )

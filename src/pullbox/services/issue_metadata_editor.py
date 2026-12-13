@@ -35,6 +35,7 @@ from pullbox.core.issue_community_rating import (
     shared_score,
 )
 from pullbox.core.issue_notes import UneditableNotesError, document_notes, safe_notes_prose
+from pullbox.core.issue_summary import SummaryType
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
@@ -367,6 +368,13 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "description_kind":
+        try:
+            return SummaryType(text)
+        except ValueError:
+            raise IssueMetadataEditError(
+                "Choose Synopsis or Publisher solicitation for the summary type."
+            ) from None
     if field in EDITION_LABELS or field == "distributor_sku":
         try:
             return getattr(MetadataValues.model_validate({field: text}), field)

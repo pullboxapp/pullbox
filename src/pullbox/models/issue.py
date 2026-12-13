@@ -32,6 +32,7 @@ from pullbox.core.issue_numbers import (
     issue_number_text_matches_numeric,
     normalize_issue_number_text,
 )
+from pullbox.core.issue_summary import SummaryType
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
 
 if TYPE_CHECKING:
@@ -353,6 +354,16 @@ class Issue(Base, IdentityMixin, TimestampMixin):
     review: Mapped[str | None] = mapped_column(Text)
     title: Mapped[str | None] = mapped_column(String(500))
     description: Mapped[str | None] = mapped_column(Text)
+    description_kind: Mapped[SummaryType | None] = mapped_column(
+        SQLAlchemyEnum(
+            SummaryType,
+            native_enum=False,
+            length=12,
+            values_callable=lambda kinds: [kind.value for kind in kinds],
+            create_constraint=True,
+            name="ck_issues_description_kind",
+        )
+    )
     notes: Mapped[str | None] = mapped_column(Text)
     release_date: Mapped[date | None] = mapped_column(Date)
     cover_path: Mapped[str | None] = mapped_column(String(500))

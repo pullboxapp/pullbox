@@ -277,6 +277,41 @@ def test_library_flags_display_a_friendly_choice_but_save_the_exact_xml_value(
     }
 
 
+def test_summary_type_is_optional_and_does_not_change_summary_text(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    summary = dialog.get_by_label("New Summary", exact=True)
+    original = summary.input_value()
+    kind = dialog.locator("#issue-editor-value-description_kind")
+    expect(kind).to_contain_text("Choose a value")
+    kind.click()
+    page.get_by_role("option", name="Synopsis", exact=True).click()
+    dialog.get_by_role("button", name="Undo Summary type value change").click()
+    expect(kind).to_contain_text("Choose a value")
+    kind.click()
+    page.get_by_role("option", name="Publisher solicitation", exact=True).click()
+    lock = dialog.get_by_role("button", name="Protect Summary type from refresh", exact=True)
+    lock.click()
+    save = dialog.get_by_role("button", name="Save changes")
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    expect(kind).to_contain_text("Publisher solicitation")
+    expect(kind).to_be_disabled()
+    expect(summary).to_have_value(original)
+    lock.click()
+    kind.click()
+    page.get_by_role("option", name="No value", exact=True).click()
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    expect(kind).to_contain_text("Choose a value")
+    expect(summary).to_have_value(original)
+
+
 def test_library_flags_save_reopen_and_clear_without_a_file(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
@@ -814,9 +849,14 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
 
 
 @pytest.mark.parametrize(
-    "label,value", [("Distributor SKU", "001a-B/2026.12-Variant"), ("Edition format", "Hardcover")]
+    "label,value",
+    [
+        ("Distributor SKU", "001a-B/2026.12-Variant"),
+        ("Edition format", "Hardcover"),
+        ("Summary type", "Synopsis"),
+    ],
 )
-def test_edition_field_only_uses_library_save_even_for_a_comic_with_a_file(
+def test_library_only_edit_uses_library_save_even_for_a_comic_with_a_file(
     authed_page, seeded_server, label, value
 ):
     page = authed_page
@@ -829,8 +869,16 @@ def test_edition_field_only_uses_library_save_even_for_a_comic_with_a_file(
     edit.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
-    field = dialog.get_by_label(f"New {label}", exact=True)
-    expect(field).to_have_value("")
+    dropdown = label == "Summary type"
+    field = (
+        dialog.locator("#issue-editor-value-description_kind")
+        if dropdown
+        else dialog.get_by_label(f"New {label}", exact=True)
+    )
+    if dropdown:
+        expect(field).to_contain_text("Choose a value")
+    else:
+        expect(field).to_have_value("")
     actions = []
 
     def record_action(req):
@@ -838,17 +886,28 @@ def test_edition_field_only_uses_library_save_even_for_a_comic_with_a_file(
             actions.append((req.method, req.url.split("/")[-1]))
 
     page.on("request", record_action)
-    field.fill(value)
+    if dropdown:
+        field.click()
+        page.get_by_role("option", name=value, exact=True).click()
+    else:
+        field.fill(value)
     save = dialog.get_by_role("button", name="Save changes")
     save.click()
     expect(dialog).to_be_hidden()
     assert actions == [("PATCH", "library")]
     edit.click()
-    expect(field).to_have_value(value)
+    if dropdown:
+        expect(field).to_contain_text(value)
+    else:
+        expect(field).to_have_value(value)
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     assert actions == [("PATCH", "library"), ("POST", "preview")]
     actions.clear()
-    field.clear()
+    if dropdown:
+        field.click()
+        page.get_by_role("option", name="No value", exact=True).click()
+    else:
+        field.clear()
     save.click()
     expect(dialog).to_be_hidden()
     assert actions == [("PATCH", "library")]

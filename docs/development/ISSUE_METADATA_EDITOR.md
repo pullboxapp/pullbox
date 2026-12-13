@@ -7,7 +7,7 @@ a file. The library is always the editing target. Edit the title, alternative is
 legacy number, final order cutoff,
 crossover details, series groups, genres, tags, keywords,
 collection title, black and white, manga, manga volume, main character or team,
-summary, notes, review, cover date,
+summary, summary type, notes, review, cover date,
 publication date, store date, catalog page count, content rating, imprint,
 indicia publisher, cover brands, publication frequency, creator credits,
 variant name, edition format, cover type, printing, distributor SKU,
@@ -27,6 +27,12 @@ choice; **Saved source** changes only after saving. Choose a source again
 to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
+
+**Summary type** is optional. Choose **Synopsis** for a plot summary or
+**Publisher solicitation** for promotional copy. Leave the field blank
+when the type is unknown. The choice, its source and its lock are separate
+from the Summary text. Changing only this choice updates the library,
+not ComicInfo.xml, MetronInfo.xml or series.json.
 
 **Crossover series**, **Crossover position** and **Crossover total** describe a
 second series or event. For example, an issue can be number 41 in its series,

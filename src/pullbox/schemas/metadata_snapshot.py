@@ -27,6 +27,7 @@ from pullbox.core.issue_community_rating import RATING_HELP, shared_score
 from pullbox.core.issue_notes import NOTES_LIMIT, safe_notes_prose
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.issue_publication_date import parse_publication_date
+from pullbox.core.issue_summary import SummaryType
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
@@ -152,6 +153,7 @@ class MetadataValues(BaseModel):
     )
     publisher: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=200000)
+    description_kind: SummaryType | None = Field(default=None, exclude_if=lambda v: v is None)
     year_start: int | None = Field(default=None, ge=1, le=9999, strict=True)
     year_end: int | None = Field(default=None, ge=1, le=9999, strict=True)
     volume: str | None = Field(default=None, max_length=100)

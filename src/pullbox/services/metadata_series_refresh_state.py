@@ -402,6 +402,7 @@ async def read_series_refresh_state(
             content_rating=rating,
             title=issue.title,
             description=issue.description,
+            description_kind=issue.description_kind,
             notes=issue.notes,
             issue_number_text=issue.effective_issue_number_text,
             alternative_number=issue.alternative_number,

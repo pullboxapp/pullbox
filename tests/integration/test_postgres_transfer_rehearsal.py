@@ -138,6 +138,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "imprint_id=7, publication_frequency='monthly', notes='Source: DC Releases #28.', "
                 "alternative_number='0150-X', "
                 "legacy_number='007-B', foc_date='2024-02-29', "
+                "description_kind='synopsis', "
                 "collection_title='City & Beyond', manga_volume='007-A', "
                 "black_and_white='No', manga='YesAndRightToLeft', "
                 "alternate_series='Event', alternate_number='003-B', alternate_count=0, "
@@ -233,7 +234,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "r17c890f0123"
+        assert report["upgrade"]["revision"] == "s28d901a1234"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

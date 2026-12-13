@@ -434,6 +434,15 @@ format is not evidence of the issue's printing. Do not backfill this field
 or infer it from a title, provider series, file extension or cover.
 Preserve existing edition labels and independently protected clears.
 
+### M2 issue summary type
+
+Migration `s28d901a1234` adds nullable `issues.description_kind` with
+`synopsis` and `solicitation` as the only accepted values. Do not guess
+from provider identity, release date, notes or the text itself. Classifying
+an issue summary does not classify any story synopsis or rewrite the summary.
+The type is library-only. A downgrade must preserve existing choices and
+protected blanks or stop.
+
 ### M3 issue and Story Arc comparisons
 
 Migration `r17c890f0123` adds `issue_provider_observations` and

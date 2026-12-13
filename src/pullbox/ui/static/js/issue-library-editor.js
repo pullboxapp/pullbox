@@ -3,8 +3,12 @@ function issueLibraryEditor(id, managed, sync = {}) {
   const endpoint = "/api/v1/issues/" + id + "/metadata-editor";
   const controls = metadataEditorControls(endpoint, "issue");
   const xml = issueEditorDraftState("issue-xml-");
-  const valueLabel = (key, value) =>
-    key === "manga" && value === "YesAndRightToLeft" ? "Yes (right to left)" : value;
+  const valueLabel = (key, value) => {
+    if (key === "description_kind") {
+      return {synopsis: "Synopsis", solicitation: "Publisher solicitation"}[value] ?? value;
+    }
+    return key === "manga" && value === "YesAndRightToLeft" ? "Yes (right to left)" : value;
+  };
   const definitions = [
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
@@ -68,6 +72,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "main_character_or_team", label: "Main character or team", input_type: "text", max_length: 255,
       reason: "Choose a name from the cast or type one. This does not change the cast list."},
     {key: "description", label: "Summary", input_type: "textarea", max_length: 200000},
+    {key: "description_kind", label: "Summary type", input_type: "select",
+      reason: "Library only. Choose Synopsis for a plot summary or Publisher solicitation for promotional copy."},
     {key: "notes", label: "Notes", input_type: "textarea", max_length: 4096,
       reason: "Publication notes, not the story summary. File identity markers stay in their original XML document."},
     {key: "review", label: "Review", input_type: "textarea", max_length: 20000,
@@ -527,7 +533,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       try { body = this.payload(); } catch (error) { this.error = error.message; return; }
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
-        ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
+        ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
           "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing",
           "edition_format", "distributor_sku"].includes(key)
         || (key === "page_count" && this.libraryOnlyPages())));

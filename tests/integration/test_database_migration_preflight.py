@@ -15,6 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pytest
 
 from pullbox import cli
+from pullbox.config import get_settings
 from pullbox.services.backup_service import BackupService
 
 
@@ -58,12 +59,16 @@ def run_cli(monkeypatch, capsys, path):
     monkeypatch.setattr(
         sys, "argv", ["pullbox", "migration-preflight", "--backup", str(path), "--json"]
     )
+    # The environment is restored by monkeypatch, but the settings singleton is not.
+    get_settings.cache_clear()
     try:
         cli.main()
     except SystemExit as exc:
         code = exc.code
     else:
         code = 0
+    finally:
+        get_settings.cache_clear()
     captured = capsys.readouterr()
     assert code != 2, "Pullbox does not expose the migration preflight command"
     assert "private library title" not in captured.out and "DO-NOT-CONNECT" not in captured.out
