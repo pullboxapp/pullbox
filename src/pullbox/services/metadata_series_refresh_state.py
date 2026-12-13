@@ -44,6 +44,7 @@ from pullbox.services.metadata_issue_labels import (
     read_issue_labels,
     read_title_entries,
 )
+from pullbox.services.metadata_issue_ratings import accepted_rating, read_ratings
 from pullbox.services.metadata_issue_references import accepted_references, read_references
 from pullbox.services.metadata_issue_universes import accepted_universes, read_universes
 from pullbox.services.metadata_sources import read_source_policies
@@ -327,6 +328,7 @@ async def read_series_refresh_state(
     references = await read_references(session, member_ids)
     arc_references = await read_arc_references(session, member_ids)
     title_entries = await read_title_entries(session, member_ids)
+    ratings = await read_ratings(session, member_ids)
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
@@ -339,6 +341,10 @@ async def read_series_refresh_state(
         if arcs != accepted_arc_references(previous):
             raise ValueError("Embedded story arcs changed. Review the issue before saving.")
         issue_values["story_arcs"] = arcs or None
+        score = ratings.get(issue.id)
+        if score != accepted_rating(previous):
+            raise ValueError("Community rating changed. Review the issue before saving.")
+        issue_values["community_rating"] = score.score if score else None
         for field in TITLE_FIELDS:
             titles = tuple(title_entries.get((issue.id, field), ()))
             if titles != accepted_labels(previous, field):

@@ -118,6 +118,33 @@ async def appearances(factory, issue):
         ).all()
 
 
+async def test_community_rating_protection_is_not_a_new_observation(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    series, issue, data = await seed(factory)
+    old = await read(factory, issue)
+    async with factory.begin() as session:
+        saved = await save_issue_library(
+            session,
+            issue,
+            review(old, community_rating=dict(source="custom", value="4.25", protect=False)),
+        )
+    query = text("SELECT observed_at FROM issue_ratings WHERE issue_id=:id AND selected")
+    async with factory.begin() as session:
+        observed = await session.scalar(query, {"id": issue})
+        assert observed is not None
+        await save_issue_library(
+            session, issue, review(saved, community_rating=dict(source="library", protect=True))
+        )
+        assert await session.scalar(query, {"id": issue}) == observed
+    async with factory() as session:
+        assert await refresh_series_from_sources(
+            session, series, registry=refresh_registry(RefreshAdapter(data))
+        )
+    async with factory() as session:
+        assert await session.scalar(query, {"id": issue}) == observed
+    assert (await read(factory, issue)).values["community_rating"] == "4.25"
+
+
 async def test_library_only_extra_fields_round_trip_without_a_file(identity_probe_db):
     _, factory, _ = identity_probe_db
     _, issue, _ = await seed(factory)
@@ -144,6 +171,15 @@ async def test_library_only_extra_fields_round_trip_without_a_file(identity_prob
     saved = await read(factory, issue)
     assert {k: saved.values[k] for k in plain} == plain
     assert saved.structured == rows
+    async with factory() as session:
+        rating = await session.execute(
+            text(
+                "SELECT score_hundredths,scale_max,source,vote_count FROM issue_ratings "
+                "WHERE issue_id=:id AND selected"
+            ),
+            {"id": issue},
+        )
+        assert rating.one() == (425, 5, "custom", None)
     assert await appearances(factory, issue) == [
         ("characters", 0, "Alex", None, None),
         ("characters", 1, "Jo", None, None),

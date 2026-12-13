@@ -14,7 +14,7 @@ from pullbox.schemas.metadata_issue_universes import (
     IssueUniverseList,
 )
 from pullbox.schemas.metadata_snapshot import AgeClassification, SharedAgeRating
-from pullbox.schemas.metadata_sources import EditorSelection, FeaturedChoice
+from pullbox.schemas.metadata_sources import EditorSelection, FeaturedChoice, RatingCount
 
 type EditorConflictField = Literal[
     "xml.Web",
@@ -215,6 +215,7 @@ type StructuredRows = list[dict[str, str | int | bool | None]]
 
 
 class IssueLibraryRead(BaseModel):
+    community_rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     structured: dict[str, StructuredRows] = Field(default_factory=dict)
     revision: str
     flag_choices: dict[str, tuple[str, ...]] = Field(default_factory=FLAG_CHOICES.copy)
@@ -410,6 +411,7 @@ class IssueMetadataEditorApproval(ManagedIssueReview):
 
 
 class IssueMetadataEditorOption(BaseModel):
+    rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     rows: StructuredRows | None = Field(default=None, exclude_if=lambda v: v is None)
     source: str
     value: str

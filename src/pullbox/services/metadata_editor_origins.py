@@ -27,10 +27,19 @@ def choice_proof(
     external_id: str = "",
     parent_id: str = "",
     resource_ids: ResourceIds = (),
+    *,
+    rating_count: int | None = None,
 ) -> str:
     """Attest only to the displayed value. This never authorizes an edit or a write."""
     if kind == MetadataEntityKind.STORY_ARC:
         value = " ".join(value.split()) if field == "title" else value.strip()
+    # Keep existing proofs stable when there is no vote count to attest.
+    if rating_count is not None and (
+        kind != MetadataEntityKind.ISSUE
+        or field != "community_rating"
+        or source != "MetronInfo.xml"
+    ):
+        raise ValueError("Only a MetronInfo community rating can include a vote count.")
     data = json.dumps(
         [
             "editor-choice-v1",
@@ -42,6 +51,7 @@ def choice_proof(
             parent_id,
             value,
             *resource_ids,
+            *([rating_count] if rating_count is not None else []),
         ]
     ).encode()
     return hmac.digest(get_application_secret().encode(), data, "sha256").hex()
@@ -121,7 +131,15 @@ def verified_selection(
                 "The provider link changed. Reopen the editor and choose a source again."
             )
     expected = choice_proof(
-        kind, local_id, field, value, source, external_id, parent_id, selection.resource_ids
+        kind,
+        local_id,
+        field,
+        value,
+        source,
+        external_id,
+        parent_id,
+        selection.resource_ids,
+        rating_count=selection.rating_count,
     )
     if not value or not hmac.compare_digest(expected, selection.proof):
         raise ValueError(

@@ -60,6 +60,7 @@ class SourceStatus(enum.StrEnum):
 
 
 type EditorSource = MetadataSource | Literal["series.json", "ComicInfo.xml", "MetronInfo.xml"]
+type RatingCount = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
 type AppearanceIds = Annotated[
     tuple[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,31}$")] | None, ...],
     Field(max_length=MAX_NAMES),
@@ -71,6 +72,7 @@ class EditorSelection(BaseModel):
 
     source: EditorSource
     proof: str = Field(pattern=r"^[a-f0-9]{64}$")
+    rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     resource_ids: AppearanceIds = Field(default=(), exclude_if=lambda v: not v)
 
 

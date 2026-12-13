@@ -40,7 +40,12 @@ from pullbox.schemas.metadata_issue_links import IssueWebLinks
 from pullbox.schemas.metadata_issue_prices import IssuePriceList
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
 from pullbox.schemas.metadata_labels import CoverBrands, IssueLabels, MetronTitleList
-from pullbox.schemas.metadata_sources import AppearanceIds, EditorSource, MetadataDomain
+from pullbox.schemas.metadata_sources import (
+    AppearanceIds,
+    EditorSource,
+    MetadataDomain,
+    RatingCount,
+)
 from pullbox.schemas.series_publication_titles import SeriesPublicationTitles
 
 type EmbeddedDocument = Literal["ComicInfo.xml", "MetronInfo.xml"]
@@ -350,6 +355,7 @@ class FieldOrigin(BaseModel):
     provider_managed: bool = Field(default=False, exclude_if=lambda value: not value)
     # A manual choice describes where the value came from, not who controls refresh.
     copied_from: EditorSource | None = Field(default=None, exclude_if=lambda value: value is None)
+    rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     resource_ids: AppearanceIds = Field(default=(), exclude_if=lambda v: not v)
     derivation: Literal["classification", "lifecycle", "catalog", "normalization"] | None = None
     embedded_documents: tuple[EmbeddedDocument, ...] = ()
@@ -386,6 +392,13 @@ class MetadataSnapshot(BaseModel):
             identities[identity.namespace] = identity
         fields = set()
         for origin in self.origins:
+            if origin.rating_count is not None and (
+                self.entity_kind is not MetadataEntityKind.ISSUE
+                or origin.field != "community_rating"
+                or origin.copied_from != "MetronInfo.xml"
+                or self.values.community_rating is None
+            ):
+                raise ValueError("Votes must belong to the selected MetronInfo rating.")
             if origin.resource_ids:
                 known = [key for key in origin.resource_ids if key]
                 if (

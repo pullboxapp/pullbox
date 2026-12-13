@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import enum
-from datetime import date  # noqa: TC003 - SQLAlchemy needs this at runtime
+from datetime import date, datetime  # noqa: TC003 - SQLAlchemy needs this at runtime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
@@ -32,7 +32,7 @@ from pullbox.core.issue_numbers import (
     issue_number_text_matches_numeric,
     normalize_issue_number_text,
 )
-from pullbox.models.base import Base, IdentityMixin, TimestampMixin
+from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
 
 if TYPE_CHECKING:
     from pullbox.models.creator import Creator
@@ -181,6 +181,41 @@ class IssueAppearance(Base, IdentityMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(255))
     source: Mapped[str | None] = mapped_column(String(32))
     resource_id: Mapped[str | None] = mapped_column(String(32))
+
+
+class IssueRating(Base, IdentityMixin, TimestampMixin):
+    """A community score, independent of the publisher's content classification."""
+
+    __tablename__ = "issue_ratings"
+    __table_args__ = (
+        UniqueConstraint("issue_id", "source", name="uq_issue_rating_source"),
+        CheckConstraint("length(source) BETWEEN 1 AND 32", name="ck_issue_rating_source"),
+        CheckConstraint(
+            "scale_max = 5 AND score_hundredths BETWEEN 0 AND 500",
+            name="ck_issue_rating_score",
+        ),
+        CheckConstraint(
+            "vote_count IS NULL OR (source = 'MetronInfo.xml' AND vote_count > 0)",
+            name="ck_issue_rating_votes",
+        ),
+        Index(
+            "uq_issue_rating_selected",
+            "issue_id",
+            unique=True,
+            sqlite_where=text("selected = 1"),
+            postgresql_where=text("selected"),
+        ),
+    )
+
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(32))
+    score_hundredths: Mapped[int]
+    scale_max: Mapped[int]
+    vote_count: Mapped[int | None]
+    observed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    selected: Mapped[bool] = mapped_column(
+        Boolean(create_constraint=True, name="ck_issue_rating_selected"), server_default=false()
+    )
 
 
 class IssueTitleEntry(Base, IdentityMixin, TimestampMixin):

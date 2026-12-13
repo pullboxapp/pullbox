@@ -386,7 +386,13 @@ Notes correction now conflicts with the source. Different notes alone do not
 require review during an ordinary import.
 
 Community rating is separate from age rating and from the What's New release
-feed. A Metron average of 4.500 can be chosen as 4.5 without losing its votes.
+feed. The library accepts scores from 0 to 5 with up to two decimal places.
+Zero is a score; clearing the field removes the selection. Selecting a
+MetronInfo.xml average also saves its known vote count with the source.
+Typing a custom score, even the same number, does not claim those votes.
+Library-only saves leave both XML documents untouched.
+
+A Metron average of 4.500 can be chosen as 4.5 without losing its votes.
 An average of 4.555 cannot be copied exactly to ComicInfo; leave it unchanged
 or explicitly enter the score to keep. Changing the Metron average or clearing
 it also removes its old vote count, shown in the preview before approval.

@@ -340,10 +340,16 @@ function issueLibraryEditor(id, managed, sync = {}) {
           reason: (inFile && (isExtra || field.xmlRating) && row.reason) || field.reason,
           options: (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
           current: field.xmlRating ? row.current || "" : this.original.values[field.key] ?? "",
-          current_source_label: field.xmlRating ? (row.current_source_label || (row.current ? "Custom" : "None")) : this.original.source_labels[field.key],
+          current_source_label: field.xmlRating ? (row.current_source_label || (row.current ? "Custom" : "None")) : this.savedSourceLabel(field.key),
           overridden: field.xmlRating ? !!row.overridden : this.original.protected_fields.includes(field.key),
         };
       });
+    },
+    savedSourceLabel(key) {
+      const label = this.original.source_labels[key];
+      const count = this.original.community_rating_count;
+      if (key !== "community_rating" || !count || !label) return label;
+      return label + " (" + count + (count === 1 ? " vote)" : " votes)");
     },
     choices(field) {
       const row = this.file?.editor_fields?.find(item => item.key === "issue." + field.key);
@@ -359,7 +365,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
           choices.push({
             key: option.source, label: option.source, value: option.value, rows: option.rows,
             displayValue: valueLabel(field.key, option.value),
-            selection: option.proof ? {source: option.source, proof: option.proof} : null,
+            selection: option.proof ? {source: option.source, proof: option.proof,
+              ...(option.rating_count != null ? {rating_count: option.rating_count} : {})} : null,
           });
         }
       }

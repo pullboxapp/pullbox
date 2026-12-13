@@ -4,6 +4,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.test_issue_credit_editor import credit_issue as credit_issue
 
 pytestmark = pytest.mark.e2e
 
@@ -335,6 +336,48 @@ def test_unowned_issue_collection_and_manga_labels_are_independent(authed_page, 
     collection.clear()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).not_to_be_visible()
+
+
+@pytest.mark.usefixtures("sync_disabled")
+def test_community_rating_only_displays_votes_for_selected_score(
+    authed_page, seeded_server, credit_issue, browser_name
+):
+    from pullbox.database import get_session_factory
+    from tests.e2e.conftest import _run_async_blocking
+    from tests.integration.metadata_identity.test_issue_community_rating_editor import rated
+
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    count = 1 if browser_name == "chromium" else 12
+    _run_async_blocking(rated(get_session_factory(), plan, path, count=count))
+    before = path.read_bytes()
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{issue}")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
+    save = dialog.get_by_role("button", name="Save changes", exact=True)
+    score = dialog.get_by_label("New Community rating", exact=True)
+    edit.click()
+    extra.click()
+    dialog.get_by_role("button", name="Compare Community rating sources").click()
+    dialog.get_by_role("menuitem", name="MetronInfo.xml: 4.5").click()
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    extra.click()
+    votes = "1 vote" if count == 1 else "12 votes"
+    saved = dialog.get_by_text(f"Saved source: MetronInfo.xml ({votes})", exact=True)
+    expect(saved).to_be_visible()
+    expect(score).to_have_value("4.5")
+    score.fill("0")
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    extra.click()
+    expect(saved).not_to_be_visible()
+    expect(score).to_have_value("0")
+    assert path.read_bytes() == before
 
 
 def test_issue_story_and_reprint_lists_are_independent_of_title(authed_page, seeded_server):

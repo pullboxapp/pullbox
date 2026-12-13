@@ -375,6 +375,16 @@ cleared. A title in either list is descriptive text, not a provider identity,
 an indexed story or a verified relationship to another issue. Preserve
 the single-story distinction and leave unreviewed archive values alone.
 
+### M2 issue community ratings
+
+Migration `l5162349abcd` stores accepted community scores in `issue_ratings`
+as integer hundredths on a five-point scale. Keep one row per issue and
+source, at most one selected score per issue, and the time it was observed.
+Changing a lock is not a new observation. Clearing the score never selects
+an older source automatically. Keep protection for an empty field in the
+baseline. Backfill only previously accepted scores, not observations from
+archives or What's New. Do not infer missing vote counts or fetch ratings.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

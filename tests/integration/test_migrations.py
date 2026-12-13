@@ -372,6 +372,106 @@ def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg
         engine.dispose()
 
 
+def test_community_rating_upgrade_preserves_accepted_scores_not_votes(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "k40512389abc")
+    engine = create_engine(sync_url)
+    try:
+        saved = []
+        with engine.begin() as db:
+            for i, (score, details) in enumerate(
+                (
+                    ("0", {"user_override": True}),
+                    ("4.25", {"provider_managed": True, "copied_from": "MetronInfo.xml"}),
+                    ("5", {"embedded_documents": ["ComicInfo.xml"]}),
+                    (None, {"user_override": True}),
+                )
+            ):
+                _, issue = _seed_reader_state_owner(db, slug=f"scores{i}")
+                payload = json.dumps(
+                    {
+                        "values": {"community_rating": score},
+                        "origins": [
+                            {
+                                "field": "community_rating",
+                                "observed_at": "2026-09-20T12:45:00-07:00",
+                                **details,
+                            }
+                        ],
+                    }
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:id,2,:snapshot)"
+                    ),
+                    {"id": issue, "snapshot": payload},
+                )
+                saved.append((issue, 2, payload))
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT issue_id,source,score_hundredths,scale_max,vote_count,"
+                    "datetime(observed_at) "
+                    "FROM issue_ratings WHERE selected ORDER BY issue_id"
+                )
+            ).all() == [
+                (saved[0][0], "custom", 0, 5, None, "2026-09-20 19:45:00"),
+                (saved[1][0], "MetronInfo.xml", 425, 5, None, "2026-09-20 19:45:00"),
+            ]
+            assert (
+                db.execute(
+                    text(
+                        "SELECT issue_id,revision,snapshot_json FROM issue_metadata_baselines "
+                        "ORDER BY issue_id"
+                    )
+                ).all()
+                == saved
+            )
+        with pytest.raises(RuntimeError, match="community ratings"):
+            command.downgrade(cfg, "k40512389abc")
+    finally:
+        engine.dispose()
+
+
+def test_community_rating_upgrade_rejects_rounding_and_rolls_back(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "k40512389abc")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="bad-community-rating")
+            payload = json.dumps(
+                {
+                    "values": {"community_rating": "4.555"},
+                    "origins": [
+                        {
+                            "field": "community_rating",
+                            "user_override": True,
+                            "observed_at": "2026-12-01T00:00:00Z",
+                        }
+                    ],
+                }
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                    "VALUES(:id,1,:snapshot)"
+                ),
+                {"id": issue, "snapshot": payload},
+            )
+        with pytest.raises(ValueError, match="community rating"):
+            command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "k40512389abc"
+            assert not db.scalar(
+                text("SELECT count(*) FROM sqlite_schema WHERE name='issue_ratings'")
+            )
+    finally:
+        engine.dispose()
+
+
 def test_title_entry_upgrade_only_projects_accepted_lists(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "j3f4012789ab")
@@ -2926,7 +3026,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["k40512389abc"]
+        assert script.get_heads() == ["l5162349abcd"]
+        assert script.get_revision("l5162349abcd").down_revision == "k40512389abc"
         assert script.get_revision("k40512389abc").down_revision == "j3f4012789ab"
         assert script.get_revision("j3f4012789ab").down_revision == "i2e3f016789a"
         assert script.get_revision("i2e3f016789a").down_revision == "h1d2ef056789"

@@ -32,6 +32,7 @@ from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_meta
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_editor_origins import saved_field_sources
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
+from pullbox.services.metadata_issue_ratings import accepted_rating
 from pullbox.services.metadata_series_refresh_state import (
     SeriesRefreshState,
     read_series_refresh_state,
@@ -78,7 +79,9 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
     }
     values["description"] = plain_description(member.baseline, member.values.description) or ""
     rating = member.values.content_rating
+    score = accepted_rating(member.baseline)
     return IssueLibraryRead(
+        community_rating_count=score.votes if score else None,
         age_classification=rating.normalized if rating else None,
         confirmed_classification=rating.classification if rating else None,
         xml_rating_choice=rating.xml_choice

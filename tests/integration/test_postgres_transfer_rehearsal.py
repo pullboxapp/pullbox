@@ -150,6 +150,12 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
             )
             db.execute("INSERT INTO issue_label_names(id,name) VALUES(9,'Noir')")
             db.execute(
+                "INSERT INTO issue_ratings(issue_id,source,score_hundredths,scale_max,"
+                "vote_count,observed_at,selected) VALUES "
+                "(83,'MetronInfo.xml',425,5,17,'2026-12-10 10:21:35.000000',0),"
+                "(83,'custom',0,5,NULL,'2026-12-10 10:22:35.000000',1)"
+            )
+            db.execute(
                 "INSERT INTO issue_title_entries(issue_id,kind,position,title) "
                 "VALUES(83,'story_titles',0,'Intro, Part I'),(83,'story_titles',1,'Finale'),"
                 "(83,'reprints',0,'Book, Vol. 1 #2')"
@@ -206,7 +212,8 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 83
+    assert len(report["verified_tables"]) == 84
+    assert report["verified_tables"]["issue_ratings"] == (0 if old_layout else 2)
     assert report["verified_tables"]["issue_title_entries"] == (0 if old_layout else 3)
     assert report["verified_tables"]["issue_links"] == (0 if old_layout else 2)
     assert report["verified_tables"]["issue_arc_references"] == (0 if old_layout else 2)
@@ -220,7 +227,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "k40512389abc"
+        assert report["upgrade"]["revision"] == "l5162349abcd"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

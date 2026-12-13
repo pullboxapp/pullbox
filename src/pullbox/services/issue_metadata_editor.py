@@ -295,6 +295,28 @@ def _choice_value(value: object) -> str:
     return display_editor_value(value)
 
 
+def _edit_observed_at(
+    field: str, edit: IssueMetadataEdit, previous: FieldOrigin | None
+) -> datetime:
+    if field == "community_rating" and previous and edit.source in {"library", "reset"}:
+        return previous.observed_at
+    return datetime.now(UTC)
+
+
+def _selected_votes(
+    field: str, edit: IssueMetadataEdit, previous: FieldOrigin | None, file_count: int | None = None
+) -> int | None:
+    if field != "community_rating":
+        return None
+    if edit.selection:
+        return edit.selection.rating_count
+    if edit.source == "MetronInfo.xml":
+        return file_count
+    if previous and edit.source in {"library", "reset"}:
+        return previous.rating_count
+    return None
+
+
 def _selected_ids(edit: IssueMetadataEdit, previous: FieldOrigin | None) -> ResourceIds:
     if edit.selection:
         return edit.selection.resource_ids
@@ -519,10 +541,11 @@ def apply_library_field(
     origins[key] = FieldOrigin(
         field=key,
         domain=field_domain(MetadataEntityKind.ISSUE, key),
-        observed_at=datetime.now(UTC),
+        observed_at=_edit_observed_at(key, edit, origins.get(key)),
         user_override=bool(edit.protect),
         provider_managed=not edit.protect,
         copied_from=issue_edit_source(state, key, edit, origins.get(key)),
+        rating_count=_selected_votes(key, edit, origins.get(key)),
         resource_ids=_selected_ids(edit, origins.get(key)),
     )
 
@@ -652,8 +675,17 @@ def prepare_issue_editor(
             apply_library_field(metadata, key, library_edit, values, origins)
     native_barcodes: dict[str, object] = {}
     ci, mi = preserved_roots(files, allow_price_review=True)
+    raw_count = mi.findtext("CommunityRating/RatingCount", "").strip()
+    # The XML schema allows unbounded positive integers. Preserve unsupported
+    # values in the document rather than truncating or guessing a vote count.
+    votes = None
+    if len(raw_count) <= 128 and raw_count.removeprefix("+").isdecimal():
+        parsed = int(raw_count)
+        if 0 < parsed <= 2147483647:
+            votes = parsed
     links: DocumentLinks | None = None
     for field, (label, input_type) in EDITABLE_FIELDS.items():
+        file_votes = votes if field == "community_rating" else None
         current = getattr(issue_state.values, field)
         if field == "description" and field not in issue_state.overrides:
             current = plain_description(issue_state.baseline, issue_state.values.description)
@@ -832,10 +864,11 @@ def prepare_issue_editor(
             origins[field] = FieldOrigin(
                 field=field,
                 domain=field_domain(issue.entity_kind, field),
-                observed_at=datetime.now(UTC),
+                observed_at=_edit_observed_at(field, edit, previous),
                 user_override=locked,
                 provider_managed=not locked,
                 copied_from=issue_edit_source(metadata, field, edit, previous),
+                rating_count=_selected_votes(field, edit, previous, file_votes),
                 resource_ids=_selected_ids(edit, previous),
             )
         if field == "gtin":
@@ -877,7 +910,7 @@ def prepare_issue_editor(
                 raise IssueMetadataEditError(str(exc)) from None
         if field == "community_rating":
             help_text = _score_help(
-                mi.findtext("CommunityRating/RatingCount", "").strip(),
+                raw_count,
                 reviewed=edit is not None and edit.source != "reset",
                 keeps_average=proposed.community_rating == options.get("MetronInfo.xml"),
             )
@@ -963,6 +996,7 @@ def prepare_issue_editor(
                         source=source,
                         value=display_editor_value(value),
                         selectable=_selectable(field, value),
+                        rating_count=file_votes if source == "MetronInfo.xml" else None,
                         rows=structured_rows(value) if review.library_revision else None,
                         proof=choice_proof(
                             issue.entity_kind,
@@ -970,6 +1004,7 @@ def prepare_issue_editor(
                             field,
                             _choice_value(value),
                             cast("EmbeddedDocument", source),
+                            rating_count=file_votes if source == "MetronInfo.xml" else None,
                         )
                         if review.library_revision
                         and field in (*ISSUE_EDITOR_FIELDS, "age_rating")
