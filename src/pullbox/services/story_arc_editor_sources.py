@@ -29,7 +29,12 @@ from pullbox.services.story_arc_service import StoryArcConflictError
 
 
 async def compare_arc_sources(
-    session: AsyncSession, arc_id: int, *, remote: bool, gcd_api_enabled: bool
+    session: AsyncSession,
+    arc_id: int,
+    *,
+    remote: bool,
+    gcd_api_enabled: bool,
+    include_local: bool = False,
 ) -> Comparison:
     active_revision = select(StoryArc.revision).where(
         StoryArc.id == arc_id, StoryArc.lifecycle == StoryArcLifecycle.ACTIVE
@@ -109,7 +114,7 @@ async def compare_arc_sources(
     sources = [
         source
         for source in reader.ordered_sources(domain=MetadataDomain.STORY_ARCS)
-        if source in available and not (remote and source in local)
+        if source in available and (include_local or not (remote and source in local))
     ]
     rows = await asyncio.gather(*(compare(source) for source in sources))
     current_revision = await session.scalar(active_revision)

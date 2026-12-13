@@ -1223,3 +1223,30 @@ async def test_registry_command_keeps_comicvine_compatibility_columns(
         issue = await session.scalar(select(Issue))
         assert issue.comicvine_id == 11 and issue.issue_number_text == "50-X"
     assert provider.close.await_count == 6 and not fixture["calls"]
+
+
+async def test_arc_refresh_preserves_locks_and_reads_only_details(
+    authenticated_client, arc_command_setup
+):
+    client, fixture = authenticated_client, arc_command_setup
+    headers = csrf(client)
+    added = await client.post(
+        BASE, json=decision(fixture, await preview(client, fixture)), headers=headers
+    )
+    url = f"/story-arcs/{added.json()['id']}/metadata-editor"
+    before = (await client.get(url)).json()
+    locked = await client.patch(
+        url,
+        json={"expected_revision": before["revision"], "protection": {"description": True}},
+        headers=headers,
+    )
+    assert locked.status_code == 200
+    fixture["calls"].clear()
+    fixture["arc_links"] = {"name": "New title", "desc": "Not adopted"}
+    assert (await client.post(url + "/refresh", json={})).status_code == 403
+    resp = await client.post(url + "/refresh", json={}, headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["title"] == "New title" and not resp.json()["description"]
+    assert resp.json()["protected_fields"] == ["description"]
+    assert resp.json()["source_labels"]["title"] == "Metron"
+    assert [call.url.path for call in fixture["calls"]] == ["/api/arc/4/"]

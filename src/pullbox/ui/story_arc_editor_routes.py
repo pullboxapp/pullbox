@@ -3,11 +3,11 @@
 from fastapi import APIRouter, HTTPException, Request
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
-from pullbox.schemas.metadata_sources import Comparison
+from pullbox.schemas.metadata_sources import Comparison, SourceStatus
 from pullbox.schemas.story_arc_editor import ArcEditorPatch, ArcEditorState
 from pullbox.services.metadata_baselines import MetadataBaselineConflictError
 from pullbox.services.story_arc_editor_sources import compare_arc_sources
-from pullbox.services.story_arc_metadata_editor import arc_metadata_editor
+from pullbox.services.story_arc_metadata_editor import FIELDS, arc_metadata_editor
 from pullbox.services.story_arc_service import StoryArcConflictError, StoryArcNotFoundError
 
 router = APIRouter()
@@ -64,3 +64,52 @@ async def editor_sources(
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, "Check the provider links before comparing values.") from exc
+
+
+@router.post(PATH + "/refresh", include_in_schema=False)
+async def refresh_editor(
+    arc_id: int, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+) -> ArcEditorState:
+    before = await _editor(session, arc_id, None)
+    try:
+        comparison = await compare_arc_sources(
+            session,
+            arc_id,
+            remote=True,
+            include_local=True,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+        )
+        sources = [
+            row for row in comparison.sources if row.status == SourceStatus.OK and row.values
+        ]
+        if not sources:
+            raise HTTPException(
+                409,
+                "No linked provider returned Story Arc details. Check Metadata settings and retry.",
+            )
+        changes: dict[str, str] = {}
+        selections = {}
+        for field in FIELDS:
+            if field in before.protected_fields or (field == "title" and before.title_locked):
+                continue
+            for row in sources:
+                if (value := row.values.get(field)) and field in row.proofs:
+                    if value != getattr(before, field):
+                        changes[field] = value
+                        selections[field] = {"source": row.source, "proof": row.proofs[field]}
+                    break
+        if not changes:
+            return before
+        patch = ArcEditorPatch.model_validate(
+            {
+                "expected_revision": before.revision,
+                **changes,
+                "selections": selections,
+                "protection": {field: False for field in changes},
+            }
+        )
+    except StoryArcConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Check the provider links before refreshing.") from exc
+    return await _editor(session, arc_id, patch)

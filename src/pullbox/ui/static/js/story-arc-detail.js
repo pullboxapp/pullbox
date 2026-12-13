@@ -30,6 +30,27 @@ function storyArcReviewPage(url) {
 
 function storyArcReviewDialog() {
   return {
+    refreshing: false,
+    async refreshDetails(id) {
+      if (this.refreshing || this.phase) return;
+      this.refreshing = true;
+      this.notice = "Refreshing Story Arc metadata...";
+      try {
+        const response = await fetch("/story-arcs/" + id + "/metadata-editor/refresh", {
+          method: "POST", headers: {"X-CSRF-Token": readCsrfTokenFromBody()},
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          this.notice = _extractApiErrorMessage(response, result, "Could not refresh Story Arc metadata.");
+          return;
+        }
+        const target = new URL(window.location.href);
+        target.searchParams.set("notice", "metadata-saved");
+        window.location.assign(target.href);
+      } catch {
+        this.notice = "Could not confirm the refresh. Reload this page to check your metadata.";
+      } finally { this.refreshing = false; }
+    },
     phase: '', notice: '', xhr: null, opener: null, picking: false,
     start(event) {
       if (event.detail.target !== this.$refs.content) return;

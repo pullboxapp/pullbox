@@ -412,3 +412,31 @@ def test_link_review_stays_on_arc_and_only_body_scrolls(
     close_order.click()
     expect(order_opener).to_be_focused()
     assert page.url == url
+
+
+def test_descriptive_refresh_is_separate_from_chapter_review(
+    authed_page, seeded_server, review_arc
+):
+    page = authed_page
+    arc_id, _, _ = review_arc
+    base = f"{seeded_server}/story-arcs/{arc_id}"
+    page.goto(base)
+    card = page.get_by_role("region", name="Metadata Sources", exact=True)
+    for button in ("Edit metadata", "Link provider", "Refresh metadata"):
+        expect(card.get_by_role("button", name=button, exact=True)).to_be_visible()
+    calls = []
+
+    def refresh(route):
+        calls.append(route.request.method)
+        route.fulfill(status=409, json={"detail": "No provider details. Check Metadata settings."})
+
+    page.route(base + "/metadata-editor/refresh", refresh)
+    card.get_by_role("button", name="Refresh metadata", exact=True).click()
+    expect(card.get_by_text("No provider details. Check Metadata settings.")).to_be_visible()
+    assert calls == ["POST"]
+    assert page.url == base
+    expect(
+        page.locator(
+            "#arc-chapter-review[open], #arc-order-review[open], #arc-provider-review[open]"
+        )
+    ).to_have_count(0)

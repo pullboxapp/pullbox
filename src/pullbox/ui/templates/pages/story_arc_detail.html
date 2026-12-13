@@ -71,6 +71,8 @@
           {% if story_arc.catalog_source_label %}
           <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" aria-controls="arc-provider-review"
                   data-arc-link-picker hx-get="/story-arcs/{{ story_arc.id }}/link-provider" hx-target="#arc-provider-review-content" hx-indicator="#arc-link-picker-loading" hx-push-url="false">Link provider</button>
+          <button type="button" class="btn-primary btn-sm" @click="refreshDetails({{ story_arc.id }})"
+                  :disabled="refreshing || !!phase" title="Refresh the title, description and publisher without changing chapters or reading order">Refresh metadata</button>
           {% endif %}
         {% endif %}
       {% endcall %}
