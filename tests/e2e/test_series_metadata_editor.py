@@ -1278,6 +1278,46 @@ def test_publication_titles_are_collapsed_last_and_keep_drafts(
 
 
 @pytest.mark.usefixtures("sync_disabled")
+def test_series_labels_compared_locked_and_saved_independently(authed_page, seeded_server):
+    page = authed_page
+    writes = _capture_write(page)
+    page.route(
+        "**/api/v1/series/1/metadata-editor/sources",
+        lambda route: route.fulfill(
+            json={
+                "sources": [
+                    {
+                        "source": "gcd_local",
+                        "label": "GCD Local",
+                        "values": {"keywords": "video game tie-ins\nNew York, NY"},
+                    }
+                ],
+                "can_fetch": False,
+            }
+        ),
+    )
+    dialog = _open(page, seeded_server)
+    genres = dialog.get_by_label("New Genres", exact=True)
+    keywords = dialog.get_by_label("New Keywords", exact=True)
+    genres.fill("Mystery\nDrama")
+    dialog.get_by_role("button", name="Protect Genres from refresh").click()
+    expect(genres).to_be_disabled()
+    dialog.get_by_role("button", name="Compare Keywords sources").click()
+    dialog.get_by_role("menuitem", name="GCD Local: video game tie-ins", exact=False).click()
+    expect(keywords).to_have_value("video game tie-ins\nNew York, NY")
+    dialog.get_by_role("button", name="Undo Keywords value change").click()
+    expect(keywords).to_have_value("")
+    keywords.fill("History\nNew York, NY")
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
+    edits = writes[0]["edits"]
+    assert edits["genres"]["value"] == "Mystery\nDrama" and edits["genres"].get(
+        "protect_from_refresh", True
+    )
+    assert edits["keywords"]["value"] == "History\nNew York, NY"
+
+
+@pytest.mark.usefixtures("sync_disabled")
 def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)

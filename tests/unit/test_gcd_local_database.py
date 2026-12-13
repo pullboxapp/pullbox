@@ -229,6 +229,51 @@ async def test_gcd_issue_notes_are_optional_prose_not_a_summary(tmp_path, raw, e
     assert gcd_api_normalization.issue(row).description is None
 
 
+async def test_series_labels_use_exact_series_and_never_partial_keywords(tmp_path):
+    from pullbox.services.series_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            CREATE TABLE django_content_type(id INTEGER PRIMARY KEY, app_label TEXT, model TEXT);
+            CREATE TABLE taggit_tag(id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE taggit_taggeditem(
+                id INTEGER PRIMARY KEY, tag_id INTEGER, object_id INTEGER, content_type_id INTEGER);
+            INSERT INTO django_content_type VALUES
+                (1,'gcd','story'),(2,'other','series'),(3,'gcd','issue'),(77,'gcd','series');
+            INSERT INTO taggit_tag VALUES (1,'Story'),(2,'Different series'),(3,'Other model'),
+                (4,'New York, NY'),(5,'Flashback'),(6,'Issue');
+            INSERT INTO taggit_taggeditem VALUES (1,1,2999,1),(2,2,3001,77),(3,3,2999,2),
+                (5,4,2999,77),(4,5,2999,77),(6,6,2999,3);
+        """)
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    values = _values((await adapter.series("2999")).data)
+    assert values["keywords"] == "Flashback\nNew York, NY"
+    assert "genres" not in values
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DELETE FROM taggit_tag WHERE id=5")
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    assert "keywords" not in _values((await adapter.series("2999")).data)
+
+
+def test_series_labels_gcd_api_only_complete_explicit_series_keywords():
+    from pullbox.providers.metadata.gcd_api_normalization import series
+    from pullbox.services.series_editor_sources import _values
+
+    data = {
+        "id": 19,
+        "name": "Hero",
+        "keywords": ["Video games", "New York, NY"],
+        "stories": [{"keywords": ["Story"]}],
+    }
+    detail = series(data)
+    assert _values(detail)["keywords"] == "Video games\nNew York, NY"
+    assert "keywords" not in detail.model_dump()
+    assert "keywords" not in _values(series(data, detail=False))
+    for bad in ([], ["Partial", None], ["Test", "test"], "test", list(map(str, range(129)))):
+        assert "keywords" not in _values(series({**data, "keywords": bad}))
+
+
 async def test_issue_keywords_use_exact_object_and_type_and_never_partial_lists(tmp_path):
     from pullbox.services.issue_editor_sources import _values
 

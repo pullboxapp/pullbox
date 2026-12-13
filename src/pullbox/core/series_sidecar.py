@@ -221,9 +221,12 @@ def render_series_sidecar(
         "paper_stock": {"paper_stock"},
         "binding": {"binding"},
         "publication_notes": {"publication_notes"},
+        "genres": {"genres"},
+        "keywords": {"keywords"},
     }
     for field in edited_fields & editable_aliases.keys():
-        fields[field] = getattr(values, field)
+        field_value = getattr(values, field)
+        fields[field] = list(field_value) if isinstance(field_value, tuple) else field_value
         aliases_by_field[field] = editable_aliases[field]
     # Update every recognized layer, including cleared values and case variants.
     for layer in layers:

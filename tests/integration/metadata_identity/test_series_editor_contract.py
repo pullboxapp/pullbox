@@ -87,6 +87,8 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
                 "sort_title": "Public sorting title",
                 "Publisher": "Earlier publisher",
                 "metadata": {"publisher": "Current publisher"},
+                "Genres": ["Fantasy", "Noir"],
+                "Keywords": ["New York, NY", "Dark"],
                 "year": 2020,
                 "year_start": 2000,
                 "year_end": None,
@@ -116,6 +118,8 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "sort_title": ["Public sorting title"],
         "publisher": ["Current publisher"],
         "imprint": [],
+        "genres": ["Fantasy\nNoir"],
+        "keywords": ["New York, NY\nDark"],
         "country": [],
         "publication_frequency": [],
         "publication_notes": [],
@@ -137,6 +141,161 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "publication_titles": ["Le Port (fr)"],
     }
     assert sidecar.read_bytes() == before
+
+
+async def test_series_labels_keep_gcd_provenance_only_for_the_selected_list(managed_series):
+    from pullbox.schemas.metadata_sources import ComparisonSource, SourceStatus
+    from pullbox.services.metadata_editor_origins import sign_comparison
+
+    factory, series_id, _, folder, _ = managed_series
+    source = ComparisonSource(
+        source=MetadataSource.GCD_LOCAL,
+        label="GCD Local",
+        status=SourceStatus.OK,
+        values={"keywords": "New York, NY\nNoir"},
+    )
+    sign_comparison(source, MetadataEntityKind.SERIES, series_id, "30")
+
+    def selection(value):
+        return SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {
+                    "keywords": {
+                        "action": "set",
+                        "value": value,
+                        "selection": {"source": source.source, "proof": source.proofs["keywords"]},
+                    }
+                },
+            }
+        )
+
+    with pytest.raises(ValueError, match="no longer matches"):
+        await save(factory, series_id, selection("Noir"))
+    await save(factory, series_id, selection(source.values["keywords"]))
+    async with factory() as db:
+        editor = await prepare_series_editor(db, series_id, SeriesMetadataEditorReview())
+        saved = next(
+            field for field in editor.preview.editor_fields if field.key == "series.keywords"
+        )
+        assert saved.current == source.values["keywords"]
+        assert saved.current_source_label == "GCD Local"
+    assert not (folder / "series.json").exists()
+
+
+async def test_series_labels_are_independent_ordered_and_round_trip(managed_series):
+    from sqlalchemy import select
+
+    from pullbox.models import IssueLabel, IssueLabelName, SeriesLabel
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+
+    factory, series_id, _, folder, comic = managed_series
+    sidecar = folder / "series.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "comicid": 42,
+                "other": True,
+                "metadata": {"Genres": ["Fantasy", "Noir"], "keywords": ["New York, NY"]},
+            }
+        )
+    )
+    before = comic.read_bytes()
+    async with factory.begin() as db:
+        issue = (await read_series_refresh_state(db, series_id)).issues[0]
+        snapshot = assemble_metadata(
+            MetadataEntityKind.ISSUE,
+            issue.identities,
+            (),
+            (),
+            now=datetime.now(UTC),
+            current=issue.values.model_copy(update={"genres": ("Noir",)}),
+            overrides=frozenset({"genres"}),
+        )
+        await save_metadata_baselines(db, [MetadataBaselineWrite(issue.local_id, snapshot)])
+        await db.flush()
+        shared = await db.scalar(select(IssueLabelName.id).where(IssueLabelName.name == "Noir"))
+        assert shared is not None
+        preview = await prepare_series_editor(db, series_id, SeriesMetadataEditorReview())
+        choice = next(f for f in preview.preview.editor_fields if f.key == "series.genres").sources[
+            1
+        ]
+    plan = await save(
+        factory,
+        series_id,
+        SeriesMetadataEditorReview.model_validate(
+            {
+                "edits": {
+                    "genres": {
+                        "action": "set",
+                        "value": choice.value,
+                        "selection": {"source": "series.json", "proof": choice.proof},
+                    },
+                    "keywords": {
+                        "action": "set",
+                        "value": "New York, NY\nNoir",
+                        "protect_from_refresh": False,
+                    },
+                }
+            }
+        ),
+    )
+
+    async with factory() as db:
+        assert (await run_series_editor_target(db, plan, 0))["outcome"] == "saved"
+        state = await read_series_refresh_state(db, series_id)
+        assert state.series.values.genres == ("Fantasy", "Noir")
+        assert state.series.values.keywords == ("New York, NY", "Noir")
+        assert (
+            state.issues[0].values.genres == ("Noir",) and state.issues[0].values.keywords is None
+        )
+        saved = await prepare_series_editor(db, series_id, SeriesMetadataEditorReview())
+        fields = {f.key: f for f in saved.preview.editor_fields}
+        assert fields["series.genres"].current_source_label == "series.json"
+        assert fields["series.genres"].overridden and not fields["series.keywords"].overridden
+        assert fields["series.keywords"].current_source_label == "Custom"
+        links = (await db.scalars(select(SeriesLabel).where(SeriesLabel.label_id == shared))).all()
+        assert {(link.kind, link.position) for link in links} == {("genres", 1), ("keywords", 1)}
+        kept = next(link.id for link in links if link.kind == "keywords")
+    payload = json.loads(sidecar.read_text())
+    assert payload["metadata"]["Genres"] == ["Fantasy", "Noir"]
+    assert payload["metadata"]["keywords"] == ["New York, NY", "Noir"]
+    assert payload["other"] is True and comic.read_bytes() == before
+    await save(
+        factory,
+        series_id,
+        SeriesMetadataEditorReview.model_validate(
+            {"mode": "library_only", "edits": {"genres": {"action": "clear"}}}
+        ),
+    )
+    async with factory() as db:
+        state = await read_series_refresh_state(db, series_id)
+        assert state.series.values.genres is None
+        assert any(o.user_override and o.field == "genres" for o in state.series.baseline.origins)
+        assert state.series.values.keywords == ("New York, NY", "Noir")
+        assert await db.get(SeriesLabel, kept) is not None
+        assert await db.scalar(select(IssueLabel.label_id)) == shared
+    assert json.loads(sidecar.read_text()) == payload and comic.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("genres", "Drama, Noir"),
+        ("genres", "Action\naction"),
+        ("keywords", "one\nONE"),
+        ("keywords", "x" * 256),
+        ("keywords", "\n".join(map(str, range(129)))),
+    ],
+)
+async def test_series_labels_reject_invalid_lists(managed_series, key, value):
+    factory, series_id, _, folder, _ = managed_series
+    review = SeriesMetadataEditorReview.model_validate(
+        {"edits": {key: {"action": "set", "value": value}}}
+    )
+    with pytest.raises(ValueError, match="distinct"):
+        await save(factory, series_id, review)
+    assert not (folder / "series.json").exists()
 
 
 async def test_series_publication_facts_round_trip_without_changing_issues(managed_series):

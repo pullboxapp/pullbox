@@ -227,6 +227,7 @@ class SeriesDiscoveryQuery(BaseModel):
 
 class ProviderSeriesRead(BaseModel):
     # Explicit comparison only. These facts must not become automatic refresh inputs.
+    keyword_choices: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
     publication_choices: dict[str, str | bool] = Field(
         default_factory=dict, exclude_if=lambda x: not x
     )

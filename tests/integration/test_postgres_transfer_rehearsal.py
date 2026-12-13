@@ -191,6 +191,10 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "VALUES(83,'tags',9,0),(83,'genres',9,0),(83,'keywords',9,0)"
             )
             db.execute(
+                "INSERT INTO series_labels(series_id,kind,label_id,position) "
+                "VALUES(71,'genres',9,0),(71,'keywords',9,0)"
+            )
+            db.execute(
                 "INSERT INTO issue_series_groups(issue_id,position,name) "
                 "VALUES(83,0,'Ultimate Universe Trades'),(83,1,'Event books')"
             )
@@ -223,7 +227,8 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 86
+    assert len(report["verified_tables"]) == 87
+    assert report["verified_tables"]["series_labels"] == (0 if old_layout else 2)
     assert report["verified_tables"]["issue_provider_observations"] == 0
     assert report["verified_tables"]["story_arc_provider_observations"] == 0
     assert report["verified_tables"]["issue_ratings"] == (0 if old_layout else 2)
@@ -240,7 +245,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "u40f123c3456"
+        assert report["upgrade"]["revision"] == "v51a234d4567"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

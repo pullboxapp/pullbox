@@ -6,7 +6,17 @@ import enum
 from datetime import datetime  # noqa: TC003 - SQLAlchemy needs this at runtime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy import Enum as SQLAlchemyEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -83,6 +93,24 @@ class IssueCatalogState(enum.StrEnum):
     PARTIAL = "partial"
     HYDRATING = "hydrating"
     FAILED = "failed"
+
+
+class SeriesLabel(Base, IdentityMixin, TimestampMixin):
+    """Series-owned genres and keywords, independent of issue lists."""
+
+    __tablename__ = "series_labels"
+    __table_args__ = (
+        UniqueConstraint("series_id", "kind", "position", name="uq_series_label_position"),
+        UniqueConstraint("series_id", "kind", "label_id", name="uq_series_label_name"),
+        CheckConstraint("kind IN ('genres', 'keywords')", name="ck_series_label_kind"),
+        CheckConstraint("position BETWEEN 0 AND 127", name="ck_series_label_position"),
+        Index("ix_series_labels_label_kind", "label_id", "kind"),
+    )
+
+    series_id: Mapped[int] = mapped_column(ForeignKey("series.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    label_id: Mapped[int] = mapped_column(ForeignKey("issue_label_names.id", ondelete="RESTRICT"))
+    position: Mapped[int] = mapped_column(Integer)
 
 
 class Series(Base, IdentityMixin, TimestampMixin):

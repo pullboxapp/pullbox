@@ -24,6 +24,8 @@ type EditableSeriesField = Literal[
     "paper_stock",
     "binding",
     "publication_notes",
+    "genres",
+    "keywords",
     "year_start_uncertain",
     "year_end_uncertain",
     "description",

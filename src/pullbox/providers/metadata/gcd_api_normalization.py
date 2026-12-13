@@ -15,6 +15,7 @@ from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKi
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import api_cast
 from pullbox.providers.metadata.gcd_publication_details import (
+    api_keywords,
     api_publication_details,
     series_choices,
 )
@@ -91,6 +92,7 @@ def series(value: object, *, detail: bool = True) -> ProviderSeriesRead:
     active = row.get("active_issue_ids")
     return ProviderSeriesRead(
         publication_choices=series_choices(row) if detail else {},
+        keyword_choices=api_keywords(row) if detail else None,
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=identifier,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import case, column, func, select, table
 
@@ -115,15 +115,20 @@ def api_publication_details(profile: ProviderIssueRead, row: dict[str, object]) 
     emblems = row.get("brand_emblems")
     if isinstance(emblems, list) and len(emblems) <= 128:
         profile.cover_brands = _distinct_names([_reference(entry) for entry in emblems])
+    profile.keyword_choices = api_keywords(row)
+
+
+def api_keywords(row: dict[str, object]) -> tuple[str, ...] | None:
     keywords = row.get("keywords")
-    if isinstance(keywords, list):
-        profile.keyword_choices = _distinct_names(keywords)
+    return _distinct_names(keywords) if isinstance(keywords, list) else None
 
 
-def _local_keywords(db: sqlite3.Connection, issue_id: object) -> tuple[str, ...] | None:
+def local_keywords(
+    db: sqlite3.Connection, object_id: object, model_name: Literal["series", "issue"]
+) -> tuple[str, ...] | None:
     if not optional_profile(db, (_TYPE, _ASSIGNMENT, _TAG)):
         return None
-    # Object IDs overlap across GCD models. Look up the dump's issue type,
+    # Object IDs overlap across GCD models. Look up the dump's content type,
     # and keep broken references in the result so a partial list is rejected.
     model, item, tag = _TYPE.c, _ASSIGNMENT.c, _TAG.c
     result = rows(
@@ -134,7 +139,7 @@ def _local_keywords(db: sqlite3.Connection, issue_id: object) -> tuple[str, ...]
                 _TAG, item.tag_id == tag.id
             )
         )
-        .where(model.app_label == "gcd", model.model == "issue", item.object_id == issue_id)
+        .where(model.app_label == "gcd", model.model == model_name, item.object_id == object_id)
         .order_by(item.id)
         .limit(129),
     )
@@ -145,7 +150,7 @@ def local_publication_details(
     db: sqlite3.Connection, profile: ProviderIssueRead, row: dict[str, object]
 ) -> None:
     _issue_text(profile, row)
-    profile.keyword_choices = _local_keywords(db, row["id"])
+    profile.keyword_choices = local_keywords(db, row["id"], "issue")
     publisher_id = row.get("indicia_publisher_id")
     if (
         type(publisher_id) is int

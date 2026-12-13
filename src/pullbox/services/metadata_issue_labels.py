@@ -1,4 +1,4 @@
-"""Issue-owned labels and ordered, free-text story and reprint titles."""
+"""Independent issue and series labels, plus issue story and reprint titles."""
 
 from itertools import batched
 
@@ -7,10 +7,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models import IssueLabel, IssueLabelName, IssueTitleEntry
+from pullbox.models import IssueLabel, IssueLabelName, IssueTitleEntry, SeriesLabel
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 
 LABEL_FIELDS = ("genres", "tags", "keywords")
+SERIES_LABEL_FIELDS = ("genres", "keywords")
 TITLE_FIELDS = ("story_titles", "reprints")
 
 
@@ -23,13 +24,13 @@ def accepted_labels(snapshot: MetadataSnapshot | None, field: str) -> tuple[str,
     return ()
 
 
-async def write_issue_labels(
-    session: AsyncSession, changes: dict[tuple[int, str], tuple[str, ...]]
+async def write_labels(
+    session: AsyncSession, changes: dict[tuple[int, str], tuple[str, ...]], *, series: bool
 ) -> None:
     if not changes:
         return
     ids: dict[str, int] = {}
-    # Two issues can acquire the same spelling concurrently. Never rename a shared row.
+    # Issues and series can acquire the same spelling concurrently. Never rename a shared row.
     upsert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     for chunk in batched(sorted({s for values in changes.values() for s in values}), 500):
         await session.execute(
@@ -41,30 +42,35 @@ async def write_issue_labels(
             select(IssueLabelName.name, IssueLabelName.id).where(IssueLabelName.name.in_(chunk))
         ):
             ids[name] = key
-    await session.execute(
-        delete(IssueLabel).where(tuple_(IssueLabel.issue_id, IssueLabel.kind).in_(list(changes)))
+    model, owner = (
+        (SeriesLabel, SeriesLabel.series_id) if series else (IssueLabel, IssueLabel.issue_id)
     )
-    rows = [
-        {"issue_id": issue, "kind": kind, "position": pos, "label_id": ids[name]}
-        for (issue, kind), values in changes.items()
+    for keys in batched(changes, 400):
+        await session.execute(delete(model).where(tuple_(owner, model.kind).in_(keys)))
+    rows = (
+        {owner.key: identifier, "kind": kind, "position": pos, "label_id": ids[name]}
+        for (identifier, kind), values in changes.items()
         for pos, name in enumerate(values)
-    ]
-    if rows:
-        await session.execute(insert(IssueLabel), rows)
+    )
+    for chunk_rows in batched(rows, 500):
+        await session.execute(insert(model), list(chunk_rows))
 
 
-async def read_issue_labels(
-    session: AsyncSession, issue_ids: list[int]
+async def read_labels(
+    session: AsyncSession, owner_ids: list[int], *, series: bool
 ) -> dict[tuple[int, str], list[str]]:
     results: dict[tuple[int, str], list[str]] = {}
-    for chunk in batched(issue_ids, 500):
-        for issue, kind, name in await session.execute(
-            select(IssueLabel.issue_id, IssueLabel.kind, IssueLabelName.name)
-            .join(IssueLabelName, IssueLabelName.id == IssueLabel.label_id)
-            .where(IssueLabel.issue_id.in_(chunk))
-            .order_by(IssueLabel.issue_id, IssueLabel.kind, IssueLabel.position)
+    model, owner = (
+        (SeriesLabel, SeriesLabel.series_id) if series else (IssueLabel, IssueLabel.issue_id)
+    )
+    for chunk in batched(owner_ids, 500):
+        for identifier, kind, name in await session.execute(
+            select(owner, model.kind, IssueLabelName.name)
+            .join(IssueLabelName, IssueLabelName.id == model.label_id)
+            .where(owner.in_(chunk))
+            .order_by(owner, model.kind, model.position)
         ):
-            results.setdefault((issue, kind), []).append(name)
+            results.setdefault((identifier, kind), []).append(name)
     return results
 
 

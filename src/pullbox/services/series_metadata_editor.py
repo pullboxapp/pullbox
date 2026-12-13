@@ -52,6 +52,7 @@ from pullbox.services.metadata_editor_origins import (
     verified_selection,
 )
 from pullbox.services.metadata_entity_values import apply_series_metadata_values
+from pullbox.services.metadata_issue_labels import SERIES_LABEL_FIELDS
 from pullbox.services.metadata_series_refresh_state import (
     SeriesRefreshState,
     read_series_refresh_state,
@@ -74,6 +75,8 @@ FIELDS = {
     "publisher": ("Publisher", "text"),
     "imprint": ("Imprint", "text"),
     "description": ("Description", "textarea"),
+    "genres": ("Genres", "textarea"),
+    "keywords": ("Keywords", "textarea"),
     "year_start": ("Start year", "number"),
     "year_start_uncertain": ("Start year certainty", "select"),
     "year_end": ("End year", "number"),
@@ -91,6 +94,13 @@ FIELDS = {
     "paper_stock": ("Paper stock", "text"),
     "binding": ("Binding", "text"),
     "publication_notes": ("Publication notes", "textarea"),
+}
+_FIELD_HELP = {
+    "publication_titles": (
+        "These titles do not change the alternate names used for search and import."
+    ),
+    "genres": "One genre per line, without commas.",
+    "keywords": "One keyword per line. Commas stay part of the keyword.",
 }
 _CERTAINTY = {"Exact": False, "Approximate": True}
 _YEAR_FLAGS = {"year_start_uncertain": "year_start", "year_end_uncertain": "year_end"}
@@ -144,6 +154,8 @@ PLAN = TypeAdapter(SeriesEditorPlan)
 
 
 def _display(value: object) -> str:
+    if isinstance(value, tuple) and all(isinstance(v, str) for v in value):
+        return "\n".join(value)
     if isinstance(value, bool):
         return "Approximate" if value else "Exact"
     if isinstance(value, tuple) and all(isinstance(v, SeriesPublicationTitle) for v in value):
@@ -213,8 +225,15 @@ def _validated(field: str, value: object) -> object:
             if not isinstance(value, str):
                 raise ValueError("Expected series type text")
             value = SeriesType(value).value
+        if field in SERIES_LABEL_FIELDS and isinstance(value, str):
+            value = tuple(line.strip() for line in value.split("\n") if line.strip())
         return getattr(MetadataValues.model_validate({field: value}), field)
     except (ValueError, TypeError):
+        if field in SERIES_LABEL_FIELDS:
+            raise ValueError(
+                f"Enter up to 128 distinct {field} with up to 255 characters each. "
+                f"{_FIELD_HELP[field]}"
+            ) from None
         raise ValueError(f"Enter a valid {label.lower()}.") from None
 
 
@@ -480,9 +499,7 @@ async def prepare_series_editor(
                 title_draft=(state.series.values.publication_titles or ())
                 if field == "publication_titles"
                 else (),
-                reason="These titles do not change the alternate names used for search and import."
-                if field == "publication_titles"
-                else "",
+                reason=_FIELD_HELP.get(field, ""),
                 overridden=bool(previous and previous.user_override),
                 selected=edit is not None,
                 changed=field in edited_fields,

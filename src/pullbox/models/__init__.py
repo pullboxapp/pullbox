@@ -110,6 +110,7 @@ from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.models.series import (
     IssueCatalogState,
     Series,
+    SeriesLabel,
     SeriesStatus,
     SeriesStatusOverride,
     SeriesType,
@@ -259,6 +260,7 @@ __all__ = [
     "SeriesIdentityEvent",
     "SeriesInterest",
     "SeriesInterestState",
+    "SeriesLabel",
     "SeriesMetadataBaseline",
     "SeriesReaderBookmark",
     "SeriesStatus",

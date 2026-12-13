@@ -153,6 +153,8 @@ fresh preview with remaining changes enables **Write series.json** again.
 | Country and publication frequency | Series facts, not an edition's price region or an individual issue's indicia frequency. |
 | Color, dimensions, paper stock and binding | Text as reported for the series, not inferred from a particular comic. |
 | Publication notes | Multiline series notes, separate from the description. |
+| Genres | One per line, without commas. Manual or verified `series.json` values. |
+| Keywords | One per line, including any commas. Also offers complete lists from linked GCD series details. |
 | Archive format | Publication format, distinct from Pullbox's internal series type |
 | Volume and language | Canonical baseline and sidecar; no member comic propagation |
 | Total volumes | Positive number of volumes, not the volume number or catalog issue count. Saving updates only the chosen library/sidecar destinations. |
@@ -160,6 +162,11 @@ fresh preview with remaining changes enables **Write series.json** again.
 | Issue count | Protected catalog value; editing metadata cannot create catalog rows |
 | Provider IDs and cover artwork | Protected; use validated provider linking or artwork workflow |
 | Aliases and safe custom JSON | Preserved; not a raw JSON editor |
+
+Genres and keywords each accept up to 128 distinct entries of up to 255 characters.
+Choosing a list replaces that field only. Its source and refresh lock are independent
+of the other list. Explicit edits write ordered JSON arrays when saving to
+`series.json`. They never change individual issues or comic archives.
 
 ## Safety Boundary
 

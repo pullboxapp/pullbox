@@ -38,7 +38,11 @@ type Links = dict[IdentityNamespace, tuple[int, str, int]]
 def _values(profile: ProviderSeriesRead) -> dict[str, str]:
     values = {}
     for field in FIELDS:
-        value = getattr(profile, field, profile.publication_choices.get(field))
+        value = (
+            profile.keyword_choices
+            if field == "keywords"
+            else getattr(profile, field, profile.publication_choices.get(field))
+        )
         if value in (None, ""):
             continue
         if (

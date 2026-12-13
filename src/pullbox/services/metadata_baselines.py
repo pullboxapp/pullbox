@@ -38,9 +38,10 @@ from pullbox.services.metadata_issue_arc_references import (
 )
 from pullbox.services.metadata_issue_labels import (
     LABEL_FIELDS,
+    SERIES_LABEL_FIELDS,
     TITLE_FIELDS,
     accepted_labels,
-    write_issue_labels,
+    write_labels,
     write_title_entries,
 )
 from pullbox.services.metadata_issue_ratings import SavedRating, accepted_rating, write_ratings
@@ -307,6 +308,14 @@ async def _save_group(
             raise MetadataBaselineConflictError(
                 "Metadata baseline or verified identities changed. Reload before retrying."
             )
+        if kind is MetadataEntityKind.SERIES:
+            previous_series = None
+            if row and any(f'"{field}"' in row.snapshot_json for field in SERIES_LABEL_FIELDS):
+                previous_series = MetadataSnapshot.model_validate_json(row.snapshot_json)
+            for field in SERIES_LABEL_FIELDS:
+                names = accepted_labels(item.snapshot, field)
+                if names != accepted_labels(previous_series, field):
+                    label_changes[item.local_id, field] = names
         if kind is MetadataEntityKind.ISSUE:
             new = accepted_edition(item.snapshot)
             old = {}
@@ -392,7 +401,7 @@ async def _save_group(
     await write_imprints(session, imprint_changes)
     await _write_issue_labels(session, IssueCoverBrand, brand_changes)
     await _write_issue_labels(session, IssueSeriesGroup, group_changes)
-    await write_issue_labels(session, label_changes)
+    await write_labels(session, label_changes, series=kind is MetadataEntityKind.SERIES)
     await write_title_entries(session, title_changes)
     await write_ratings(session, rating_changes)
     await write_appearances(session, appearance_changes)

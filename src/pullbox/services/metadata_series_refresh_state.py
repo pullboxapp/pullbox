@@ -39,9 +39,10 @@ from pullbox.services.metadata_issue_arc_references import (
 )
 from pullbox.services.metadata_issue_labels import (
     LABEL_FIELDS,
+    SERIES_LABEL_FIELDS,
     TITLE_FIELDS,
     accepted_labels,
-    read_issue_labels,
+    read_labels,
     read_title_entries,
 )
 from pullbox.services.metadata_issue_ratings import accepted_rating, read_ratings
@@ -185,6 +186,13 @@ async def read_series_refresh_state(
         raise ValueError("Initial metadata sync is already in progress.")
     baseline = _baseline(payload, MetadataEntityKind.SERIES)
     values = baseline.values.model_dump() if baseline else {}
+    if any(values.get(field) for field in SERIES_LABEL_FIELDS):
+        series_labels = await read_labels(session, [series_id], series=True)
+        for field in SERIES_LABEL_FIELDS:
+            series_names = series_labels.get((series_id, field))
+            if tuple(series_names or ()) != accepted_labels(baseline, field):
+                raise ValueError(f"{field.capitalize()} changed. Review the series before saving.")
+            values[field] = series_names
     values.update(
         title=series.title,
         sort_title=series.sort_title,
@@ -316,13 +324,14 @@ async def read_series_refresh_state(
         IssueSeriesGroup,
         [issue.id for issue, _, payload, _ in members if payload and '"series_groups"' in payload],
     )
-    labels = await read_issue_labels(
+    labels = await read_labels(
         session,
         [
             issue.id
             for issue, _, payload, _ in members
             if payload and any(f'"{field}"' in payload for field in LABEL_FIELDS)
         ],
+        series=False,
     )
     appearances = await read_appearances(
         session,

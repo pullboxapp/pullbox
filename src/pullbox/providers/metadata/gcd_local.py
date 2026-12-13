@@ -41,6 +41,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     with_page_certainty,
 )
 from pullbox.providers.metadata.gcd_publication_details import (
+    local_keywords,
     local_publication_details,
     local_series_choices,
 )
@@ -411,6 +412,7 @@ class GcdLocalSource:
                 return None
             profile = _series(found[0], self.snapshot)
             profile.publication_choices = local_series_choices(db, found[0])
+            profile.keyword_choices = local_keywords(db, found[0]["id"], "series")
             return profile
 
         profile = await self._read(read)

@@ -34,6 +34,12 @@ async def test_series_publication_choices_survive_refresh_and_do_not_leak_to_iss
                 "mode": "library_only",
                 "edits": {
                     "publication_notes": {"action": "set", "value": "Not a description"},
+                    "genres": {"action": "set", "value": "Mystery\nFantasy"},
+                    "keywords": {
+                        "action": "set",
+                        "value": "Crossover",
+                        "protect_from_refresh": False,
+                    },
                     "country": {"action": "set", "value": "CA", "protect_from_refresh": False},
                     "publication_frequency": {"action": "set", "value": "Weekly"},
                     "binding": {"action": "clear"},
@@ -49,6 +55,9 @@ async def test_series_publication_choices_survive_refresh_and_do_not_leak_to_iss
     async with factory() as session:
         state = await read_series_refresh_state(session, series_id)
     assert state.series.values.publication_notes == "Not a description"
+    assert state.series.values.genres == ("Mystery", "Fantasy")
+    assert state.series.values.keywords == ("Crossover",)
+    assert state.issues[0].values.genres is None and state.issues[0].values.keywords is None
     assert state.series.values.country == "CA"
     assert state.series.values.publication_frequency == "Weekly"
     assert state.issues[0].values.publication_frequency is None

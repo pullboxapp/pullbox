@@ -456,6 +456,14 @@ explicit year certainty where supplied. Metron can offer an explicit imprint.
 These are comparison choices, not automatic replacements. Do not infer
 frequency from a publication format or a flag about available issue data.
 
+### Series genres and keywords
+
+Series own independent ordered genre and keyword lists. Only accepted Series
+values populate `series_labels`. The spelling dictionary is shared with issues,
+but neither list inherits from or propagates to issues, stories or comic XML.
+GCD Local uses the series content type and exact linked ID; the API uses only
+the series detail's keywords. These are comparison choices, not refresh inputs.
+
 ### Story Arc publication details
 
 Store sort title, language, first publication year, year uncertainty,

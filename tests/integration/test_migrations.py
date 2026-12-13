@@ -1030,6 +1030,62 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
         engine.dispose()
 
 
+def test_series_labels_upgrade_does_not_infer_from_issue_or_unaccepted_facts(alembic_cfg):
+    cfg, url = alembic_cfg
+    previous = "u40f123c3456"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="labels")
+            parent = db.scalar(text("SELECT series_id FROM issues WHERE id=:id"), {"id": issue})
+            db.execute(text("INSERT INTO issue_label_names(id,name) VALUES(9,'Noir')"))
+            db.execute(
+                text(
+                    "INSERT INTO issue_labels(issue_id,kind,label_id,position) "
+                    "VALUES(:issue,'genres',9,0)"
+                ),
+                {"issue": issue},
+            )
+            db.execute(
+                text(
+                    "INSERT INTO series_metadata_baselines(series_id,revision,snapshot_json) "
+                    "VALUES(:parent,2,:payload)"
+                ),
+                {
+                    "parent": parent,
+                    "payload": json.dumps(
+                        {
+                            "values": {
+                                "genres": ["Not chosen"],
+                                "keywords": ["New York, NY", "Noir"],
+                            },
+                            "origins": [{"field": "keywords", "user_override": True}],
+                        }
+                    ),
+                },
+            )
+        command.upgrade(cfg, "head")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT l.series_id,l.kind,l.position,n.name FROM series_labels l "
+                    "JOIN issue_label_names n ON n.id=l.label_id ORDER BY l.position"
+                )
+            ).all() == [(parent, "keywords", 0, "New York, NY"), (parent, "keywords", 1, "Noir")]
+            assert db.scalar(text("SELECT label_id FROM issue_labels")) == 9
+            assert db.scalar(text("SELECT COUNT(*) FROM issue_label_names")) == 2
+        with pytest.raises(RuntimeError, match="series labels"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("DELETE FROM series WHERE id=:id"), {"id": parent})
+            assert not db.scalar(text("SELECT COUNT(*) FROM series_labels"))
+        command.downgrade(cfg, previous)
+        assert "series_labels" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+
+
 def test_arc_publication_upgrade_keeps_existing_arcs_and_refuses_loss(alembic_cfg):
     cfg, sync_url = alembic_cfg
     previous = "t39e012b2345"
@@ -3440,7 +3496,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["u40f123c3456"]
+        assert script.get_heads() == ["v51a234d4567"]
+        assert script.get_revision("v51a234d4567").down_revision == "u40f123c3456"
         assert script.get_revision("u40f123c3456").down_revision == "t39e012b2345"
         assert script.get_revision("t39e012b2345").down_revision == "s28d901a1234"
         assert script.get_revision("s28d901a1234").down_revision == "r17c890f0123"
