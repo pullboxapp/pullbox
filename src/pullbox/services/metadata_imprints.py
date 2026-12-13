@@ -1,4 +1,4 @@
-"""Publisher-scoped imprint choices committed in the issue baseline transaction."""
+"""Publisher-scoped imprint choices for issues and series."""
 
 from sqlalchemy import select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -33,22 +33,7 @@ async def write_imprints(session: AsyncSession, changes: dict[int, str | None]) 
                 raise ValueError("Set the series publisher before assigning an imprint.")
             requested[issue_id] = (publisher_id, name)
 
-    ids: dict[tuple[int, str], int] = {}
-    if requested:
-        # Concurrent edits to siblings may both be the publisher's first use of the name.
-        insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
-        pairs = sorted(set(requested.values()))
-        await session.execute(
-            insert(Imprint)
-            .values([{"publisher_id": p, "name": n} for p, n in pairs])
-            .on_conflict_do_nothing(index_elements=[Imprint.publisher_id, Imprint.name])
-        )
-        for owner, label, identity in await session.execute(
-            select(Imprint.publisher_id, Imprint.name, Imprint.id).where(
-                tuple_(Imprint.publisher_id, Imprint.name).in_(pairs)
-            )
-        ):
-            ids[owner, label] = identity
+    ids = await ensure_imprints(session, set(requested.values()))
     await session.execute(
         update(Issue),
         [
@@ -56,3 +41,24 @@ async def write_imprints(session: AsyncSession, changes: dict[int, str | None]) 
             for issue_id, name in changes.items()
         ],
     )
+
+
+async def ensure_imprints(
+    session: AsyncSession, requested: set[tuple[int, str]]
+) -> dict[tuple[int, str], int]:
+    if not requested:
+        return {}
+    # Concurrent edits to siblings may both be the publisher's first use of the name.
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    pairs = sorted(requested)
+    await session.execute(
+        insert(Imprint)
+        .values([{"publisher_id": p, "name": n} for p, n in pairs])
+        .on_conflict_do_nothing(index_elements=[Imprint.publisher_id, Imprint.name])
+    )
+    rows = await session.execute(
+        select(Imprint.publisher_id, Imprint.name, Imprint.id).where(
+            tuple_(Imprint.publisher_id, Imprint.name).in_(pairs)
+        )
+    )
+    return {(owner, name): pk for owner, name, pk in rows}

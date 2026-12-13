@@ -140,6 +140,19 @@ def _series_type(value: object) -> str | None:
     }.get(_integer(row.get("id")) or 0)
 
 
+def _imprint(row: dict[str, object]) -> str | None:
+    imprint = row.get("imprint")
+    name = imprint.get("name") if isinstance(imprint, dict) else None
+    if (
+        isinstance(name, str)
+        and 0 < len(name) <= 255
+        and name.isprintable()
+        and name == name.strip()
+    ):
+        return name
+    return None
+
+
 def series(value: object, *, detail: bool = False) -> ProviderSeriesRead:
     row = object_row(value)
     title = _text(row.get("name" if detail else "series"), required=True)
@@ -160,6 +173,7 @@ def series(value: object, *, detail: bool = False) -> ProviderSeriesRead:
     volume = _integer(row.get("volume"))
     status = _text(row.get("status"))
     return ProviderSeriesRead(
+        publication_choices={"imprint": name} if detail and (name := _imprint(row)) else {},
         source=MetadataSource.METRON_API,
         identity_namespace=IdentityNamespace.METRON,
         external_id=external_id(row.get("id")),
@@ -267,16 +281,7 @@ def issue_detail(value: object) -> ProviderIssueRead:
         and selectable_single_line(alternative)
     ):
         result.alternative_number_choice = alternative
-    imprint = row.get("imprint")
-    if isinstance(imprint, dict):
-        name = imprint.get("name")
-        if (
-            isinstance(name, str)
-            and 0 < len(name) <= 255
-            and name.isprintable()
-            and name == name.strip()
-        ):
-            result.imprint = name
+    result.imprint = _imprint(row)
     return result
 
 

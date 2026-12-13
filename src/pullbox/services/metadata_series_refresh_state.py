@@ -167,10 +167,12 @@ async def read_series_refresh_state(
             select(
                 Series,
                 Publisher.name,
+                Imprint.name,
                 SeriesMetadataBaseline.revision,
                 SeriesMetadataBaseline.snapshot_json,
             )
             .outerjoin(Publisher, Publisher.id == Series.publisher_id)
+            .outerjoin(Imprint, Imprint.id == Series.imprint_id)
             .outerjoin(SeriesMetadataBaseline, SeriesMetadataBaseline.series_id == Series.id)
             .where(Series.id == series_id)
             .execution_options(populate_existing=True)
@@ -178,7 +180,7 @@ async def read_series_refresh_state(
     ).one_or_none()
     if row is None:
         raise NotFoundError("Series", series_id)
-    series, publisher, revision, payload = row
+    series, publisher, series_imprint, revision, payload = row
     if series.issue_catalog_state is IssueCatalogState.HYDRATING and not allow_partial_catalog:
         raise ValueError("Initial metadata sync is already in progress.")
     baseline = _baseline(payload, MetadataEntityKind.SERIES)
@@ -190,6 +192,16 @@ async def read_series_refresh_state(
         description=series.description,
         year_start=series.year_start,
         year_end=series.year_end,
+        year_start_uncertain=series.year_start_uncertain,
+        year_end_uncertain=series.year_end_uncertain,
+        imprint=series_imprint,
+        country=series.country,
+        publication_frequency=series.publication_frequency,
+        color=series.color,
+        dimensions=series.dimensions,
+        paper_stock=series.paper_stock,
+        binding=series.binding,
+        publication_notes=series.publication_notes,
         series_type=series.series_type.value,
         status=series.status.value,
         issue_count=series.issue_count,

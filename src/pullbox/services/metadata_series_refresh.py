@@ -572,6 +572,39 @@ def _with_derived(
     )
 
 
+def _reconcile_year_certainty(
+    series: Series, state: SeriesRefreshState, snapshot: MetadataSnapshot
+) -> MetadataSnapshot:
+    """A certainty describes one particular year, including after lifecycle inference."""
+    previous = state.series.baseline
+    prior = {item.field: item for item in previous.origins} if previous else {}
+    origins = {item.field: item for item in snapshot.origins}
+    updates: dict[str, int | None] = {}
+    for year in ("year_start", "year_end"):
+        flag = f"{year}_uncertain"
+        old_year = getattr(state.series.values, year)
+        if old_year == getattr(snapshot.values, year) or getattr(snapshot.values, flag) is None:
+            continue
+        if old_year is not None and flag in origins and origins[flag].user_override:
+            updates[year] = old_year
+            origins.pop(year, None)
+            if year in prior:
+                origins[year] = prior[year]
+        else:
+            updates[flag] = None
+            origins.pop(flag, None)
+    if not updates:
+        return snapshot
+    for field, value in updates.items():
+        setattr(series, field, value)
+    return snapshot.model_copy(
+        update={
+            "values": snapshot.values.model_copy(update=updates),
+            "origins": tuple(origins.values()),
+        }
+    )
+
+
 async def _apply(
     session: AsyncSession,
     state: SeriesRefreshState,
@@ -624,6 +657,7 @@ async def _apply(
             series.year_end = snapshot.values.year_end
         else:
             snapshot = _with_derived(snapshot, "year_end", series.year_end, now)
+    snapshot = _reconcile_year_certainty(series, state, snapshot)
     series.metadata_last_refreshed = now
     series.issue_catalog_state = IssueCatalogState.COMPLETE
     series.issue_catalog_last_synced_at = now

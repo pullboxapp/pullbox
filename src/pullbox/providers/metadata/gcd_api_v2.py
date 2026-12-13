@@ -223,7 +223,7 @@ class GcdApiV2Source:
             seen = set()
             for row in selected:
                 try:
-                    result = normalize.series(row)
+                    result = normalize.series(row, detail=False)
                     if result.external_id in seen:
                         raise ValueError("Repeated GCD search identity")
                     seen.add(result.external_id)
@@ -250,7 +250,7 @@ class GcdApiV2Source:
         try:
             rows, _, _ = _envelope(payload, "series/", params)
             for row in rows:
-                normalize.series(row)
+                normalize.series(row, detail=False)
         except (ValueError, TypeError):
             raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE) from None
 

@@ -1,4 +1,4 @@
-"""Optional exact-issue evidence. Never substitute a series publisher or an imprint."""
+"""Explicit GCD publication evidence, kept separate for series and issues."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import case, column, func, select, table
 
 from pullbox.core.issue_notes import safe_notes_prose
-from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
+from pullbox.providers.metadata.gcd_local_database import SERIES, optional_profile, rows
 
 if TYPE_CHECKING:
     import sqlite3
@@ -26,6 +26,8 @@ _ASSIGNMENT = table(
     column("content_type_id"),
 )
 _TAG = table("taggit_tag", column("id"), column("name"))
+_COUNTRY = table("stddata_country", column("id"), column("code"))
+_PHYSICAL = ("color", "dimensions", "paper_stock", "binding")
 
 
 def _name(value: object) -> str | None:
@@ -37,6 +39,45 @@ def _name(value: object) -> str | None:
     ):
         return value
     return None
+
+
+def series_choices(row: dict[str, object]) -> dict[str, str | bool]:
+    choices: dict[str, str | bool] = {}
+    for key in _PHYSICAL:
+        if label := _name(row.get(key)):
+            choices[key] = label
+    country = _name(row.get("country"))
+    if country and country.isascii() and country.isalpha() and len(country) == 2:
+        choices["country"] = country.upper()
+    notes = row.get("notes")
+    if isinstance(notes, str) and notes.strip() and len(notes) <= 20000:
+        choices["publication_notes"] = notes.replace("\r\n", "\n").replace("\r", "\n")
+    for key, field in (("year_began", "year_start"), ("year_ended", "year_end")):
+        flag = row.get(key + "_uncertain")
+        if row.get(key) and type(flag) in (int, bool) and flag in (0, 1):
+            choices[field + "_uncertain"] = bool(flag)
+    return choices
+
+
+def local_series_choices(db: sqlite3.Connection, row: sqlite3.Row) -> dict[str, str | bool]:
+    # Optional dump columns must not change the minimum supported search schema.
+    available = {c[0] for c in db.execute("SELECT name FROM pragma_table_info('gcd_series')")}
+    query = select(SERIES.c.id).where(SERIES.c.id == row["id"])
+    for key in (*_PHYSICAL, "year_began_uncertain", "year_ended_uncertain"):
+        if key in available:
+            query = query.add_columns(
+                func.substr(column(key), 1, 256).label(key) if key in _PHYSICAL else column(key)
+            )
+    if "country_id" in available and optional_profile(db, (_COUNTRY,)):
+        country = (
+            select(_COUNTRY.c.code)
+            .where(_COUNTRY.c.id == column("country_id"))
+            .limit(1)
+            .scalar_subquery()
+        )
+        query = query.add_columns(country.label("country"))
+    extra = rows(db, query)
+    return series_choices({**dict(row), **dict(extra[0])}) if extra else {}
 
 
 def _distinct_names(names: list[object]) -> tuple[str, ...] | None:

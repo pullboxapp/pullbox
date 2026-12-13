@@ -1,6 +1,6 @@
 """Selected series corrections and explicit library/sidecar save scope."""
 
-from typing import Literal, Self
+from typing import Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
@@ -16,6 +16,16 @@ type EditableSeriesField = Literal[
     "sort_title",
     "publication_titles",
     "publisher",
+    "imprint",
+    "country",
+    "publication_frequency",
+    "color",
+    "dimensions",
+    "paper_stock",
+    "binding",
+    "publication_notes",
+    "year_start_uncertain",
+    "year_end_uncertain",
     "description",
     "year_start",
     "year_end",
@@ -58,7 +68,7 @@ class SeriesMetadataEditorReview(BaseModel):
     mode: SeriesEditorMode = "library_and_sidecars"
     apply_volume_to_issues: StrictBool = False
     edits: dict[EditableSeriesField, SeriesMetadataEdit] = Field(
-        default_factory=dict, max_length=13
+        default_factory=dict, max_length=len(get_args(EditableSeriesField.__value__))
     )
 
 

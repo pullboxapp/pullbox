@@ -115,6 +115,16 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "title": ["Public title"],
         "sort_title": ["Public sorting title"],
         "publisher": ["Current publisher"],
+        "imprint": [],
+        "country": [],
+        "publication_frequency": [],
+        "publication_notes": [],
+        "color": [],
+        "dimensions": [],
+        "paper_stock": [],
+        "binding": [],
+        "year_start_uncertain": [],
+        "year_end_uncertain": [],
         "year_start": ["2020"],
         "year_end": [],
         "description": ["Legacy description"],
@@ -127,6 +137,94 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
         "publication_titles": ["Le Port (fr)"],
     }
     assert sidecar.read_bytes() == before
+
+
+async def test_series_publication_facts_round_trip_without_changing_issues(managed_series):
+    from sqlalchemy import select
+
+    from pullbox.models import Imprint, Issue
+
+    factory, series_id, _, folder, comic = managed_series
+    fields = {
+        "imprint": "Vertigo",
+        "country": "US",
+        "publication_frequency": "Monthly",
+        "year_start_uncertain": "Exact",
+        "year_end_uncertain": "Approximate",
+        "color": "color",
+        "dimensions": "standard Modern Age US",
+        "paper_stock": "glossy paper",
+        "binding": "saddle-stitched",
+        "publication_notes": "First run.\n\nContinued under another title.",
+    }
+    values = dict(fields, year_start=1985, year_end=1996, publisher="DC", description="Plot")
+    sidecar = folder / "series.json"
+    sidecar.write_text(json.dumps({"comicid": 42, "custom": 7, "metadata": {"Color": "old"}}))
+    before = comic.read_bytes()
+    plan = await save(
+        factory,
+        series_id,
+        SeriesMetadataEditorReview.model_validate(
+            {"edits": {name: {"action": "set", "value": value} for name, value in values.items()}}
+        ),
+    )
+    async with factory() as session:
+        assert (await run_series_editor_target(session, plan, 0))["outcome"] == "saved"
+        series = await session.get(Series, series_id)
+        imprint = await session.get(Imprint, series.imprint_id)
+        assert imprint.name == "Vertigo" and imprint.publisher_id == series.publisher_id
+        assert series.year_start_uncertain is False and series.year_end_uncertain is True
+        assert series.description == "Plot"
+        for key in fields.keys() - {"imprint", "year_start_uncertain", "year_end_uncertain"}:
+            assert getattr(series, key) == fields[key]
+        issue = await session.scalar(select(Issue).where(Issue.series_id == series_id))
+        assert issue.imprint_id is None and issue.publication_frequency is None
+        editor = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
+    data = json.loads(sidecar.read_text())
+    assert data["custom"] == 7 and data["metadata"]["Color"] == "color"
+    assert data["metadata"]["year_start_uncertain"] is False
+    assert data["metadata"]["year_end_uncertain"] is True
+    assert data["metadata"]["publication_notes"] == fields["publication_notes"]
+    assert comic.read_bytes() == before
+    rows = {f.key.removeprefix("series."): f for f in editor.preview.editor_fields}
+    for key, expected in fields.items():
+        assert rows[key].overridden and rows[key].current == expected
+        assert rows[key].current_source_label == "Custom"
+        assert [s.value for s in rows[key].sources if s.token != "library"] == [expected]
+    await save(
+        factory,
+        series_id,
+        SeriesMetadataEditorReview.model_validate(
+            {"mode": "library_only", "edits": {k: {"action": "clear"} for k in fields}}
+        ),
+    )
+    async with factory() as session:
+        state = await read_series_refresh_state(session, series_id, include_issues=False)
+        assert all(getattr(state.series.values, key) is None for key in fields)
+        assert fields.keys() <= {o.field for o in state.series.baseline.origins if o.user_override}
+    assert json.loads(sidecar.read_text()) == data
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("imprint", "Unowned"),
+        ("year_start_uncertain", "Exact"),
+        ("year_end_uncertain", "Approximate"),
+        ("country", "a\nb"),
+        ("color", "a" * 256),
+        ("publication_notes", "a" * 20001),
+        ("year_start_uncertain", "maybe"),
+    ],
+)
+async def test_series_publication_rejects_incomplete_or_invalid_data(managed_series, key, value):
+    factory, series_id, _, folder, _ = managed_series
+    review = SeriesMetadataEditorReview.model_validate(
+        {"edits": {key: {"action": "set", "value": value}}}
+    )
+    with pytest.raises(ValueError):
+        await save(factory, series_id, review)
+    assert not (folder / "series.json").exists()
 
 
 async def test_publication_titles_do_not_become_matching_aliases(managed_series):

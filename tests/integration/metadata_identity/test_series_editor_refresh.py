@@ -19,6 +19,42 @@ from tests.integration.metadata_identity.test_series_editor_contract import save
 from tests.integration.metadata_identity.test_series_refresh import RefreshAdapter, refresh_registry
 
 
+async def test_series_publication_choices_survive_refresh_and_do_not_leak_to_issues(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    async with factory.begin() as session:
+        series_id = (await adopt_source_series_bundle(session, data)).series.id
+    await save(
+        factory,
+        series_id,
+        SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {
+                    "publication_notes": {"action": "set", "value": "Not a description"},
+                    "country": {"action": "set", "value": "CA", "protect_from_refresh": False},
+                    "publication_frequency": {"action": "set", "value": "Weekly"},
+                    "binding": {"action": "clear"},
+                },
+            }
+        ),
+    )
+    async with factory() as session:
+        await refresh_series_from_sources(
+            session, series_id, registry=refresh_registry(RefreshAdapter(data, session=session))
+        )
+        await session.commit()
+    async with factory() as session:
+        state = await read_series_refresh_state(session, series_id)
+    assert state.series.values.publication_notes == "Not a description"
+    assert state.series.values.country == "CA"
+    assert state.series.values.publication_frequency == "Weekly"
+    assert state.issues[0].values.publication_frequency is None
+    assert any(o.field == "binding" and o.user_override for o in state.series.baseline.origins)
+
+
 async def test_review_shows_the_saved_field_source_not_the_linked_provider(identity_probe_db):
     _, factory, _ = identity_probe_db
     data = bundle(numbers=("1",))
@@ -46,6 +82,48 @@ async def test_review_shows_the_saved_field_source_not_the_linked_provider(ident
         assert fields["series.id.metron"].current_source_label is None
         assert preview.targets == []
         assert await read_series_refresh_state(session, series_id, include_issues=False) == before
+
+
+@pytest.mark.parametrize("locked", [True, False])
+async def test_series_publication_certainty_stays_with_its_year(identity_probe_db, locked):
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    data.series.year_start = 2010
+    data.series.series_type = "standard"
+    data.series.status = None
+    data.issues[0].cover_date = date(2014, 1, 1)
+    async with factory.begin() as session:
+        adopted = await adopt_source_series_bundle(session, data)
+        series_id = adopted.series.id
+        original = adopted.series.year_end
+        assert original
+    await save(
+        factory,
+        series_id,
+        SeriesMetadataEditorReview.model_validate(
+            {
+                "mode": "library_only",
+                "edits": {
+                    "year_end_uncertain": {
+                        "action": "set",
+                        "value": "Approximate",
+                        "protect_from_refresh": locked,
+                    }
+                },
+            }
+        ),
+    )
+    data.issues[0].cover_date = date.today()
+    async with factory() as session:
+        await refresh_series_from_sources(
+            session, series_id, registry=refresh_registry(RefreshAdapter(data, session=session))
+        )
+        await session.commit()
+    async with factory() as session:
+        series = (await read_series_refresh_state(session, series_id, include_issues=False)).series
+        assert series.values.year_end == (original if locked else None)
+        assert series.values.year_end_uncertain is (True if locked else None)
+        assert series.baseline.values.year_end_uncertain == series.values.year_end_uncertain
 
 
 @pytest.mark.parametrize("manual_end", [2030, None])

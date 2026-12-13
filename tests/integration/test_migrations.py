@@ -1031,6 +1031,46 @@ def test_edition_labels_upgrade_preserves_codes_and_refuses_data_loss(alembic_cf
         engine.dispose()
 
 
+def test_series_publication_upgrade_preserves_existing_series_and_protected_clears(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    previous = "s28d901a1234"
+    command.upgrade(cfg, previous)
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as db:
+            _seed_reader_state_owner(db, slug="publication")
+            db.execute(text("UPDATE series SET year_start=1985, description='Keep'"))
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(
+                text(
+                    "SELECT description, year_start, imprint_id, country, year_start_uncertain, "
+                    "year_end_uncertain, publication_frequency, color, dimensions, paper_stock, "
+                    "binding, publication_notes FROM series"
+                )
+            ).one() == ("Keep", 1985, *([None] * 10))
+            db.execute(text("UPDATE series SET year_start_uncertain=0"))
+        with pytest.raises(RuntimeError, match="series publication"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("UPDATE series SET year_start_uncertain=NULL"))
+        command.downgrade(cfg, previous)
+        assert "imprint_id" not in {c["name"] for c in inspect(engine).get_columns("series")}
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "INSERT INTO series_metadata_baselines(series_id,revision,snapshot_json) "
+                    "SELECT id, 2, :payload FROM series"
+                ),
+                {"payload": json.dumps({"origins": [{"field": "binding", "user_override": True}]})},
+            )
+        with pytest.raises(RuntimeError, match="series publication"):
+            command.downgrade(cfg, previous)
+    finally:
+        engine.dispose()
+
+
 def test_summary_type_does_not_guess_or_drop_classifications(alembic_cfg):
     cfg, sync_url = alembic_cfg
     previous = "r17c890f0123"
@@ -3363,7 +3403,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["s28d901a1234"]
+        assert script.get_heads() == ["t39e012b2345"]
+        assert script.get_revision("t39e012b2345").down_revision == "s28d901a1234"
         assert script.get_revision("s28d901a1234").down_revision == "r17c890f0123"
         assert script.get_revision("r17c890f0123").down_revision == "q06b789ef012"
         assert script.get_revision("q06b789ef012").down_revision == "p95a678def01"

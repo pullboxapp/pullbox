@@ -28,7 +28,7 @@ from pullbox.services.metadata_editor_origins import sign_comparison
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
-from pullbox.services.series_metadata_editor import FIELDS, _validated
+from pullbox.services.series_metadata_editor import FIELDS, _display, _validated
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 LOCAL = {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}
@@ -38,13 +38,17 @@ type Links = dict[IdentityNamespace, tuple[int, str, int]]
 def _values(profile: ProviderSeriesRead) -> dict[str, str]:
     values = {}
     for field in FIELDS:
-        value = getattr(profile, field, None)
+        value = getattr(profile, field, profile.publication_choices.get(field))
         if value in (None, ""):
             continue
-        if field == "description" and profile.identity_namespace is IdentityNamespace.GCD:
+        if (
+            field == "description"
+            and profile.identity_namespace is IdentityNamespace.GCD
+            and isinstance(value, str)
+        ):
             value = unescape(value)
         try:
-            values[field] = str(_validated(field, value))
+            values[field] = _display(_validated(field, value))
         except ValueError:
             continue
     return values

@@ -14,7 +14,10 @@ from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import api_cast
-from pullbox.providers.metadata.gcd_publication_details import api_publication_details
+from pullbox.providers.metadata.gcd_publication_details import (
+    api_publication_details,
+    series_choices,
+)
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     ProviderSeriesRead,
@@ -81,12 +84,13 @@ def _description(value: object) -> str | None:
     return html.escape(text) if text else None
 
 
-def series(value: object) -> ProviderSeriesRead:
+def series(value: object, *, detail: bool = True) -> ProviderSeriesRead:
     row = object_row(value)
     identifier = external_id(row.get("id"))
     publisher = row.get("publisher")
     active = row.get("active_issue_ids")
     return ProviderSeriesRead(
+        publication_choices=series_choices(row) if detail else {},
         source=SOURCE,
         identity_namespace=SOURCE.identity_namespace,
         external_id=identifier,

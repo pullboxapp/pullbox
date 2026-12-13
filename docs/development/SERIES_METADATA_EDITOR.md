@@ -147,7 +147,12 @@ fresh preview with remaining changes enables **Write series.json** again.
 | --- | --- |
 | Series title and sorting title | Library and canonical sidecar; never renames folders or comics |
 | Publisher and description | Library and canonical sidecar; does not edit issue summaries |
+| Imprint | Belongs to the selected publisher. A series imprint does not replace an issue imprint. |
 | Start/end year, status and series type | Validated series values and canonical sidecar |
+| Start/end year certainty | Exact, Approximate or blank. A choice from a source requires the corresponding year to match. A protected certainty keeps its year during refresh; a different year cannot inherit an unlocked certainty. |
+| Country and publication frequency | Series facts, not an edition's price region or an individual issue's indicia frequency. |
+| Color, dimensions, paper stock and binding | Text as reported for the series, not inferred from a particular comic. |
+| Publication notes | Multiline series notes, separate from the description. |
 | Archive format | Publication format, distinct from Pullbox's internal series type |
 | Volume and language | Canonical baseline and sidecar; no member comic propagation |
 | Total volumes | Positive number of volumes, not the volume number or catalog issue count. Saving updates only the chosen library/sidecar destinations. |

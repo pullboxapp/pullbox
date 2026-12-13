@@ -40,7 +40,10 @@ from pullbox.providers.metadata.gcd_local_database import (
     rows,
     with_page_certainty,
 )
-from pullbox.providers.metadata.gcd_publication_details import local_publication_details
+from pullbox.providers.metadata.gcd_publication_details import (
+    local_publication_details,
+    local_series_choices,
+)
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
     MetadataPage,
@@ -401,12 +404,19 @@ class GcdLocalSource:
         self, external_id: str, *, validator: str | None = None
     ) -> MetadataFetch[ProviderSeriesRead]:
         identifier = int(source_id(SOURCE, MetadataEntityKind.SERIES, external_id))
-        found = await self._read(
-            lambda db: rows(db, series_query().where(SERIES.c.id == identifier))
-        )
+
+        def read(db: sqlite3.Connection) -> ProviderSeriesRead | None:
+            found = rows(db, series_query().where(SERIES.c.id == identifier))
+            if not found:
+                return None
+            profile = _series(found[0], self.snapshot)
+            profile.publication_choices = local_series_choices(db, found[0])
+            return profile
+
+        profile = await self._read(read)
         return MetadataFetch(
-            status=SourceStatus.OK if found else SourceStatus.NOT_FOUND,
-            data=_series(found[0], self.snapshot) if found else None,
+            status=SourceStatus.OK if profile else SourceStatus.NOT_FOUND,
+            data=profile,
         )
 
     async def issues(

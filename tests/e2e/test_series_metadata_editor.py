@@ -1278,6 +1278,63 @@ def test_publication_titles_are_collapsed_last_and_keep_drafts(
 
 
 @pytest.mark.usefixtures("sync_disabled")
+def test_series_publication_inputs_and_certainty(authed_page, seeded_server):
+    page = authed_page
+    writes = _capture_write(page)
+    page.route(
+        "**/api/v1/series/1/metadata-editor/sources",
+        lambda route: route.fulfill(
+            json={
+                "sources": [
+                    {
+                        "source": "gcd_local",
+                        "label": "GCD Local",
+                        "values": {"year_start": "1985", "year_start_uncertain": "Exact"},
+                    }
+                ],
+                "can_fetch": False,
+            }
+        ),
+    )
+    dialog = _open(page, seeded_server)
+    for label, value in (
+        ("Publisher", "Example Press"),
+        ("Imprint", "Night Line"),
+        ("Country", "US"),
+        ("Publication frequency", "Monthly"),
+        ("Color", "color"),
+        ("Dimensions", "digest"),
+        ("Paper stock", "glossy"),
+        ("Binding", "glued"),
+        ("Publication notes", "First run.\n\nSecond run."),
+        ("Start year", "1985"),
+        ("End year", "1996"),
+    ):
+        dialog.get_by_label("New " + label, exact=True).fill(value)
+    compare = dialog.get_by_role("button", name="Compare Start year certainty sources", exact=True)
+    expect(compare).to_be_visible()
+    dialog.get_by_label("New Start year", exact=True).fill("1986")
+    expect(compare).to_be_hidden()
+    dialog.get_by_label("New Start year", exact=True).fill("1985")
+    expect(compare).to_be_visible()
+    for label, value in (("Start year certainty", "Exact"), ("End year certainty", "Approximate")):
+        select = dialog.get_by_role("button", name="New " + label, exact=True)
+        select.click()
+        page.get_by_role("option", name=value, exact=True).click()
+        expect(select).to_contain_text(value)
+    paper = dialog.get_by_label("New Paper stock", exact=True)
+    dialog.get_by_role("button", name="Protect Paper stock from refresh", exact=True).click()
+    expect(paper).to_be_disabled()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text("Test write captured.")
+    edits = writes[0]["edits"]
+    assert edits["year_start_uncertain"]["value"] == "Exact"
+    assert edits["year_end_uncertain"]["value"] == "Approximate"
+    assert edits["publication_notes"]["value"] == "First run.\n\nSecond run."
+    assert edits["paper_stock"].get("protect_from_refresh", True)
+
+
+@pytest.mark.usefixtures("sync_disabled")
 def test_editor_real_api_previews_typed_library_only_corrections(authed_page, seeded_server):
     page = authed_page
     writes = _capture_write(page)

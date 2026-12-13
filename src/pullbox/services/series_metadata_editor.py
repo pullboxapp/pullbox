@@ -72,16 +72,28 @@ FIELDS = {
     "sort_title": ("Sort title", "text"),
     "publication_titles": ("Alternate publication titles", "titles"),
     "publisher": ("Publisher", "text"),
+    "imprint": ("Imprint", "text"),
     "description": ("Description", "textarea"),
     "year_start": ("Start year", "number"),
+    "year_start_uncertain": ("Start year certainty", "select"),
     "year_end": ("End year", "number"),
+    "year_end_uncertain": ("End year certainty", "select"),
     "status": ("Status", "select"),
     "series_type": ("Type", "select"),
     "archive_format": ("Publication format", "select"),
     "volume": ("Volume", "text"),
     "volume_count": ("Total volumes", "number"),
     "language": ("Language", "text"),
+    "country": ("Country", "text"),
+    "publication_frequency": ("Publication frequency", "text"),
+    "color": ("Color", "text"),
+    "dimensions": ("Dimensions", "text"),
+    "paper_stock": ("Paper stock", "text"),
+    "binding": ("Binding", "text"),
+    "publication_notes": ("Publication notes", "textarea"),
 }
+_CERTAINTY = {"Exact": False, "Approximate": True}
+_YEAR_FLAGS = {"year_start_uncertain": "year_start", "year_end_uncertain": "year_end"}
 REQUIRED = frozenset({"title", "sort_title", "status", "series_type"})
 _PUBLIC_SIDECAR_KEYS = {
     "title": ("name", "title", "series"),
@@ -132,6 +144,8 @@ PLAN = TypeAdapter(SeriesEditorPlan)
 
 
 def _display(value: object) -> str:
+    if isinstance(value, bool):
+        return "Approximate" if value else "Exact"
     if isinstance(value, tuple) and all(isinstance(v, SeriesPublicationTitle) for v in value):
         return "\n".join(f"{v.name} ({v.language})" for v in value)
     return "" if value is None else str(value)
@@ -184,11 +198,13 @@ def _validated(field: str, value: object) -> object:
     if isinstance(value, str):
         if not value.strip() or any(ord(c) < 32 and c not in "\n\r\t" for c in value):
             raise ValueError(f"Enter a valid {label.lower()}.")
-        if field != "description":
+        if field not in {"description", "publication_notes"}:
             value = value.strip()
     if value is None and field in REQUIRED:
         raise ValueError(f"{label} cannot be cleared.")
     try:
+        if field in _YEAR_FLAGS and isinstance(value, str) and value in _CERTAINTY:
+            value = _CERTAINTY[value]
         if field == "status" and value is not None:
             if not isinstance(value, str):
                 raise ValueError("Expected status text")
@@ -445,6 +461,8 @@ async def prepare_series_editor(
             if field == "series_type"
             else ["Limited Series", "Digital Chapter"]
             if field == "archive_format"
+            else list(_CERTAINTY)
+            if field in _YEAR_FLAGS
             else []
         )
         fields.append(
@@ -500,6 +518,11 @@ async def prepare_series_editor(
             )
         )
     proposed = MetadataValues.model_validate(values)
+    if proposed.imprint and not proposed.publisher:
+        raise ValueError("Set the series publisher or clear Imprint before saving.")
+    for flag, year in _YEAR_FLAGS.items():
+        if getattr(proposed, flag) is not None and getattr(proposed, year) is None:
+            raise ValueError(f"Set {FIELDS[year][0]} or clear {FIELDS[flag][0]} before saving.")
     volume_issue_ids: tuple[int, ...] = ()
     if review.apply_volume_to_issues:
         type_edit = review.edits.get("series_type")

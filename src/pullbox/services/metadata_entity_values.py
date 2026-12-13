@@ -7,6 +7,7 @@ from pullbox.core.issue_publication_date import parse_publication_date
 from pullbox.models import Issue, Series
 from pullbox.models.series import SeriesStatus, SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataValues
+from pullbox.services.metadata_imprints import ensure_imprints
 from pullbox.services.metadata_service import MetadataService
 
 
@@ -26,6 +27,22 @@ async def apply_series_metadata_values(
         if values.publisher
         else None
     )
+    if values.imprint:
+        if series.publisher_id is None:
+            raise ValueError("Set the series publisher before assigning an imprint.")
+        key = (series.publisher_id, values.imprint)
+        series.imprint_id = (await ensure_imprints(session, {key}))[key]
+    else:
+        series.imprint_id = None
+    series.year_start_uncertain = values.year_start_uncertain
+    series.year_end_uncertain = values.year_end_uncertain
+    series.country = values.country
+    series.publication_frequency = values.publication_frequency
+    series.color = values.color
+    series.dimensions = values.dimensions
+    series.paper_stock = values.paper_stock
+    series.binding = values.binding
+    series.publication_notes = values.publication_notes
     if values.series_type is not None:
         series.series_type = SeriesType(values.series_type)
     if values.status is not None:

@@ -19,6 +19,75 @@ from pullbox.schemas.metadata_sources import SeriesDiscoveryQuery
 from tests.api.test_gcd_local import gcd_dump
 
 
+async def test_series_publication_choices_only_on_exact_linked_detail(tmp_path):
+    from pullbox.services.series_editor_sources import _values
+
+    path = gcd_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+          ALTER TABLE gcd_series ADD COLUMN country_id INTEGER;
+          ALTER TABLE gcd_series ADD COLUMN color TEXT;
+          ALTER TABLE gcd_series ADD COLUMN dimensions TEXT;
+          ALTER TABLE gcd_series ADD COLUMN paper_stock TEXT;
+          ALTER TABLE gcd_series ADD COLUMN binding TEXT;
+          ALTER TABLE gcd_series ADD COLUMN year_began_uncertain INTEGER;
+          ALTER TABLE gcd_series ADD COLUMN year_ended_uncertain INTEGER;
+          CREATE TABLE stddata_country(id INTEGER PRIMARY KEY,code TEXT);
+          INSERT INTO stddata_country VALUES(1,'us');
+          UPDATE gcd_series SET country_id=1, color='color', dimensions='standard',
+            paper_stock='glossy', binding='stapled', year_began_uncertain=0,
+            year_ended_uncertain=1,notes='Issue A & B';
+        """)
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    choices = _values((await adapter.series("2999")).data)
+    assert {
+        "country": "US",
+        "year_start_uncertain": "Exact",
+        "year_end_uncertain": "Approximate",
+        "color": "color",
+        "dimensions": "standard",
+        "paper_stock": "glossy",
+        "binding": "stapled",
+        "publication_notes": "Issue A & B",
+    }.items() <= choices.items()
+    assert "year_end_uncertain" not in _values((await adapter.series("3001")).data)
+    assert "publication_frequency" not in choices and "imprint" not in choices
+
+
+def test_series_publication_choices_are_separate_from_automatic_fields():
+    from pullbox.providers.metadata import gcd_api_normalization, metron_normalization
+    from pullbox.services.series_editor_sources import _values
+
+    row = {
+        "id": 21,
+        "name": "Example",
+        "country": "gb",
+        "color": "colour",
+        "notes": "Catalog notes",
+        "dimensions": "digest",
+        "paper_stock": "newsprint",
+        "binding": "glued",
+        "publishing_format": "ongoing series",
+    }
+    gcd = gcd_api_normalization.series(row)
+    assert not gcd_api_normalization.series(row, detail=False).publication_choices
+    values = _values(gcd)
+    assert {
+        "country": "GB",
+        "publication_notes": "Catalog notes",
+        "dimensions": "digest",
+        "paper_stock": "newsprint",
+        "color": "colour",
+        "binding": "glued",
+    }.items() <= values.items()
+    assert "publication_frequency" not in values and "year_start_uncertain" not in values
+    metron = metron_normalization.series(
+        {"id": 52, "name": "Example", "imprint": {"id": 3, "name": "Vertigo"}}, detail=True
+    )
+    assert _values(metron)["imprint"] == "Vertigo"
+    assert "imprint" not in metron.model_dump()
+
+
 def test_external_read_compiles_bound_in_parameters(tmp_path):
     from sqlalchemy import select
 

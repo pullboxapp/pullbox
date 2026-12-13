@@ -443,6 +443,19 @@ an issue summary does not classify any story synopsis or rewrite the summary.
 The type is library-only. A downgrade must preserve existing choices and
 protected blanks or stop.
 
+### Series publication details
+
+The Series editor accepts a publisher-scoped imprint, country, publication
+frequency, color, dimensions, paper stock, binding, publication notes and
+separate start/end year certainty. All ten start unset on upgrade. Existing
+issue metadata stays independent. The editor projects selected values to
+`series.json` only through the existing guarded sidecar workflow.
+
+Linked GCD detail records can offer country, physical details, notes and
+explicit year certainty where supplied. Metron can offer an explicit imprint.
+These are comparison choices, not automatic replacements. Do not infer
+frequency from a publication format or a flag about available issue data.
+
 ### M3 issue and Story Arc comparisons
 
 Migration `r17c890f0123` adds `issue_provider_observations` and

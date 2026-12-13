@@ -6,7 +6,7 @@ import enum
 from datetime import datetime  # noqa: TC003 - SQLAlchemy needs this at runtime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, String, Text
 from sqlalchemy import Enum as SQLAlchemyEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -94,6 +94,18 @@ class Series(Base, IdentityMixin, TimestampMixin):
     sort_title: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
     year_start: Mapped[int | None] = mapped_column(Integer)
     year_end: Mapped[int | None] = mapped_column(Integer)
+    year_start_uncertain: Mapped[bool | None] = mapped_column(Boolean)
+    year_end_uncertain: Mapped[bool | None] = mapped_column(Boolean)
+    imprint_id: Mapped[int | None] = mapped_column(
+        ForeignKey("imprints.id", ondelete="SET NULL"), index=True
+    )
+    country: Mapped[str | None] = mapped_column(String(255))
+    publication_frequency: Mapped[str | None] = mapped_column(String(255))
+    color: Mapped[str | None] = mapped_column(String(255))
+    dimensions: Mapped[str | None] = mapped_column(String(255))
+    paper_stock: Mapped[str | None] = mapped_column(String(255))
+    binding: Mapped[str | None] = mapped_column(String(255))
+    publication_notes: Mapped[str | None] = mapped_column(Text)
     status: Mapped[SeriesStatus] = mapped_column(
         SQLAlchemyEnum(SeriesStatus), default=SeriesStatus.CONTINUING
     )

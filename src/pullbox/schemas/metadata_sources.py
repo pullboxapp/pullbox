@@ -226,6 +226,10 @@ class SeriesDiscoveryQuery(BaseModel):
 
 
 class ProviderSeriesRead(BaseModel):
+    # Explicit comparison only. These facts must not become automatic refresh inputs.
+    publication_choices: dict[str, str | bool] = Field(
+        default_factory=dict, exclude_if=lambda x: not x
+    )
     source: MetadataSource
     identity_namespace: IdentityNamespace
     external_id: str

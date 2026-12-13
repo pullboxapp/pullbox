@@ -134,6 +134,12 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
             db.execute("UPDATE series SET publisher_id=91")
             db.execute("INSERT INTO imprints(id,publisher_id,name) VALUES(7,91,'Night Line')")
             db.execute(
+                "UPDATE series SET imprint_id=7, country='US', year_start=2001, "
+                "year_start_uncertain=0, year_end=2002, year_end_uncertain=1, "
+                "publication_frequency='annual', color='color', dimensions='digest', "
+                "paper_stock='glossy', binding='glued', publication_notes='First run' WHERE id=71"
+            )
+            db.execute(
                 "UPDATE issues SET page_count_milli=32125, page_count_uncertain=1, "
                 "imprint_id=7, publication_frequency='monthly', notes='Source: DC Releases #28.', "
                 "alternative_number='0150-X', "
@@ -234,7 +240,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "s28d901a1234"
+        assert report["upgrade"]["revision"] == "t39e012b2345"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

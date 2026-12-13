@@ -156,6 +156,20 @@ class MetadataValues(BaseModel):
     description_kind: SummaryType | None = Field(default=None, exclude_if=lambda v: v is None)
     year_start: int | None = Field(default=None, ge=1, le=9999, strict=True)
     year_end: int | None = Field(default=None, ge=1, le=9999, strict=True)
+    year_start_uncertain: bool | None = Field(
+        default=None, strict=True, exclude_if=lambda v: v is None
+    )
+    year_end_uncertain: bool | None = Field(
+        default=None, strict=True, exclude_if=lambda v: v is None
+    )
+    country: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    color: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    dimensions: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    paper_stock: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    binding: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
+    publication_notes: str | None = Field(
+        default=None, max_length=20000, exclude_if=lambda v: v is None
+    )
     volume: str | None = Field(default=None, max_length=100)
     volume_count: int | None = Field(
         default=None, ge=1, le=2**31 - 1, strict=True, exclude_if=lambda v: v is None
@@ -227,6 +241,11 @@ class MetadataValues(BaseModel):
     credits: MetadataCredits | None = None
 
     @field_validator(
+        "country",
+        "color",
+        "dimensions",
+        "paper_stock",
+        "binding",
         "indicia_publisher",
         "publication_frequency",
         "legacy_number",
@@ -237,7 +256,7 @@ class MetadataValues(BaseModel):
         "distributor_sku",
     )
     @classmethod
-    def printed_issue_label(cls, value: str | None) -> str | None:
+    def printed_label(cls, value: str | None) -> str | None:
         if value is not None and (not value.isprintable() or not value or value != value.strip()):
             raise ValueError("Use one printable label without surrounding spaces")
         return value

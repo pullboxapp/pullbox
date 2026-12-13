@@ -211,6 +211,16 @@ def render_series_sidecar(
         "volume_count": {"volume_count", "volumecount"},
         "language": {"language"},
         "archive_format": {"archive_format"},
+        "imprint": {"imprint"},
+        "country": {"country"},
+        "year_start_uncertain": {"year_start_uncertain"},
+        "year_end_uncertain": {"year_end_uncertain"},
+        "publication_frequency": {"publication_frequency"},
+        "color": {"color"},
+        "dimensions": {"dimensions"},
+        "paper_stock": {"paper_stock"},
+        "binding": {"binding"},
+        "publication_notes": {"publication_notes"},
     }
     for field in edited_fields & editable_aliases.keys():
         fields[field] = getattr(values, field)
