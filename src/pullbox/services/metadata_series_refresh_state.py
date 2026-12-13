@@ -405,6 +405,8 @@ async def read_series_refresh_state(
             notes=issue.notes,
             issue_number_text=issue.effective_issue_number_text,
             alternative_number=issue.alternative_number,
+            legacy_number=issue.legacy_number,
+            foc_date=issue.foc_date,
             alternate_series=issue.alternate_series,
             alternate_number=issue.alternate_number,
             alternate_count=issue.alternate_count,

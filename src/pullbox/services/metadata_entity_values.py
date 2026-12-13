@@ -36,6 +36,8 @@ def apply_issue_metadata_values(issue: Issue, values: MetadataValues) -> None:
     issue.title, issue.description = values.title, values.description
     issue.notes = values.notes
     issue.alternative_number = values.alternative_number
+    issue.legacy_number = values.legacy_number
+    issue.foc_date = values.foc_date
     issue.alternate_series = values.alternate_series
     issue.alternate_number = values.alternate_number
     issue.alternate_count = values.alternate_count

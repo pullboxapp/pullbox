@@ -4,6 +4,7 @@
 
 Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
 a file. The library is always the editing target. Edit the title, alternative issue number,
+legacy number, final order cutoff,
 crossover details, series groups, genres, tags, keywords,
 collection title, black and white, manga, manga volume, main character or team,
 summary, notes, review, cover date,
@@ -35,6 +36,16 @@ not link a series, update Story Arc membership or change reading order.
 Type one group per line or choose the list in ComicInfo.xml. The list keeps
 its order and has one saved source and one refresh lock. A file save writes
 the list to ComicInfo's SeriesGroup tag, leaving Metron's collection title alone.
+
+**Legacy number** is the numbering continued across series relaunches.
+Enter the printed label, including leading zeroes or letters. This library-only
+value does not replace the tracked number, alternative number or crossover
+position and never controls issue matching, sorting or file naming.
+
+**Final order cutoff** is the date when retailers must finalize orders.
+It is separate from the cover, publication and store dates. It does not
+schedule a download. Both fields have independent locks and can be left
+empty. Neither is inferred from release summaries or written into XML.
 
 **Genres** and **Tags** each have their own ordered list, source and lock.
 Enter one label per line without commas or choose a list from ComicInfo.xml

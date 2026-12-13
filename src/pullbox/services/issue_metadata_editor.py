@@ -366,6 +366,23 @@ def issue_library_revision(state: SeriesRefreshState) -> str:
 
 
 def custom_issue_value(field: str, text: str) -> object:
+    if field == "legacy_number":
+        try:
+            return MetadataValues(legacy_number=text).legacy_number
+        except ValidationError:
+            raise IssueMetadataEditError(
+                "Enter a legacy number of up to 255 printable characters on one line."
+            ) from None
+    if field == "foc_date":
+        try:
+            cutoff = date.fromisoformat(text)
+            if cutoff.isoformat() != text:
+                raise ValueError
+            return cutoff
+        except ValueError:
+            raise IssueMetadataEditError(
+                "Enter a valid final order cutoff date (YYYY-MM-DD)."
+            ) from None
     if field == "publication_frequency":
         try:
             return MetadataValues(publication_frequency=text).publication_frequency

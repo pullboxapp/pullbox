@@ -9,6 +9,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "title", label: "Title", input_type: "text", max_length: 500},
     {key: "alternative_number", label: "Alternative issue number", input_type: "text", max_length: 255,
       reason: "Another number printed on this issue. It does not change the tracked number or crossover position."},
+    {key: "legacy_number", label: "Legacy number", input_type: "text", max_length: 255,
+      reason: "Library only. The numbering continued across relaunches. This does not change the tracked issue number."},
     {key: "alternate_series", label: "Crossover series", input_type: "text", max_length: 255,
       reason: "A second series or event. This does not move the issue or change a story arc."},
     {key: "alternate_number", label: "Crossover position", input_type: "text", max_length: 255,
@@ -37,6 +39,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       reason: "Library only. Enter YYYY, YYYY-MM, YYYY-MM-DD or the printed wording, such as December 2009."},
     {key: "store_date", label: "Store date", input_type: "date",
       reason: "Written to MetronInfo.xml only. The cover date is unchanged."},
+    {key: "foc_date", label: "Final order cutoff", input_type: "date",
+      reason: "Library only. The deadline for retailers to adjust orders. This does not schedule a download."},
     {key: "content_rating", label: "Content rating", input_type: "text", max_length: 128},
     {key: "imprint", label: "Imprint", input_type: "text", max_length: 255,
       reason: "The publishing label for this issue. This does not change the series publisher."},
@@ -513,7 +517,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       try { body = this.payload(); } catch (error) { this.error = error.message; return; }
       this.busy = true; this.error = "";
       this.saving = this.mode === "library" || (!body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
-        ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency", "keywords"].includes(key)
+        ["publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
+          "keywords", "legacy_number", "foc_date"].includes(key)
         || (key === "page_count" && this.libraryOnlyPages())));
       const generation = this.generation;
       const original = this.original;

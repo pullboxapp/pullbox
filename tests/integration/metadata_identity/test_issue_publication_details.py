@@ -1,5 +1,6 @@
 """The issue's printed publisher and logos must never replace series or XML values."""
 
+from datetime import date
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -178,6 +179,7 @@ async def test_verified_fields_survive_refresh_and_clear_independently(
             )
     row = comparison.sources[0]
     assert "description" not in row.values
+    assert "legacy_number" not in row.values and "foc_date" not in row.values
     choices = {
         "notes": ROW["notes"],
         "indicia_publisher": "Marvel Publishing Inc.",
@@ -301,6 +303,71 @@ async def test_metron_issue_imprint_keeps_its_saved_source(identity_probe_db):
     assert unlocked.values["imprint"] == "Night Line"
 
 
+@pytest.mark.parametrize(
+    "field, raw, hint",
+    [("legacy_number", value, "legacy number") for value in (" 1", "1\n2", "A" * 256)]
+    + [
+        ("foc_date", value, "cutoff")
+        for value in ("2025-02-29", "2026-04", "20260302", "0", "2026-03-02T00:00:00")
+    ],
+)
+def test_legacy_number_and_cutoff_validation(field, raw, hint):
+    with pytest.raises(IssueMetadataEditError, match=hint):
+        custom_issue_value(field, raw)
+
+
+async def test_legacy_number_and_cutoff_are_independent_library_facts(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    old = await read(factory, issue_id)
+    async with factory.begin() as session:
+        issue = await session.get(Issue, issue_id)
+        identity = issue.issue_number, issue.issue_number_text, issue.status
+        saved = await save_issue_library(
+            session,
+            issue_id,
+            review(
+                old,
+                legacy_number=dict(source="custom", value="007-B", protect=True),
+                foc_date=dict(source="custom", value="2024-02-29", protect=False),
+            ),
+        )
+    assert saved.values["legacy_number"] == "007-B" and saved.values["foc_date"] == "2024-02-29"
+    assert saved.source_labels["legacy_number"] == saved.source_labels["foc_date"] == "Custom"
+    assert "legacy_number" in saved.protected_fields and "foc_date" not in saved.protected_fields
+    async with factory.begin() as session:
+        issue = await session.get(Issue, issue_id)
+        assert issue.legacy_number == "007-B" and issue.foc_date == date(2024, 2, 29)
+        assert (issue.issue_number, issue.issue_number_text, issue.status) == identity
+        assert all(
+            saved.values[k] == v
+            for k, v in old.values.items()
+            if k not in ("legacy_number", "foc_date")
+        )
+        await save_issue_library(
+            session, issue_id, review(saved, foc_date=dict(source="clear", protect=True))
+        )
+    with pytest.raises(ValueError, match="changed"):
+        async with factory.begin() as session:
+            await save_issue_library(
+                session, issue_id, review(saved, legacy_number=dict(source="clear", protect=True))
+            )
+    async with factory() as session:
+        await refresh_issue_from_sources(
+            session,
+            issue_id,
+            gcd_api_enabled=True,
+            registry=reader(
+                IssueAdapter(gcd_api_normalization.issue_detail(ROW)), gcd_api_enabled=True
+            ),
+        )
+        await session.commit()
+    current = await read(factory, issue_id)
+    assert current.values["legacy_number"] == "007-B"
+    assert not current.values["foc_date"]
+    assert {"legacy_number", "foc_date"} <= set(current.protected_fields)
+
+
 async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
     identity_probe_db, tmp_path
 ):
@@ -314,6 +381,8 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
             "publication_frequency": "Quarterly except October",
             "cover_brands": "Logo A\nLogo B",
             "keywords": "Library keyword\nNew York, NY",
+            "legacy_number": "007-B",
+            "foc_date": "2024-02-29",
         }
         draft = review(
             original,
@@ -342,6 +411,7 @@ async def test_mixed_xml_write_keeps_issue_publication_details_in_library(
                 data = archive.read(name)
                 assert b"Quarterly except October" not in data
                 assert b"Library keyword" not in data
+                assert b"007-B" not in data and b"2024-02-29" not in data
                 assert (
                     b"New title" in data and b"Printed Corp." not in data and b"Logo A" not in data
                 )

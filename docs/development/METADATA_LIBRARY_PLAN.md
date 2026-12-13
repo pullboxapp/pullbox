@@ -396,6 +396,15 @@ For GCD Local, match both object ID and the dump's GCD issue content type.
 For the GCD API use only top-level issue keywords. Neither source chooses
 values on the user's behalf.
 
+### M2 issue legacy numbering and final order cutoff
+
+Migration `n738456bcdef` adds nullable `issues.legacy_number` and
+`issues.foc_date` without backfilling. Keep the printed legacy number as
+text, not an identity or sort key. Store the retailer cutoff as a calendar
+date, not a timestamp, release date or scheduling rule. Both are library-only
+with independent provenance and locks. The current What's New summary
+provides neither. Do not substitute an alternative number or a store date.
+
 ### M7 utility contract
 
 Let the operator select library, publisher, series or issues, optionally owned

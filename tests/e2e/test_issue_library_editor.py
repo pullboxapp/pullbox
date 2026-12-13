@@ -798,6 +798,42 @@ def test_issue_edition_fields_save_without_an_archive(authed_page, seeded_server
     assert not errors
 
 
+def test_legacy_number_and_cutoff_reopen_with_independent_locks(authed_page, seeded_server):
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    number = dialog.get_by_label("New Legacy number", exact=True)
+    cutoff = dialog.get_by_label("New Final order cutoff", exact=True)
+    expect(cutoff).to_have_attribute("type", "date")
+    number.fill("007-B")
+    cutoff.fill("2024-02-29")
+    dialog.get_by_role("button", name="Protect Legacy number from refresh").click()
+    save = dialog.get_by_role("button", name="Save changes")
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    expect(number).to_have_value("007-B")
+    expect(number).to_be_disabled()
+    expect(cutoff).to_have_value("2024-02-29")
+    cutoff.clear()
+    dialog.get_by_role("button", name="Protect Final order cutoff from refresh").click()
+    dialog.get_by_role("button", name="Protect Legacy number from refresh").click()
+    number.clear()
+    save.click()
+    expect(dialog).to_be_hidden()
+    edit.click()
+    expect(number).to_have_value("")
+    expect(number).to_be_enabled()
+    expect(cutoff).to_have_value("")
+    expect(cutoff).to_be_disabled()
+    # The seeded library is shared by both browsers in this module.
+    dialog.get_by_role("button", name="Protect Final order cutoff from refresh").click()
+    save.click()
+    expect(dialog).to_be_hidden()
+
+
 def test_publication_date_only_saves_to_library_and_preserves_both_dates(
     authed_page, seeded_server
 ):
