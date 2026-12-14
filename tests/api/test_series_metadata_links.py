@@ -130,6 +130,54 @@ async def test_preview_confirm_and_reload_preserve_existing_series(
     assert "Link provider" in page.text and "series-metadata-links.js" in page.text
 
 
+@pytest.mark.parametrize("other_owner", [False, True])
+async def test_metron_series_confirmation_links_previewed_ids_atomically(
+    authenticated_client, link_target, sec_db, monkeypatch, other_owner
+):
+    from pullbox.core.metadata_identity import ExternalIdentityRef as Ref
+    from pullbox.core.metadata_identity import IdentityNamespace as Namespace
+    from pullbox.core.metadata_identity import MetadataEntityKind as Kind
+
+    async def profile(self, source, external_id):
+        data = row(source, external_id)
+        data.cross_identities = [
+            Ref(Namespace.COMICVINE, Kind.SERIES, "500"),
+            Ref(Namespace.GCD, Kind.SERIES, "601"),
+        ]
+        return MetadataFetch(status=SourceStatus.OK, data=data)
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", profile)
+    data = (await preview(authenticated_client, link_target)).json()
+    async with sec_db.begin() as session:
+        assert await session.scalar(select(SeriesExternalIdentity)) is None
+        if other_owner:
+            session.add(Series(title="Another series", sort_title="another", comicvine_id=500))
+
+    for replay in (False, True):
+        result = await authenticated_client.post(
+            url(link_target) + "/confirm",
+            json=confirmation(data),
+            headers=csrf(authenticated_client),
+        )
+        if other_owner:
+            assert result.status_code == 409
+            async with sec_db() as session:
+                assert await session.scalar(select(SeriesExternalIdentity)) is None
+            return
+        assert result.status_code == 200, result.text
+        assert result.json()["replayed"] is replay
+    async with sec_db() as session:
+        links = list(await session.scalars(select(SeriesExternalIdentity)))
+        assert {(r.identity_namespace.value, r.external_id) for r in links} == {
+            ("metron", "42"),
+            ("comicvine", "500"),
+            ("gcd", "601"),
+        }
+        assert all(r.revision == 1 and r.verification_state == "verified" for r in links)
+        assert (await session.get(Series, link_target)).comicvine_id == 500
+    assert {ref["external_id"] for ref in data["additional_links"]} == {"500", "601"}
+
+
 @pytest.mark.parametrize("change", ["policy", "target", "owner", "source_revision", "other_link"])
 async def test_changed_review_rejects_link_atomically(
     authenticated_client, link_target, sec_db, change

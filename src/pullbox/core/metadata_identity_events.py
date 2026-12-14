@@ -14,6 +14,7 @@ from pullbox.core.metadata_identity import (
     IdentityEvidenceKind,
     IdentityNamespace,
     MetadataEntityKind,
+    MetadataSource,
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationAction
 
@@ -64,6 +65,7 @@ class IdentityEventEvidence:
     locator: IdentityEvidenceLocator | None = None
     source_identity: ExternalIdentityRef | None = None
     parent_identity: ExternalIdentityRef | None = None
+    additional_links: tuple[ExternalIdentityRef, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.claim, ExactIdentityEvidence) or not isinstance(
@@ -72,6 +74,22 @@ class IdentityEventEvidence:
             raise ValueError("Invalid identity evidence claim")
         if not _is_digest(self.revision):
             raise ValueError("Invalid identity evidence revision digest")
+        if self.additional_links and (
+            self.claim.source_instance is not MetadataSource.METRON_API
+            or self.claim.evidence_kind is not IdentityEvidenceKind.PROVIDER_RESULT
+            or self.claim.identity.entity_kind
+            not in {MetadataEntityKind.SERIES, MetadataEntityKind.ISSUE}
+            or any(
+                not isinstance(ref, ExternalIdentityRef)
+                or ref.namespace not in {IdentityNamespace.COMICVINE, IdentityNamespace.GCD}
+                or ref.entity_kind
+                not in {MetadataEntityKind.SERIES, self.claim.identity.entity_kind}
+                for ref in self.additional_links
+            )
+            or len({(ref.namespace, ref.entity_kind) for ref in self.additional_links})
+            != len(self.additional_links)
+        ):
+            raise ValueError("Invalid additional Metron links")
         if self.parent_identity is not None and (
             not isinstance(self.parent_identity, ExternalIdentityRef)
             or self.claim.identity.entity_kind is not MetadataEntityKind.ISSUE
@@ -222,6 +240,8 @@ def prepare_identity_event(request: IdentityEventRequest) -> PreparedIdentityEve
     # Keep existing v1 requests byte-identical when no parent was recorded.
     if evidence.parent_identity is not None:
         payload["parent_identity"] = _identity_payload(evidence.parent_identity)
+    if evidence.additional_links:
+        payload["additional_links"] = [_identity_payload(ref) for ref in evidence.additional_links]
     serialized = _canonical_json(payload)
     return PreparedIdentityEvent(_digest(_canonical_json(slot)), _digest(serialized), serialized)
 

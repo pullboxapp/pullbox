@@ -1,6 +1,7 @@
 """Refresh one verified issue without changing its designation, ownership or files."""
 
 import asyncio
+import hashlib
 from datetime import UTC, datetime
 
 import structlog
@@ -9,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
 from pullbox.core.issue_numbers import normalize_issue_number_text
-from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.issue_metadata_links import IssueRefreshRead
@@ -31,6 +32,7 @@ from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, read_se
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.metron_crosslinks import attach_links, issue_links, with_verified_links
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 logger = structlog.get_logger(__name__)
@@ -81,6 +83,26 @@ async def refresh_issue_from_sources(
                 reviewed_issue_year=before.series.values.year_start,
                 include_issue_contents=True,
             )
+            metron = next(
+                (
+                    item
+                    for item in fetched.candidates
+                    if isinstance(item, ProviderIssueRead)
+                    and item.source is MetadataSource.METRON_API
+                ),
+                None,
+            )
+            additions: tuple[ExternalIdentityRef, ...] = ()
+            if metron:
+                additions = await issue_links(
+                    registry,
+                    metron,
+                    before.series.claims,
+                    (
+                        (ref.namespace.value, ref.external_id, str(status), revision)
+                        for ref, status, revision in member.claims
+                    ),
+                )
     except TimeoutError as exc:
         raise ValueError(
             "Metadata refresh timed out. No issue metadata was changed; retry later."
@@ -167,6 +189,18 @@ async def refresh_issue_from_sources(
         )
         issue = await session.get(Issue, issue_id)
         assert issue is not None
+        if metron and additions:
+            await attach_links(
+                session,
+                additions,
+                hashlib.sha256(metron.model_dump_json().encode()).hexdigest(),
+                series_id,
+                metron.series_external_id,
+                parents=current.series.identities,
+                issue_id=issue_id,
+                metron_issue_id=metron.external_id,
+            )
+            snapshot = with_verified_links(snapshot, additions)
         apply_issue_metadata_values(issue, snapshot.values)
         await write_issue_credits(session, {issue_id: snapshot.values.credits})
         await save_metadata_baselines(

@@ -169,6 +169,117 @@ async def test_issue_review_candidates_confirmation_and_panel(
     assert "Refresh metadata" in page.text
 
 
+@pytest.mark.parametrize(
+    "problem", [None, "wrong_parent", "stale_parent", "rejected_issue", "changed"]
+)
+async def test_metron_issue_link_uses_explicit_parent_and_issue_ids(
+    authenticated_client, issue_target, sec_db, monkeypatch, problem
+):
+    from pullbox.core.metadata_identity import ExternalIdentityRef as Ref
+    from pullbox.core.metadata_identity import IdentityNamespace as Namespace
+    from pullbox.core.metadata_identity import MetadataEntityKind as Kind
+    from tests.unit.test_metadata_discovery import row
+
+    async with sec_db.begin() as session:
+        issue = await session.get(Issue, issue_target)
+        session.add(
+            SeriesExternalIdentity(
+                series_id=issue.series_id,
+                identity_namespace="comicvine",
+                external_id="500",
+                verification_state="stale" if problem == "stale_parent" else "verified",
+                evidence_kind="user_selection",
+            )
+        )
+        (await session.get(Series, issue.series_id)).comicvine_id = 500
+
+    async def profile(self, source, external_id):
+        assert external_id == "42"
+        data = row(source, external_id)
+        data.cross_identities = [
+            Ref(Namespace.COMICVINE, Kind.SERIES, "999" if problem == "wrong_parent" else "500"),
+            Ref(Namespace.GCD, Kind.SERIES, "600"),
+        ]
+        return MetadataFetch(status=SourceStatus.OK, data=data)
+
+    async def detail(self, source, external_id):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(
+                cross_identities=[
+                    Ref(Namespace.COMICVINE, Kind.ISSUE, "501"),
+                    Ref(Namespace.GCD, Kind.ISSUE, "601"),
+                ]
+            ),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", profile)
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", detail)
+    result = await preview(authenticated_client, issue_target)
+    if problem in {"wrong_parent", "stale_parent"}:
+        assert result.status_code == 409
+        async with sec_db() as session:
+            assert await session.scalar(select(IssueExternalIdentity)) is None
+        return
+    assert result.status_code == 200, result.text
+    data = result.json()
+    if problem in {"rejected_issue", "changed"}:
+        async with sec_db.begin() as session:
+            if problem == "changed":
+                (await session.get(Issue, issue_target)).title = "Changed after preview"
+            else:
+                from pullbox.core.metadata_identity_events import prepare_identity_event
+                from tests.integration.metadata_identity.test_attachment_service import _request
+
+                saved = prepare_identity_event(_request(issue_target, "501", kind=Kind.ISSUE))
+                session.add(
+                    IssueIdentityEvent(
+                        issue_id=issue_target,
+                        identity_namespace=Namespace.COMICVINE,
+                        external_id="501",
+                        verification_state="rejected",
+                        evidence_kind="user_selection",
+                        event_key=saved.event_key,
+                        request_fingerprint=saved.request_fingerprint,
+                        request_json=saved.request_json,
+                    )
+                )
+        result = await authenticated_client.post(
+            url(issue_target) + "/confirm",
+            json=confirmation(data),
+            headers=csrf(authenticated_client),
+        )
+        assert result.status_code == 409, result.text
+        async with sec_db() as session:
+            assert await session.scalar(select(IssueExternalIdentity)) is None
+            assert set(await session.scalars(select(SeriesExternalIdentity.external_id))) == {
+                "42",
+                "500",
+            }
+        return
+    for replay in (False, True):
+        result = await authenticated_client.post(
+            url(issue_target) + "/confirm",
+            json=confirmation(data),
+            headers=csrf(authenticated_client),
+        )
+        assert result.status_code == 200, result.text
+        assert result.json()["replayed"] is replay
+    async with sec_db() as session:
+        issue = await session.get(Issue, issue_target)
+        assert issue.comicvine_id == 501 and issue.title == "My manual title"
+        assert issue.status is IssueStatus.OWNED and issue.manual_skip
+        assert set(await session.scalars(select(SeriesExternalIdentity.external_id))) == {
+            "42",
+            "500",
+            "600",
+        }
+        links = list(await session.scalars(select(IssueExternalIdentity)))
+        assert {r.external_id for r in links} == {"123", "501", "601"}
+        assert all(r.revision == 1 and r.verification_state == "verified" for r in links)
+    assert {ref["external_id"] for ref in data["additional_links"]} == {"501", "600", "601"}
+
+
 @pytest.mark.parametrize("change", ["parent", "number", "crosswalk", "identity"])
 async def test_wrong_provider_issue_is_not_recorded(
     authenticated_client, issue_target, sec_db, monkeypatch, change
@@ -538,6 +649,52 @@ async def test_issue_comparison_requires_exact_parent_and_number_and_explicit_ap
     assert (await client.get(endpoint.removesuffix("sources") + "library")).json()["values"][
         "title"
     ] == "My manual title"
+
+
+async def test_issue_refresh_links_only_crosswalks_with_explicit_series_proof(
+    authenticated_client, issue_target, sec_db, monkeypatch
+):
+    from pullbox.core.metadata_identity import ExternalIdentityRef as Ref
+    from pullbox.core.metadata_identity import IdentityNamespace as Namespace
+    from pullbox.core.metadata_identity import MetadataEntityKind as Kind
+    from tests.unit.test_metadata_discovery import row
+
+    await link(authenticated_client, issue_target)
+
+    async def profile(self, source, external_id):
+        data = row(source, external_id)
+        data.cross_identities = [Ref(Namespace.GCD, Kind.SERIES, "600")]
+        return MetadataFetch(status=SourceStatus.OK, data=data)
+
+    async def detail(self, source, external_id):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(
+                description="Fresh details",
+                cross_identities=[
+                    Ref(Namespace.GCD, Kind.ISSUE, "601"),
+                    Ref(Namespace.COMICVINE, Kind.ISSUE, "501"),
+                ],
+            ),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", profile)
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", detail)
+    result = await authenticated_client.post(
+        f"/api/v1/issues/{issue_target}/refresh-metadata", headers=csrf(authenticated_client)
+    )
+    assert result.status_code == 200, result.text
+    async with sec_db() as session:
+        issue = await session.get(Issue, issue_target)
+        assert issue.comicvine_id is None and issue.description == "Fresh details"
+        assert set(await session.scalars(select(SeriesExternalIdentity.external_id))) == {
+            "42",
+            "600",
+        }
+        assert set(await session.scalars(select(IssueExternalIdentity.external_id))) == {
+            "123",
+            "601",
+        }
 
 
 async def test_issue_refresh_fills_gaps_and_preserves_manual_fields_and_ownership(

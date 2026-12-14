@@ -120,6 +120,15 @@ website crawl, raw HTML archive, challenge solver or live provider dependency in
 tests. Establish keyword search, complete catalog pagination and variant handling
 with fixtures before enabling Add Series. A recent-release subset is not a catalog.
 
+When adding, linking or explicitly refreshing from Metron, accept its explicit
+Comic Vine and GCD IDs as verified links when ownership and prior review
+decisions permit. Issue IDs require a matching series ID from Metron for the
+same provider. Never infer identity from an issue number alone. Show new
+links in the link preview and recheck ownership before applying them together.
+Do not fetch every issue to fill a sparse catalog, initiate a second refresh
+or rewrite comics just because a provider was linked. Scheduled refresh and
+missing-value enrichment do not opt into this automatic linking step.
+
 Follow configured domain priority for eligible sources. A choice of source
 and a refresh lock are independent. Preserve user edits and protected blanks.
 Neither a missing field nor an incomplete response deletes accepted metadata.

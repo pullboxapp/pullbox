@@ -462,6 +462,7 @@ async def apply_identity_review(
     fingerprint: str,
     review_revision: int,
     actor_user_id: int,
+    replay_only: bool = False,
 ) -> IdentityAttachmentReceipt:
     """Apply an authenticated decision in the caller's transaction, without I/O.
 
@@ -492,6 +493,10 @@ async def apply_identity_review(
             replay = await _replay(session, request)
             if replay:
                 return replay
+            if replay_only:
+                raise IdentityReviewRequiredError(
+                    "The provider links changed. Preview the match again before linking."
+                )
             current = await _preview(session, kind, local_id, row)
             if (
                 current["fingerprint"] != fingerprint

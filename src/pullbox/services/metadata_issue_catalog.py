@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
     IdentityNamespace,
     MetadataEntityKind,
+    MetadataSource,
 )
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
@@ -33,6 +34,7 @@ from pullbox.services.metadata_series_adoption import (
 )
 from pullbox.services.metadata_series_refresh_state import ISSUE_FIELDS, SeriesRefreshState
 from pullbox.services.metadata_service import classify_issue_metadata
+from pullbox.services.metron_crosslinks import new_links_from_claims
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 
@@ -78,6 +80,14 @@ async def apply_issue_batch(
         raise IssueCatalogConflictError(str(exc)) from exc
     by_identity = {identity: item for item in state.issues for identity in item.identities}
     parent_namespaces = {identity.namespace for identity in state.series.identities}
+    paired = {
+        ref.namespace
+        for ref in batch.metron_parents
+        if source is MetadataSource.METRON_API
+        and complete
+        and ref in state.series.identities
+        and ref.namespace in {IdentityNamespace.COMICVINE, IdentityNamespace.GCD}
+    }
     offered = {
         ExternalIdentityRef(source.identity_namespace, MetadataEntityKind.ISSUE, item.external_id)
         for item in batch.issues
@@ -150,9 +160,15 @@ async def apply_issue_batch(
                 f"The provider identity for issue #{text} could not be verified. "
                 "Review its provider matches; no issues were reassigned."
             )
+        matched = tuple(ref for ref in metadata.cross_identities if ref.namespace in paired)
+        if matched and existing:
+            try:
+                matched = new_links_from_claims(matched, MetadataEntityKind.ISSUE, existing.claims)
+            except ValueError as exc:
+                raise IssueCatalogConflictError(f"Issue #{text}: {exc}") from exc
         snapshot = assemble_metadata(
             MetadataEntityKind.ISSUE,
-            tuple(dict.fromkeys((*existing.identities, identity))) if existing else (identity,),
+            tuple(dict.fromkeys((*(existing.identities if existing else ()), identity, *matched))),
             [metadata.model_copy(update={"issue_number_text": text})],
             state.policies,
             now=now,
@@ -202,22 +218,17 @@ async def apply_issue_batch(
         await attach_verified_identities(
             session,
             [
-                _request(
-                    batch, metadata, _identities(metadata, MetadataEntityKind.ISSUE)[0], issue.id
-                )
-                for issue, old, metadata, _ in pending
-                if old is None
-                or ExternalIdentityRef(
-                    source.identity_namespace, MetadataEntityKind.ISSUE, metadata.external_id
-                )
-                not in old.identities
+                _request(batch, metadata, ref, issue.id)
+                for issue, old, metadata, snapshot in pending
+                for ref in snapshot.identities
+                if old is None or ref not in old.identities
             ],
             require_current_ownership=True,
         )
-        for issue, old, metadata, _ in pending:
+        for issue, old, metadata, snapshot in pending:
             if old is None:
                 created.append(issue.id)
-                for crosswalk in _identities(metadata, MetadataEntityKind.ISSUE)[1:]:
+                for crosswalk in snapshot.observed_identities:
                     await record_identity_observation(
                         session, _request(batch, metadata, crosswalk, issue.id, observation=True)
                     )

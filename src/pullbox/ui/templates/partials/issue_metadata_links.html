@@ -82,6 +82,7 @@
         <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec">Your library</p><p class="text-sm font-semibold text-pb-text" x-text="candidate && '#' + candidate.current.issue_number_text + ' · ' + (candidate.current.title || candidate.current.series_title)"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.current)"></p></div>
         <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && '#' + candidate.candidate.issue_number_text + ' · ' + (candidate.candidate.title || candidate.current.series_title)"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
       </div>
+      {% include "partials/metadata_additional_links.html" %}
       <p class="text-sm text-pb-text-sec">Check the title, issue designation and publication date before linking. Editions and reprints may share a number.</p>
       <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
       <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>

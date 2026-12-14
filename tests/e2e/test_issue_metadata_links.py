@@ -160,6 +160,10 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     preview = {
         "current": data["current"],
         "candidate": results[0],
+        "additional_links": [
+            {"namespace": "gcd", "entity_kind": "series", "external_id": "799"},
+            {"namespace": "gcd", "entity_kind": "issue", "external_id": "801"},
+        ],
         "source_revision": 1,
         "review": {
             "event_id": 1,
@@ -236,6 +240,8 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     dialog.get_by_role("button", name="Previous", exact=True).click()
     dialog.get_by_role("button", name="Review issue 1", exact=True).click()
     expect(dialog.get_by_text("Confirm this is the same issue")).to_be_focused()
+    expect(dialog).to_contain_text("GCD series 799")
+    expect(dialog).to_contain_text("GCD issue 801")
     assert_no_axe_violations(
         page,
         name=f"issue-provider-review-{theme}-{width}",

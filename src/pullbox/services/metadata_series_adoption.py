@@ -106,6 +106,7 @@ class SourceIssueBatch:
     series_external_id: str
     issues: tuple[ProviderIssueRead, ...]
     source_revision: int
+    metron_parents: tuple[ExternalIdentityRef, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -241,8 +242,8 @@ async def adopt_source_series_bundle(
     """Persist a server-owned bundle, leaving transactions and side effects to the caller.
 
     Add is not refresh: an existing exact owner keeps its metadata, issue catalog,
-    monitoring and files. Crosswalk issue IDs remain observations until their
-    foreign parent has been verified independently.
+    monitoring and files. Only explicit Metron issue mappings with a verified
+    corresponding parent are eligible for automatic attachment.
     """
     numbers = _validate_bundle(bundle)
     try:
@@ -394,6 +395,18 @@ def _request(
         if isinstance(metadata, ProviderIssueRead) and identity == native
         else None
     )
+    if (
+        not observation
+        and isinstance(metadata, ProviderIssueRead)
+        and identity != native
+        and metadata.source is MetadataSource.METRON_API
+    ):
+        parents = (
+            bundle.series.cross_identities
+            if isinstance(bundle, SourceSeriesBundle)
+            else bundle.metron_parents
+        )
+        parent = next((ref for ref in parents if ref.namespace == identity.namespace), None)
     return IdentityEventRequest(
         UUID(hex=revision[:32]),
         local_id,
@@ -519,9 +532,13 @@ async def _adopt(
         await _require_unowned_issues(session, bundle)
         policies = await read_source_policies(session)
         now = datetime.now(UTC)
-        native_parent = ExternalIdentityRef(
-            profile.identity_namespace, MetadataEntityKind.SERIES, profile.external_id
-        )
+        eligible = {profile.identity_namespace}
+        if profile.source is MetadataSource.METRON_API:
+            eligible.update(
+                ref.namespace
+                for ref in identities
+                if ref.namespace in {IdentityNamespace.COMICVINE, IdentityNamespace.GCD}
+            )
         try:
             snapshot = assemble_metadata(
                 MetadataEntityKind.SERIES, identities, [profile], policies, now=now
@@ -530,16 +547,14 @@ async def _adopt(
                 assemble_metadata(
                     MetadataEntityKind.ISSUE,
                     [
-                        ExternalIdentityRef(
-                            metadata.identity_namespace,
-                            MetadataEntityKind.ISSUE,
-                            metadata.external_id,
-                        )
+                        ref
+                        for ref in _identities(metadata, MetadataEntityKind.ISSUE)
+                        if ref.namespace in eligible
                     ],
                     [metadata.model_copy(update={"issue_number_text": text})],
                     policies,
                     now=now,
-                    parent_identities=[native_parent],
+                    parent_identities=identities,
                 )
                 for metadata, (_, text) in zip(bundle.issues, numbers, strict=True)
             )
@@ -637,14 +652,18 @@ async def _adopt(
         await attach_verified_identities(
             session,
             [
-                _request(
-                    bundle, metadata, _identities(metadata, MetadataEntityKind.ISSUE)[0], issue.id
+                _request(bundle, metadata, ref, issue.id)
+                for (issue, metadata), item in zip(
+                    members, issue_snapshots[offset : offset + 200], strict=True
                 )
-                for issue, metadata in members
+                for ref in item.identities
             ],
+            require_current_ownership=True,
         )
-        for issue, metadata in members:
-            for crosswalk in _identities(metadata, MetadataEntityKind.ISSUE)[1:]:
+        for (issue, metadata), item in zip(
+            members, issue_snapshots[offset : offset + 200], strict=True
+        ):
+            for crosswalk in item.observed_identities:
                 await record_identity_observation(
                     session, _request(bundle, metadata, crosswalk, issue.id, observation=True)
                 )

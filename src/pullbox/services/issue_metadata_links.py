@@ -64,6 +64,7 @@ from pullbox.services.metadata_series_refresh_state import (
 )
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.metron_crosslinks import attach_links, issue_links, saved_links
 from pullbox.services.series_metadata_links import SOURCE_LABELS, link_review_failure
 
 
@@ -74,6 +75,10 @@ class IssueLinkContext:
     store_date: date | None
     parents: tuple[tuple[ExternalIdentityRef, State | None, int], ...]
     other_claims: tuple[tuple[str, str, str, int], ...]
+
+    @property
+    def verified_parents(self) -> tuple[ExternalIdentityRef, ...]:
+        return tuple(ref for ref, status, _ in self.parents if status is State.VERIFIED)
 
 
 async def _state(session: AsyncSession, issue_id: int) -> SeriesRefreshState:
@@ -297,6 +302,7 @@ async def preview_issue_link(
             "This provider identifies a different issue than your existing match. "
             "No links were changed."
         )
+    additions = await issue_links(registry, candidate, context.parents, context.other_claims)
     async with metadata_write_scope(session):
         await _lock(session, context, issue_id)
         updated = await _registry(session, gcd_api_enabled=gcd_api_enabled)
@@ -325,6 +331,7 @@ async def preview_issue_link(
                     _revision(context, query.source, revision, proof=proof),
                     source_identity=identity,
                     parent_identity=parent,
+                    additional_links=additions,
                 ),
             ),
         )
@@ -334,7 +341,11 @@ async def preview_issue_link(
             )
         )
     return IssueLinkPreview(
-        current=context.current, candidate=candidate, source_revision=revision, review=review
+        current=context.current,
+        candidate=candidate,
+        source_revision=revision,
+        review=review,
+        additional_links=additions,
     )
 
 
@@ -361,7 +372,8 @@ async def confirm_issue_link(
             raise ValueError("Preview this provider match before linking it.") from exc
         current = await _context(session, issue_id, source)
         registry = await _registry(session, gcd_api_enabled=gcd_api_enabled)
-        _parent(current, source)
+        parent = _parent(current, source)
+        additions = saved_links(source, evidence)
         digest_matches = digest == _revision(current, source, body.source_revision)
         if not digest_matches and source.identity_namespace is IdentityNamespace.GCD:
             proof = proof_token(registry)
@@ -376,7 +388,7 @@ async def confirm_issue_link(
             state.series.local_id != current.current.series_id
             or registry.runtime[source].policy.revision != body.source_revision
             or registry._unavailable(source, capability=SourceCapability.ISSUE_DETAILS)
-            or not digest_matches
+            or (not digest_matches and not additions)
         ):
             raise ValueError("The issue or source settings changed. Preview the match again.")
         receipt = await apply_identity_review(
@@ -388,5 +400,17 @@ async def confirm_issue_link(
             fingerprint=body.fingerprint,
             review_revision=body.review_revision,
             actor_user_id=user_id,
+            replay_only=not digest_matches,
         )
+        if additions and not receipt.replayed:
+            await attach_links(
+                session,
+                additions,
+                digest,
+                current.current.series_id,
+                parent.external_id,
+                parents=current.verified_parents,
+                issue_id=issue_id,
+                metron_issue_id=event.external_id,
+            )
     return IdentityReviewReceiptRead(event_id=receipt.event_id, replayed=receipt.replayed)

@@ -1,0 +1,10 @@
+<template x-if="candidate && candidate.additional_links && candidate.additional_links.length">
+  <div class="rounded-lg border border-pb-border p-3 text-sm">
+    <p class="font-semibold text-pb-text">Also link from Metron</p>
+    <ul class="mt-1 space-y-1 text-pb-text-sec">
+      <template x-for="link in candidate.additional_links" :key="link.namespace + ':' + link.entity_kind">
+        <li class="break-words" x-text="label(link.namespace) + ' ' + link.entity_kind + ' ' + link.external_id"></li>
+      </template>
+    </ul>
+  </div>
+</template>

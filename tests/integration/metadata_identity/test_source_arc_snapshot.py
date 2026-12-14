@@ -17,6 +17,29 @@ from tests.integration.metadata_identity.test_source_arc_catalog import _add, _s
 from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, fetch
 
 
+async def test_arc_seed_links_metron_series_and_paired_issue_not_arc(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    root = await _setup(factory, tmp_path)
+    adapter = CatalogAdapter(1)
+    adapter.members[0].cross_identities = [
+        ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.ISSUE, "99")
+    ]
+    adapter.arc.cross_identities = [
+        ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.STORY_ARC, "77")
+    ]
+    preview = await fetch(adapter)
+    preview.source_evidence.series[0].cross_identities = [
+        ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.SERIES, "88")
+    ]
+    preview = replace(preview, fingerprint=snapshot_fingerprint(preview))
+    async with factory.begin() as session:
+        await _add(_service(), session, preview, root)
+    async with factory() as session:
+        assert await session.scalar(select(Series.comicvine_id)) == 88
+        assert await session.scalar(select(Issue.comicvine_id)) == 99
+        assert (await session.scalar(select(StoryArc))).comicvine_id is None
+
+
 async def test_complete_source_snapshot_preserves_format_and_unverified_crosswalks(
     identity_probe_db, tmp_path
 ):

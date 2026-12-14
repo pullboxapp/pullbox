@@ -1,6 +1,7 @@
 """Source-aware series refresh: short read, bounded fetch, revision-checked write."""
 
 import asyncio
+import hashlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -67,6 +68,11 @@ from pullbox.services.metadata_service import MetadataService
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.metron_crosslinks import (
+    attach_links,
+    new_links_from_claims,
+    with_verified_links,
+)
 from pullbox.services.provider_artwork import ProviderArtworkClient, pending_provider_cover
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
@@ -157,7 +163,7 @@ async def source_series_refresh_transaction(
     covers = await resolve_covers_dir(session)
     try:
         result = await refresh_series_catalog_from_sources(
-            session, series_id, defer_unverified=True
+            session, series_id, defer_unverified=True, link_metron_ids=True
         )
         cover_url = result.series.cover_url
         yield result.notices
@@ -226,6 +232,7 @@ async def refresh_series_catalog_from_sources(
     registry: MetadataSourceRegistry | None = None,
     replace_managed: bool = True,
     defer_unverified: bool = False,
+    link_metron_ids: bool = False,
 ) -> SeriesCatalogRefresh:
     """Release only a clean read transaction; leave the atomic write to the caller.
 
@@ -346,6 +353,20 @@ async def refresh_series_catalog_from_sources(
                     "Cached release issue matches changed during refresh. Retry the refresh."
                 )
             snapshot = enrich_series_snapshot(snapshot, rechecked_facts, now=now)
+            if link_metron_ids and profile and profile.cross_identities:
+                additions = new_links_from_claims(
+                    profile.cross_identities, MetadataEntityKind.SERIES, current.series.claims
+                )
+                if additions:
+                    await attach_links(
+                        session,
+                        additions,
+                        hashlib.sha256(profile.model_dump_json().encode()).hexdigest(),
+                        series_id,
+                        profile.external_id,
+                    )
+                    snapshot = with_verified_links(snapshot, additions)
+                    current = await read_series_refresh_state(session, series_id)
             deferred: list[ProviderIssueRead] = []
             result = await _apply(
                 session,
@@ -356,6 +377,7 @@ async def refresh_series_catalog_from_sources(
                 replace_managed=replace_managed,
                 release_facts=rechecked_issues,
                 deferred_matches=deferred if defer_unverified else None,
+                link_metron_ids=link_metron_ids,
             )
             # The next refresh still needs to check these IDs, even if the provider
             # reports no new changes since this catalog read.
@@ -628,6 +650,7 @@ async def _apply(
     replace_managed: bool,
     release_facts: tuple[IssueReleaseFacts, ...] = (),
     deferred_matches: list[ProviderIssueRead] | None = None,
+    link_metron_ids: bool = False,
 ) -> SeriesCatalogRefresh:
     series = await session.get(Series, state.series.local_id)
     assert series is not None
@@ -645,6 +668,9 @@ async def _apply(
                 bundle.series.external_id,
                 bundle.issues,
                 bundle.source_revision,
+                metron_parents=tuple(bundle.series.cross_identities)
+                if link_metron_ids and bundle.series.source is MetadataSource.METRON_API
+                else (),
             ),
             now,
             complete=True,

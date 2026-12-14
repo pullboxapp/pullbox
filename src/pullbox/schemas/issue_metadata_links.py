@@ -5,7 +5,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_identity_review import IdentityReviewRead
 from pullbox.schemas.metadata_snapshot import FieldOrigin
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SeriesPreviewQuery, SourceOutcome
@@ -45,6 +45,7 @@ class IssueCandidatesQuery(BaseModel):
 
 
 class IssueLinkPreview(BaseModel):
+    additional_links: tuple[ExternalIdentityRef, ...] = ()
     current: IssueLinkCurrent
     candidate: ProviderIssueRead
     source_revision: int

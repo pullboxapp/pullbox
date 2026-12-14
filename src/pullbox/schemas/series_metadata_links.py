@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
+from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.schemas.metadata_identity_review import IdentityReviewRead
 from pullbox.schemas.metadata_sources import ProviderSeriesRead
@@ -33,6 +33,7 @@ class SeriesLinksRead(BaseModel):
 
 
 class SeriesLinkPreview(BaseModel):
+    additional_links: tuple[ExternalIdentityRef, ...] = ()
     current: SeriesLinkCurrent
     candidate: ProviderSeriesRead
     source_revision: int

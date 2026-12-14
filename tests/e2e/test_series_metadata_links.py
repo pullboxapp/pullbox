@@ -172,6 +172,9 @@ def test_provider_review_search_pagination_and_confirmation(
     preview = {
         "current": current,
         "candidate": profiles[10],
+        "additional_links": [
+            {"namespace": "comicvine", "entity_kind": "series", "external_id": "500"}
+        ],
         "source_revision": 1,
         "review": {
             "event_id": 1,
@@ -228,6 +231,7 @@ def test_provider_review_search_pagination_and_confirmation(
     expect(dialog.get_by_role("heading", name="Confirm this is the same series")).to_be_focused()
     expect(dialog.get_by_role("alert")).to_be_hidden()
     expect(dialog).to_contain_text("Linking does not combine their issue lists.")
+    expect(dialog).to_contain_text("ComicVine series 500")
     assert_no_axe_violations(
         page,
         name=f"series-provider-link-{theme}-{width}",

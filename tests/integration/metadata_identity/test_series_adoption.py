@@ -272,23 +272,27 @@ async def test_bad_bundle_never_leaves_partial_rows_even_when_caller_commits(
         assert await session.scalar(select(func.count()).select_from(SeriesIdentityEvent)) == 0
 
 
-async def test_issue_crosswalk_without_foreign_parent_proof_is_observation_not_ownership(
+async def test_metron_add_links_explicit_issue_ids_only_for_the_paired_series(
     identity_probe_db,
 ):
     _, factory, _ = identity_probe_db
     data = bundle(crosswalk=True, numbers=("1",))
-    data.issues[0].cross_identities = [ExternalIdentityRef(Namespace.COMICVINE, Kind.ISSUE, "700")]
+    data.issues[0].cross_identities = [
+        ExternalIdentityRef(Namespace.COMICVINE, Kind.ISSUE, "700"),
+        ExternalIdentityRef(Namespace.GCD, Kind.ISSUE, "800"),
+    ]
     async with factory.begin() as session:
         result = await adopt_source_series_bundle(session, data)
         assert result.series.comicvine_id == 500
         issue = await session.scalar(select(Issue))
-        assert issue.comicvine_id is None
+        await session.refresh(issue)
+        assert issue.comicvine_id == 700
         claims = list(
             await session.scalars(select(IssueIdentityEvent).order_by(IssueIdentityEvent.id))
         )
         assert {
             (claim.identity_namespace.value, claim.verification_state.value) for claim in claims
-        } == {("metron", "verified"), ("comicvine", "observed")}
+        } == {("metron", "verified"), ("comicvine", "verified"), ("gcd", "observed")}
 
 
 async def test_concurrent_adds_never_leave_duplicate_series_or_orphans(identity_probe_db):

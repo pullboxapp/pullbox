@@ -752,6 +752,69 @@ async def test_core_and_catalog_use_independent_configured_priorities(identity_p
     assert adapters[Source.COMICVINE_API].calls == [("series", "500"), ("issues", "500", 1)]
 
 
+@pytest.mark.parametrize("interactive", [True, False])
+async def test_refresh_metron_catalog_links_explicit_pairs_only_on_operator_refresh(
+    identity_probe_db, interactive
+):
+    from pullbox.core.metadata_identity import ExternalIdentityRef
+    from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
+
+    _, factory, _ = identity_probe_db
+    series_id, issue_id, _ = await seed(factory)
+    data = bundle(crosswalk=True, numbers=("1", "2", "3"))
+    for idx, item in enumerate(data.issues[:2]):
+        item.cross_identities = [
+            ExternalIdentityRef(Namespace.COMICVINE, Kind.ISSUE, str(700 + idx))
+        ]
+    async with factory() as session:
+        await refresh_series_catalog_from_sources(
+            session,
+            series_id,
+            registry=refresh_registry(RefreshAdapter(data)),
+            replace_managed=interactive,
+            defer_unverified=interactive,
+            link_metron_ids=interactive,
+        )
+        await session.commit()
+    async with factory() as session:
+        issues = list(await session.scalars(select(Issue).order_by(Issue.id)))
+        assert issues[0].id == issue_id and issues[0].status == IssueStatus.OWNED
+        assert [i.comicvine_id for i in issues] == ([700, 701, None] if interactive else [None] * 3)
+        assert (await session.get(Series, series_id)).comicvine_id == (500 if interactive else None)
+        baseline = await load_metadata_baseline(session, Kind.ISSUE, issue_id)
+        assert len(baseline.snapshot.identities) == (2 if interactive else 1)
+
+
+async def test_metron_catalog_does_not_reactivate_stale_issue_link(identity_probe_db):
+    from pullbox.core.metadata_identity import ExternalIdentityRef
+    from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
+
+    _, factory, _ = identity_probe_db
+    series_id, issue_id, _ = await seed(factory)
+    data = bundle(crosswalk=True, numbers=("1",))
+    data.issues[0].cross_identities = [ExternalIdentityRef(Namespace.COMICVINE, Kind.ISSUE, "700")]
+    async with factory.begin() as session:
+        session.add(
+            IssueExternalIdentity(
+                issue_id=issue_id,
+                identity_namespace="comicvine",
+                external_id="700",
+                verification_state="stale",
+                evidence_kind="user_selection",
+            )
+        )
+    async with factory() as session:
+        with pytest.raises(SeriesRefreshError, match=r"Issue #1: .*requires review"):
+            await refresh_series_catalog_from_sources(
+                session,
+                series_id,
+                registry=refresh_registry(RefreshAdapter(data)),
+                link_metron_ids=True,
+            )
+        assert (await session.get(Series, series_id)).comicvine_id is None
+        assert (await session.get(Issue, issue_id)).comicvine_id is None
+
+
 async def test_unknown_issue_crosswalk_remains_observation_not_ownership(identity_probe_db):
     from pullbox.core.metadata_identity import ExternalIdentityRef
     from pullbox.models.metadata_identity import IssueIdentityEvent

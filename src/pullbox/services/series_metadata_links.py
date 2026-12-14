@@ -48,6 +48,7 @@ from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
 from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.metron_crosslinks import attach_links, new_links, saved_links
 
 SOURCE_LABELS = {
     MetadataSource.COMICVINE_LOCAL: "ComicVine Local",
@@ -209,6 +210,11 @@ async def preview_series_link(
             "This provider identifies a different series than your existing match. "
             "Choose another result; no links were changed."
         )
+    additions = (
+        new_links(profile.cross_identities, MetadataEntityKind.SERIES, claims)
+        if query.source is MetadataSource.METRON_API
+        else ()
+    )
     async with metadata_write_scope(session):
         await _lock(session, series_id)
         refreshed = await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled)
@@ -235,6 +241,7 @@ async def preview_series_link(
                     ),
                     _revision(current, query.source, revision, claims),
                     source_identity=identity,
+                    additional_links=additions,
                 ),
             ),
         )
@@ -244,7 +251,11 @@ async def preview_series_link(
             )
         )
     return SeriesLinkPreview(
-        current=current, candidate=profile, source_revision=revision, review=review
+        current=current,
+        candidate=profile,
+        source_revision=revision,
+        review=review,
+        additional_links=additions,
     )
 
 
@@ -271,10 +282,12 @@ async def confirm_series_link(
         claims = await _other_claims(session, series_id, source)
         runtime = await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled)
         registry = MetadataSourceRegistry(runtime, gcd_api_enabled=gcd_api_enabled)
+        additions = saved_links(source, evidence)
+        changed = digest != _revision(current, source, body.source_revision, claims)
         if (
             registry.runtime[source].policy.revision != body.source_revision
             or registry._unavailable(source, capability=SourceCapability.SERIES_DETAILS)
-            or digest != _revision(current, source, body.source_revision, claims)
+            or (changed and not additions)
         ):
             raise ValueError("The series or source settings changed. Search again before linking.")
         receipt = await apply_identity_review(
@@ -286,5 +299,8 @@ async def confirm_series_link(
             fingerprint=body.fingerprint,
             review_revision=body.review_revision,
             actor_user_id=user_id,
+            replay_only=changed,
         )
+        if additions and not receipt.replayed:
+            await attach_links(session, additions, digest, series_id, event.external_id)
     return IdentityReviewReceiptRead(event_id=receipt.event_id, replayed=receipt.replayed)
