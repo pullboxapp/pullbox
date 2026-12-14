@@ -28,6 +28,7 @@ from pullbox.services.archive_metadata_rendering import (
     _identities,
     _validated_pair,
 )
+from pullbox.services.archive_series_metadata import file_series_values
 
 FIELDS = {
     "title": "Series name",
@@ -113,6 +114,7 @@ def render_series_propagation(
         raise ArchiveMetadataRenderError("propagation_pair_required")
     archive = reconcile_archive_metadata(files, story_baseline=issue)
     _identities(series, issue, archive)
+    series = file_series_values(series, issue, archive)
     if "issue_count" in fields:
         previous = archive.comicinfo.series.issue_count
         current = series.values.issue_count

@@ -219,7 +219,28 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if (
+        "issue.cover_date" in prepared.comicinfo_corrections
+        and change.document == "MetronInfo.xml"
+        and change.field == "MetronInfo/CoverDate[1]"
+    ):
+        dates = prepared.target.binding.metadata.issues[0].values
+        return (
+            dates.store_date is not None
+            and dates.cover_date == dates.store_date
+            and change.before == dates.store_date.replace(day=1).isoformat()
+            and change.after == dates.store_date.isoformat()
+        )
     if change.document == "ComicInfo.xml" and change.field in prepared.equivalent_alias_changes:
+        return True
+    if (
+        change.document == "ComicInfo.xml"
+        and change.field == "ComicInfo/Publisher[1]"
+        and change.before == "Image"
+        and change.after == "Image Comics"
+        and prepared.target.binding.metadata.series.values.publisher == "Image"
+    ):
+        # Only the verified file projection can emit this spelling over library "Image".
         return True
     if prepared.comicinfo_corrections and change.document == "ComicInfo.xml":
         if (

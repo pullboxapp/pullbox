@@ -78,6 +78,7 @@ from pullbox.services.archive_metadata_rendering import (
     ArchiveMetadataRenderError,
     render_archive_metadata,
 )
+from pullbox.services.archive_series_metadata import file_series_values
 from pullbox.services.issue_file_metadata_review import (
     review_metadata_fields,
     verified_comicinfo_corrections,
@@ -553,6 +554,16 @@ async def prepare_file_metadata(
             )
         from pullbox.services.series_title_sync import TITLE_PATHS, inspect_title
 
+        paired_date = False
+        if (
+            (managed or automatic_pair)
+            and not propagation_fields
+            and not (editor and {"cover_date", "store_date"}.intersection(editor.edits))
+            and any(c.key == "issue.cover_date" for c in prepared.preview.conflicts)
+        ):
+            from pullbox.services.cover_date_sync import verified_cover_date
+
+            paired_date = await verified_cover_date(session, target, files)
         title_conflict = any(c.key == "series.title" for c in prepared.preview.conflicts)
         verified_title, from_import = None, False
         title_selected = (choices and "series.title" in choices) or (
@@ -563,18 +574,18 @@ async def prepare_file_metadata(
             or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
         ):
             verified_title, from_import = await inspect_title(session, target, files)
-            # Only retry a blocked preview. A ready preview needs the same proof
-            # for automatic synchronization, but no second render.
-            if verified_title and title_conflict:
-                prepared = await asyncio.to_thread(
-                    _prepare,
-                    target,
-                    replace(files, verified_series_title=verified_title),
-                    choices or {},
-                    editor,
-                    previous_count=previous_count,
-                    automatic_pair=automatic_pair,
-                )
+        # Rebuild a blocked preview once, with both independently checked corrections.
+        if paired_date or (verified_title and title_conflict):
+            prepared = await asyncio.to_thread(
+                _prepare,
+                target,
+                replace(files, verified_series_title=verified_title),
+                choices or {},
+                editor,
+                previous_count=previous_count,
+                automatic_pair=automatic_pair,
+                paired_date=paired_date,
+            )
         prepared = replace(
             prepared,
             approved_resource_limit=approved_resource_limit,
@@ -729,6 +740,8 @@ def review_metadata_pair(
         series, issue, editor_fields, editor = prepare_issue_editor(
             metadata, archive, series, issue, files, editor
         )
+        if managed_editor and isinstance(editor, ManagedIssueReview) and editor.library_revision:
+            series = file_series_values(series, issue, archive)
         # Assembly already excludes protected blanks and conflicting file values.
         # Only a bound, issue-only save may retain this comic's language.
         if (
@@ -1096,6 +1109,7 @@ def _prepare(
     *,
     previous_count: int | None = None,
     automatic_pair: bool = False,
+    paired_date: bool = False,
 ) -> PreparedFileMetadata:
     binding = target.binding
     managed = editor if isinstance(editor, ManagedIssueReview) else None
@@ -1124,9 +1138,20 @@ def _prepare(
     corrections: frozenset[str] = frozenset()
     if not converts:
         corrections = verified_comicinfo_corrections(binding.metadata, archive, series, issue)
+        if paired_date:
+            corrections = corrections | {"issue.cover_date"}
         corrections = corrections.difference(choices)
         if editor and {"store_date", "cover_date"}.intersection(editor.edits):
             corrections = corrections.difference({"issue.cover_date"})
+        if automatic_pair or (managed and managed.library_revision):
+            projected = file_series_values(series, issue, archive)
+            if (
+                projected.values.publisher != series.values.publisher
+                and "series.publisher" not in choices
+            ):
+                corrections = corrections | {"series.publisher"}
+            if automatic_pair:
+                series = projected
     suggest = bool(
         managed
         and managed.library_revision

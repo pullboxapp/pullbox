@@ -42,6 +42,27 @@ the old and verified IDs. **Correct provider ID** changes only that ID;
 other field differences remain for normal review. There is no free-form
 ID override, and a stale preview cannot authorize a replacement.
 
+**Verified file differences.** When Metron identifies both the linked series
+and issue, an empty library volume need not erase the comic's series volume.
+The Issue editor preserves it in MetronInfo, leaving ComicInfo's volume year
+alone. Series refresh can fill a missing library volume from the provider;
+editing one issue does not assign its volume to the series.
+
+For a library publisher of Image, synchronization can use Image Comics in
+both documents when that exact name and publisher ID 4 are already present
+in the verified Metron document. Skybound is a separate publisher identity
+and still requires review. This does not rename the library publisher.
+
+For cover dates, Pullbox checks the linked Comic Vine and Metron records
+without making a network request. Both must agree on the store date and
+confirm their respective embedded dates: the store date in ComicInfo and
+the first of that same month in MetronInfo. The winner under **Core**
+priority must already match the unchanged library cover date. A missing
+issue marker needs additional proof from the original import and matching
+provider IDs. Protected dates, missing evidence and other differences stay
+in review. **Fetch provider values** can refresh missing evidence. A preview
+does not write either document.
+
 **Summary type** is optional. Choose **Synopsis** for a plot summary or
 **Publisher solicitation** for promotional copy. Leave the field blank
 when the type is unknown. The choice, its source and its lock are separate

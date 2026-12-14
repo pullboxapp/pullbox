@@ -1,9 +1,59 @@
 """Project embedded publication formats without changing library classification."""
 
 from pullbox.core.archive_metadata_fields import canonical_archive_format
+from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace
 from pullbox.models.series import SeriesStatus, SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
+from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
+
+
+def verified_metron_pair(
+    series: tuple[ExternalIdentityRef, ...],
+    issue: tuple[ExternalIdentityRef, ...],
+    archive: ArchiveMetadataReconciliation,
+) -> bool:
+    document = archive.metroninfo
+    if (
+        archive.identity_conflicts
+        or not document.metron
+        or document.metron.primary_source != IdentityNamespace.METRON
+    ):
+        return False
+    embedded = {row.identity for row in document.evidence}
+    return all(
+        any(ref.namespace == IdentityNamespace.METRON and ref in embedded for ref in links)
+        for links in (series, issue)
+    )
+
+
+def file_series_values(
+    series: MetadataSnapshot, issue: MetadataSnapshot, archive: ArchiveMetadataReconciliation
+) -> MetadataSnapshot:
+    """Preserve local values only for this verified pair, never as a shared series edit."""
+    if not verified_metron_pair(series.identities, issue.identities, archive):
+        return series
+    changes = {}
+    if (
+        series.values.volume is None
+        and archive.series.volume
+        and not any(o.field == "volume" and not o.embedded_documents for o in series.origins)
+    ):
+        changes["volume"] = archive.series.volume
+    # The ID and label are a pair. Never rename Skybound or transplant a resource ID.
+    metron = archive.metroninfo.metron
+    if (
+        series.values.publisher == "Image"
+        and not any(o.field == "publisher" and o.user_override for o in series.origins)
+        and metron
+        and metron.publisher_id == "4"
+        and metron.publisher == "Image Comics"
+        and archive.comicinfo.series.publisher in {"Image", "Image Comics"}
+    ):
+        changes["publisher"] = metron.publisher
+    if not changes:
+        return series
+    return series.model_copy(update={"values": series.values.model_copy(update=changes)})
 
 
 def project_archive_series(snapshot: MetadataSnapshot, current: MetadataValues) -> MetadataSnapshot:

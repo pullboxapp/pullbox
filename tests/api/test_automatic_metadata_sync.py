@@ -95,6 +95,81 @@ async def test_refresh_reconciles_only_lossless_comicinfo_aliases(sec_db, tmp_pa
         assert (path.read_bytes(), path.stat().st_mtime_ns) == done
 
 
+@pytest.mark.parametrize(
+    "publisher,publisher_id,alias",
+    [("Image Comics", "4", True), ("Skybound", "18", False), ("Image Comics", "18", False)],
+)
+async def test_metron_series_volume_and_image_alias(
+    sec_db, tmp_path, refresh, publisher, publisher_id, alias
+):
+    from pullbox.models.publisher import Publisher
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        with ZipFile(staged.path) as source, ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", source.read("page.jpg"))
+            archive.writestr(
+                "ComicInfo.xml",
+                source.read("ComicInfo.xml").replace(
+                    b"</ComicInfo>",
+                    b"<Publisher>Image</Publisher><Volume>1992</Volume></ComicInfo>",
+                ),
+            )
+            archive.writestr(
+                "MetronInfo.xml",
+                source.read("MetronInfo.xml").replace(
+                    b"</Series>",
+                    b"<Volume>1</Volume></Series>"
+                    + f'<Publisher id="{publisher_id}"><Name>{publisher}</Name>'.encode()
+                    + b"</Publisher>",
+                ),
+            )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            parent = Publisher(name="Image")
+            session.add(parent)
+            await session.flush()
+            (await session.get(Series, sid)).publisher_id = parent.id
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        original = path.read_bytes()
+        async with sec_db() as session:
+            editor = await inspect_issue_sync(session, iid)
+            pair = await prepare_file_metadata(session, iid, automatic_pair=True)
+            for view in (editor, pair):
+                assert view.series.values.volume == "1"
+                assert {c.key for c in view.preview.conflicts} == (
+                    set() if alias else {"series.publisher"}
+                )
+            if alias:
+                assert editor.series.values.publisher == "Image Comics"
+                assert editor.preview.ready
+        assert path.read_bytes() == original
+        result = await refresh(sid)
+        if not alias:
+            assert result["counts"] == {"attention": 1}
+            assert path.read_bytes() == original
+            return
+        assert result["counts"] == {"written": 1}, result["targets"]
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("Publisher") == mi.findtext("Publisher/Name") == "Image Comics"
+            assert mi.find("Publisher").get("id") == "4"
+            assert ci.findtext("Volume") == "1992"
+            assert mi.findtext("Series/Volume") == "1"
+            assert archive.read("page.jpg") == b"page bytes"
+        async with sec_db() as session:
+            again = await inspect_issue_sync(session, iid)
+            assert not again.preview.conflicts
+            assert again.target.binding.metadata.series.values.publisher == "Image"
+            assert again.target.binding.metadata.series.values.volume is None
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
 async def seed_provider_dates(factory, sid, iid, *, evidence=True):
     from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
     from pullbox.models.publisher import Publisher
@@ -762,6 +837,209 @@ def refresh_issue(authenticated_client, queue, monkeypatch):
         return result.json()["file_sync"]
 
     return run
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "comicvine",
+        "metron",
+        "priority_mismatch",
+        "backfilled",
+        "altered_import",
+        "no_crosswalk",
+        "wrong_parent",
+        "wrong_number",
+        "no_evidence",
+        "different_day",
+        "different_store",
+        "protected",
+        "changed_after_preview",
+    ],
+)
+async def test_cover_date_requires_verified_priority_and_same_store_date(
+    authenticated_client, sec_db, tmp_path, monkeypatch, queue, refresh_issue, case
+):
+    from pullbox.core.metadata_identity import (
+        ExternalIdentityRef,
+        IdentityNamespace,
+        MetadataEntityKind,
+    )
+    from pullbox.core.metadata_identity import MetadataSource as Source
+    from pullbox.providers.metadata.sources import ComicVineLocalSource
+    from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+
+    client = authenticated_client
+    for source, settings in (
+        ("metron_api", policy(credential="test-only-token", priority=30)),
+        (
+            "comicvine_local",
+            policy(
+                priority=40,
+                domain_priorities={"core": 50 if case in {"metron", "priority_mismatch"} else 20},
+            ),
+        ),
+    ):
+        response = await client.put(
+            f"/api/v1/metadata/sources/{source}", json=settings, headers=csrf(client)
+        )
+        assert response.status_code == 200, response.text
+    first = date(2026, 4, 1)
+    store = date(2026, 4, 22)
+    cv_date = date(2026, 4, 23) if case == "different_day" else store
+    current = first if case == "metron" else cv_date
+    cv = issue_row(
+        source=Source.COMICVINE_LOCAL,
+        identity_namespace=IdentityNamespace.COMICVINE,
+        external_id="12345",
+        series_external_id="1234",
+        cover_date=cv_date,
+        store_date=store,
+    )
+    metron = issue_row(
+        external_id="42",
+        series_external_id="13" if case == "wrong_parent" else "12",
+        issue_number_text="51" if case == "wrong_number" else "50-X",
+        cover_date=first,
+        store_date=first if case == "different_store" else store,
+        cross_identities=(
+            ExternalIdentityRef(IdentityNamespace.COMICVINE, MetadataEntityKind.ISSUE, "12345"),
+        ),
+    )
+    if case == "no_crosswalk":
+        metron = metron.model_copy(update={"cross_identities": ()})
+    available = case != "no_evidence"
+    backfilled = case in {"backfilled", "altered_import", "no_crosswalk"}
+
+    async def local(self, external_id):
+        assert external_id == "12345"
+        return MetadataFetch(status=SourceStatus.OK, data=cv)
+
+    async def cached(self, source, revision, identifier):
+        if source == Source.METRON_API and available:
+            assert identifier == "42"
+            return datetime.now(UTC), metron
+        return None
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", local)
+    monkeypatch.setattr(MetadataReadCache, "peek_issue", cached)
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        marker = "" if backfilled else " [cv_issue_id:12345]"
+        with ZipFile(staged.path) as source, ZipFile(path, "w") as output:
+            output.writestr("page.jpg", source.read("page.jpg"))
+            output.writestr(
+                "ComicInfo.xml",
+                source.read("ComicInfo.xml").replace(
+                    b"</ComicInfo>",
+                    f"<Year>2026</Year><Month>4</Month><Day>{cv_date.day}</Day>"
+                    f"<Notes>[cv_vol_id:1234]{marker}</Notes></ComicInfo>".encode(),
+                ),
+            )
+            output.writestr(
+                "MetronInfo.xml",
+                source.read("MetronInfo.xml")
+                .replace(b"</IDS>", b'<ID source="Comic Vine">12345</ID></IDS>')
+                .replace(
+                    b"</MetronInfo>",
+                    b"<CoverDate>2026-04-01</CoverDate><StoreDate>2026-04-22</StoreDate></MetronInfo>",
+                ),
+            )
+        async with sec_db.begin() as s:
+            s.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await s.get(Series, sid)).comicvine_id = 1234
+            issue = await s.get(Issue, iid)
+            issue.comicvine_id = 12345
+            issue.release_date = current
+            issue.store_date = store
+            for model, owner, external in (
+                (SeriesExternalIdentity, {"series_id": sid}, "1234"),
+                (IssueExternalIdentity, {"issue_id": iid}, "12345"),
+            ):
+                s.add(
+                    model(
+                        **owner,
+                        identity_namespace="comicvine",
+                        external_id=external,
+                        verification_state="verified",
+                        evidence_kind="legacy_backfill",
+                    )
+                )
+            f = await s.get(LibraryFile, plan.target.binding.library_file_id)
+            f.file_size = path.stat().st_size
+            f.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            await s.flush()
+            member = (await issue_editor_state(s, iid)).issues[0]
+            kind = MetadataEntityKind.ISSUE
+            baseline = MetadataSnapshot(
+                entity_kind=kind,
+                identities=member.identities,
+                values=member.values,
+                origins=tuple(
+                    FieldOrigin(
+                        field=k,
+                        domain=field_domain(kind, k),
+                        observed_at=datetime.now(UTC),
+                        user_override=case == "protected" and k == "cover_date",
+                    )
+                    for k in ("cover_date", "store_date")
+                ),
+            )
+            await save_metadata_baselines(s, [MetadataBaselineWrite(iid, baseline)])
+        before = path.read_bytes()
+        if backfilled:
+            import hashlib
+
+            from pullbox.services import legacy_import_count
+
+            async def original_digest(session, target):
+                assert target.path == path
+                return hashlib.sha256(before if case != "altered_import" else b"old").hexdigest()
+
+            monkeypatch.setattr(legacy_import_count, "legacy_import_digest", original_digest)
+        safe = case in {"comicvine", "metron", "changed_after_preview", "backfilled"}
+        async with sec_db() as s:
+            opened = await inspect_issue_sync(s, iid)
+            assert {c.key for c in opened.preview.conflicts} == (
+                set() if safe else {"issue.cover_date"}
+            )
+        assert path.read_bytes() == before
+        if case == "backfilled":
+            # Resolving a date does not authorize an additional edit to the Notes marker.
+            assert opened.preview.ready
+            assert {c.field for c in opened.preview.changes} == {
+                "ComicInfo/Notes[1]",
+                "MetronInfo/CoverDate[1]",
+            }
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        if not safe:
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        assert await refresh_issue(iid) == "queued"
+        if case == "changed_after_preview":
+            available = False
+        await queue.dispatch_next()
+        if not available:
+            assert path.read_bytes() == before
+            return
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("Day") == str(current.day)
+            assert mi.findtext("CoverDate") == current.isoformat()
+            assert mi.findtext("StoreDate") == store.isoformat()
+            assert archive.read("page.jpg") == b"page bytes"
+        async with sec_db() as s:
+            member = (await issue_editor_state(s, iid)).issues[0]
+            assert (member.values.cover_date, member.values.store_date) == (current, store)
+            assert "cover_date" not in member.overrides
+        assert await refresh_issue(iid) == "current"
 
 
 @pytest.mark.parametrize("mi_code", ["en", "fr"])
