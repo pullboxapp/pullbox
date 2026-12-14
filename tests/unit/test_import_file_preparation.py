@@ -51,6 +51,16 @@ def test_inspect_archive_page_count_counts_image_entries_only(tmp_path: Path) ->
     assert inspect_archive_page_count(archive_path) == 2
 
 
+def test_duplicate_page_names_are_not_a_verified_file_count(tmp_path: Path) -> None:
+    archive_path = tmp_path / "duplicate.cbz"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("001.jpg", b"first")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("001.jpg", b"second")
+
+    assert inspect_archive_page_count(archive_path) is None
+
+
 @pytest.mark.asyncio
 async def test_prepare_import_file_normalizes_non_cbz_with_injected_converter(
     tmp_path: Path,

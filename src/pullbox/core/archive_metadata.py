@@ -14,7 +14,12 @@ from typing import IO, TYPE_CHECKING
 
 from py7zr.io import Py7zIO, WriterFactory
 
-from pullbox.core.archive import ArchiveError, ArchiveResourceLimitError, comicinfo_member_sort_key
+from pullbox.core.archive import (
+    ArchiveError,
+    ArchiveMember,
+    ArchiveResourceLimitError,
+    comicinfo_member_sort_key,
+)
 from pullbox.core.file_safety import has_archive_member_path_traversal
 from pullbox.core.rar_backend import RarBackendUnavailableError
 
@@ -46,13 +51,14 @@ class MetadataFile:
 class ArchiveMetadataFiles:
     comicinfo: MetadataFile
     metroninfo: MetadataFile
+    file_page_count: int | None = field(default=None, kw_only=True)
     # Set only by managed-file verification, never from the XML itself.
     legacy_artist_projection: bool = field(default=False, kw_only=True)
     verified_series_title: str | None = field(default=None, kw_only=True)
 
 
 def read_archive_metadata(
-    path: Path, archive_type: str, *, max_solid_scan_bytes: int
+    path: Path, archive_type: str, *, max_solid_scan_bytes: int, inspect_pages: bool = False
 ) -> ArchiveMetadataFiles:
     """Read both XML members in one archive session; this is not a safety approval."""
     if isinstance(max_solid_scan_bytes, bool) or max_solid_scan_bytes <= 0:
@@ -60,7 +66,7 @@ def read_archive_metadata(
     try:
         if archive_type == "cbz":
             with zipfile.ZipFile(path, "r") as archive:
-                return read_open_zip_metadata(archive)
+                return read_open_zip_metadata(archive, inspect_pages=inspect_pages)
         if archive_type == "cbt":
             with tarfile.open(path, "r:*") as tar:
                 candidates = [
@@ -98,6 +104,23 @@ class _Candidate[T]:
     size: int
     compressed_size: int | None
     regular: bool
+
+
+def _file_page_count[T](candidates: Sequence[_Candidate[T]]) -> int | None:
+    """Use the reader's limits and ordering on this exact open archive, not cached counts."""
+    from pullbox.config import get_settings
+    from pullbox.core.page_sources import PageSourceError, ReaderResourceLimits
+    from pullbox.core.page_sources.archive import validate_archive_members
+
+    limits = ReaderResourceLimits.from_settings(get_settings())
+    if len(candidates) > limits.max_entries:
+        return None
+    members = [ArchiveMember(c.name, c.size, c.compressed_size, c.regular) for c in candidates]
+    try:
+        pages = validate_archive_members(members, limits)
+    except (PageSourceError, ValueError):
+        return None
+    return len(pages) if pages and len(set(pages)) == len(pages) else None
 
 
 def _select[T](
@@ -177,14 +200,20 @@ def _read_members[T](
     return ArchiveMetadataFiles(*results)
 
 
-def read_open_zip_metadata(archive: zipfile.ZipFile) -> ArchiveMetadataFiles:
+def read_open_zip_metadata(
+    archive: zipfile.ZipFile, *, inspect_pages: bool = False
+) -> ArchiveMetadataFiles:
     """Reuse an already-open ZIP inspection without reopening or extracting it."""
-    return read_open_metadata_members(archive.infolist(), lambda member: archive.open(member, "r"))
+    return read_open_metadata_members(
+        archive.infolist(), lambda member: archive.open(member, "r"), inspect_pages=inspect_pages
+    )
 
 
 def read_open_metadata_members(
     members: Sequence[zipfile.ZipInfo],
     open_member: Callable[[zipfile.ZipInfo], AbstractContextManager[IO[bytes]]],
+    *,
+    inspect_pages: bool = False,
 ) -> ArchiveMetadataFiles:
     """Read both documents from validated, normalized archive member descriptors."""
     candidates = [
@@ -198,7 +227,11 @@ def read_open_metadata_members(
         )
         for member in members
     ]
-    return _read_members(candidates, open_member, (zipfile.BadZipFile,))
+    files = _read_members(candidates, open_member, (zipfile.BadZipFile,))
+    # Manual import still requires explicit choices before the file is registered.
+    if inspect_pages:
+        return replace(files, file_page_count=_file_page_count(candidates))
+    return files
 
 
 def _read_rar(path: Path, max_solid_scan_bytes: int) -> ArchiveMetadataFiles:

@@ -47,6 +47,72 @@ def refresh(authenticated_client, queue, monkeypatch):
     return run
 
 
+@pytest.mark.parametrize("embedded,catalog", [(1, 36), (1, None), (3, 36)])
+async def test_file_page_count_sync_preserves_catalog_and_requires_verified_xml(
+    sec_db, tmp_path, refresh, embedded, catalog
+):
+    xml = f"<ComicInfo><Number>50-X</Number><PageCount>{embedded}</PageCount></ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Issue, iid)).page_count = catalog
+        original = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            conflicts = {c.key for c in opened.preview.conflicts if not c.fill_source}
+            assert conflicts == (set() if embedded == 1 else {"issue.page_count"})
+            assert opened.preview.file_page_count == 1
+            if embedded == 1:
+                assert not any(c.key == "issue.page_count" for c in opened.preview.conflicts)
+        report = await refresh(sid)
+        if embedded != 1:
+            assert report["counts"] == {"attention": 1}
+            assert path.read_bytes() == original
+            return
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            for name in ("ComicInfo.xml", "MetronInfo.xml"):
+                assert fromstring(archive.read(name)).findtext("PageCount") == "1"
+            assert archive.read("page.jpg") == b"page bytes"
+        async with sec_db() as session:
+            assert (await session.get(Issue, iid)).page_count == catalog
+            assert (
+                await session.get(LibraryFile, plan.target.binding.library_file_id)
+            ).page_count == 1
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
+async def test_file_page_count_never_auto_resolves_protected_catalog(sec_db, tmp_path, refresh):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_library_editor import library_read, save_issue_library
+
+    xml = "<ComicInfo><Number>50-X</Number><PageCount>1</PageCount></ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            await session.flush()
+            rev = library_read(await issue_editor_state(session, iid)).revision
+            await save_issue_library(
+                session,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": rev,
+                        "edits": {
+                            "page_count": {"source": "custom", "value": "36", "protect": True}
+                        },
+                    }
+                ),
+            )
+        before = path.read_bytes()
+        assert (await refresh(sid))["counts"] == {"attention": 1}
+        assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("language", ["en", "EN", "Fr"])
 async def test_language_follows_the_comic_not_the_whole_series(sec_db, tmp_path, refresh, language):
     comicinfo = f"<ComicInfo><Number>50-X</Number><LanguageISO>{language}</LanguageISO></ComicInfo>"

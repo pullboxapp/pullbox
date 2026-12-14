@@ -73,6 +73,7 @@ class LibraryFile(Base, IdentityMixin, TimestampMixin):
     file_path: Mapped[str] = mapped_column(String(1000), nullable=False, unique=True)
     file_name: Mapped[str] = mapped_column(String(500), nullable=False)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    page_count: Mapped[int | None] = mapped_column(Integer)
     file_format: Mapped[FileFormat] = mapped_column(SQLAlchemyEnum(FileFormat))
     file_hash: Mapped[str | None] = mapped_column(String(64))
     file_modified_at: Mapped[datetime] = mapped_column(UTCDateTime)

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from pullbox.core.archive import inspect_archive_page_count
 from pullbox.core.comicinfo_reader import read_comicinfo
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.library_file_ownership import build_file_identity_signature
@@ -409,6 +410,7 @@ async def register_stale_library_file(
         file_path=file_path_str,
         file_name=file_path.name,
         file_size=stat.st_size,
+        page_count=await asyncio.to_thread(inspect_archive_page_count, file_path),
         file_format=file_format,
         file_modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
         match_confidence=confidence,
@@ -571,6 +573,7 @@ async def refresh_library_file_metadata(
     library_file.file_path = str(file_path.resolve(strict=False))
     library_file.file_name = file_path.name
     library_file.file_size = stat.st_size
+    library_file.page_count = await asyncio.to_thread(inspect_archive_page_count, file_path)
     library_file.file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
     extension = file_path.suffix.lower().lstrip(".")
     if extension in _FORMAT_MAP:

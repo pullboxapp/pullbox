@@ -62,6 +62,7 @@ class FileMetadataChange(BaseModel):
 
 
 class FileMetadataPreview(BaseModel):
+    file_page_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     rating_confirmation: Literal["Adults Only"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )

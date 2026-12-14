@@ -506,6 +506,7 @@ async def _seed_series_library_data() -> None:
                         file_path=f"{series_path}/Batman 001 (2016).cbz",
                         file_name="Batman 001 (2016).cbz",
                         file_size=52_428_800,
+                        page_count=3,
                         file_format=FileFormat.CBZ,
                         file_modified_at=datetime(2024, 1, 1, tzinfo=UTC),
                         match_confidence=MatchConfidence.MANUAL,

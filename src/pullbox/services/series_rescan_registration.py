@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from pullbox.core.archive import inspect_archive_page_count
 from pullbox.core.archive_format import archive_format
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.file_ops import register_library_file
@@ -30,6 +31,7 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
     path = Path(item["file_path"])
     try:
         file_format = FileFormat(await asyncio.to_thread(archive_format, path))
+        page_count = await asyncio.to_thread(inspect_archive_page_count, path)
         signature = await asyncio.to_thread(build_file_identity_signature, path)
     except (OSError, ConfigurationError):
         return (
@@ -135,6 +137,7 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             )
             path_record.issue_id = issue.id
             path_record.file_format = file_format
+            path_record.page_count = page_count
             path_record.match_confidence = MatchConfidence.HIGH
             issue.status = IssueStatus.OWNED
             return outcome, "Existing file verified."
@@ -145,6 +148,7 @@ async def apply_rescan_match(session: Any, series_id: int, item: dict[str, Any])
             record.file_size = signature["size"]
             record.file_modified_at = datetime.fromtimestamp(int(signature["mtime_ns"]) / 1e9, UTC)
             record.file_format = file_format
+            record.page_count = page_count
             record.file_hash = None
             record.source_signature = signature
             record.storage_mode = LibraryFileStorageMode.REFERENCED

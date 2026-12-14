@@ -62,6 +62,7 @@ def write_cbz_metadata(
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     legacy_artist_projection: bool = False,
     verified_series_title: str | None = None,
+    expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
 ) -> bool:
     """Write a verified pair in one CBZ construction, off the event loop.
@@ -121,7 +122,11 @@ def write_cbz_metadata(
             ),
         ) as source:
             entries = source.entries
-            files = read_open_metadata_members(entries, source.open)
+            files = read_open_metadata_members(
+                entries, source.open, inspect_pages=expected_file_pages is not None
+            )
+            if expected_file_pages is not None and files.file_page_count != expected_file_pages:
+                raise FileSafetyError("The comic's page list changed after preview.")
             if legacy_artist_projection:
                 files = replace(files, legacy_artist_projection=True)
             if verified_series_title is not None:

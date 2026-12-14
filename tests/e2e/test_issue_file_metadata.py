@@ -480,6 +480,7 @@ def test_native_metadata_review_requires_explicit_conversion(
     trigger.click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
+    expect(dialog.get_by_text("File page count: 3", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Preview file changes", exact=True).click()
     expect(
         dialog.get_by_text("This does not rename or move the file.", exact=False)

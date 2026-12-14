@@ -19,6 +19,7 @@ def test_additional_fields_share_one_editor_and_keep_drafts_until_discard(
     basic = {
         "file_id": 1,
         "file_name": "Issue.cbz",
+        "file_page_count": 37,
         "ready": True,
         "unchanged": False,
         "review_key": "a" * 64,
@@ -56,6 +57,9 @@ def test_additional_fields_share_one_editor_and_keep_drafts_until_discard(
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     library = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(library.get_by_text("File page count: 37", exact=True)).to_be_visible()
+    expect(library.get_by_label("New Catalog page count", exact=True)).to_be_editable()
+    expect(library.get_by_label("New File page count", exact=True)).to_have_count(0)
     expect(library.get_by_role("group", name="Save to")).to_have_count(0)
     expect(library.get_by_role("button", name="Review file fields")).to_have_count(0)
     expect(library.get_by_role("button", name="Additional file fields")).to_be_enabled()

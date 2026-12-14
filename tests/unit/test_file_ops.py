@@ -182,6 +182,8 @@ class TestMoveToLibrary:
         source = source_file.with_suffix(".cbr")
         with zipfile.ZipFile(source, "w") as archive:
             archive.writestr("1.jpg", b"page")
+            archive.writestr("__MACOSX/._1.jpg", b"resource")
+            archive.writestr(".thumbnail.png", b"hidden")
         before = source.read_bytes()
         registered = await register_library_file(
             session,
@@ -195,6 +197,8 @@ class TestMoveToLibrary:
             update_embedded_comicinfo_from_match=False,
         )
         assert registered.file_format == FileFormat.CBZ
+        assert registered.page_count == 1
+        registered.page_count = 99
         assert Path(registered.file_path).suffix == ".cbr"
         assert source.read_bytes() == before
         registered.file_format = FileFormat.CBR
@@ -212,6 +216,7 @@ class TestMoveToLibrary:
             update_embedded_comicinfo_from_match=False,
         )
         assert again.id == registered.id
+        assert again.page_count == 1
         assert again.file_format == FileFormat.CBZ
         assert Path(again.file_path).read_bytes() == before
 
@@ -662,6 +667,7 @@ class TestTransferCompatibility:
 
         assert seen["path"] == Path(lf.file_path)
         assert seen["payload"]["PageCount"] == 2
+        assert lf.page_count == 2 and issue.page_count == 99
         assert seen["progress_callback"] is None
 
     @pytest.mark.asyncio
@@ -1636,6 +1642,7 @@ class TestReplacementRegistration:
         await session.flush()
 
         replacement_size = source_file.stat().st_size
+        existing.page_count = 100
         lf = await register_library_file(
             session,
             source_file,
@@ -1653,6 +1660,7 @@ class TestReplacementRegistration:
         assert final_path.stat().st_size == replacement_size
         assert lf.file_size == replacement_size
         assert lf.file_size != old_size
+        assert lf.page_count is None
         assert lf.match_confidence == MatchConfidence.MANUAL
 
     @pytest.mark.asyncio

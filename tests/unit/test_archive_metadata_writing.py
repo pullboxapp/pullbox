@@ -72,6 +72,15 @@ def assert_pair(path):
         assert ci.findtext("Number") == mi.number == "50-x"
 
 
+def test_file_page_count_rechecked_before_staging(tmp_path):
+    source = archive(tmp_path / "in.cbz")
+    target = tmp_path / "out.cbz"
+    original = source.read_bytes()
+    with pytest.raises(writing.FileSafetyError, match="page list changed"):
+        write(source, target, expected_file_pages=2)
+    assert not target.exists() and source.read_bytes() == original
+
+
 def test_copy_renders_pair_in_one_target_construction_and_one_source_open(tmp_path):
     source = archive(tmp_path / "source.cbz")
     target = tmp_path / "target.cbz"

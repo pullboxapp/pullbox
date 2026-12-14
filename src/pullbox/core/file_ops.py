@@ -20,6 +20,7 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
+from pullbox.core.archive import inspect_archive_page_count
 from pullbox.core.archive_format import archive_format
 from pullbox.core.exceptions import ConfigurationError
 from pullbox.core.library_comicinfo import (
@@ -936,6 +937,7 @@ async def register_library_file_with_metadata(
                 file_path=str(final_path),
                 file_name=final_path.name,
                 file_size=stat.st_size,
+                page_count=await asyncio.to_thread(inspect_archive_page_count, final_path),
                 file_format=file_format,
                 file_modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
                 match_confidence=confidence,
@@ -1180,6 +1182,7 @@ async def _update_existing_library_file_from_path(
     library_file.file_path = str(final_path)
     library_file.file_name = final_path.name
     library_file.file_size = stat.st_size
+    library_file.page_count = await asyncio.to_thread(inspect_archive_page_count, final_path)
     library_file.file_format = _FORMAT_MAP.get(detected_format, FileFormat.CBZ)
     library_file.file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
     library_file.match_confidence = confidence
@@ -1302,6 +1305,7 @@ async def _recover_materialized_target_without_source(
         file_path=str(target_path),
         file_name=target_path.name,
         file_size=stat.st_size,
+        page_count=await asyncio.to_thread(inspect_archive_page_count, target_path),
         file_format=file_format,
         file_modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
         match_confidence=confidence,

@@ -201,10 +201,12 @@ async def test_rescan_repairs_stale_declared_format_without_replacing_source(db_
     await apply_rescan_match(db_session, 1, item)
     record = await db_session.scalar(select(LibraryFile))
     record.file_format = FileFormat.CBR
+    record.page_count = 99
     await db_session.commit()
     before = path.read_bytes(), path.stat().st_mtime_ns
     assert (await apply_rescan_match(db_session, 1, item))[0] == "repaired"
     assert record.file_format == FileFormat.CBZ
+    assert record.page_count == 2
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 

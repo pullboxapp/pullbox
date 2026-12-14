@@ -1,5 +1,6 @@
 """Paired output must preserve evidence, edits, and supported archive metadata."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from xml.etree import ElementTree as ET
 
@@ -91,6 +92,35 @@ def test_archive_summary_projects_only_provider_escaped_gcd_notes(source, user, 
     assert ET.fromstring(result.comicinfo).findtext("Summary") == expected
     assert parse_metroninfo(result.metroninfo).summary == expected
     assert issue.values.description == stored
+
+
+def test_file_page_count_fills_missing_xml_without_copying_catalog_length():
+    series, issue = snapshots(page_count=36)
+    incoming = replace(files(), file_page_count=37)
+    pair = render_archive_metadata(series, issue, incoming)
+    assert ET.fromstring(pair.comicinfo).findtext("PageCount") == "37"
+    assert parse_metroninfo(pair.metroninfo).page_count == 37
+    assert issue.values.page_count == 36
+
+
+@pytest.mark.parametrize("other", [None, 37, 36])
+def test_file_page_count_is_projected_only_when_both_documents_support_it(other):
+    series, issue = snapshots(page_count=36)
+    incoming = replace(
+        files(
+            "<ComicInfo><PageCount>37</PageCount></ComicInfo>",
+            metron(f"<PageCount>{other}</PageCount>") if other is not None else "",
+        ),
+        file_page_count=37,
+    )
+    if other == 36:
+        with pytest.raises(ArchiveMetadataRenderError, match="unreconciled_field"):
+            render_archive_metadata(series, issue, incoming)
+        return
+    pair = render_archive_metadata(series, issue, incoming)
+    assert ET.fromstring(pair.comicinfo).findtext("PageCount") == "37"
+    assert parse_metroninfo(pair.metroninfo).page_count == 37
+    assert issue.values.page_count == 36
 
 
 def test_previous_escaped_xml_summary_requires_review_instead_of_silent_replacement():

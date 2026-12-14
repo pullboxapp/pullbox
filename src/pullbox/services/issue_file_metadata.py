@@ -468,6 +468,7 @@ async def prepare_file_metadata(
                 target.path,
                 "cbz" if kind == "zip" else kind,
                 max_solid_scan_bytes=MAX_METADATA_BYTES if kind in {"cbz", "zip"} else limit,
+                inspect_pages=True,
             )
         )
         from pullbox.services.legacy_credit_sync import verified_artist_projection
@@ -1071,6 +1072,7 @@ def _prepare(
             primary,
             FileMetadataPreview(
                 file_id=binding.library_file_id,
+                file_page_count=files.file_page_count,
                 file_name=target.path.name,
                 changes=[],
                 review_key=hashlib.sha256(
@@ -1131,6 +1133,7 @@ def _prepare(
         primary,
         FileMetadataPreview(
             file_id=binding.library_file_id,
+            file_page_count=files.file_page_count,
             file_name=target.path.name,
             changes=changes[:200],
             editor_file_revision=revision,
@@ -1283,6 +1286,7 @@ async def write_file_metadata(
             reviewed_xml_fields=editor.reviewed_xml_fields if editor else frozenset(),
             legacy_artist_projection=prepared.legacy_artist_projection,
             verified_series_title=prepared.verified_series_title,
+            expected_file_pages=prepared.preview.file_page_count,
             propagation_fields=propagation_fields,
         ) as staged:
             plan = await prepare_archive_publication(

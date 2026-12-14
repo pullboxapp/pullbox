@@ -13,7 +13,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from stat import S_ISLNK
+from stat import S_ISLNK, S_ISREG
 from typing import TYPE_CHECKING
 
 import structlog
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from pullbox.core.archive_metadata import ArchiveMetadataFiles
 
 logger = structlog.get_logger(__name__)
-_ARCHIVE_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".tif", ".tiff"})
 
 
 def comicinfo_member_sort_key(name: str) -> tuple[int, int, str, str]:
@@ -385,22 +384,42 @@ def _read_bounded(member: object, max_bytes: int | None) -> bytes:
 
 
 def inspect_archive_page_count(path: Path) -> int | None:
-    """Return the number of image entries in an archive, excluding metadata files."""
-    try:
-        entries = ArchiveReader(path).list_files()
-    except ArchiveError:
-        return None
+    """Count a stable reader manifest, never an XML value or a previous file."""
+    from pullbox.config import get_settings
+    from pullbox.core.page_sources import (
+        PageSourceError,
+        ReaderResourceLimits,
+        detect_comic_format,
+        open_page_source,
+    )
 
-    return count_archive_pages(entries)
+    try:
+        before = path.lstat()
+        if not S_ISREG(before.st_mode):
+            return None
+        source = open_page_source(
+            path,
+            declared_format=detect_comic_format(path),
+            limits=ReaderResourceLimits.from_settings(get_settings()),
+        )
+        after = path.lstat()
+    except (OSError, PageSourceError, ArchiveError, ValueError):
+        return None
+    if not before.st_ino or not (
+        before.st_dev == after.st_dev
+        and before.st_ino == after.st_ino
+        and before.st_size == after.st_size
+        and before.st_mtime_ns == after.st_mtime_ns
+        and before.st_ctime_ns == after.st_ctime_ns
+    ):
+        return None
+    if len({page.name for page in source.pages}) != len(source.pages):
+        return None
+    return len(source.pages) or None
 
 
 def count_archive_pages(entries: list[str]) -> int | None:
     """Count visible page images in an existing archive inventory."""
-    page_count = 0
-    for entry in entries:
-        entry_path = Path(entry)
-        if "__MACOSX" in entry_path.parts or entry_path.name.startswith("."):
-            continue
-        if entry_path.suffix.lower() in _ARCHIVE_IMAGE_SUFFIXES:
-            page_count += 1
-    return page_count or None
+    from pullbox.core.page_sources import canonical_page_names
+
+    return len(canonical_page_names(entries)) or None

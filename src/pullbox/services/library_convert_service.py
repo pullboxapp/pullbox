@@ -13,6 +13,7 @@ import structlog
 from sqlalchemy import select
 
 from pullbox.config import get_settings
+from pullbox.core.archive import inspect_archive_page_count
 from pullbox.core.exceptions import JobCancelledError, ValidationError
 from pullbox.core.file_safety import (
     get_archive_size_limit_bytes,
@@ -84,6 +85,7 @@ async def _sync_converted_file_record(
     library_file.file_name = updated_path.name
     library_file.file_format = updated_format
     library_file.file_hash = None
+    library_file.page_count = await asyncio.to_thread(inspect_archive_page_count, updated_path)
     if restore_has_comicinfo is not None:
         library_file.has_comicinfo = restore_has_comicinfo
     elif metadata_embedded:

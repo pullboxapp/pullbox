@@ -138,6 +138,7 @@ async def seeded_issue_detail_ui_data(sec_db) -> dict[str, int]:  # type: ignore
             file_path="/tmp/issue-ui/batman/Batman's 001 (2016).cbz",
             file_name="Batman's 001 (2016).cbz",
             file_size=52_428_800,
+            page_count=37,
             file_format=FileFormat.CBZ,
             file_modified_at=datetime(2024, 1, 1, tzinfo=UTC),
             match_confidence=MatchConfidence.MANUAL,
@@ -234,6 +235,7 @@ class TestIssueDetailRouteContracts:
 
         assert response.status_code == 200
         assert 'data-testid="issue-detail-page"' in response.text
+        assert "File page count: 37" in response.text
         assert 'hx-history="false"' in response.text
         assert 'data-testid="issue-detail-back-link"' in response.text
         assert 'data-testid="issue-detail-breadcrumbs"' in response.text

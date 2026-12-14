@@ -84,6 +84,12 @@ class ArchiveMetadataReconciliation:
     def requires_review(self) -> bool:
         return bool(self.identity_conflicts or self.differences or self.diagnostics)
 
+    @property
+    def verified_file_pages(self) -> int | None:
+        """A shared XML count exists only if the documents do not disagree."""
+        measured = self.files.file_page_count
+        return measured if measured and self.issue.page_count == measured else None
+
 
 def reconcile_archive_metadata(
     files: ArchiveMetadataFiles,

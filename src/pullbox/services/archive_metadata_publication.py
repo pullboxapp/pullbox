@@ -64,6 +64,9 @@ class ArchivePublicationPlan(BaseModel):
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     propagation_fields: frozenset[str] | None = None
     previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    file_page_count: int | None = Field(
+        default=None, gt=0, strict=True, exclude_if=lambda v: v is None
+    )
     legacy_artist_projection: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     legacy_series_title: str | None = Field(
         default=None, min_length=1, max_length=500, exclude_if=lambda v: v is None
@@ -250,7 +253,9 @@ def _prepare(
         raise ArchivePublicationError("invalid_plan")
     target.check_unchanged()
     staged.check_unchanged()
-    files = read_archive_metadata(staged.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES)
+    files = read_archive_metadata(
+        staged.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES, inspect_pages=True
+    )
     if legacy_artist_projection:
         files = replace(files, legacy_artist_projection=True)
     try:
@@ -284,6 +289,7 @@ def _prepare(
         stage_fingerprint=output,
         source_digest=_digest(target.path, target.fingerprint, stop),
         output_digest=_digest(staged.path, output, stop),
+        file_page_count=files.file_page_count,
         series=series,
         issue=issue,
         propagation_fields=propagation_fields,

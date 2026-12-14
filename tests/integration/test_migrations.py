@@ -327,6 +327,30 @@ def _insert_story_arc_sync_work(
     return int(conn.execute(text("SELECT last_insert_rowid()")).scalar_one())
 
 
+def test_file_page_count_upgrade_does_not_guess_existing_archive_counts(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "z95e678b8901")
+    engine = create_engine(sync_url)
+    try:
+        with engine.begin() as conn:
+            _seed_story_arc_sync_work_parents(conn, slug="file-pages")
+            conn.execute(text("UPDATE issues SET page_count = 36"))
+        command.upgrade(cfg, "head")
+        assert "page_count" in _get_columns(sync_url, "library_files")
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT page_count FROM library_files")).scalar_one() is None
+            conn.execute(text("UPDATE library_files SET page_count = 37"))
+            assert conn.execute(text("SELECT page_count FROM issues")).scalar_one() == 36
+        with pytest.raises(RuntimeError, match="file page counts"):
+            command.downgrade(cfg, "z95e678b8901")
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE library_files SET page_count = NULL"))
+        command.downgrade(cfg, "z95e678b8901")
+        assert "page_count" not in _get_columns(sync_url, "library_files")
+    finally:
+        engine.dispose()
+
+
 def test_deleting_story_arc_does_not_reuse_a_reader_or_worker_target(alembic_cfg):
     from sqlalchemy.orm import Session
 
@@ -3691,7 +3715,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["z95e678b8901"]
+        assert script.get_heads() == ["a06f789c9012"]
+        assert script.get_revision("a06f789c9012").down_revision == "z95e678b8901"
         assert script.get_revision("z95e678b8901").down_revision == "y84d567a7890"
         assert script.get_revision("y84d567a7890").down_revision == "x73c456f6789"
         assert script.get_revision("x73c456f6789").down_revision == "w62b345e5678"

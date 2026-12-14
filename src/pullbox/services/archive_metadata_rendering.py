@@ -144,6 +144,19 @@ def render_archive_metadata(
     _identities(series, issue, archive)
     if any(item.code != "unmapped_content" for item in archive.diagnostics):
         raise ArchiveMetadataRenderError("invalid_input")
+    # Project only into the XML. The publication journal retains the catalog
+    # snapshot, including its provenance, even when the physical copy differs.
+    pages = archive.verified_file_pages
+    if (
+        archive.comicinfo.issue.page_count is None
+        and archive.metroninfo.issue.page_count is None
+        and isinstance(issue.values.page_count, int)
+    ):
+        pages = files.file_page_count
+    if pages is not None:
+        issue = issue.model_copy(
+            update={"values": issue.values.model_copy(update={"page_count": pages})}
+        )
     ci, mi = preserved_roots(files, allow_price_review="prices" in reviewed_xml_fields)
     primary = _primary(issue, archive, primary_identity)
     _namespace_guard(mi, archive, primary)
