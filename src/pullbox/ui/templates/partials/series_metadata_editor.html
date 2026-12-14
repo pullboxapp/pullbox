@@ -3,7 +3,8 @@
 {% set label_type = "text-sm font-medium text-pb-text" %}
 {% set helper_type = "text-sm text-pb-text-sec" %}
 {% set warning_type = "text-sm text-pb-warning" %}
-<div x-data="seriesMetadataEditor({{ series.id }}, {{ metadata_sync|default({})|tojson|forceescape }})" data-testid="series-metadata-editor">
+<div x-data="seriesMetadataEditor({{ series.id }}, {{ metadata_sync|default({})|tojson|forceescape }})" data-testid="series-metadata-editor"
+     @series-link-enriched.window="if ($event.detail === {{ series.id }}) refreshSeries()">
   <button type="button" id="series-metadata-edit-{{ series.id }}" class="btn-ghost btn-sm" @click="show()" :disabled="checkingJob">Edit metadata</button>
   {% call(slot) editor_dialog("series", "Edit series metadata", series.title, busy_when="busy || checkingJob") %}
     {% if slot == "body" %}

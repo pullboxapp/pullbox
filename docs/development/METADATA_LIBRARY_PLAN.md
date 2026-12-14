@@ -147,8 +147,17 @@ individual review. Check ownership again inside the transaction. Link all IDs
 for one issue together or none, without blocking independent siblings.
 
 Count matches by library issue, not by provider ID. Show the unmatched count
-with up to five issue numbers. Linking does not add issues, fill descriptive
-fields, change monitoring, start downloads, or write files.
+with up to five issue numbers. After a successful catalog check, use that
+same response to fill missing library values on the series and newly linked
+issues. Use the Enrich utility's field list and safeguards, including
+intentional clears and classification protection. Only GCD Local may supply
+an automatic content rating. Record each field's source. Never follow a
+cross-link to another catalog or fetch a detail per issue for this step.
+
+Show the number of fields filled separately from issue links. If the library
+baseline fails validation, roll back all fills together but keep the confirmed
+links. Linking does not add issues, change monitoring, start downloads, write
+series.json or change comic files.
 
 ### Refresh policy
 

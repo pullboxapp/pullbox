@@ -318,8 +318,16 @@ function metadataEntityLinks(kind, localId) {
           message.push("Not linked: " + examples + more + ". Open each issue and choose Link provider to review it.");
         }
       }
-      message.push("Use Refresh metadata to fill metadata gaps.");
-      if (issueMode) message.push("Files and issue numbers are unchanged.");
+      if (result.fill_skipped) {
+        message.push("Links saved, but library metadata could not be verified. No fields or files changed. Use Refresh metadata to check again.");
+      } else if (result.filled_fields) {
+        message.push("Filled " + result.filled_fields + " missing library " + (result.filled_fields === 1 ? "field." : "fields.") + " Files are unchanged.");
+      } else if (issues && !issues.unavailable) {
+        message.push("No library fields or files changed.");
+      } else {
+        message.push("Use Refresh metadata to fill metadata gaps.");
+        if (issueMode) message.push("Files and issue numbers are unchanged.");
+      }
       return message.join(" ");
     },
     confirm: async function () {
@@ -342,6 +350,9 @@ function metadataEntityLinks(kind, localId) {
         const reviewFile = issueMode && this.comparing && this.open;
         this.message = reviewFile ? "Provider linked. The comic file is unchanged." : this.linkOutcome(result);
         this.closeLink();
+        if (!issueMode && result.filled_fields) {
+          window.dispatchEvent(new CustomEvent("series-link-enriched", { detail: localId }));
+        }
         if (reviewFile) this.$nextTick(() => window.dispatchEvent(new CustomEvent("issue-editor-back", {detail: localId})));
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { this.busy = false; this.linking = false; }

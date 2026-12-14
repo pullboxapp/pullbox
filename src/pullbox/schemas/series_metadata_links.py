@@ -58,3 +58,5 @@ class IssueLinkSummary(BaseModel):
 
 class SeriesLinkReceipt(IdentityReviewReceiptRead):
     issue_links: IssueLinkSummary | None = None
+    filled_fields: int = 0
+    fill_skipped: bool = False

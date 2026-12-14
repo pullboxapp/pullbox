@@ -479,7 +479,7 @@ async def test_series_link_preserves_unsafe_matches_and_links_safe_siblings(
         if problem == "changed":
             async with factory.begin() as another:
                 (await another.get(Issue, first)).title = "Edited while fetching"
-        outcome = await link_existing_issues(session, series_id, check)
+        outcome, matches = await link_existing_issues(session, series_id, check)
         await session.commit()
     async with factory() as session:
         linked = set(
@@ -493,11 +493,46 @@ async def test_series_link_preserves_unsafe_matches_and_links_safe_siblings(
                 )
             )
         )
+        assert set(matches) == linked
         if problem == "changed":
             assert not linked and outcome.unavailable
         else:
             assert linked == {item[0] for item in original[1:]}
             assert (outcome.linked, outcome.unmatched, outcome.examples) == (4, 1, ["1"])
+    assert artifact.read_bytes() == b"owned comic must remain untouched"
+
+
+async def test_link_fills_credits_and_catalog_pages_without_refresh_or_file_writes(linked_catalog):
+    from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.services.metadata_baselines import load_metadata_baseline
+    from pullbox.services.metadata_credits import read_issue_credits
+    from pullbox.services.metadata_enrichment import fill_linked_metadata
+    from pullbox.services.series_issue_linking import link_existing_issues, prepare_issue_check
+
+    factory, sid, original, artifact, adapters, registry = linked_catalog
+    credits = (MetadataCredit(name="Test Writer", role="writer"),)
+    for entry in adapters[Source.METRON_API].data.issues:
+        entry.credits = credits
+        entry.page_count = 32
+        entry.content_rating = "Teen"
+    async with factory() as session:
+        check = await prepare_issue_check(session, sid, registry, Source.METRON_API, "42", 1)
+        summary, matches = await link_existing_issues(session, sid, check)
+        assert summary.linked == 5
+        assert await fill_linked_metadata(session, sid, check.catalog.series, matches) == 10
+        await session.commit()
+    async with factory() as session:
+        issues = list(await session.scalars(select(Issue).order_by(Issue.id)))
+        assert [(i.id, i.comicvine_id, i.status, i.manual_skip) for i in issues] == original
+        assert all(i.page_count == 32 and i.content_rating is None for i in issues)
+        assert issues[1].title == "My issue title"
+        assert (await session.get(Series, sid)).description == "Preferred description"
+        assert await read_issue_credits(session, list(matches)) == {i: credits for i in matches}
+        saved = await load_metadata_baseline(session, Kind.ISSUE, issues[0].id)
+        assert {o.field for o in saved.snapshot.origins if o.source == Source.METRON_API} == {
+            "page_count",
+            "credits",
+        }
     assert artifact.read_bytes() == b"owned comic must remain untouched"
 
 

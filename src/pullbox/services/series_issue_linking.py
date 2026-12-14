@@ -176,16 +176,16 @@ async def _attach(session: AsyncSession, groups: list[list[IdentityEventRequest]
 
 async def link_existing_issues(
     session: AsyncSession, series_id: int, check: SeriesIssueCheck
-) -> IssueLinkSummary:
+) -> tuple[IssueLinkSummary, dict[int, ProviderIssueRead]]:
     bundle = check.catalog
     if bundle is None:
-        return IssueLinkSummary(unavailable=True)
+        return IssueLinkSummary(unavailable=True), {}
     status = await session.scalar(select(Series.issue_catalog_state).where(Series.id == series_id))
     if status is not IssueCatalogState.COMPLETE:
-        return IssueLinkSummary(unavailable=True)
+        return IssueLinkSummary(unavailable=True), {}
     members = await _members(session, series_id, lock=True)
     if members != check.before:
-        return IssueLinkSummary(unavailable=True)
+        return IssueLinkSummary(unavailable=True), {}
     profile = bundle.series
     parents = dict(
         (
@@ -206,7 +206,7 @@ async def link_existing_issues(
         or parents.get(ref.namespace) != ref.external_id
         for ref in profile.cross_identities
     ):
-        return IssueLinkSummary(unavailable=True)
+        return IssueLinkSummary(unavailable=True), {}
     paired = {ref.namespace for ref in profile.cross_identities}
     claims: dict[int, dict[IdentityNamespace, IssueExternalIdentity]] = defaultdict(dict)
     for claim in await session.scalars(
@@ -254,10 +254,14 @@ async def link_existing_issues(
             groups.append(additions)
     linked = await _attach(session, groups)
     unmatched = []
+    matches = {}
     for member in members:
+        if member.id in linked and (candidate := rows.get(member.number)) is not None:
+            matches[member.id] = candidate
+            continue
         current = claims[member.id].get(profile.identity_namespace)
-        if member.id not in linked and (
-            current is None or current.verification_state is not IdentityVerificationState.VERIFIED
-        ):
+        if current is None or current.verification_state is not IdentityVerificationState.VERIFIED:
             unmatched.append(member.number)
-    return IssueLinkSummary(linked=len(linked), unmatched=len(unmatched), examples=unmatched[:5])
+    return IssueLinkSummary(
+        linked=len(linked), unmatched=len(unmatched), examples=unmatched[:5]
+    ), matches

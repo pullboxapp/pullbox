@@ -1,9 +1,10 @@
-"""Preview and fill missing library values from exact local catalog links, never files."""
+"""Fill missing library values from exact provider links, never files."""
 
 import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import TypeAdapter
@@ -16,9 +17,9 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot
-from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
+from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead, SourceStatus
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
-from pullbox.services.metadata_assembly import missing_metadata_value
+from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -163,6 +164,41 @@ def _display(value: object) -> str:
     return str(value)
 
 
+def _missing_fields(
+    record: RefreshEntityState, fields: dict[str, str], *, classified: bool
+) -> frozenset[str]:
+    # An origin on a blank field can represent a deliberate clear even when unlocked.
+    reserved = {o.field for o in record.baseline.origins} if record.baseline else set()
+    # A classification can be saved independently of its display label.
+    if classified:
+        reserved.add("content_rating")
+    return frozenset(
+        key
+        for key in fields
+        if key not in reserved
+        and key not in record.overrides
+        and missing_metadata_value(getattr(record.values, key))
+        and (not record.baseline or getattr(record.baseline.values, key) is None)
+    )
+
+
+def _proposals(
+    snapshot: MetadataSnapshot, missing: frozenset[str], allowed: frozenset[MetadataSource]
+) -> list[Proposal]:
+    sources = {origin.field: origin.source for origin in snapshot.origins}
+    changes = []
+    fields = _ISSUE if snapshot.entity_kind == MetadataEntityKind.ISSUE else _SERIES
+    for key, name in fields.items():
+        source = sources.get(key)
+        value = getattr(snapshot.values, key)
+        if key not in missing or source not in allowed or missing_metadata_value(value):
+            continue
+        if key == "content_rating" and source != MetadataSource.GCD_LOCAL:
+            continue
+        changes.append(Proposal(key, name, _display(value), SOURCE_LABELS[source]))
+    return changes
+
+
 async def _preview_record(
     reader: MetadataSourceRegistry,
     record: RefreshEntityState,
@@ -173,20 +209,7 @@ async def _preview_record(
 ) -> RecordPreview:
     number = record.values.issue_number_text
     label = f"#{number}" if parent else "Series"
-    fields = _ISSUE if parent else _SERIES
-    # An origin on a blank field can represent a deliberate clear even when unlocked.
-    reserved = {o.field for o in record.baseline.origins} if record.baseline else set()
-    # A classification can be saved independently of its display label.
-    if classified:
-        reserved.add("content_rating")
-    missing = frozenset(
-        key
-        for key in fields
-        if key not in reserved
-        and key not in record.overrides
-        and missing_metadata_value(getattr(record.values, key))
-        and (not record.baseline or getattr(record.baseline.values, key) is None)
-    )
+    missing = _missing_fields(record, _ISSUE if parent else _SERIES, classified=classified)
     if not missing:
         return RecordPreview(label, notice="No eligible gaps.")
     links = {ref.namespace for ref in record.identities}
@@ -230,16 +253,7 @@ async def _preview_record(
     except ValueError:
         return RecordPreview(label, notice="Review the provider match and saved metadata.")
 
-    sources = {origin.field: origin.source for origin in fetched.snapshot.origins}
-    changes = []
-    for key, name in fields.items():
-        source = sources.get(key)
-        value = getattr(fetched.snapshot.values, key)
-        if key not in missing or source not in _LOCAL or missing_metadata_value(value):
-            continue
-        if key == "content_rating" and source != MetadataSource.GCD_LOCAL:
-            continue
-        changes.append(Proposal(key, name, _display(value), SOURCE_LABELS[source]))
+    changes = _proposals(fetched.snapshot, missing, _LOCAL)
     notices = []
     for outcome in fetched.outcomes:
         if outcome.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
@@ -406,25 +420,119 @@ async def save_reviewed_enrichment(session: AsyncSession, preview: EnrichmentPre
         ):
             raise ValueError("The library changed during the catalog check.")
 
-        writes = []
-        credits = {}
-        for record in preview.records:
-            write = record.write
-            if not write:
-                continue
-            fields = {p.key for p in record.proposals}
-            if write.snapshot.entity_kind == MetadataEntityKind.SERIES:
-                await _fill_series(session, series, write.snapshot, fields)
-            else:
-                if record.unnumbered:
-                    reader = MetadataSourceRegistry(
-                        await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
-                    )
-                    await recheck_standalone_issue(session, reader, series_id, write.local_id)
-                _fill_issue(issues[write.local_id], write.snapshot, fields)
-                if "credits" in fields:
-                    credits[write.local_id] = write.snapshot.values.credits
-            writes.append(write)
-        await write_issue_credits(session, credits)
-        await save_metadata_baselines(session, writes)
-        await session.flush()
+        await _save_records(session, series, issues, preview.records)
+
+
+async def _save_records(
+    session: AsyncSession,
+    series: Series,
+    issues: dict[int, Issue],
+    records: tuple[RecordPreview, ...],
+) -> None:
+    writes = []
+    credits = {}
+    for record in records:
+        write = record.write
+        if not write:
+            continue
+        fields = {p.key for p in record.proposals}
+        if write.snapshot.entity_kind == MetadataEntityKind.SERIES:
+            await _fill_series(session, series, write.snapshot, fields)
+        else:
+            if record.unnumbered:
+                reader = MetadataSourceRegistry(
+                    await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
+                )
+                await recheck_standalone_issue(session, reader, series.id, write.local_id)
+            _fill_issue(issues[write.local_id], write.snapshot, fields)
+            if "credits" in fields:
+                credits[write.local_id] = write.snapshot.values.credits
+        writes.append(write)
+    await write_issue_credits(session, credits)
+    await save_metadata_baselines(session, writes)
+    await session.flush()
+
+
+def _linked_record(
+    state: SeriesRefreshState,
+    record: RefreshEntityState,
+    candidate: ProviderSeriesRead | ProviderIssueRead,
+    *,
+    classified: bool = False,
+) -> RecordPreview | None:
+    issue = isinstance(candidate, ProviderIssueRead)
+    missing = _missing_fields(record, _ISSUE if issue else _SERIES, classified=classified)
+    if not missing:
+        return None
+    try:
+        if isinstance(candidate, ProviderIssueRead) and (
+            normalize_issue_number_text(candidate.issue_number_text)
+            != record.values.issue_number_text
+        ):
+            return None
+        snapshot = assemble_metadata(
+            MetadataEntityKind.ISSUE if issue else MetadataEntityKind.SERIES,
+            record.identities,
+            [candidate],
+            state.policies,
+            now=datetime.now(UTC),
+            current=record.values,
+            previous=record.baseline,
+            overrides=record.overrides,
+            parent_identities=state.series.identities if issue else (),
+            fields=missing,
+        )
+    except ValueError:
+        # Disputed metadata is not grounds to undo an independently verified identity.
+        return None
+    proposals = _proposals(snapshot, missing, frozenset({candidate.source}))
+    if not proposals:
+        return None
+    return RecordPreview(
+        candidate.external_id, tuple(proposals), write=_fill_snapshot(record, snapshot, proposals)
+    )
+
+
+async def fill_linked_metadata(
+    session: AsyncSession,
+    series_id: int,
+    profile: ProviderSeriesRead,
+    matches: dict[int, ProviderIssueRead],
+) -> int:
+    """Use only the confirmed catalog in the caller's locked series transaction."""
+    series = await session.get(Series, series_id, populate_existing=True)
+    if series is None:
+        return 0
+    filled = 0
+    # Leave one slot for the parent in the first 200-entity baseline write.
+    batches = batched(matches, 199) if matches else [()]
+    for index, ids in enumerate(batches):
+        state = await read_series_refresh_state(
+            session, series_id, issue_ids=ids or None, include_issues=bool(ids)
+        )
+        issues = (
+            {
+                item.id: item
+                for item in await session.scalars(
+                    select(Issue).where(Issue.series_id == series_id, Issue.id.in_(ids))
+                )
+            }
+            if ids
+            else {}
+        )
+        records = []
+        if index == 0 and (parent := _linked_record(state, state.series, profile)):
+            records.append(parent)
+        for member in state.issues:
+            result = _linked_record(
+                state,
+                member,
+                matches[member.local_id],
+                classified=issues[member.local_id].age_classification is not None,
+            )
+            if result:
+                records.append(result)
+        if records:
+            await _save_records(session, series, issues, tuple(records))
+            filled += sum(len(record.proposals) for record in records)
+    return filled

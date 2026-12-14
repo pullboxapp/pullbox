@@ -202,6 +202,7 @@ def test_provider_review_search_pagination_and_confirmation(
                 json={
                     "event_id": 2,
                     "replayed": False,
+                    "filled_fields": 0 if from_issue else 3,
                     "issue_links": {
                         "linked": 0 if from_issue else 2,
                         "unmatched": 0 if from_issue else 1,
@@ -257,16 +258,21 @@ def test_provider_review_search_pagination_and_confirmation(
     ).to_be_visible()
     dialog.get_by_role("button", name="Back to matches", exact=True).click()
     dialog.get_by_role("button", name="Review Provider series 11", exact=True).click()
+    hero = page.get_by_test_id("series-detail-meta-grid")
+    if not from_issue:
+        hero.evaluate("node => node.prepend('Stale publisher')")
     dialog.get_by_role("button", name="Link this series", exact=True).click()
     expect(dialog).to_be_hidden()
     expect(button).to_be_focused()
     expect(card).to_contain_text("Metron 11")
-    expect(card.get_by_role("status")).to_contain_text("Use Refresh metadata")
     if from_issue:
+        expect(card.get_by_role("status")).to_contain_text("Use Refresh metadata")
         expect(card.get_by_role("status")).to_contain_text("could not check the issue catalog")
     else:
+        expect(card.get_by_role("status")).to_contain_text("Filled 3 missing library fields")
         expect(card.get_by_role("status")).to_contain_text("Linked 2 existing issues")
         expect(card.get_by_role("status")).to_contain_text("#13A")
+        expect(hero).not_to_contain_text("Stale publisher")
     expect(card.get_by_role("status")).not_to_contain_text("issue matches are unchanged")
     assert card.evaluate("node => node.keepThisCard")
     assert all("external_id" not in item for item in attempts)

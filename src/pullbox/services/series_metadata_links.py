@@ -299,10 +299,27 @@ async def confirm_series_and_issues(
         session, series_id, body, user_id=user_id, gcd_api_enabled=gcd_api_enabled
     )
     summary = None
+    filled = 0
+    fill_skipped = False
     if not receipt.replayed and check is not None:
-        summary = await link_existing_issues(session, series_id, check)
+        from pullbox.services.metadata_enrichment import fill_linked_metadata
+
+        summary, matches = await link_existing_issues(session, series_id, check)
+        if not summary.unavailable and check.catalog is not None:
+            try:
+                async with metadata_write_scope(session):
+                    filled = await fill_linked_metadata(
+                        session, series_id, check.catalog.series, matches
+                    )
+            except ValueError:
+                # A stale baseline must not discard confirmed links or leave a partial fill.
+                fill_skipped = True
     return SeriesLinkReceipt(
-        event_id=receipt.event_id, replayed=receipt.replayed, issue_links=summary
+        event_id=receipt.event_id,
+        replayed=receipt.replayed,
+        issue_links=summary,
+        filled_fields=filled,
+        fill_skipped=fill_skipped,
     )
 
 
@@ -331,10 +348,9 @@ async def confirm_series_link(
         registry = MetadataSourceRegistry(runtime, gcd_api_enabled=gcd_api_enabled)
         additions = saved_links(source, evidence)
         changed = digest != _revision(current, source, body.source_revision, claims)
-        if (
-            registry.runtime[source].policy.revision != body.source_revision
-            or registry._unavailable(source, capability=SourceCapability.SERIES_DETAILS)
-            or (changed and not additions)
+        revision = registry.runtime[source].policy.revision
+        if revision != body.source_revision or registry._unavailable(
+            source, capability=SourceCapability.SERIES_DETAILS
         ):
             raise ValueError("The series or source settings changed. Search again before linking.")
         receipt = await apply_identity_review(
@@ -346,6 +362,7 @@ async def confirm_series_link(
             fingerprint=body.fingerprint,
             review_revision=body.review_revision,
             actor_user_id=user_id,
+            # A previous confirmation can itself have filled a publisher or year.
             replay_only=changed,
         )
         if additions and not receipt.replayed:
