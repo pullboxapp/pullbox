@@ -190,6 +190,15 @@ class GcdLocalSource:
     async def check(self) -> None:
         await self._read(lambda db: rows(db, series_query().limit(1)))
 
+    async def verified_cover_brand(
+        self, series_id: str, issue_id: str, brand: str, publisher: str
+    ) -> bool:
+        from pullbox.providers.metadata.gcd_publication_details import verified_cover_brand
+
+        return await self._read(
+            lambda db: verified_cover_brand(db, series_id, issue_id, brand, publisher)
+        )
+
     async def one_shot_issue(self, series_id: str, year: int) -> tuple[str, str] | None:
         """Require explicit one-shot format and one canonical issue in the linked volume."""
         return await self._standalone_issue(series_id, year, require_one_shot=True)

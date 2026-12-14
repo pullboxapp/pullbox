@@ -167,7 +167,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       draft.source = changed ? "library" : "unchanged";
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
-    seriesChoices: {}, additionalOpen: false, showIds: false,
+    seriesChoices: {}, additionalOpen: false, showIds: false, removePublisherId: false,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
@@ -175,6 +175,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.file = null; this.fileBusy = false; this.fileError = ""; this.mode = managed && sync.comics ? "file" : "library";
       this.preview = null; this.review = null;
       this.seriesChoices = {};
+      this.removePublisherId = false;
       this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
     },
     dismiss() { this.dismissEditor(); },
@@ -342,6 +343,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     canApply() {
       if (this.busy || this.choicesDirty || !this.preview?.ready || !this.preview.editor_changed || !this.review) return false;
+      if (this.preview.publisher_id_removal && !this.removePublisherId) return false;
       if (this.review.correct_provider_id) return !this.hasUnsavedChanges() && this.sameFile(this.preview);
       try { return JSON.stringify(this.payload()) === JSON.stringify(this.review); }
       catch { return false; }
@@ -584,8 +586,9 @@ function issueLibraryEditor(id, managed, sync = {}) {
           this.error = "Your edits changed during the file check. Save again to check the latest values.";
           return;
         }
+        this.removePublisherId = false;
         this.preview = data; this.review = body; this.choicesDirty = false;
-        if (!body.sync_file && !body.series_choices && !this.projectingBarcode() && !this.hasExtraChanges() && !data.rating_confirmation && data.editor_direct_save === true && data.ready && data.editor_changed
+        if (!body.sync_file && !body.series_choices && !this.projectingBarcode() && !this.hasExtraChanges() && !data.rating_confirmation && !data.publisher_id_removal && data.editor_direct_save === true && data.ready && data.editor_changed
             && this.file?.ready && !data.converts_to_cbz && this.sameFile(data)
             && !this.file.conflicts?.length && !data.conflicts?.length) {
           this.submitFile();
@@ -606,6 +609,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (!this.canApply()) return;
       if (this.preview.rating_confirmation)
         this.review = {...this.review, confirmed_rating: this.preview.rating_confirmation};
+      if (this.preview.publisher_id_removal)
+        this.review = {...this.review, confirmed_publisher_id: this.preview.publisher_id_removal.id};
       this.submitFile();
     },
     submitFile() {

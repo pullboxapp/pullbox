@@ -408,9 +408,14 @@ class ManagedIssueReview(IssueMetadataEditorReview):
     ] = Field(default_factory=dict, exclude_if=lambda v: not v)
     sync_file: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     correct_provider_id: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    confirmed_publisher_id: str | None = Field(
+        default=None, pattern=r"^[1-9][0-9]{0,18}$", exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def validate_scope(self) -> Self:
+        if self.confirmed_publisher_id and "series.publisher" not in self.series_choices:
+            raise ValueError("Choose the publisher before confirming a publisher ID removal.")
         if self.correct_provider_id and (
             not self.sync_file
             or self.series_choices

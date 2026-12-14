@@ -70,7 +70,19 @@ class ProviderIdDifference(BaseModel):
     correctable: bool = False
 
 
+class PublisherIdRemoval(BaseModel):
+    """A server-derived change to one MetronInfo publisher, never a provider link."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    brand: str = Field(min_length=1, max_length=255)
+    publisher: str = Field(min_length=1, max_length=255)
+
+
 class FileMetadataPreview(BaseModel):
+    publisher_id_removal: PublisherIdRemoval | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     provider_ids: list[ProviderIdDifference] = Field(
         default_factory=list, exclude_if=lambda v: not v
     )

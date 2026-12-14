@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pullbox.core.file_safety import FileSafetyError
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
-from pullbox.schemas.issue_file_metadata import SharedXmlChoices
+from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
@@ -56,6 +56,7 @@ class _StagingRequest(BaseModel):
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset()
     legacy_artist_projection: bool = Field(default=False, strict=True)
     verified_series_title: str | None = Field(default=None, min_length=1, max_length=500)
+    publisher_id_removal: PublisherIdRemoval | None = None
     expected_file_pages: int | None = Field(default=None, gt=0, strict=True)
     propagation_fields: frozenset[str] | None = None
     identity_only: bool = Field(default=False, strict=True)
@@ -107,6 +108,7 @@ async def stage_cbz_metadata_interruptible(
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     legacy_artist_projection: bool = False,
     verified_series_title: str | None = None,
+    publisher_id_removal: PublisherIdRemoval | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
     identity_only: bool = False,
@@ -140,6 +142,7 @@ async def stage_cbz_metadata_interruptible(
         reviewed_xml_fields=reviewed_xml_fields,
         legacy_artist_projection=legacy_artist_projection,
         verified_series_title=verified_series_title,
+        publisher_id_removal=publisher_id_removal,
         expected_file_pages=expected_file_pages,
         propagation_fields=propagation_fields,
         identity_only=identity_only,
@@ -283,6 +286,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             reviewed_xml_fields=request.reviewed_xml_fields,
             legacy_artist_projection=request.legacy_artist_projection,
             verified_series_title=request.verified_series_title,
+            publisher_id_removal=request.publisher_id_removal,
             expected_file_pages=request.expected_file_pages,
             propagation_fields=request.propagation_fields,
             identity_only=request.identity_only,

@@ -138,6 +138,17 @@
       <template x-if="screen === 'preview'"><div class="space-y-4">
         <h3 class="{{ label_type }} break-all" x-text="preview?.file_name"></h3>
         <p class="text-sm text-pb-warning" x-show="preview?.converts_to_cbz">This managed file will be converted to CBZ with both reconciled XML files. Its original is saved in your configured library trash directory.</p>
+        <template x-if="preview?.publisher_id_removal">
+          <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-2">
+            <legend class="px-1 text-sm font-medium text-pb-warning">Confirm publisher ID removal</legend>
+            <p class="{{ helper_type }}" x-text="preview.publisher_id_removal.publisher + ' will be the publisher in both XML files. GCD Local lists ' + preview.publisher_id_removal.brand + ' as a cover brand. Its publisher ID cannot be transferred.'"></p>
+            <label class="flex items-start gap-2 cursor-pointer {{ label_type }}">
+              <input type="checkbox" class="checkbox-pb shrink-0" x-model="removePublisherId" :disabled="busy">
+              <span x-text="'Remove ' + preview.publisher_id_removal.brand + ' publisher ID ' + preview.publisher_id_removal.id + ' from MetronInfo.xml'"></span>
+            </label>
+            <p class="{{ helper_type }}">The linked series and issue IDs will not change.</p>
+          </fieldset>
+        </template>
         <template x-if="preview?.rating_confirmation">
           <div class="space-y-2 text-sm text-pb-text rounded-lg border border-pb-border p-4">
             <p class="text-pb-warning">MetronInfo uses Adult for sexual content, not just an age limit. Confirm that both ratings fit this issue, or go back and choose Keep changes in library only.</p>

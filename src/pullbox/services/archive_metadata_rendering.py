@@ -36,7 +36,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import metron_credit_roles, validate_metroninfo_xml
-from pullbox.schemas.issue_file_metadata import SharedXmlChoices
+from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import comicinfo_arcs
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS
@@ -107,6 +107,7 @@ def render_archive_metadata(
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
     identity_only: bool = False,
+    publisher_id_removal: PublisherIdRemoval | None = None,
 ) -> RenderedArchiveMetadata:
     """Render both documents from bound snapshots; this is not write permission.
 
@@ -189,6 +190,21 @@ def render_archive_metadata(
     keep_stories = issue.independent_story_titles or bool(
         native.metron and native.metron.stories and native.issue.title is None
     )
+    if publisher_id_removal is not None:
+        from pullbox.services.archive_series_metadata import verified_metron_pair
+
+        publisher = mi.find("Publisher")
+        if (
+            publisher is None
+            or publisher.get("id") != publisher_id_removal.id
+            or publisher.findtext("Name") != publisher_id_removal.brand
+            or series.values.publisher != publisher_id_removal.publisher
+            or series.values.publisher == publisher_id_removal.brand
+            or not any(o.field == "publisher" and o.user_override for o in series.origins)
+            or not verified_metron_pair(series.identities, issue.identities, archive)
+        ):
+            raise ArchiveMetadataRenderError("approval_changed")
+        del publisher.attrib["id"]
     _render_core(series, issue, ci, mi, keep_stories=keep_stories)
     _render_ids(series, issue, ci, mi, primary)
     protected = {o.field for o in issue.origins if o.user_override}

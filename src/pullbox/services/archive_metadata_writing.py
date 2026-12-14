@@ -23,7 +23,7 @@ from pullbox.core.file_safety import (
 from pullbox.core.metadata_archive_source import MetadataArchiveSource, open_metadata_archive
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
-from pullbox.schemas.issue_file_metadata import SharedXmlChoices
+from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
 from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import (
@@ -62,6 +62,7 @@ def write_cbz_metadata(
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     legacy_artist_projection: bool = False,
     verified_series_title: str | None = None,
+    publisher_id_removal: PublisherIdRemoval | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
     identity_only: bool = False,
@@ -160,6 +161,7 @@ def write_cbz_metadata(
                 reviewed_xml_fields=reviewed_xml_fields,
                 propagation_fields=propagation_fields,
                 identity_only=identity_only,
+                publisher_id_removal=publisher_id_removal,
             )
             outputs = {"ComicInfo.xml": pair.comicinfo, "MetronInfo.xml": pair.metroninfo}
             members = [entry for entry in entries if not _metadata_member(entry)]

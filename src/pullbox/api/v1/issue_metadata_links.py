@@ -340,6 +340,9 @@ async def editor_write(
             raise HTTPException(
                 409, "Review and confirm the proposed adult ratings before writing."
             )
+        removal = prepared.preview.publisher_id_removal
+        if (removal.id if removal else None) != review.confirmed_publisher_id:
+            raise HTTPException(409, "Review and confirm the publisher ID removal before writing.")
         await ensure_no_active_import_file_mutation(session)
         manager = _get_manager()
         job = await manager.create_job(

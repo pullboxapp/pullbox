@@ -1320,6 +1320,72 @@ def test_closing_during_issue_file_check_cannot_submit_the_edit(authed_page, see
     assert not writes
 
 
+def test_publisher_id_removal_requires_a_fresh_confirmation(authed_page, seeded_server):
+    page = authed_page
+    writes = []
+
+    def preview(route):
+        selected = route.request.post_data_json.get("series_choices", {}).get("series.publisher")
+        route.fulfill(
+            json={
+                "file_id": 1,
+                "file_name": "Example.cbz",
+                "editor_file_revision": "a" * 64,
+                "review_key": "b" * 64,
+                "ready": bool(selected),
+                "editor_changed": bool(selected),
+                "editor_fields": [],
+                "changes": [],
+                "unchanged": False,
+                "publisher_id_removal": {"id": "18", "brand": "Skybound", "publisher": "Image"}
+                if selected
+                else None,
+                "conflicts": [
+                    {
+                        "key": "series.publisher",
+                        "label": "Series publisher",
+                        "selected": selected,
+                        "options": [
+                            {"source": "library", "value": "Image"},
+                            {"source": "MetronInfo.xml", "value": "Skybound"},
+                        ],
+                    }
+                ],
+            }
+        )
+
+    def write(route):
+        writes.append(route.request.post_data_json)
+        route.fulfill(status=202, json={"job_id": "publisher", "state": "QUEUED"})
+
+    page.route("**/issues/1/metadata-editor/preview", preview)
+    page.route("**/issues/1/metadata-editor/write", write)
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_role("radio", name="Library Image").check()
+    save = dialog.get_by_role("button", name="Preview file changes")
+    save.click()
+    apply = dialog.get_by_role("button", name="Apply selected changes")
+    confirmation = dialog.get_by_role("checkbox", name="Remove Skybound publisher ID 18")
+    expect(apply).to_be_disabled()
+    expect(dialog.get_by_text("Image will be the publisher", exact=False)).to_be_visible()
+    confirmation.check()
+    expect(apply).to_be_enabled()
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    save.click()
+    expect(confirmation).not_to_be_checked()
+    expect(apply).to_be_disabled()
+    assert not writes
+    confirmation.check()
+    assert_no_axe_violations(
+        page, name="publisher-removal", include=['[aria-labelledby="issue-editor-title"]']
+    )
+    with page.expect_response("**/metadata-editor/write"):
+        apply.click()
+    assert writes[0]["confirmed_publisher_id"] == "18"
+
+
 def test_issue_editor_reviews_series_and_issue_together(authed_page, seeded_server):
     page = authed_page
     errors, writes = [], []

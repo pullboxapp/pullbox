@@ -50,8 +50,21 @@ editing one issue does not assign its volume to the series.
 
 For a library publisher of Image, synchronization can use Image Comics in
 both documents when that exact name and publisher ID 4 are already present
-in the verified Metron document. Skybound is a separate publisher identity
-and still requires review. This does not rename the library publisher.
+in the verified Metron document. This does not rename the library publisher.
+
+**Publisher IDs.** Skybound is not an alias for Image. If the embedded Metron
+series and issue match their verified links and GCD Local confirms the exact
+linked issue's Skybound cover brand belongs to Image, the Issue editor offers
+Image as the publisher for both XML files. Review the preview and explicitly
+confirm removal of Skybound's publisher ID from MetronInfo.xml. Back clears
+the confirmation. Keeping Skybound retains its ID. Neither choice changes
+the shared series, provider links or other comics. A cover brand does not
+create an imprint. An existing imprint is reconciled separately.
+
+Automatic synchronization cannot remove or reassign a publisher ID. The
+write endpoint and queued job both recheck the approved preview, the exact
+ID and the local catalog evidence. Missing or conflicting evidence blocks
+removal. Pullbox does not guess a replacement ID.
 
 For cover dates, Pullbox checks the linked Comic Vine and Metron records
 without making a network request. Both must agree on the store date and

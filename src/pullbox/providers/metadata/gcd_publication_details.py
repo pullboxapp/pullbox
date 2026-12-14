@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import case, column, func, select, table
+from sqlalchemy import case, column, func, select, table, true
 
 from pullbox.core.issue_notes import safe_notes_prose
-from pullbox.providers.metadata.gcd_local_database import SERIES, optional_profile, rows
+from pullbox.providers.metadata.gcd_local_database import (
+    ISSUE,
+    PUBLISHER,
+    SERIES,
+    optional_profile,
+    rows,
+)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -17,6 +23,8 @@ if TYPE_CHECKING:
 _PUBLISHER = table("gcd_indicia_publisher", column("id"), column("name"), column("deleted"))
 _BRAND = table("gcd_brand", column("id"), column("name"), column("deleted"))
 _EMBLEM = table("gcd_issue_brand_emblem", column("id"), column("issue_id"), column("brand_id"))
+_GROUP_LINK = table("gcd_brand_emblem_group", column("brand_id"), column("brandgroup_id"))
+_GROUP = table("gcd_brand_group", *map(column, ("id", "name", "parent_id", "deleted")))
 _TYPE = table("django_content_type", column("id"), column("app_label"), column("model"))
 _ASSIGNMENT = table(
     "taggit_taggeditem",
@@ -28,6 +36,43 @@ _ASSIGNMENT = table(
 _TAG = table("taggit_tag", column("id"), column("name"))
 _COUNTRY = table("stddata_country", column("id"), column("code"))
 _PHYSICAL = ("color", "dimensions", "paper_stock", "binding")
+
+
+def verified_cover_brand(
+    db: sqlite3.Connection, series_id: str, issue_id: str, brand: str, publisher: str
+) -> bool:
+    """Require the exact issue's emblem group, not a substring of its artwork label."""
+    if not optional_profile(db, (_EMBLEM, _BRAND, _GROUP_LINK, _GROUP)):
+        return False
+    i, s, p = ISSUE.c, SERIES.c, PUBLISHER.c
+    e, b, link, group = _EMBLEM.c, _BRAND.c, _GROUP_LINK.c, _GROUP.c
+    columns = {r[0] for r in db.execute("SELECT name FROM pragma_table_info('gcd_issue')")}
+    found = rows(
+        db,
+        select(group.parent_id, p.id)
+        .select_from(
+            ISSUE.join(SERIES, s.id == i.series_id)
+            .join(PUBLISHER, p.id == s.publisher_id)
+            .join(_EMBLEM, e.issue_id == i.id)
+            .join(_BRAND, b.id == e.brand_id)
+            .join(_GROUP_LINK, link.brand_id == b.id)
+            .join(_GROUP, group.id == link.brandgroup_id)
+        )
+        .where(
+            i.id == issue_id,
+            s.id == series_id,
+            p.name == publisher,
+            group.name == brand,
+            i.deleted == 0,
+            s.deleted == 0,
+            p.deleted == 0,
+            b.deleted == 0,
+            group.deleted == 0,
+            column("no_brand") == 0 if "no_brand" in columns else true(),
+        )
+        .limit(2),
+    )
+    return len(found) == 1 and found[0][0] == found[0][1]
 
 
 def _name(value: object) -> str | None:

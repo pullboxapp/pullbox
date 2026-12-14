@@ -36,6 +36,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataChoices,
     FileMetadataConflict,
     FileMetadataPreview,
+    PublisherIdRemoval,
     SharedXmlChoices,
 )
 from pullbox.schemas.issue_metadata_editor import (
@@ -306,6 +307,12 @@ def file_metadata_error(exc: BaseException) -> str:
             "in the series editor, or choose Clear value for Imprint in the issue editor. "
             "Then update the preview. The file was left unchanged."
         )
+    if code == "resource_metadata_change" and getattr(exc, "field", "") == "publisher":
+        return (
+            "The MetronInfo.xml publisher ID belongs to a different publisher. "
+            "Keep the embedded publisher or check the issue's Metron and GCD links and "
+            "the GCD Local catalog, then reopen the editor. The file was left unchanged."
+        )
     if getattr(exc, "field", "") == "credits":
         if code == "resource_metadata_change":
             return (
@@ -522,6 +529,8 @@ async def prepare_file_metadata(
                     raise ArchiveMetadataRenderError("approval_changed")
                 else:
                     count_review = differs
+        archive = None
+        publisher_change = None
         if propagation_fields is not None:
             from pullbox.services.series_metadata_propagation_preview import prepare_projection
             from pullbox.services.series_metadata_propagation_rendering import (
@@ -543,12 +552,27 @@ async def prepare_file_metadata(
                 await revalidate_archive_metadata_binding(session, binding)
                 raise
         else:
+            archive = await asyncio.to_thread(
+                reconcile_archive_metadata,
+                files,
+                story_baseline=binding.metadata.issues[0].baseline,
+                import_credits=binding.metadata.issues[0].values.credits,
+                reviewing_stories=editor is not None
+                and "story_titles" in editor.reviewed_xml_fields,
+            )
+            if managed and not isinstance(editor, RefreshedIssueReview):
+                from pullbox.services.publisher_id_review import verified_publisher_change
+
+                publisher_change = await verified_publisher_change(
+                    session, binding.metadata, archive
+                )
             prepared = await asyncio.to_thread(
                 _prepare,
                 target,
-                files,
+                archive,
                 choices or {},
                 editor,
+                publisher_change=publisher_change,
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
             )
@@ -575,13 +599,14 @@ async def prepare_file_metadata(
         ):
             verified_title, from_import = await inspect_title(session, target, files)
         # Rebuild a blocked preview once, with both independently checked corrections.
-        if paired_date or (verified_title and title_conflict):
+        if archive is not None and (paired_date or (verified_title and title_conflict)):
             prepared = await asyncio.to_thread(
                 _prepare,
                 target,
-                replace(files, verified_series_title=verified_title),
+                replace(archive, files=replace(files, verified_series_title=verified_title)),
                 choices or {},
                 editor,
+                publisher_change=publisher_change,
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
                 paired_date=paired_date,
@@ -718,6 +743,7 @@ def review_metadata_pair(
     editor: IssueMetadataEditorReview | None,
     *,
     managed_editor: bool = False,
+    publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
     corrections: frozenset[str] = frozenset(),
 ) -> tuple[
@@ -872,6 +898,7 @@ def review_metadata_pair(
             previous_issue=metadata.issues[0].baseline,
             shared_choices=shared_choices,
             reviewed_xml_fields=reviewed_xml_fields,
+            publisher_id_removal=publisher_id_removal,
         )
     except ArchiveMetadataRenderError as exc:
         # A proposed credit can be corrected; never admit unsafe or invalid source XML.
@@ -1103,15 +1130,17 @@ def preview_xml_changes(
 
 def _prepare(
     target: ArchiveMetadataTarget,
-    files: ArchiveMetadataFiles,
+    archive: ArchiveMetadataReconciliation,
     choices: FileMetadataChoices,
     editor: IssueMetadataEditorReview | None = None,
     *,
     previous_count: int | None = None,
     automatic_pair: bool = False,
     paired_date: bool = False,
+    publisher_change: PublisherIdRemoval | None = None,
 ) -> PreparedFileMetadata:
     binding = target.binding
+    files = archive.files
     managed = editor if isinstance(editor, ManagedIssueReview) else None
     if managed and managed.series_choices:
         if choices:
@@ -1120,12 +1149,14 @@ def _prepare(
     if previous_count is not None:
         choices = {**choices, "series.issue_count": "library"}
     converts = target.path.suffix.casefold() in {".cbr", ".cb7", ".pdf"}
-    archive = reconcile_archive_metadata(
-        files,
-        story_baseline=binding.metadata.issues[0].baseline,
-        import_credits=binding.metadata.issues[0].values.credits,
-        reviewing_stories=editor is not None and "story_titles" in editor.reviewed_xml_fields,
-    )
+    removal = None
+    if publisher_change and managed and managed.file_revision:
+        source = managed.series_choices.get("series.publisher")
+        if source == "library" or (
+            source == "ComicInfo.xml"
+            and archive.comicinfo.series.publisher == publisher_change.publisher
+        ):
+            removal = publisher_change
     normalize_format = "series.series_type" not in choices and equivalent_standard_format(
         binding.metadata,
         archive.comicinfo.series.series_type,
@@ -1169,6 +1200,7 @@ def _prepare(
             choices,
             editor,
             managed_editor=True,
+            publisher_id_removal=removal,
             corrections=corrections,
             fill_rating=not converts and (suggest or (automatic_pair and editor is None)),
         )
@@ -1181,6 +1213,10 @@ def _prepare(
         from pullbox.services.issue_sync_choices import suggest_sync_choices
 
         suggest_sync_choices(conflicts, editor_fields, binding.metadata.issues[0].overrides)
+    if managed and managed.library_revision:
+        from pullbox.services.publisher_id_review import describe_publisher_choices
+
+        describe_publisher_choices(conflicts, archive, publisher_change)
     evidence = TypeAdapter(ArchiveMetadataTarget).dump_json(target)
     # Compare the same input at open and save, independently of the edited output.
     revision = None
@@ -1196,7 +1232,9 @@ def _prepare(
     if editor is not None:
         # Confirmation authorizes the already-bound output; it cannot change that output.
         evidence += json.dumps(
-            editor.model_dump(exclude={"confirmed_rating"}), sort_keys=True, separators=(",", ":")
+            editor.model_dump(exclude={"confirmed_rating", "confirmed_publisher_id"}),
+            sort_keys=True,
+            separators=(",", ":"),
         ).encode()
     if rendered is None:
         return PreparedFileMetadata(
@@ -1272,9 +1310,11 @@ def _prepare(
             changes=changes[:200],
             editor_file_revision=revision,
             rating_confirmation="Adults Only" if confirm_adult else None,
+            publisher_id_removal=removal,
             editor_direct_save=(
                 canonical_names
                 and not confirm_adult
+                and not removal
                 and not conflicts
                 and not choices
                 and _only_requested_changes(effective, editor_fields, changes)
@@ -1396,6 +1436,10 @@ async def write_file_metadata(
         raise ArchivePublicationError("approval_changed")
     if prepared.preview.rating_confirmation != (editor.confirmed_rating if editor else None):
         raise ArchivePublicationError("approval_changed")
+    removal = prepared.preview.publisher_id_removal
+    confirmed = editor.confirmed_publisher_id if isinstance(editor, ManagedIssueReview) else None
+    if (removal.id if removal else None) != confirmed:
+        raise ArchivePublicationError("approval_changed")
     editor = prepared.effective_editor
     if prepared.preview.unchanged:
         if editor and editor.edits:
@@ -1424,6 +1468,7 @@ async def write_file_metadata(
             reviewed_xml_fields=editor.reviewed_xml_fields if editor else frozenset(),
             legacy_artist_projection=prepared.legacy_artist_projection,
             verified_series_title=prepared.verified_series_title,
+            publisher_id_removal=removal,
             expected_file_pages=prepared.preview.file_page_count,
             propagation_fields=propagation_fields,
             identity_only=identity_only,
