@@ -565,6 +565,17 @@ edit files or initiate acquisitions from these references.
 
 ### M7 utility contract
 
+First checkpoint: **Utilities > Library Records > Enrich library metadata** is a
+read-only preview for one explicitly selected series. It inspects the series
+and up to 25 of its library issues per page, using only verified links to
+enabled Comic Vine Local and GCD Local catalogs in configured field priority.
+It checks descriptive fields (including dates, catalog page counts, creator
+credits and GCD content ratings), not identity, artwork, lifecycle or catalog
+membership. Existing values, locks and intentional clears are not suggestions.
+It never fetches remote data or promotes editor-only comparisons. No job or
+write is created. Additional scopes, source selection and resumable application
+remain separate checkpoints; a preview is not proof for a later write.
+
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly
 local/cached data. Estimate work from local information before starting. Reuse

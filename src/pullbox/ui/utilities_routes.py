@@ -1,5 +1,6 @@
 """Utilities UI routes and tab partials."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -12,15 +13,18 @@ from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
 from pullbox.config import get_settings
+from pullbox.core.exceptions import NotFoundError
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
+from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
+from pullbox.services.metadata_enrichment import PAGE_SIZE, preview_series_enrichment
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 page_router = APIRouter()
 htmx_router = APIRouter()
 
-_UTILITY_TOOL_COUNT = 7
+_UTILITY_TOOL_COUNT = 8
 _UTILITY_HISTORY_PER_PAGE = 25
 _UTILITY_HISTORY_TERMINAL_STATES = (
     JobState.COMPLETED,
@@ -720,6 +724,69 @@ async def utilities_export(
                 "file": {"all": total_files},
             },
         ),
+    )
+
+
+@page_router.get("/utilities/enrich-metadata", response_class=HTMLResponse, include_in_schema=False)
+async def utilities_enrichment(
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    q: str = Query("", max_length=500),
+    series_id: int | None = Query(None, gt=0, le=2**63 - 1),
+    page: int = Query(1, ge=1, le=2**31 - 1),
+) -> Response:
+    """Search library titles first; only an explicit series selection reads catalogs."""
+    query = q.strip()
+    matches = []
+    preview = None
+    error = None
+    status = 200
+    if series_id is not None:
+        # The preview releases its read transaction before consulting local catalogs.
+        if user in session:
+            session.expunge(user)
+        try:
+            async with asyncio.timeout(15):
+                preview = await preview_series_enrichment(session, series_id, page)
+        except NotFoundError:
+            status = 404
+            error = "This series is no longer in your library. Search for another series."
+        except ValueError:
+            error = "Could not verify this selection. Check the series and its links, then retry."
+        except TimeoutError:
+            error = "The local catalogs took too long to respond. Nothing changed. Try again."
+    elif query:
+        matches = list(
+            await session.execute(
+                select(
+                    Series.id, Series.title, Series.year_start, Publisher.name.label("publisher")
+                )
+                .outerjoin(Publisher, Publisher.id == Series.publisher_id)
+                .where(Series.title.icontains(query, autoescape=True))
+                .order_by(Series.title, Series.year_start, Series.id)
+                .offset((page - 1) * PAGE_SIZE)
+                .limit(PAGE_SIZE + 1)
+            )
+        )
+    return _templates().TemplateResponse(
+        request,
+        "pages/utilities_enrichment.html",
+        _ctx(
+            request,
+            user,
+            query=query,
+            series_id=series_id,
+            matches=matches[:PAGE_SIZE],
+            preview=preview,
+            error=error,
+            page=page,
+            page_size=PAGE_SIZE,
+            has_next=page * PAGE_SIZE < preview.issue_count
+            if preview
+            else len(matches) > PAGE_SIZE,
+        ),
+        status_code=status,
     )
 
 

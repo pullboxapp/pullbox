@@ -1,0 +1,299 @@
+"""Read-only, exact-link previews on the Utilities page."""
+
+import asyncio
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import event
+
+from pullbox.core.metadata_identity import (
+    IdentityEvidenceKind,
+    IdentityNamespace,
+    MetadataEntityKind,
+    MetadataSource,
+)
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models import Issue, Series
+from pullbox.models.metadata_baseline import IssueMetadataBaseline
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.providers.metadata.sources import ComicVineLocalSource
+from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, MetadataValues
+from pullbox.schemas.metadata_sources import (
+    MetadataDomain,
+    MetadataFetch,
+    ProviderIssueRead,
+    ProviderSeriesRead,
+    SourceStatus,
+)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+pytest_plugins = ["conftest_security"]
+
+URL = "/utilities/enrich-metadata"
+LINK = dict(
+    identity_namespace=IdentityNamespace.COMICVINE,
+    verification_state=IdentityVerificationState.VERIFIED,
+    evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
+)
+LOCAL = dict(source=MetadataSource.COMICVINE_LOCAL, identity_namespace=IdentityNamespace.COMICVINE)
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    calls = []
+
+    async def series(self, identifier, *, validator=None):
+        calls.append(("series", identifier))
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderSeriesRead(
+                **LOCAL,
+                external_id=identifier,
+                title="Replacement title",
+                description="Catalog overview",
+            ),
+        )
+
+    async def issue(self, identifier, *, validator=None):
+        calls.append(("issue", identifier))
+        if identifier == "106":
+            from pullbox.services.metadata_discovery import MetadataSourceError
+
+            raise MetadataSourceError(SourceStatus.UNAVAILABLE)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                **LOCAL,
+                external_id=identifier,
+                series_external_id="99" if identifier == "103" else "42",
+                issue_number_text="6" if identifier == "104" else str(int(identifier) - 100),
+                title=f"Catalog title {identifier}",
+                description="Catalog summary",
+                page_count=37,
+                content_rating="Not eligible from Comic Vine",
+            ),
+        )
+
+    monkeypatch.setattr(ComicVineLocalSource, "series", series)
+    monkeypatch.setattr(ComicVineLocalSource, "issue", issue)
+    return calls
+
+
+async def seed(factory, count=1):
+    async with factory.begin() as session:
+        series = Series(title="Gap Finder", sort_title="Gap Finder", year_start=2010)
+        session.add(series)
+        await session.flush()
+        session.add(SeriesExternalIdentity(series_id=series.id, external_id="42", **LINK))
+        for number in range(1, count + 1):
+            issue = Issue(series_id=series.id, issue_number=number, issue_number_text=str(number))
+            session.add(issue)
+            await session.flush()
+            claim = IssueExternalIdentity(issue_id=issue.id, external_id=str(number + 100), **LINK)
+            session.add(claim)
+            if number == 2:
+                claim.verification_state = IdentityVerificationState.STALE
+            if number == 1:
+                issue.title = "Already set"
+            if number == 5:
+                issue.page_count = 0
+                snapshot = MetadataSnapshot(
+                    identities=(),
+                    entity_kind=MetadataEntityKind.ISSUE,
+                    values=MetadataValues(
+                        issue_number_text="5", description="Manually cleared", page_count=0
+                    ),
+                    origins=tuple(
+                        FieldOrigin(
+                            field=key,
+                            domain=MetadataDomain.CORE,
+                            observed_at=datetime.now(UTC),
+                            user_override=key == "title",
+                            provider_managed=key != "title",
+                        )
+                        for key in (
+                            "title",
+                            "store_date",
+                            "cover_date",
+                            "credits",
+                            "content_rating",
+                        )
+                    ),
+                )
+                session.add(
+                    IssueMetadataBaseline(
+                        issue_id=issue.id, revision=1, snapshot_json=snapshot.model_dump_json()
+                    )
+                )
+        return series.id
+
+
+async def test_search_only_reads_the_library_and_requires_a_selection(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db)
+    async with sec_db.begin() as session:
+        session.add(Series(title="Gap Finder", sort_title="Gap Finder", year_start=2026))
+    overview = await authenticated_client.get("/utilities")
+    assert f'href="{URL}"' in overview.text
+    results = await authenticated_client.get(URL, params={"q": "Gap Finder"})
+    assert results.status_code == 200
+    assert "2010" in results.text and "2026" in results.text
+    assert f"series_id={sid}" in results.text
+    assert "No series found" in (await authenticated_client.get(URL, params={"q": "%"})).text
+    assert catalog == []
+
+
+async def test_preview_only_proposes_verified_missing_fields_and_does_not_write(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db, 6)
+    statements = []
+    event.listen(
+        sec_db.kw["bind"].sync_engine,
+        "before_cursor_execute",
+        lambda conn, cursor, sql, *args: statements.append(sql),
+    )
+    response = await authenticated_client.get(URL, params={"series_id": sid})
+    assert response.status_code == 200
+    assert sorted(catalog) == [("issue", str(n)) for n in (101, 103, 104, 106)] + [("series", "42")]
+    assert "Catalog overview" in response.text and "ComicVine Local" in response.text
+    assert response.text.count("Catalog summary") == 1
+    assert response.text.count(">37<") == 1
+    assert "Replacement title" not in response.text
+    assert "Catalog title" not in response.text and "Not eligible" not in response.text
+    assert "No verified" in response.text and "Review the provider" in response.text
+    assert "unavailable" in response.text
+    assert not any(
+        sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for sql in statements
+    )
+
+
+async def test_preview_does_not_infer_ownership_from_a_number_or_legacy_id(
+    authenticated_client, sec_db, catalog
+):
+    async with sec_db.begin() as session:
+        series = Series(title="Unlinked", sort_title="Unlinked", comicvine_id=42)
+        session.add(series)
+        await session.flush()
+        issue = Issue(series_id=series.id, issue_number=1, comicvine_id=101)
+        session.add(issue)
+        await session.flush()
+        session.add(IssueExternalIdentity(issue_id=issue.id, external_id="101", **LINK))
+    response = await authenticated_client.get(URL, params={"series_id": series.id})
+    assert response.status_code == 200 and "No verified" in response.text
+    assert "Catalog" not in response.text and catalog == []
+
+
+async def test_preview_bounds_work_and_handles_missing_series(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db, 26)
+    response = await authenticated_client.get(URL, params={"series_id": sid, "page": 2})
+    assert response.status_code == 200 and "Catalog title 126" in response.text
+    assert ("issue", "101") not in catalog
+    assert (await authenticated_client.get(URL, params={"series_id": sid + 1})).status_code == 404
+
+
+async def test_preview_leaves_a_catalog_slot_free_for_browsing(
+    authenticated_client, sec_db, catalog, monkeypatch
+):
+    sid = await seed(sec_db, 9)
+    active = peak = 0
+    original = ComicVineLocalSource.issue
+
+    async def read(self, *args, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0)
+            return await original(self, *args, **kwargs)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", read)
+    response = await authenticated_client.get(URL, params={"series_id": sid})
+    assert "Catalog title 109" in response.text
+    assert peak == 1
+
+
+@pytest.mark.parametrize(
+    "enabled,priority,winner",
+    [
+        (True, 1, "GCD description"),
+        (True, 100, "Catalog overview"),
+        (False, 1, "Catalog overview"),
+    ],
+)
+async def test_series_without_issues_uses_enabled_core_priority_only(
+    authenticated_client, sec_db, catalog, monkeypatch, enabled, priority, winner
+):
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Preview must not load API credentials")
+
+    monkeypatch.setattr("pullbox.services.metadata_sources.get_comicvine_api_key", forbidden)
+    path = "/catalog/gcd.db"
+    monkeypatch.setattr(
+        "pullbox.services.gcd_local_activation.active_snapshot",
+        AsyncMock(return_value=SimpleNamespace(path=path)),
+    )
+    read = AsyncMock(
+        return_value=MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderSeriesRead(
+                source=MetadataSource.GCD_LOCAL,
+                identity_namespace=IdentityNamespace.GCD,
+                external_id="500",
+                title="Other title",
+                description="GCD description",
+            ),
+        )
+    )
+    monkeypatch.setattr(GcdLocalSource, "series", read)
+    sid = await seed(sec_db, 0)
+    async with sec_db.begin() as session:
+        session.add(
+            SeriesExternalIdentity(
+                series_id=sid,
+                external_id="500",
+                **{**LINK, "identity_namespace": IdentityNamespace.GCD},
+            )
+        )
+        session.add(
+            MetadataSourceConfig(
+                source="gcd_local",
+                enabled=enabled,
+                priority=100,
+                domain_priorities={"core": priority},
+                settings={"database_path": path},
+            )
+        )
+    response = await authenticated_client.get(URL, params={"series_id": sid})
+    assert response.status_code == 200
+    assert "no library issues" in response.text and "1 suggested value" in response.text
+    assert winner in response.text
+    assert ("GCD description" in response.text) != ("Catalog overview" in response.text)
+    assert read.await_count == int(enabled)
+
+
+async def test_suggestions_precede_skipped_records_and_empty_results_explain_why(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db, 8)
+    response = await authenticated_client.get(URL, params={"series_id": sid})
+    assert response.text.index("Catalog title 108") < response.text.index("No verified")
+    async with sec_db.begin() as session:
+        session.add(MetadataSourceConfig(source="comicvine_local", enabled=False, priority=1))
+    catalog.clear()
+    response = await authenticated_client.get(URL, params={"series_id": sid})
+    assert "0 suggested values" in response.text
+    assert "disabled in Metadata settings" in response.text
+    assert 'aria-label="Metadata preview"' not in response.text
+    assert catalog == []

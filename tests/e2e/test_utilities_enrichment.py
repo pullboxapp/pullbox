@@ -1,0 +1,91 @@
+"""One selected series, local catalogs only, no run or apply action."""
+
+import asyncio
+import threading
+
+import pytest
+from playwright.sync_api import expect
+
+from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.database import get_session_factory
+from pullbox.models import Issue, Series
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.providers.metadata.sources import ComicVineLocalSource
+from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
+from tests.e2e.pages.utilities import UtilitiesPage
+
+pytestmark = pytest.mark.e2e
+
+
+async def _seed() -> None:
+    async with get_session_factory().begin() as session:
+        series = Series(title="Example & Friends", sort_title="Example", year_start=2009)
+        session.add(series)
+        await session.flush()
+        issue = Issue(series_id=series.id, issue_number=1)
+        session.add(issue)
+        await session.flush()
+        verified = dict(
+            identity_namespace=IdentityNamespace.COMICVINE,
+            verification_state=IdentityVerificationState.VERIFIED,
+            evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
+        )
+        session.add_all(
+            [
+                SeriesExternalIdentity(series_id=series.id, external_id="4001", **verified),
+                IssueExternalIdentity(issue_id=issue.id, external_id="4002", **verified),
+            ]
+        )
+
+
+@pytest.fixture(scope="module")
+def library(seeded_server):
+    seeded_server.run_on_server(_seed())
+    return seeded_server
+
+
+def test_preview_selected_series(authed_page, library, monkeypatch):
+    release = threading.Event()
+
+    async def fetch_series(self, identifier, *, validator=None):
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        await asyncio.to_thread(release.wait, 8)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id="4001",
+                issue_number_text="1",
+                title="First meeting",
+                page_count=32,
+            ),
+        )
+
+    monkeypatch.setattr(ComicVineLocalSource, "series", fetch_series)
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    UtilitiesPage(page, library).goto()
+    page.get_by_test_id("utilities-overview-card-enrich-metadata").click()
+    page.get_by_label("Series title", exact=True).fill("Example &")
+    page.get_by_role("button", name="Search", exact=True).click()
+    try:
+        page.get_by_role("link", name="Preview Example & Friends").focus()
+        page.keyboard.press("Enter")
+        expect(page.get_by_test_id("enrich-loading")).to_be_visible()
+    finally:
+        release.set()
+    table = page.get_by_role("table", name="Metadata preview")
+    expect(table).to_contain_text("First meeting")
+    expect(table).to_contain_text("ComicVine Local")
+    expect(page.get_by_test_id("utilities-enrichment-page")).to_contain_text("2 suggested values")
+    expect(page.get_by_role("button", name="Apply")).to_have_count(0)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("link", name="Change series").click()
+    expect(page.get_by_label("Series title", exact=True)).to_have_value("Example &")
+    expect(table).to_have_count(0)

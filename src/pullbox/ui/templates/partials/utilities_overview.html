@@ -89,7 +89,22 @@
 
   <section class="space-y-3">
     <p class="utilities-section-label">Library Records</p>
-    <div class="utilities-tool-grid utilities-tool-grid-wide">
+    <div class="utilities-tool-grid">
+      <a href="/utilities/enrich-metadata" data-testid="utilities-overview-card-enrich-metadata" class="utility-launch-card group">
+        <div class="utility-launch-header">
+          <div class="utility-launch-icon utility-launch-icon-interactive">
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4h16v5H4zM4 12h8M4 16h5M4 20h5m8-7v8m-4-4h8"/>
+            </svg>
+          </div>
+          <span class="utility-launch-arrow">{{ ui_icon("arrow", "h-4 w-4") }}</span>
+        </div>
+        <p class="utility-launch-title">Enrich library metadata</p>
+        <p class="utility-launch-copy">See which missing series and issue fields your linked local catalogs can fill.</p>
+        <div class="utility-launch-footer">
+          <span class="utility-launch-tag">Preview only</span>
+        </div>
+      </a>
       <a href="/utilities/db-check" data-testid="utilities-overview-card-db-check" class="utility-launch-card group">
         <div class="utility-launch-header">
           <div class="utility-launch-icon utility-launch-icon-warning">

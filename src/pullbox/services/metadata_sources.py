@@ -273,7 +273,10 @@ async def save_source_policy(
 
 
 async def load_source_runtime(
-    session: AsyncSession, *, gcd_api_enabled: bool
+    session: AsyncSession,
+    *,
+    gcd_api_enabled: bool,
+    sources: frozenset[MetadataSource] | None = None,
 ) -> list[SourceRuntime]:
     """Load configuration only. Disabled and flagged sources never decrypt secrets."""
     from pullbox.services.gcd_local_activation import active_snapshot
@@ -284,6 +287,8 @@ async def load_source_runtime(
     rows = {row.source: row for row in await session.scalars(select(MetadataSourceConfig))}
     result = []
     for policy in policies:
+        if sources is not None and policy.source not in sources:
+            continue
         status = policy.configuration_status
         if policy.source is MetadataSource.GCD_API_V2 and not gcd_api_enabled:
             status = SourceStatus.FEATURE_DISABLED
