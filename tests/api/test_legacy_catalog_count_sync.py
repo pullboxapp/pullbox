@@ -10,6 +10,7 @@ import pytest
 from defusedxml.ElementTree import fromstring
 from sqlalchemy import select
 
+from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.config import SystemConfig
@@ -37,7 +38,9 @@ pytest_plugins = ["conftest_security"]
 
 
 @asynccontextmanager
-async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=False, credits=""):
+async def legacy_copy(
+    factory, tmp_path, *, provisional=True, count=1, paired=False, credits="", number="50-X"
+):
     async with prepared(factory, tmp_path) as (path, _, plan):
         sid = plan.target.binding.metadata.series.local_id
         iid = plan.target.binding.metadata.issues[0].local_id
@@ -47,13 +50,13 @@ async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=Fa
             archive.writestr("page.jpg", b"page bytes")
             archive.writestr(
                 "ComicInfo.xml",
-                f"<ComicInfo><Number>50-X</Number><Count>{count}</Count>{credits}</ComicInfo>",
+                f"<ComicInfo><Number>{number}</Number><Count>{count}</Count>{credits}</ComicInfo>",
             )
             if paired:
                 archive.writestr(
                     "MetronInfo.xml",
                     "<MetronInfo><Series><Name>Example</Name><IssueCount>1</IssueCount>"
-                    "</Series><Number>50-X</Number></MetronInfo>",
+                    f"</Series><Number>{number}</Number></MetronInfo>",
                 )
         signature = build_managed_placement_signature(path)
         async with factory.begin() as session:
@@ -63,14 +66,16 @@ async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=Fa
             file.source_signature = signature
             file.naming_snapshot = {
                 "series": {"id": sid, "comicvine_id": 300, "library_root_id": file.library_root_id},
-                "issue": {"id": iid, "comicvine_id": old_id, "issue_number_text": "50-X"},
+                "issue": {"id": iid, "comicvine_id": old_id, "issue_number_text": number},
                 "target_path": str(path),
             }
             series = await session.get(Series, sid)
             series.comicvine_id = 300
             series.issue_catalog_state = IssueCatalogState.COMPLETE
             series.issue_count = 2
-            (await session.get(Issue, iid)).comicvine_id = 400
+            issue = await session.get(Issue, iid)
+            issue.comicvine_id = 400
+            issue.issue_number, issue.issue_number_text = parse_issue_number_text(number)
             claim = dict(
                 identity_namespace="comicvine",
                 verification_state="verified",
@@ -128,7 +133,7 @@ async def legacy_copy(factory, tmp_path, *, provisional=True, count=1, paired=Fa
                 file_path="/incoming/example.cbz",
                 file_name=path.name,
                 status="IMPORTED",
-                issue_number_raw="50-X",
+                issue_number_raw=number,
                 matched_issue_id=iid,
                 library_file_id=fid,
                 matched_issue_cv_id=old_id,

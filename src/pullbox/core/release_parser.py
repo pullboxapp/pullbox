@@ -162,6 +162,7 @@ _PROG_ISSUE_RE = re.compile(r"\bProg(?:ramme)?\.?\s*#?\s*(\d+(?:\.\d+)?)\b", re.
 
 # Bare four-digit issues are unambiguous only at the end of the stripped title.
 _LONG_POSITIONAL_ISSUE_RE = re.compile(r"(?<=\s)(\d{4}(?:\.\d+)?(?:-?[A-Za-z]+)?)\s*$")
+_ANNIVERSARY_ORDINAL_RE = re.compile(r"\b\d{2,3}(?:st|nd|rd|th)(?=\s+anniversary\b)", re.I)
 _RANGE_OR_COUNT_PREFIX_RE = re.compile(r"(?:\d\s*[-\u2013\u2014]|\bof)\s*$", re.IGNORECASE)
 _VOLUME_YEAR_RE = re.compile(r"\b(?:v|vol(?:ume)?\.?)\s*((?:19|20)\d{2})\b", re.IGNORECASE)
 
@@ -358,6 +359,12 @@ def issues_match(wanted: float, found: float | None, tolerance: float = 0.001) -
 # ---------------------------------------------------------------------------
 # Main parser
 # ---------------------------------------------------------------------------
+
+
+def anniversary_ordinal(title: str) -> str | None:
+    """Return the edition ordinal as it appeared in older filename issue signals."""
+    match = _ANNIVERSARY_ORDINAL_RE.search(title)
+    return match.group().upper() if match else None
 
 
 def parse_release_title(
@@ -871,12 +878,16 @@ def _extract_issue_number(
     # the series name and metadata (year/brackets)
     # Match a number preceded by space (or after series-name text)
     # but NOT part of an alphanumeric word like "D4VE2" or "Spider-Man 2099"
-    positional_matches = list(
-        re.finditer(
+    # "15th Anniversary" is part of the edition title, not variant #15TH.
+    # Keep looking for a real issue number on either side of it.
+    positional_matches = [
+        match
+        for match in re.finditer(
             r"(?<=\s)(\d{2,3}(?:\.\d+)?(?:-?[A-Za-z]+)?)(?=\s|$)",
             clean,
         )
-    )
+        if not _ANNIVERSARY_ORDINAL_RE.match(clean, match.start())
+    ]
     m = _select_positional_issue_match(positional_matches)
     if m:
         num_str = m.group(0)

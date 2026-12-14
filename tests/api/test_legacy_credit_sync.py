@@ -8,6 +8,8 @@ import pytest
 from defusedxml.ElementTree import fromstring
 from sqlalchemy import select
 
+from pullbox.core.library_file_ownership import build_managed_placement_signature
+from pullbox.models import LibraryFile, Series
 from pullbox.models.creator import Creator, IssueCreator
 from pullbox.models.import_job import ImportedFile, ImportJobAction
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
@@ -242,6 +244,124 @@ async def test_assistant_editor_survives_legacy_artist_refresh(
         assert done == (path.read_bytes(), path.stat().st_mtime_ns)
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["intact", "explicit", "different_ordinal", "wrong_number", "wrong_id", "no_scan", "changed"],
+)
+async def test_legacy_anniversary_needs_original_one_shot_evidence(sec_db, tmp_path, refresh, case):
+    title = "Example 15th Anniversary Edition"
+    web = "https://comicvine.gamespot.com/example/4000-400/"
+    async with legacy_copy(
+        sec_db, tmp_path, provisional=False, count=2, number="1", credits=XML + f"<Web>{web}</Web>"
+    ) as (path, sid, iid):
+        async with sec_db.begin() as session:
+            await write_issue_credits(session, {iid: CREDITS})
+            (await session.get(Series, sid)).title = title
+            imported = await session.scalar(select(ImportedFile))
+            file = await session.get(LibraryFile, imported.library_file_id)
+            file.naming_snapshot = {
+                **file.naming_snapshot,
+                "series": {**file.naming_snapshot["series"], "title": title},
+            }
+            imported.file_name = f"{title} (1992) One-Shot.cbz"
+            if case == "explicit":
+                imported.file_name = f"{title} #15 (1992) One-Shot.cbz"
+            elif case == "different_ordinal":
+                imported.file_name = "Example 20th Anniversary Edition (1992) One-Shot.cbz"
+            imported.issue_number_raw = "15"
+            imported.parsed_issue_number = 1
+            imported.has_comicinfo = True
+            imported.diagnostics = {
+                **imported.diagnostics,
+                "source_metadata": {
+                    "archive_metadata_loaded": case != "no_scan",
+                    "has_comicinfo": True,
+                    "filename_parse": {
+                        "issue_number": 15.0,
+                        "issue_number_text": "15TH",
+                        "issue_type": "one_shot",
+                    },
+                    "comicinfo": {
+                        "series": title,
+                        "number": "2" if case == "wrong_number" else "1",
+                        "web": web.replace("400/", "401/") if case == "wrong_id" else web,
+                    },
+                },
+            }
+        if case == "changed":
+            _rename_page_preserving_stat(path)
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert opened.legacy_artist_projection is (case == "intact")
+            assert any(c.key == "issue.credits" for c in opened.preview.conflicts) == (
+                case != "intact"
+            )
+        assert path.read_bytes() == before
+        if case == "intact":
+            assert (await refresh(sid))["counts"] == {"written": 1}
+            async with sec_db() as session:
+                assert (await read_issue_credits(session, [iid]))[iid] == CREDITS
+                assert (await session.scalar(select(ImportedFile))).issue_number_raw == "15"
+                assert (await inspect_issue_sync(session, iid)).preview.unchanged
+
+
+def _rename_page_preserving_stat(path):
+    stat = path.stat()
+    data = path.read_bytes()
+    assert b"page.jpg" in data
+    path.write_bytes(data.replace(b"page.jpg", b"scan.jpg"))
+    assert path.stat().st_size == stat.st_size
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+@pytest.mark.parametrize("case", ["intact", "lost", "changed"])
+async def test_artist_projection_uses_post_enrichment_digest(sec_db, tmp_path, refresh, case):
+    from tests.integration.metadata_identity.test_import_metadata_enrichment import import_service
+
+    async with legacy_copy(sec_db, tmp_path, provisional=False, count=2) as (path, sid, iid):
+        original = build_managed_placement_signature(path)
+        async with sec_db.begin() as session:
+            await write_issue_credits(session, {iid: CREDITS})
+            imported = await session.scalar(select(ImportedFile))
+            details = imported.diagnostics["comicinfo_enrichment"]
+            imported.diagnostics = {"comicinfo_enrichment": {**details, "status": "pending"}}
+        service = import_service()
+        service._build_comicinfo_payload_for_issue.return_value = {
+            "Number": "50-X",
+            "Count": 2,
+            "Writer": "Theo Prasidis",
+            "Penciller": "Jodie Muir",
+        }
+        await service.recover_pending_comicinfo_enrichment(sec_db)
+        current = build_managed_placement_signature(path)
+        assert current["content_digest"] != original["content_digest"]
+        async with sec_db.begin() as session:
+            imported = await session.scalar(select(ImportedFile))
+            file = await session.get(LibraryFile, imported.library_file_id)
+            assert file.source_signature == original
+            details = dict(imported.diagnostics["comicinfo_enrichment"])
+            assert details["status"] == "complete"
+            assert details["output_signature"] == current
+            assert details["output_count"] == 2
+            if case == "lost":
+                del details["output_signature"]
+                imported.diagnostics = {"comicinfo_enrichment": details}
+        if case == "changed":
+            _rename_page_preserving_stat(path)
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert opened.legacy_artist_projection is (case == "intact")
+        if case == "intact":
+            assert (await refresh(sid))["counts"] == {"written": 1}
+            async with sec_db() as session:
+                assert (await inspect_issue_sync(session, iid)).preview.unchanged
+        else:
+            assert (await refresh(sid))["counts"] == {"attention": 1}
+            assert path.read_bytes() == before
+
+
 async def test_verified_import_keeps_artist_without_adding_library_penciller(
     sec_db, tmp_path, refresh
 ):
@@ -283,13 +403,9 @@ async def test_verified_import_keeps_artist_without_adding_library_penciller(
         assert (await refresh(sid))["counts"] == {"current": 1}
         assert after == (path.read_bytes(), path.stat().st_mtime_ns)
         # Even a change outside both metadata documents invalidates the saved proof.
-        info = path.stat()
-        # Rename the member in the ZIP header and directory, keeping the same size.
-        path.write_bytes(after[0].replace(b"page.jpg", b"scan.jpg"))
+        _rename_page_preserving_stat(path)
         with ZipFile(path) as archive:
             assert archive.read("scan.jpg") == b"page bytes"
-        assert path.stat().st_size == info.st_size
-        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
         async with sec_db() as session:
             changed = await inspect_issue_sync(session, iid)
             assert any(c.key == "issue.credits" for c in changed.preview.conflicts)

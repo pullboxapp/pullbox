@@ -414,6 +414,38 @@ class TestParseReleaseTitle:
         assert r.year == 2026
         assert r.file_format == "cbr"
 
+    def test_anniversary_edition_is_not_an_issue_variant(self) -> None:
+        parsed = parse_release_title(
+            "Batman - Arkham Asylum 15th Anniversary Edition (2004) One-Shot - "
+            "A Serious House on Serious Earth.cbz"
+        )
+        assert parsed is not None
+        assert parsed.issue_type == IssueType.ONE_SHOT
+        assert parsed.year == 2004
+        assert parsed.issue_number is None
+        assert parsed.issue_number_text is None
+        assert parsed.series_name is not None
+        assert "15th Anniversary Edition" in parsed.series_name
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("Example 21st Anniversary Edition 12A", "12A"),
+            ("Example 22nd Anniversary 07", "7"),
+            ("Example 23rd ANNIVERSARY Edition #1", "1"),
+            ("Example 100th Anniversary Edition", None),
+            ("Example #15TH Anniversary Edition", "15TH"),
+            ("Example 15TH (2004)", "15TH"),
+            ("Example 15A Anniversary Edition", "15A"),
+        ],
+    )
+    def test_anniversary_keeps_actual_issue_designations(
+        self, name: str, expected: str | None
+    ) -> None:
+        parsed = parse_release_title(name + ".cbz")
+        assert parsed is not None
+        assert parsed.issue_number_text == expected
+
     def test_os_marker_is_one_shot_metadata_not_series_title(self) -> None:
         r = parse_release_title(
             "Murder Drones - Home 001 (OS) (2026) (Digital Rip) (Hourman-DCP).cbr"

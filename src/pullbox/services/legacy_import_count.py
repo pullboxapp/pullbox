@@ -5,6 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.release_parser import anniversary_ordinal, parse_release_title
+from pullbox.core.source_metadata import import_web_ids
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.import_job import (
     ImportControlRequest,
@@ -19,6 +21,7 @@ from pullbox.models.import_job import (
     ImportSeriesStatus,
     ImportSourceType,
 )
+from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, IssueIdentityEvent
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
 from pullbox.services.import_file_edit_history import EDIT_KEY
@@ -57,7 +60,6 @@ async def legacy_import_digest(
                 LibraryFile.file_hash.is_(None),
                 ImportedFile.status == ImportedFileStatus.IMPORTED,
                 ImportedFile.matched_issue_id == issue.local_id,
-                ImportedFile.issue_number_raw == issue.values.issue_number_text,
                 ImportedSeries.import_job_id == ImportJob.id,
                 ImportedSeries.status == ImportSeriesStatus.IMPORTED,
                 ImportedSeries.series_id == series.local_id,
@@ -105,6 +107,16 @@ async def legacy_import_digest(
         or original.get("id") != issue.local_id
         or original.get("issue_number_text") != issue.values.issue_number_text
         or naming.get("target_path") != str(target.path)
+    ):
+        return None
+
+    if imported.issue_number_raw != issue.values.issue_number_text and not (
+        require_matched_issue
+        and not require_single_comicinfo
+        and previous is None
+        and issue.values.issue_number_text == "1"
+        and parent.get("title") == series.values.title
+        and _anniversary_one_shot(imported, series.values.title, issue.comicvine_id)
     ):
         return None
 
@@ -164,14 +176,53 @@ async def legacy_import_digest(
         # A later write has its own proof. Never repurpose the rollback signature.
         output = enrichment.get("output_signature")
         if output is not None:
-            if (
-                not isinstance(output, dict)
-                or type(enrichment.get("output_count")) is not int
+            if not isinstance(output, dict):
+                return None
+            # Count reconciliation must also prove the old value. Credit reconciliation
+            # replays the actual billing and verifies the same output digest independently.
+            if (previous is not None or not require_matched_issue) and (
+                type(enrichment.get("output_count")) is not int
                 or enrichment["output_count"] != previous
             ):
                 return None
             return _current_digest(target, output)
     return _current_digest(target, signature)
+
+
+def _anniversary_one_shot(imported: ImportedFile, title: str | None, cv_id: int) -> bool:
+    """Recognize a historical filename ordinal, never a competing issue designation."""
+    if not title or not imported.has_comicinfo or imported.parsed_issue_number != 1:
+        return False
+    ordinal = anniversary_ordinal(title)
+    if not ordinal or imported.issue_number_raw != ordinal[:-2]:
+        return False
+    source = imported.diagnostics.get("source_metadata")
+    if not isinstance(source, dict):
+        return False
+    old = source.get("filename_parse")
+    comic = source.get("comicinfo")
+    if (
+        source.get("archive_metadata_loaded") is not True
+        or source.get("has_comicinfo") is not True
+        or not isinstance(old, dict)
+        or old.get("issue_type") != IssueType.ONE_SHOT
+        or old.get("issue_number") != int(imported.issue_number_raw)
+        or old.get("issue_number_text") != ordinal
+        or not isinstance(comic, dict)
+        or comic.get("series") != title
+        or comic.get("number") != "1"
+        or not isinstance(comic.get("web"), str)
+        or import_web_ids(comic["web"])[0] != cv_id
+    ):
+        return False
+    parsed = parse_release_title(imported.file_name)
+    return bool(
+        parsed
+        and parsed.issue_type == IssueType.ONE_SHOT
+        and not parsed.is_pack
+        and parsed.issue_number is None
+        and anniversary_ordinal(parsed.series_name or "") == ordinal
+    )
 
 
 def _current_digest(target: ArchiveMetadataTarget, signature: dict[str, object]) -> str | None:
