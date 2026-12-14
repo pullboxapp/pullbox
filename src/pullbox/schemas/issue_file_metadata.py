@@ -88,7 +88,21 @@ class PublisherIdRemoval(BaseModel):
     publisher: str = Field(min_length=1, max_length=255)
 
 
+class ComicInfoDifference(BaseModel):
+    field: str
+    root: str
+    nested: str
+
+
+class ComicInfoCopies(BaseModel):
+    digest: str
+    nested_path: str
+    additions: list[str]
+    conflicts: list[ComicInfoDifference]
+
+
 class FileMetadataPreview(BaseModel):
+    comicinfo_copies: ComicInfoCopies | None = Field(default=None, exclude_if=lambda v: v is None)
     credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     credit_removals: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     verified_repair: Literal["summary_note", "mature_rating"] | None = Field(

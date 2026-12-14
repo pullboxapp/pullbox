@@ -24,6 +24,57 @@ pytest_plugins = ["conftest_security"]
 sec_db = _sec_db
 
 
+async def test_duplicate_comicinfo_requires_review_even_when_values_agree(
+    authenticated_client, sec_db, tmp_path, monkeypatch
+):
+    import pullbox.api.v1.issue_metadata_links as api
+    from tests.integration.metadata_identity.test_issue_comicinfo_copies import ROOT, copies
+
+    manager = JobQueueManager(sec_db)
+    manager.register_executor(JobType.FILE_METADATA, FileMetadataExecutor)
+    monkeypatch.setattr(api, "_get_manager", lambda: manager)
+    monkeypatch.setattr(api, "_schedule_dispatch", lambda manager: None)
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        await copies(sec_db, plan, path, ROOT)
+        original = path.read_bytes()
+        iid = plan.target.binding.metadata.issues[0].local_id
+        client = authenticated_client
+        url = f"/api/v1/issues/{iid}/metadata-editor"
+        revision = (await client.get(url + "/library")).json()["revision"]
+        body = {"edits": {}, "library_revision": revision}
+        headers = csrf(client)
+        first = await client.post(url + "/preview", json=body, headers=headers)
+        assert first.status_code == 200, first.text
+        comparison = first.json()["comicinfo_copies"]
+        assert not comparison["conflicts"] and not comparison["additions"]
+        assert not first.json()["ready"]
+        body["comicinfo_merge"] = {"digest": comparison["digest"], "choices": {}}
+        draft = await client.post(url + "/preview", json=body, headers=headers)
+        body.update(sync_file=True, file_revision=draft.json()["editor_file_revision"])
+        preview = await client.post(url + "/preview", json=body, headers=headers)
+        assert preview.status_code == 200 and not preview.json()["editor_direct_save"]
+        approval = dict(body, review_key=preview.json()["review_key"])
+        queued = await client.post(url + "/write", json=approval, headers=headers)
+        assert queued.status_code == 202, queued.text
+        assert path.read_bytes() == original
+        await manager.dispatch_next()
+        report = await client.get(f"/api/v1/issues/{iid}/file-metadata/job")
+        assert report.json()["job"]["state"] == "COMPLETED", report.text
+        with ZipFile(path) as archive:
+            assert "pages/ComicInfo.xml" not in archive.namelist()
+            assert ET.fromstring(archive.read("ComicInfo.xml")).findtext("Notes") == "Library note"
+            assert archive.read("MetronInfo.xml")
+        reopened = await client.post(
+            url + "/preview",
+            json={
+                "edits": {},
+                "library_revision": (await client.get(url + "/library")).json()["revision"],
+            },
+            headers=headers,
+        )
+        assert reopened.status_code == 200 and "comicinfo_copies" not in reopened.json()
+
+
 async def test_unrepresentable_creator_role_can_be_reviewed_without_changing_the_comic(
     authenticated_client, sec_db, tmp_path
 ):

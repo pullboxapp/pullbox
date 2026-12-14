@@ -24,7 +24,7 @@ from pullbox.core.metadata_archive_source import MetadataArchiveSource, open_met
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
-from pullbox.schemas.issue_metadata_editor import EditorXmlField
+from pullbox.schemas.issue_metadata_editor import ComicInfoMerge, EditorXmlField
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import (
     assemble_archive_metadata_state,
@@ -62,6 +62,7 @@ def write_cbz_metadata(
     preserve_genre_variants: bool = False,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     legacy_artist_projection: bool = False,
+    comicinfo_merge: ComicInfoMerge | None = None,
     verified_series_title: str | None = None,
     publisher_id_removal: PublisherIdRemoval | None = None,
     expected_file_pages: int | None = None,
@@ -128,6 +129,16 @@ def write_cbz_metadata(
             files = read_open_metadata_members(
                 entries, source.open, inspect_pages=expected_file_pages is not None
             )
+            if comicinfo_merge is not None:
+                from pullbox.core.archive_metadata import ArchiveMetadataFiles
+                from pullbox.services.issue_comicinfo_copies import reconcile_comicinfo_copies
+
+                merged = reconcile_comicinfo_copies(
+                    entries, source.open, files, series, issue, comicinfo_merge
+                )
+                if not isinstance(merged, ArchiveMetadataFiles):
+                    raise FileSafetyError("ComicInfo review is incomplete.")
+                files = merged
             if expected_file_pages is not None and files.file_page_count != expected_file_pages:
                 raise FileSafetyError("The comic's page list changed after preview.")
             if legacy_artist_projection:

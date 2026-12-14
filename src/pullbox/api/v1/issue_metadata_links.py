@@ -300,7 +300,7 @@ async def editor_preview(
 ) -> FileMetadataPreview:
     try:
         return (
-            await prepare_file_metadata(session, issue_id, editor=body, show_provider_ids=True)
+            await prepare_file_metadata(session, issue_id, editor=body, interactive_review=True)
         ).preview
     except (ValueError, OSError) as exc:
         raise HTTPException(409, file_metadata_error(exc)) from exc

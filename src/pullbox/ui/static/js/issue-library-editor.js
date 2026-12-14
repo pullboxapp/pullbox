@@ -180,6 +180,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       draft.source = changed ? "library" : "unchanged";
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
+    copyPreview: null, copyChoices: {},
     seriesChoices: {}, additionalOpen: false, showIds: false, removePublisherId: false,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
@@ -188,6 +189,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.file = null; this.fileBusy = false; this.fileError = ""; this.mode = managed && sync.comics ? "file" : "library";
       this.preview = null; this.review = null;
       this.seriesChoices = {};
+      this.copyPreview = null; this.copyChoices = {};
       this.removePublisherId = false;
       this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
     },
@@ -195,8 +197,42 @@ function issueLibraryEditor(id, managed, sync = {}) {
     showEditor() { this.review = null; this.preview = this.file; this.navigate("editor"); },
     canSaveLibraryInstead() {
       return this.mode === "file" && !this.busy && !this.fileBusy && !this.fileChoiceCount() && !this.projectingBarcode() && !this.changes().some(f => f.xmlRating)
-        && (this.fileError || this.file?.provider_ids?.length || this.file?.conflicts?.length || this.file?.converts_to_cbz
+        && (this.fileError || this.copyPreview || this.file?.provider_ids?.length || this.file?.conflicts?.length || this.file?.converts_to_cbz
           || this.file?.rating_confirmation || this.preview?.rating_confirmation || this.error);
+    },
+    comparingCopies() { return this.mode === "file" && !!this.file?.comicinfo_copies; },
+    copyLabel(key) {
+      return ({LanguageISO: "Language", Web: "Web link", PageCount: "Page count", Number: "Issue number",
+        Count: "Issue count", ScanInformation: "Scan information", CoverArtist: "Cover artist"})[key] || key;
+    },
+    missingCopies() {
+      return (this.file?.comicinfo_copies?.conflicts || []).filter(row => !this.copyChoices[row.field]);
+    },
+    mergeSelection() {
+      return {digest: this.copyPreview.comicinfo_copies.digest, choices: {...this.copyChoices}};
+    },
+    compareAgain() {
+      if (this.busy || this.editorDirty()) return;
+      this.switchMode("library");
+      this.file = this.preview = this.copyPreview;
+      this.switchMode("file");
+      this.navigate("editor");
+    },
+    async continueCopies() {
+      const generation = this.generation;
+      this.busy = true; this.error = "";
+      try {
+        const data = await this.request(endpoint + "/preview", {
+          library_revision: this.original.revision, edits: {}, comicinfo_merge: this.mergeSelection(),
+        });
+        if (generation !== this.generation || !this.open) return;
+        this.file = this.preview = data;
+        this.initRating();
+        this.syncFills();
+        this.navigate("editor");
+      } catch (error) {
+        if (generation === this.generation) this.error = error.message;
+      } finally { this.busy = false; }
     },
     seriesConflicts() {
       return (this.file?.conflicts || []).filter(row => row.key.startsWith("series."));
@@ -270,6 +306,11 @@ function issueLibraryEditor(id, managed, sync = {}) {
         && this.drafts[this.conflictField(row)] && this.conflictOptions(row).length);
     },
     changeStatus() {
+      if (this.comparingCopies()) {
+        const missing = this.missingCopies().map(row => this.copyLabel(row.field));
+        return missing.length ? "The following fields require resolution: " + missing.join(", ") + "."
+          : "Ready to compare with the library. Nothing has been saved.";
+      }
       if (this.review?.correct_provider_id) return "Review the provider ID before writing.";
       if (this.mode === "file" && this.file?.provider_ids?.length) return "Review provider IDs before syncing this comic.";
       const hidden = this.hiddenSelections();
@@ -476,6 +517,9 @@ function issueLibraryEditor(id, managed, sync = {}) {
       });
     },
     hasUnsavedChanges() {
+      return !!Object.keys(this.copyChoices).length || this.editorDirty();
+    },
+    editorDirty() {
       return !!this.fileChoiceCount() || this.changes().some(field =>
         !this.drafts[field.key].autoFilled || this.locked(field) !== field.overridden);
     },
@@ -484,6 +528,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return text.endsWith("?") || /\.\d*[1-9]/.test(text);
     },
     canSave() {
+      if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
       if (this.mode === "file" && this.file?.provider_ids?.length) return false;
       return !this.busy && !this.stale && !this.confirmingDiscard && !this.hiddenSelections().length && !this.pendingChoices().length
         && (this.mode === "file" ? !!this.file && (this.changes().length || this.fileChoiceCount() || !this.file.unchanged)
@@ -515,7 +560,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
           body.series_choices = {...this.seriesChoices};
         }
         if (!Object.keys(edits).length) body.sync_file = true;
-        if (body.sync_file || body.series_choices || this.projectingBarcode() || this.hasExtraChanges()
+        if (this.copyPreview) body.comicinfo_merge = this.mergeSelection();
+        if (body.comicinfo_merge || body.sync_file || body.series_choices || this.projectingBarcode() || this.hasExtraChanges()
             || Object.values(this.drafts).some(d => d.autoFilled || d.combined || d.cleanup))
           body.file_revision = this.file.editor_file_revision;
       }
@@ -556,6 +602,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (original === this.original && this.open) {
           this.file = data;
           this.preview = data;
+          if (data.comicinfo_copies) this.copyPreview = data;
           this.initRating();
           this.syncFills();
         }
@@ -621,10 +668,11 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     async save() {
       if (!this.canSave()) return;
+      if (this.comparingCopies()) return this.continueCopies();
       let body;
       try { body = this.payload(); } catch (error) { this.error = error.message; return; }
       this.busy = true; this.error = "";
-      this.saving = this.mode === "library" || (!body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
+      this.saving = this.mode === "library" || (!body.comicinfo_merge && !body.sync_file && !body.series_choices && Object.keys(body.edits).every(key =>
         ["description_kind", "publication_date", "indicia_publisher", "cover_brands", "publication_frequency",
           "keywords", "legacy_number", "foc_date", "variant_name", "cover_type", "printing",
           "edition_format", "distributor_sku"].includes(key)

@@ -18,6 +18,11 @@
           <p class="w-full text-sm text-pb-warning" role="alert" x-show="fileError" x-text="fileError"></p>
           <button type="button" class="btn-ghost btn-sm" x-show="fileError && !fileBusy" @click="fileError = ''; loadFile(original.revision)">Preview again</button>
           <button type="button" class="btn-ghost btn-sm" x-show="fileChoiceCount()" @click="seriesChoices = {}; syncFills()">Clear file choices</button>
+          <div class="w-full flex flex-wrap items-center gap-2" x-show="mode === 'file' && copyPreview && !comparingCopies()">
+            <p class="{{ helper_type }}">Both ComicInfo.xml copies are combined in this draft.</p>
+            <button type="button" class="btn-ghost btn-sm" @click="compareAgain()" :disabled="busy || editorDirty()">Compare copies again</button>
+            <p class="{{ helper_type }}" x-show="editorDirty()">Undo your edits and clear file choices to compare again.</p>
+          </div>
           <template x-if="file?.provider_ids?.length">
             <div class="w-full space-y-2">
               <p class="text-sm text-pb-warning" role="status">The comic contains provider IDs that don't match verified library links. The file is unchanged.</p>
@@ -43,7 +48,32 @@
             </div>
           </template>
         </fieldset>
-        <template x-if="mode === 'file' && file">
+        <template x-if="comparingCopies()">
+          <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-3" :disabled="busy">
+            <legend class="px-1 text-sm font-medium text-pb-warning">Compare ComicInfo.xml copies</legend>
+            <p class="{{ helper_type }} break-all" x-text="'This comic contains ComicInfo.xml at the root and ' + file.comicinfo_copies.nested_path + ' in a folder.'"></p>
+            <p class="{{ helper_type }}">Matching fields and values found in only one copy are kept. Choose between the differences, then review the result against your library before saving.</p>
+            <p class="{{ label_type }}" x-show="file.comicinfo_copies.additions.length" x-text="'Added from the nested copy: ' + file.comicinfo_copies.additions.map(key => copyLabel(key)).join(', ')"></p>
+            <template x-for="row in file.comicinfo_copies.conflicts" :key="row.field">
+              <fieldset class="min-w-0 space-y-2">
+                <legend class="{{ label_type }}" x-text="copyLabel(row.field)"></legend>
+                <div class="grid gap-2 md:grid-cols-2">
+                  <template x-for="source in ['root', 'nested']" :key="source">
+                    <label class="flex items-start gap-2 rounded-lg border p-3 min-w-0 cursor-pointer"
+                           :class="copyChoices[row.field] === source ? 'border-pb-interactive bg-pb-interactive-dim' : 'border-pb-border'">
+                      <input type="radio" class="checkbox-pb !rounded-full shrink-0 mt-1" :name="'copy-' + row.field" :value="source" x-model="copyChoices[row.field]">
+                      <span class="min-w-0">
+                        <span class="block {{ label_type }}" x-text="source === 'root' ? 'Root' : 'Nested'"></span>
+                        <span class="block whitespace-pre-wrap break-words max-h-32 overflow-y-auto {{ helper_type }}" x-text="row[source]"></span>
+                      </span>
+                    </label>
+                  </template>
+                </div>
+              </fieldset>
+            </template>
+          </fieldset>
+        </template>
+        <template x-if="mode === 'file' && file && !comparingCopies()">
           <div class="space-y-4">
             {% include "partials/issue_editor_conflicts.html" %}
           </div>
@@ -51,7 +81,7 @@
         {% else %}
         <p class="{{ helper_type }}">Library only. A managed CBZ is needed to write file metadata.</p>
         {% endif %}
-        <div class="space-y-4">
+        <div x-show="!comparingCopies()" class="space-y-4">
         {{ provider_comparison() }}
         {% call(place) editor_fields("issue", "fields().filter(f => !f.additional && !f.xmlRating)") %}
           {% if place == "extras" %}
@@ -113,7 +143,7 @@
           {% endif %}
         {% endcall %}
         </div>
-        <template x-if="original">
+        <template x-if="original && !comparingCopies()">
           <div class="space-y-3">
             <button type="button" class="btn-ghost btn-sm gap-2" :aria-expanded="additionalOpen" aria-controls="issue-additional-file-fields"
                     @click="additionalOpen = !additionalOpen" :disabled="busy">
@@ -137,6 +167,14 @@
       {% if can_edit_file_metadata %}
       <template x-if="screen === 'preview'"><div class="space-y-4">
         <h3 class="{{ label_type }} break-all" x-text="preview?.file_name"></h3>
+        <template x-if="review?.comicinfo_merge">
+          <div class="rounded-lg border border-pb-warning p-3 space-y-2">
+            <p class="text-sm text-pb-warning">One ComicInfo.xml will replace both copies. The nested copy will be removed and MetronInfo.xml will be synchronized.</p>
+            <template x-for="row in copyPreview.comicinfo_copies.conflicts" :key="row.field">
+              <p class="{{ helper_type }} whitespace-pre-wrap break-words" x-text="copyLabel(row.field) + ' (' + copyChoices[row.field] + '): ' + row[copyChoices[row.field]]"></p>
+            </template>
+          </div>
+        </template>
         <p class="text-sm text-pb-warning break-words" role="status" x-show="preview?.credit_removals?.length" x-text="creditWarning()"></p>
         <p class="text-sm text-pb-warning" x-show="preview?.converts_to_cbz">This managed file will be converted to CBZ with both reconciled XML files. Its original is saved in your configured library trash directory.</p>
         <template x-if="preview?.publisher_id_removal">
@@ -181,7 +219,7 @@
       <p class="w-full text-sm text-pb-error" role="alert" x-show="error" x-text="error" x-cloak></p>
       <p class="text-sm text-pb-text-sec grow" role="status" x-show="original" x-text="changeStatus()"></p>
       <button type="button" class="btn-ghost ml-auto" @click="close()" :disabled="saving">Close</button>
-      <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : syncOnly() ? 'Preview file changes' : 'Save changes'"></button>
+      <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : comparingCopies() ? 'Continue to editor' : syncOnly() ? 'Preview file changes' : 'Save changes'"></button>
       {% if can_edit_file_metadata %}
       <button type="button" class="btn-ghost" x-show="screen === 'preview'" @click="showEditor()">Back</button>
       <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="review?.correct_provider_id ? 'Correct provider ID' : preview?.rating_confirmation ? 'Confirm adult ratings and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>

@@ -387,6 +387,16 @@ class IssueMetadataEditorReview(BaseModel):
         return fields
 
 
+class ComicInfoMerge(BaseModel):
+    """Only source selectors travel in the job. Both XML payloads come from the CBZ."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    choices: dict[Annotated[str, Field(pattern=r"^[A-Za-z]{1,40}$")], Literal["root", "nested"]] = (
+        Field(max_length=48)
+    )
+
+
 class ManagedIssueReview(IssueMetadataEditorReview):
     """Only the issue page may combine file sync and scoped, inspected series choices."""
 
@@ -407,6 +417,7 @@ class ManagedIssueReview(IssueMetadataEditorReview):
         Literal["library", "ComicInfo.xml", "MetronInfo.xml"],
     ] = Field(default_factory=dict, exclude_if=lambda v: not v)
     sync_file: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    comicinfo_merge: ComicInfoMerge | None = Field(default=None, exclude_if=lambda v: v is None)
     correct_provider_id: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     confirmed_publisher_id: str | None = Field(
         default=None, pattern=r"^[1-9][0-9]{0,18}$", exclude_if=lambda v: v is None
@@ -414,6 +425,13 @@ class ManagedIssueReview(IssueMetadataEditorReview):
 
     @model_validator(mode="after")
     def validate_scope(self) -> Self:
+        if self.comicinfo_merge and (
+            not self.library_revision
+            or self.correct_provider_id
+            or isinstance(self, RefreshedIssueReview)
+            or ((self.edits or self.sync_file or self.series_choices) and not self.file_revision)
+        ):
+            raise ValueError("Review both ComicInfo documents before editing this comic.")
         if self.confirmed_publisher_id and "series.publisher" not in self.series_choices:
             raise ValueError("Choose the publisher before confirming a publisher ID removal.")
         if self.correct_provider_id and (

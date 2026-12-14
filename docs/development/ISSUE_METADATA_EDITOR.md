@@ -28,6 +28,19 @@ to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
 
+**Compare ComicInfo.xml copies** appears when a managed CBZ contains one
+copy at the archive root and one in a folder. The draft keeps matching
+fields and fills gaps from either copy. Choose **Root** or **Nested** for
+each difference, then **Continue to editor** to compare the draft with
+the library. No file changes until you approve the final preview. Applying
+the changes replaces both copies with one root ComicInfo.xml and writes
+MetronInfo.xml alongside it. A library-only save leaves both copies intact.
+
+Pullbox verifies both documents, even values you do not select. Unsafe
+paths, conflicting identifiers, unsupported structures and changes since
+preview block consolidation. Automatic refresh, imports and recovery
+do not choose between copies.
+
 **Review provider IDs** appears when an otherwise identifiable managed CBZ
 contains unverified provider IDs. Issue refresh can verify individual links
 independently, but an unresolved ID still blocks automatic file changes.

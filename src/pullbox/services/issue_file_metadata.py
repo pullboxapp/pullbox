@@ -142,6 +142,18 @@ def file_metadata_error(exc: BaseException) -> str:
     if isinstance(exc, IssueMetadataEditError):
         return str(exc)
     code = getattr(exc, "code", "")
+    if code == "unsafe_comicinfo_archive":
+        return (
+            "The comic failed the archive safety check. Check the file paths, duplicate "
+            "entries and expanded size in a separate copy before using Import File. "
+            "The original comic was not changed."
+        )
+    if code == "comicinfo_layout":
+        return (
+            "Pullbox can compare one ComicInfo.xml at the top level and one in a folder. "
+            "Check the metadata files in a separate copy, then use Import File. "
+            "The original comic was not changed."
+        )
     if code == "invalid_output" and getattr(exc, "field", "") == "credits":
         return (
             "MetronInfo.xml does not support a proposed creator role. Open Edit metadata "
@@ -443,7 +455,7 @@ async def prepare_file_metadata(
     expected_series_id: int | None = None,
     check_catalog_count: bool = False,
     automatic_pair: bool = False,
-    show_provider_ids: bool = False,
+    interactive_review: bool = False,
 ) -> PreparedFileMetadata:
     """Release the clean read transaction before archive I/O; never fetch providers."""
     if session.new or session.dirty or session.deleted:
@@ -506,6 +518,28 @@ async def prepare_file_metadata(
                 inspect_pages=True,
             )
         )
+        if isinstance(editor, ManagedIssueReview) and (
+            editor.comicinfo_merge or (interactive_review and files.comicinfo.entry_count > 1)
+        ):
+            from pullbox.services.issue_comicinfo_copies import review_copies
+
+            if (
+                kind != "cbz"
+                or files.comicinfo.entry_count != 2
+                or automatic_pair
+                or choices
+                or propagation_fields is not None
+                or editor.correct_provider_id
+                or isinstance(editor, RefreshedIssueReview)
+            ):
+                raise ArchiveMetadataRenderError(
+                    "approval_changed" if editor.comicinfo_merge else "comicinfo_layout"
+                )
+            result = await asyncio.to_thread(review_copies, target, files, editor, limit)
+            await asyncio.to_thread(target.check_unchanged)
+            if isinstance(result, PreparedFileMetadata):
+                return result
+            files = result
         if isinstance(editor, ManagedIssueReview) and editor.correct_provider_id:
             from pullbox.services.issue_provider_id_review import prepare_id_review
 
@@ -671,9 +705,11 @@ async def prepare_file_metadata(
         )
     except (ArchiveMetadataRenderError, ArchiveMetadataBindingError) as exc:
         if not (
-            show_provider_ids
+            interactive_review
+            and files.comicinfo.entry_count <= 1
             and exc.code in {"unverified_identity", "identity_conflict", "metadata_requires_review"}
             and isinstance(editor, ManagedIssueReview)
+            and not editor.comicinfo_merge
             and editor.library_revision
             and not editor.edits
             and not editor.file_revision
@@ -1406,6 +1442,7 @@ def _prepare(
             canonical_names = {"ComicInfo.xml", "MetronInfo.xml"} <= set(archive_file.namelist())
     unchanged = (
         canonical_names
+        and not (managed and managed.comicinfo_merge)
         and files.comicinfo.payload == rendered.comicinfo
         and files.metroninfo.payload == rendered.metroninfo
         and not (effective and any(edit.source != "reset" for edit in effective.edits.values()))
@@ -1413,6 +1450,7 @@ def _prepare(
     if (
         not converts
         and not choices
+        and not (managed and managed.comicinfo_merge)
         and effective
         and effective.edits
         and all(e.source == "reset" for e in effective.edits.values())
@@ -1440,6 +1478,7 @@ def _prepare(
             publisher_id_removal=removal,
             editor_direct_save=(
                 canonical_names
+                and not (managed and managed.comicinfo_merge)
                 and not confirm_adult
                 and not credit_removals
                 and not removal
@@ -1600,6 +1639,9 @@ async def write_file_metadata(
             legacy_artist_projection=prepared.legacy_artist_projection,
             verified_series_title=prepared.verified_series_title,
             publisher_id_removal=removal,
+            comicinfo_merge=editor.comicinfo_merge
+            if isinstance(editor, ManagedIssueReview)
+            else None,
             expected_file_pages=prepared.preview.file_page_count,
             propagation_fields=propagation_fields,
             identity_only=identity_only,
