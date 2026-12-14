@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
 from pullbox.core.exceptions import PullboxError, ValidationError
 from pullbox.models.user import User
-from pullbox.schemas.metadata_identity_review import IdentityReviewReceiptRead
 from pullbox.schemas.metadata_sources import Comparison, SeriesPreviewQuery
 from pullbox.schemas.series_metadata_editor import (
     SeriesMetadataEditorApproval,
@@ -20,6 +19,7 @@ from pullbox.schemas.series_metadata_editor import (
 from pullbox.schemas.series_metadata_links import (
     SeriesLinkConfirm,
     SeriesLinkPreview,
+    SeriesLinkReceipt,
     SeriesLinksRead,
 )
 from pullbox.schemas.series_metadata_propagation import (
@@ -45,7 +45,7 @@ from pullbox.services.series_metadata_editor import (
     save_series_editor,
 )
 from pullbox.services.series_metadata_links import (
-    confirm_series_link,
+    confirm_series_and_issues,
     preview_series_link,
     read_series_links,
 )
@@ -323,16 +323,16 @@ async def preview(
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/{series_id}/metadata-links/confirm", response_model=IdentityReviewReceiptRead)
+@router.post("/{series_id}/metadata-links/confirm", response_model=SeriesLinkReceipt)
 async def confirm(
     series_id: LocalId,
     body: SeriesLinkConfirm,
     session: DbSession,
     user: InteractiveOperatorUser,
     settings: Settings,
-) -> IdentityReviewReceiptRead:
+) -> SeriesLinkReceipt:
     try:
-        receipt = await confirm_series_link(
+        receipt = await confirm_series_and_issues(
             session,
             series_id,
             body,

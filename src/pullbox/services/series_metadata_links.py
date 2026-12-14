@@ -1,4 +1,4 @@
-"""Explicit series links reuse saved claims; they never adopt issues or touch files."""
+"""Link a reviewed series and corroborated existing issues, never add issues or touch files."""
 
 import hashlib
 import json
@@ -35,6 +35,7 @@ from pullbox.schemas.series_metadata_links import (
     SeriesLinkCurrent,
     SeriesLinkIdentity,
     SeriesLinkPreview,
+    SeriesLinkReceipt,
     SeriesLinkSource,
     SeriesLinksRead,
 )
@@ -49,6 +50,7 @@ from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.metron_crosslinks import attach_links, new_links, saved_links
+from pullbox.services.series_issue_linking import link_existing_issues, prepare_issue_check
 
 SOURCE_LABELS = {
     MetadataSource.COMICVINE_LOCAL: "ComicVine Local",
@@ -256,6 +258,51 @@ async def preview_series_link(
         source_revision=revision,
         review=review,
         additional_links=additions,
+    )
+
+
+async def confirm_series_and_issues(
+    session: AsyncSession,
+    series_id: int,
+    body: SeriesLinkConfirm,
+    *,
+    user_id: int,
+    gcd_api_enabled: bool,
+) -> SeriesLinkReceipt:
+    """Read only the reviewed catalog, then confirm against the locked current state."""
+    review = IdentityReviewRead.model_validate(
+        await preview_identity_review(session, MetadataEntityKind.SERIES, series_id, body.event_id)
+    )
+    check = None
+    if (
+        review.fingerprint == body.fingerprint
+        and review.review_revision == body.review_revision
+        and review.owner_local_id in (None, series_id)
+        and review.current_external_id is None
+    ):
+        event = await session.get(SeriesIdentityEvent, body.event_id)
+        if event is None or event.series_id != series_id:
+            raise ValueError("This saved match no longer exists. Search again before linking.")
+        try:
+            source = MetadataSource(json.loads(event.request_json)["origin"]["source_instance"])
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ValueError("Search and preview this provider match before linking it.") from exc
+        registry = MetadataSourceRegistry(
+            await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled),
+            gcd_api_enabled=gcd_api_enabled,
+            read_cache=source_read_cache(session),
+        )
+        check = await prepare_issue_check(
+            session, series_id, registry, source, review.external_id, body.source_revision
+        )
+    receipt = await confirm_series_link(
+        session, series_id, body, user_id=user_id, gcd_api_enabled=gcd_api_enabled
+    )
+    summary = None
+    if not receipt.replayed and check is not None:
+        summary = await link_existing_issues(session, series_id, check)
+    return SeriesLinkReceipt(
+        event_id=receipt.event_id, replayed=receipt.replayed, issue_links=summary
     )
 
 

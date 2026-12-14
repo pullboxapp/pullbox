@@ -1,10 +1,10 @@
-"""Interactive, series-only provider linking contracts."""
+"""Interactive series linking and the outcome for existing library issues."""
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.schemas.metadata_identity_review import IdentityReviewRead
+from pullbox.schemas.metadata_identity_review import IdentityReviewRead, IdentityReviewReceiptRead
 from pullbox.schemas.metadata_sources import ProviderSeriesRead
 
 
@@ -47,3 +47,14 @@ class SeriesLinkConfirm(BaseModel):
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     review_revision: int = Field(gt=0, lt=2**63, strict=True)
     source_revision: int = Field(ge=0, lt=2**63, strict=True)
+
+
+class IssueLinkSummary(BaseModel):
+    linked: int = 0
+    unmatched: int = 0
+    examples: list[str] = Field(default_factory=list, max_length=5)
+    unavailable: bool = False
+
+
+class SeriesLinkReceipt(IdentityReviewReceiptRead):
+    issue_links: IssueLinkSummary | None = None

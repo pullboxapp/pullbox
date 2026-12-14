@@ -198,7 +198,18 @@ def test_provider_review_search_pagination_and_confirmation(
             data["identities"].append(
                 {"namespace": "metron", "external_id": "11", "state": "verified"}
             )
-            route.fulfill(json={"event_id": 2, "replayed": False})
+            route.fulfill(
+                json={
+                    "event_id": 2,
+                    "replayed": False,
+                    "issue_links": {
+                        "linked": 0 if from_issue else 2,
+                        "unmatched": 0 if from_issue else 1,
+                        "examples": [] if from_issue else ["13A"],
+                        "unavailable": from_issue,
+                    },
+                }
+            )
 
     page.route("**/api/v1/series/1/metadata-links/confirm", confirm)
     if from_issue:
@@ -231,6 +242,7 @@ def test_provider_review_search_pagination_and_confirmation(
     expect(dialog.get_by_role("heading", name="Confirm this is the same series")).to_be_focused()
     expect(dialog.get_by_role("alert")).to_be_hidden()
     expect(dialog).to_contain_text("Linking does not combine their issue lists.")
+    expect(dialog).to_contain_text("Pullbox will check existing issues")
     expect(dialog).to_contain_text("ComicVine series 500")
     assert_no_axe_violations(
         page,
@@ -250,6 +262,12 @@ def test_provider_review_search_pagination_and_confirmation(
     expect(button).to_be_focused()
     expect(card).to_contain_text("Metron 11")
     expect(card.get_by_role("status")).to_contain_text("Use Refresh metadata")
+    if from_issue:
+        expect(card.get_by_role("status")).to_contain_text("could not check the issue catalog")
+    else:
+        expect(card.get_by_role("status")).to_contain_text("Linked 2 existing issues")
+        expect(card.get_by_role("status")).to_contain_text("#13A")
+    expect(card.get_by_role("status")).not_to_contain_text("issue matches are unchanged")
     assert card.evaluate("node => node.keepThisCard")
     assert all("external_id" not in item for item in attempts)
     button.press("Enter")

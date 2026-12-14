@@ -429,6 +429,78 @@ async def test_linked_catalog_conflict_is_atomic_and_does_not_reassign(linked_ca
     assert artifact.read_bytes() == b"owned comic must remain untouched"
 
 
+@pytest.mark.parametrize("problem", ["rejected", "owned", "stale", "duplicate", "changed"])
+async def test_series_link_preserves_unsafe_matches_and_links_safe_siblings(
+    linked_catalog, problem
+):
+    from pullbox.services.series_issue_linking import link_existing_issues, prepare_issue_check
+
+    factory, series_id, original, artifact, adapters, registry = linked_catalog
+    data = adapters[Source.METRON_API].data
+    first = original[0][0]
+    if problem == "duplicate":
+        data.issues[-1].issue_number_text = data.issues[-1].issue_number_key = "1"
+    async with factory.begin() as session:
+        if problem == "rejected":
+            user_id = await session.scalar(select(User.id))
+            saved = await record_identity_observation(
+                session,
+                _request(
+                    data,
+                    data.issues[0],
+                    ExternalIdentityRef(Namespace.METRON, Kind.ISSUE, "200"),
+                    first,
+                    observation=True,
+                ),
+            )
+            await decide(session, Kind.ISSUE, first, saved.event_id, user_id, Action.REJECT)
+        elif problem in {"owned", "stale"}:
+            target = first
+            if problem == "owned":
+                other = Series(title="Other", sort_title="other")
+                session.add(other)
+                await session.flush()
+                issue = Issue(series_id=other.id, issue_number=1)
+                session.add(issue)
+                await session.flush()
+                target = issue.id
+            session.add(
+                IssueExternalIdentity(
+                    issue_id=target,
+                    identity_namespace="metron",
+                    external_id="200",
+                    verification_state="stale" if problem == "stale" else "verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    async with factory() as session:
+        check = await prepare_issue_check(session, series_id, registry, Source.METRON_API, "42", 1)
+        assert check.catalog is not None
+        if problem == "changed":
+            async with factory.begin() as another:
+                (await another.get(Issue, first)).title = "Edited while fetching"
+        outcome = await link_existing_issues(session, series_id, check)
+        await session.commit()
+    async with factory() as session:
+        linked = set(
+            await session.scalars(
+                select(IssueExternalIdentity.issue_id)
+                .join(Issue)
+                .where(
+                    Issue.series_id == series_id,
+                    IssueExternalIdentity.identity_namespace == "metron",
+                    IssueExternalIdentity.verification_state == "verified",
+                )
+            )
+        )
+        if problem == "changed":
+            assert not linked and outcome.unavailable
+        else:
+            assert linked == {item[0] for item in original[1:]}
+            assert (outcome.linked, outcome.unmatched, outcome.examples) == (4, 1, ["1"])
+    assert artifact.read_bytes() == b"owned comic must remain untouched"
+
+
 async def test_linked_catalog_cannot_reactivate_a_rejected_overlap(linked_catalog):
     factory, series_id, original, artifact, adapters, registry = linked_catalog
     data = adapters[Source.METRON_API].data

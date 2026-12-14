@@ -305,6 +305,23 @@ function metadataEntityLinks(kind, localId) {
       if (review.current_external_id && review.current_external_id !== review.external_id) return "This " + (issueMode ? "issue" : "series") + " already has a different match for this provider. No match will be replaced.";
       return "";
     },
+    linkOutcome: function (result) {
+      const message = ["Provider linked."];
+      const issues = result.issue_links;
+      if (issues?.unavailable) {
+        message.push("Pullbox could not check the issue catalog. No issue links changed.");
+      } else if (issues) {
+        if (issues.linked) message.push("Linked " + issues.linked + " existing " + (issues.linked === 1 ? "issue." : "issues."));
+        if (issues.unmatched) {
+          const examples = issues.examples.map(number => "#" + number).join(", ");
+          const more = issues.unmatched > issues.examples.length ? " and " + (issues.unmatched - issues.examples.length) + " more" : "";
+          message.push("Not linked: " + examples + more + ". Open each issue and choose Link provider to review it.");
+        }
+      }
+      message.push("Use Refresh metadata to fill metadata gaps.");
+      if (issueMode) message.push("Files and issue numbers are unchanged.");
+      return message.join(" ");
+    },
     confirm: async function () {
       if (this.busy || !this.candidate || this.conflict()) return;
       this.busy = true;
@@ -312,7 +329,7 @@ function metadataEntityLinks(kind, localId) {
       var candidate = this.candidate;
       this.linking = true;
       try {
-        await this.request(endpoint + "/confirm", {
+        const result = await this.request(endpoint + "/confirm", {
           event_id: candidate.review.event_id, fingerprint: candidate.review.fingerprint,
           review_revision: candidate.review.review_revision, source_revision: candidate.source_revision,
         });
@@ -323,8 +340,7 @@ function metadataEntityLinks(kind, localId) {
         this.results = [];
         this.searched = false;
         const reviewFile = issueMode && this.comparing && this.open;
-        this.message = reviewFile ? "Provider linked. The comic file is unchanged." :
-          "Provider linked. Use Refresh metadata to fill metadata gaps. Files and issue " + (issueMode ? "numbers" : "matches") + " are unchanged.";
+        this.message = reviewFile ? "Provider linked. The comic file is unchanged." : this.linkOutcome(result);
         this.closeLink();
         if (reviewFile) this.$nextTick(() => window.dispatchEvent(new CustomEvent("issue-editor-back", {detail: localId})));
       } catch (error) { if (!this.disposed) this.error = error.message; }

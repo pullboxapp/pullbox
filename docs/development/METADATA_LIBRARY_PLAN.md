@@ -129,6 +129,29 @@ Do not fetch every issue to fill a sparse catalog, initiate a second refresh
 or rewrite comics just because a provider was linked. Scheduled refresh and
 missing-value enrichment do not opt into this automatic linking step.
 
+### Linking a provider to an existing series
+
+Only **Link this series** checks the selected provider's full paginated issue
+list. Search and Review do not start the check. Use the existing source cache,
+quota and request limits. Never make a detail call per issue. A timeout,
+incomplete catalog or changed set of library issues leaves the confirmed series
+link in place without adding issue links. Replaying a confirmation does not
+run a second check.
+
+Match only a unique, normalized designation on both sides, including suffixes.
+Require a matching provider ID under the confirmed parent, an exact on-sale
+date, or a matching title and cover month/year when an on-sale date is missing.
+Do not fall back to dates over contradictory IDs, or to a title over conflicting
+dates. Leave ambiguous editions, unnumbered issues and previous rejections for
+individual review. Check ownership again inside the transaction. Link all IDs
+for one issue together or none, without blocking independent siblings.
+
+Count matches by library issue, not by provider ID. Show the unmatched count
+with up to five issue numbers. Linking does not add issues, fill descriptive
+fields, change monitoring, start downloads, or write files.
+
+### Refresh policy
+
 Follow configured domain priority for eligible sources. A choice of source
 and a refresh lock are independent. Preserve user edits and protected blanks.
 Neither a missing field nor an incomplete response deletes accepted metadata.
