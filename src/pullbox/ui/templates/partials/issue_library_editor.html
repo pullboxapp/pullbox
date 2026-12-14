@@ -18,6 +18,30 @@
           <p class="w-full text-sm text-pb-warning" role="alert" x-show="fileError" x-text="fileError"></p>
           <button type="button" class="btn-ghost btn-sm" x-show="fileError && !fileBusy" @click="fileError = ''; loadFile(original.revision)">Preview again</button>
           <button type="button" class="btn-ghost btn-sm" x-show="fileChoiceCount()" @click="seriesChoices = {}; syncFills()">Clear file choices</button>
+          <template x-if="file?.provider_ids?.length">
+            <div class="w-full space-y-2">
+              <p class="text-sm text-pb-warning" role="status">The comic contains provider IDs that don't match verified library links. The file is unchanged.</p>
+              <button type="button" class="btn-ghost btn-sm" :aria-expanded="String(showIds)" aria-controls="issue-id-review" @click="showIds = !showIds">Review provider IDs</button>
+              <div id="issue-id-review" x-show="showIds" class="space-y-2">
+                <template x-for="row in file.provider_ids" :key="row.namespace + row.entity + row.embedded">
+                  <div class="rounded-lg border border-pb-warning p-3 space-y-2">
+                    <p class="{{ label_type }}" x-text="idLabel(row) + ' ' + row.entity + ' ID'"></p>
+                    <p class="{{ helper_type }}" x-text="'Comic: ' + row.embedded + ' · Library: ' + (row.linked || 'Not linked')"></p>
+                    <template x-if="!row.linked && row.parent && row.entity === 'issue'">
+                      <div class="space-y-2">
+                        <p class="{{ helper_type }}">Compare issue #{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }} in the linked series (<span x-text="idLabel(row) + ' ' + row.parent"></span>). Linking will not change the file.</p>
+                        <button type="button" class="btn-ghost btn-sm" :disabled="hasUnsavedChanges()" @click="compareId(row)" x-text="'Compare ' + idLabel(row) + ' issues'"></button>
+                      </div>
+                    </template>
+                    <p class="{{ helper_type }}" x-show="!row.parent || row.entity === 'series'">Check the series link in Metadata Sources on Series Details first.</p>
+                    <button type="button" class="btn-primary btn-sm" x-show="row.correctable" @click="previewIdCorrection()" :disabled="hasUnsavedChanges()">Preview ID correction</button>
+                    <p class="{{ helper_type }}" x-show="row.linked && row.entity === 'issue' && !row.correctable">Check the other provider IDs and the embedded documents before changing this ID.</p>
+                  </div>
+                </template>
+                <p class="{{ helper_type }}" x-show="hasUnsavedChanges()">Save your edits to the library or undo them before reviewing IDs.</p>
+              </div>
+            </div>
+          </template>
         </fieldset>
         <template x-if="mode === 'file' && file">
           <div class="space-y-4">
@@ -148,7 +172,7 @@
       <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : syncOnly() ? 'Preview file changes' : 'Save changes'"></button>
       {% if can_edit_file_metadata %}
       <button type="button" class="btn-ghost" x-show="screen === 'preview'" @click="showEditor()">Back</button>
-      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="preview?.rating_confirmation ? 'Confirm adult ratings and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>
+      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="review?.correct_provider_id ? 'Correct provider ID' : preview?.rating_confirmation ? 'Confirm adult ratings and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>
       {% endif %}
     {% endif %}
   {% endcall %}

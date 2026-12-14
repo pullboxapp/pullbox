@@ -62,6 +62,7 @@ class ArchivePublicationPlan(BaseModel):
     import_owner: ImportArchiveOwner | None = None
     metadata_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    identity_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     propagation_fields: frozenset[str] | None = None
     previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     file_page_count: int | None = Field(
@@ -74,6 +75,14 @@ class ArchivePublicationPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.identity_only and (
+            self.import_owner
+            or self.propagation_fields is not None
+            or self.previous_catalog_count
+            or self.legacy_artist_projection
+            or self.legacy_series_title
+        ):
+            raise ValueError("An ID correction cannot include other metadata changes")
         if self.legacy_series_title is not None:
             from pullbox.services.archive_metadata_rendering import series_title_variant
 
@@ -208,6 +217,7 @@ async def prepare_archive_publication(
     propagation_fields: frozenset[str] | None = None,
     previous_catalog_count: int | None = None,
     legacy_artist_projection: bool = False,
+    identity_only: bool = False,
 ) -> ArchivePublicationPlan:
     """Hash verified evidence outside DB sessions; change only the private stage mode."""
     return await _file_work(
@@ -220,6 +230,7 @@ async def prepare_archive_publication(
             propagation_fields,
             previous_catalog_count,
             legacy_artist_projection,
+            identity_only,
         )
     )
 
@@ -233,6 +244,7 @@ def _prepare(
     propagation_fields: frozenset[str] | None = None,
     previous_catalog_count: int | None = None,
     legacy_artist_projection: bool = False,
+    identity_only: bool = False,
 ) -> ArchivePublicationPlan:
     _check_cancelled(stop)
     bound = target.binding.metadata
@@ -259,7 +271,15 @@ def _prepare(
     if legacy_artist_projection:
         files = replace(files, legacy_artist_projection=True)
     try:
-        pair = render_archive_metadata(series, issue, files, propagation_fields=propagation_fields)
+        if identity_only:
+            original = read_archive_metadata(
+                target.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES
+            )
+            pair = render_archive_metadata(series, issue, original, identity_only=True)
+        else:
+            pair = render_archive_metadata(
+                series, issue, files, propagation_fields=propagation_fields
+            )
         if pair.comicinfo != files.comicinfo.payload or pair.metroninfo != files.metroninfo.payload:
             raise ArchivePublicationError("snapshot_disagrees")
         if propagation_fields is not None:
@@ -295,6 +315,7 @@ def _prepare(
         propagation_fields=propagation_fields,
         previous_catalog_count=previous_catalog_count,
         legacy_artist_projection=legacy_artist_projection,
+        identity_only=identity_only,
     )
     _encode(plan)
     return plan

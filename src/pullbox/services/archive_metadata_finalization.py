@@ -137,7 +137,7 @@ async def finalize_archive_publication(
         await require_import_archive_owner(session, plan)
         await revalidate_archive_metadata_target(session, plan.target)
         modified_at = await _file_work(lambda stop: _check_output(receipt, inspection))
-        if plan.propagation_fields is None:
+        if plan.propagation_fields is None and not plan.identity_only:
             await apply_bound_archive_metadata(
                 session, plan.target.binding, plan.series, plan.issue, issue_only=plan.issue_only
             )
@@ -167,8 +167,10 @@ async def record_verified_archive_file(
     file.file_modified_at = modified_at
     file.file_hash = plan.output_digest
     file.has_comicinfo = True
-    if plan.propagation_fields is None and "download_metadata_preserved" in (
-        file.naming_snapshot or {}
+    if (
+        not plan.identity_only
+        and plan.propagation_fields is None
+        and "download_metadata_preserved" in (file.naming_snapshot or {})
     ):
         # A complete pair was verified; a partial series-field edit is not that proof.
         snapshot = dict(file.naming_snapshot)

@@ -407,9 +407,17 @@ class ManagedIssueReview(IssueMetadataEditorReview):
         Literal["library", "ComicInfo.xml", "MetronInfo.xml"],
     ] = Field(default_factory=dict, exclude_if=lambda v: not v)
     sync_file: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    correct_provider_id: StrictBool = Field(default=False, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def validate_scope(self) -> Self:
+        if self.correct_provider_id and (
+            not self.sync_file
+            or self.series_choices
+            or self.confirmed_rating
+            or isinstance(self, RefreshedIssueReview)
+        ):
+            raise ValueError("Provider ID corrections require a separate, reviewed file change.")
         if (self.sync_file or self.series_choices) and not (
             self.library_revision and self.file_revision
         ):

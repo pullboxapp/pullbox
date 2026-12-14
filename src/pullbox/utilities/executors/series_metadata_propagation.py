@@ -98,8 +98,13 @@ async def process_projection(
                         and target.file_id is not None
                     ):
                         await check_control()
+                        # A new series link would invalidate every sibling's approved plan.
                         verified = await verify_embedded_issue(
-                            session, plan.series_id, target.issue_id, target.file_id
+                            session,
+                            plan.series_id,
+                            target.issue_id,
+                            target.file_id,
+                            allow_parent_links=False,
                         )
                         if (
                             verified

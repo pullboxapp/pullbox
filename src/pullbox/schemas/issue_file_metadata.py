@@ -61,7 +61,19 @@ class FileMetadataChange(BaseModel):
     after: str | None
 
 
+class ProviderIdDifference(BaseModel):
+    namespace: str
+    entity: Literal["series", "issue"]
+    embedded: str
+    linked: str | None
+    parent: str | None
+    correctable: bool = False
+
+
 class FileMetadataPreview(BaseModel):
+    provider_ids: list[ProviderIdDifference] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
     file_page_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     rating_confirmation: Literal["Adults Only"] | None = Field(
         default=None, exclude_if=lambda v: v is None

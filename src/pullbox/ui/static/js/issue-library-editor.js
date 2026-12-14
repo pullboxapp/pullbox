@@ -167,7 +167,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       draft.source = changed ? "library" : "unchanged";
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
-    seriesChoices: {}, additionalOpen: false,
+    seriesChoices: {}, additionalOpen: false, showIds: false,
     fileBusy: false, fileError: "", preview: null, review: null, choicesDirty: false,
     destroy() { this.disposed = true; this.generation++; this.sourceGeneration++; },
     resetDraft() {
@@ -175,13 +175,13 @@ function issueLibraryEditor(id, managed, sync = {}) {
       this.file = null; this.fileBusy = false; this.fileError = ""; this.mode = managed && sync.comics ? "file" : "library";
       this.preview = null; this.review = null;
       this.seriesChoices = {};
-      this.additionalOpen = false; this.choicesDirty = false;
+      this.additionalOpen = false; this.showIds = false; this.choicesDirty = false;
     },
     dismiss() { this.dismissEditor(); },
     showEditor() { this.review = null; this.preview = this.file; this.navigate("editor"); },
     canSaveLibraryInstead() {
       return this.mode === "file" && !this.busy && !this.fileBusy && !this.fileChoiceCount() && !this.projectingBarcode() && !this.changes().some(f => f.xmlRating)
-        && (this.fileError || this.file?.conflicts?.length || this.file?.converts_to_cbz
+        && (this.fileError || this.file?.provider_ids?.length || this.file?.conflicts?.length || this.file?.converts_to_cbz
           || this.file?.rating_confirmation || this.preview?.rating_confirmation || this.error);
     },
     seriesConflicts() {
@@ -230,6 +230,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         && this.drafts[this.conflictField(row)] && row.options?.length);
     },
     changeStatus() {
+      if (this.review?.correct_provider_id) return "Review the provider ID before writing.";
+      if (this.mode === "file" && this.file?.provider_ids?.length) return "Review provider IDs before syncing this comic.";
       const hidden = this.hiddenSelections();
       if (hidden.length) return hidden.map(f => f.label).join(", ") +
         (hidden.length === 1 ? " is pending." : " are pending.") + " Expand Additional file fields to review before saving.";
@@ -340,6 +342,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     canApply() {
       if (this.busy || this.choicesDirty || !this.preview?.ready || !this.preview.editor_changed || !this.review) return false;
+      if (this.review.correct_provider_id) return !this.hasUnsavedChanges() && this.sameFile(this.preview);
       try { return JSON.stringify(this.payload()) === JSON.stringify(this.review); }
       catch { return false; }
     },
@@ -422,6 +425,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return text.endsWith("?") || /\.\d*[1-9]/.test(text);
     },
     canSave() {
+      if (this.mode === "file" && this.file?.provider_ids?.length) return false;
       return !this.busy && !this.stale && !this.confirmingDiscard && !this.hiddenSelections().length && !this.pendingChoices().length
         && (this.mode === "file" ? !!this.file && (this.changes().length || this.fileChoiceCount() || !this.file.unchanged)
           : !!this.changes().length && !this.fileChoiceCount())
@@ -500,6 +504,33 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (original === this.original && this.open) this.fileError = error.message;
       } finally { if (original === this.original) this.fileBusy = false; }
     },
+    idLabel(row) {
+      return {gcd: "GCD", metron: "Metron", comicvine: "Comic Vine"}[row.namespace] || row.namespace;
+    },
+    compareId(row) {
+      if (this.busy || this.hasUnsavedChanges()) return;
+      this.dismiss();
+      this.$nextTick(() => window.dispatchEvent(new CustomEvent("compare-issue-provider", {
+        detail: {id, namespace: row.namespace, embedded: row.embedded},
+      })));
+    },
+    async previewIdCorrection() {
+      if (this.busy || this.hasUnsavedChanges() || !this.file?.provider_ids?.[0]?.correctable) return;
+      const body = {edits: {}, library_revision: this.original.revision,
+        file_revision: this.file.editor_file_revision, sync_file: true, correct_provider_id: true};
+      const generation = this.generation;
+      this.busy = true; this.error = "";
+      try {
+        const data = await this.request(endpoint + "/preview", body);
+        if (generation !== this.generation || !this.open) return;
+        if (this.hasUnsavedChanges() || !this.sameFile(data) || !data.ready)
+          throw new Error("The file or draft changed. Reopen the editor and check the provider IDs again.");
+        this.review = body; this.preview = data; this.choicesDirty = false;
+        this.navigate("preview");
+      } catch (error) {
+        if (generation === this.generation) this.error = error.message;
+      } finally { if (generation === this.generation) this.busy = false; }
+    },
     sameFile(plan) {
       return !!this.file?.editor_file_revision && plan?.file_id === this.file.file_id
         && plan.editor_file_revision === this.file.editor_file_revision;
@@ -512,6 +543,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return this.drafts[field.key]?.value || "Empty";
     },
     reviewReason() {
+      if (this.review?.correct_provider_id)
+        return "Only the issue ID in MetronInfo.xml will change. Other metadata and comic pages stay unchanged.";
       if (!this.preview) return "";
       if (!this.preview.ready) {
         return "The file still has conflicts. Go back to choose the values to keep. Your edits are still here.";

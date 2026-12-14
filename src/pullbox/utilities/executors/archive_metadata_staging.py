@@ -58,6 +58,7 @@ class _StagingRequest(BaseModel):
     verified_series_title: str | None = Field(default=None, min_length=1, max_length=500)
     expected_file_pages: int | None = Field(default=None, gt=0, strict=True)
     propagation_fields: frozenset[str] | None = None
+    identity_only: bool = Field(default=False, strict=True)
 
 
 class _StagingResult(BaseModel):
@@ -108,6 +109,7 @@ async def stage_cbz_metadata_interruptible(
     verified_series_title: str | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
+    identity_only: bool = False,
 ) -> AsyncIterator[StagedArchiveMetadata]:
     """Stage a verified pair, then yield to the independently authorized owner.
 
@@ -140,6 +142,7 @@ async def stage_cbz_metadata_interruptible(
         verified_series_title=verified_series_title,
         expected_file_pages=expected_file_pages,
         propagation_fields=propagation_fields,
+        identity_only=identity_only,
     )
     encoded = request.model_dump_json().encode("utf-8")
     if len(encoded) > _MAX_REQUEST_BYTES:
@@ -282,6 +285,7 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             verified_series_title=request.verified_series_title,
             expected_file_pages=request.expected_file_pages,
             propagation_fields=request.propagation_fields,
+            identity_only=request.identity_only,
         )
         _check_fingerprint(request.source_path, request.source_fingerprint)
     except (ArchiveMetadataRenderError, MetadataAssemblyError):

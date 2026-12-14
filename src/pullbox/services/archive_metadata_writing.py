@@ -64,6 +64,7 @@ def write_cbz_metadata(
     verified_series_title: str | None = None,
     expected_file_pages: int | None = None,
     propagation_fields: frozenset[str] | None = None,
+    identity_only: bool = False,
 ) -> bool:
     """Write a verified pair in one CBZ construction, off the event loop.
 
@@ -158,6 +159,7 @@ def write_cbz_metadata(
                 shared_choices=shared_choices,
                 reviewed_xml_fields=reviewed_xml_fields,
                 propagation_fields=propagation_fields,
+                identity_only=identity_only,
             )
             outputs = {"ComicInfo.xml": pair.comicinfo, "MetronInfo.xml": pair.metroninfo}
             members = [entry for entry in entries if not _metadata_member(entry)]

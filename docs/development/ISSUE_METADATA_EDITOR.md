@@ -28,6 +28,20 @@ to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
 Library saves reject stale drafts and do not write files.
 
+**Review provider IDs** appears when an otherwise identifiable managed CBZ
+contains unverified provider IDs. Issue refresh can verify individual links
+independently, but an unresolved ID still blocks automatic file changes.
+New series links require corroborating series and issue cross-references
+to verified Comic Vine records and a unique match in the native catalog.
+An in-progress series synchronization never adds a new parent link.
+
+Compare the issue under its linked series and confirm the provider match
+before correcting a file. Linking alone does not edit the archive. For a
+single conflicting MetronInfo issue ID, **Preview ID correction** shows
+the old and verified IDs. **Correct provider ID** changes only that ID;
+other field differences remain for normal review. There is no free-form
+ID override, and a stale preview cannot authorize a replacement.
+
 **Summary type** is optional. Choose **Synopsis** for a plot summary or
 **Publisher solicitation** for promotional copy. Leave the field blank
 when the type is unknown. The choice, its source and its lock are separate

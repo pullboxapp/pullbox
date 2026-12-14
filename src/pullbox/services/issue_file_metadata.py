@@ -421,6 +421,7 @@ async def prepare_file_metadata(
     expected_series_id: int | None = None,
     check_catalog_count: bool = False,
     automatic_pair: bool = False,
+    show_provider_ids: bool = False,
 ) -> PreparedFileMetadata:
     """Release the clean read transaction before archive I/O; never fetch providers."""
     if session.new or session.dirty or session.deleted:
@@ -483,6 +484,15 @@ async def prepare_file_metadata(
                 inspect_pages=True,
             )
         )
+        if isinstance(editor, ManagedIssueReview) and editor.correct_provider_id:
+            from pullbox.services.issue_provider_id_review import prepare_id_review
+
+            if choices or automatic_pair or propagation_fields is not None:
+                raise ArchiveMetadataRenderError("invalid_choice")
+            prepared = await asyncio.to_thread(prepare_id_review, target, files, editor)
+            await asyncio.to_thread(target.check_unchanged)
+            return replace(prepared, approved_resource_limit=approved_resource_limit)
+
         from pullbox.services.legacy_credit_sync import verified_artist_projection
 
         if (
@@ -573,6 +583,25 @@ async def prepare_file_metadata(
             verified_series_title=verified_title,
             title_from_import=from_import,
         )
+    except (ArchiveMetadataRenderError, ArchiveMetadataBindingError) as exc:
+        if not (
+            show_provider_ids
+            and exc.code in {"unverified_identity", "identity_conflict", "metadata_requires_review"}
+            and isinstance(editor, ManagedIssueReview)
+            and editor.library_revision
+            and not editor.edits
+            and not editor.file_revision
+            and not editor.correct_provider_id
+        ):
+            raise
+        from pullbox.services.issue_provider_id_review import prepare_id_review
+
+        # Assembly can reject conflicting identities before rendering. Do not
+        # relabel unrelated assembly failures as provider ID problems.
+        try:
+            prepared = await asyncio.to_thread(prepare_id_review, target, files, editor)
+        except ValueError:
+            raise exc from None
     except (ArchiveError, BadZipFile) as exc:
         raise ArchiveMetadataBindingError("archive_unreadable") from exc
     await asyncio.to_thread(target.check_unchanged)
@@ -1352,6 +1381,7 @@ async def write_file_metadata(
                 return await release_issue_overrides(session, prepared, editor, operation, job_id)
         return "unchanged"
     target, series, issue = prepared.target, prepared.series, prepared.issue
+    identity_only = isinstance(editor, ManagedIssueReview) and editor.correct_provider_id
     limit = max(limit, prepared.approved_resource_limit or 0)
     try:
         async with stage_cbz_metadata_interruptible(
@@ -1371,6 +1401,7 @@ async def write_file_metadata(
             verified_series_title=prepared.verified_series_title,
             expected_file_pages=prepared.preview.file_page_count,
             propagation_fields=propagation_fields,
+            identity_only=identity_only,
         ) as staged:
             plan = await prepare_archive_publication(
                 target,
@@ -1380,6 +1411,7 @@ async def write_file_metadata(
                 propagation_fields=propagation_fields,
                 previous_catalog_count=prepared.previous_catalog_count,
                 legacy_artist_projection=prepared.legacy_artist_projection,
+                identity_only=identity_only,
             )
             if prepared.title_from_import:
                 plan = plan.model_copy(

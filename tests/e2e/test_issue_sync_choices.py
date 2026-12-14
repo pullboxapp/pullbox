@@ -21,6 +21,139 @@ INSTRUCTIONS = (
 )
 
 
+def test_review_embedded_provider_id_before_editing(authed_page, seeded_server, credit_issue):
+    page = authed_page
+    path, plan = credit_issue
+    iid = plan.target.binding.metadata.issues[0].local_id
+    url = f"**/api/v1/issues/{iid}/"
+    before = path.read_bytes()
+    linked = False
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    review = {"namespace": "gcd", "entity": "issue", "embedded": "670231", "parent": "229870"}
+    page.route(
+        url + "metadata-links",
+        lambda route: route.fulfill(
+            json={
+                "current": {"issue_number_text": "50-X", "series_title": "Example"},
+                "sources": []
+                if linked
+                else [
+                    {"source": "gcd_api_v2", "series_external_id": "229870", "label": "GCD API"},
+                    {"source": "gcd_local", "series_external_id": "229870", "label": "GCD Local"},
+                ],
+                "identities": [],
+                "origins": [],
+                "can_refresh": True,
+            }
+        ),
+    )
+    page.route(
+        url + "metadata-links/candidates",
+        lambda route: route.fulfill(
+            json={
+                "status": "ok",
+                "data": {
+                    "results": [
+                        {
+                            "issue_number_text": "50-X",
+                            "external_id": "2862935",
+                            "series_external_id": "229870",
+                            "identity_namespace": "gcd",
+                            "source": "gcd_local",
+                        }
+                    ],
+                    "total": 1,
+                },
+            }
+        ),
+    )
+
+    page.route(
+        url + "metadata-links/preview",
+        lambda route: route.fulfill(
+            json={
+                "current": {"issue_number_text": "50-X", "series_title": "Example"},
+                "candidate": {
+                    "issue_number_text": "50-X",
+                    "external_id": "2862935",
+                    "identity_namespace": "gcd",
+                },
+                "source_revision": 1,
+                "review": {
+                    "event_id": 1,
+                    "fingerprint": "a" * 64,
+                    "review_revision": 1,
+                    "external_id": "2862935",
+                },
+            }
+        ),
+    )
+
+    def confirm(route):
+        nonlocal linked
+        linked = True
+        route.fulfill(json={"event_id": 2, "replayed": False})
+
+    page.route(url + "metadata-links/confirm", confirm)
+
+    def preview(route):
+        correct = route.request.post_data_json.get("correct_provider_id")
+        route.fulfill(
+            json={
+                "file_id": 1,
+                "file_name": "example.cbz",
+                "ready": bool(correct),
+                "unchanged": not correct,
+                "editor_changed": bool(correct),
+                "editor_fields": [],
+                "editor_file_revision": "a" * 64,
+                "conflicts": [],
+                "review_key": "b" * 64,
+                "changes": [
+                    {
+                        "document": "MetronInfo.xml",
+                        "field": "GCD issue ID",
+                        "before": "670231",
+                        "after": "2862935",
+                    }
+                ]
+                if correct
+                else [],
+                "provider_ids": [
+                    dict(review, linked="2862935" if linked else None, correctable=linked)
+                ],
+            }
+        )
+
+    page.route(url + "metadata-editor/preview", preview)
+    page.goto(f"{seeded_server}/issues/{iid}")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    dialog.get_by_role("button", name="Review provider IDs").click()
+    expect(dialog.get_by_text("670231", exact=False).first).to_be_visible()
+    with page.expect_request("**/metadata-links/candidates") as request:
+        dialog.get_by_role("button", name="Compare GCD issues").click()
+    assert request.value.post_data_json["source"] == "gcd_local"
+    expect(page.get_by_test_id("issue-link-results")).to_contain_text("2862935")
+    page.get_by_role("button", name="Review issue 50-X").click()
+    page.get_by_role("button", name="Link this issue").click()
+    expect(dialog).to_be_visible()
+    assert linked
+    dialog.get_by_role("button", name="Review provider IDs").click()
+    dialog.get_by_role("button", name="Preview ID correction").click()
+    expect(dialog.get_by_text("Proposed: 2862935")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Correct provider ID")).to_be_enabled()
+    assert_no_axe_violations(
+        page, name="issue-id-review", include=['[aria-labelledby="issue-editor-title"]']
+    )
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    assert before == path.read_bytes()
+    assert not errors
+
+
 @pytest.mark.parametrize("roles", [True, False], ids=["overlapping-roles", "different-genres"])
 def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue, roles):
     page = authed_page

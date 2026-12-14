@@ -106,6 +106,7 @@ def render_archive_metadata(
     shared_choices: SharedXmlChoices | None = None,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
+    identity_only: bool = False,
 ) -> RenderedArchiveMetadata:
     """Render both documents from bound snapshots; this is not write permission.
 
@@ -113,6 +114,10 @@ def render_archive_metadata(
     metadata into these snapshots, and authorize the eventual file operation.
     Previous managed baselines authorize refresh only while XML is unchanged.
     """
+    if identity_only:
+        from pullbox.services.issue_provider_id_review import corrected_pair
+
+        return corrected_pair(series, issue, files)
     if propagation_fields is not None:
         from pullbox.services.series_metadata_propagation_rendering import render_series_propagation
 

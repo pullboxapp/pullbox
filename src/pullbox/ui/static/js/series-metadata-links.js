@@ -77,7 +77,33 @@ function interventionSeriesLink(seriesId, eligibleSources, editionQuery) {
 }
 
 function issueMetadataLinks(issueId) {
-  return metadataEntityLinks("issues", issueId);
+  return {
+    ...metadataEntityLinks("issues", issueId),
+    comparing: null,
+    async compareEmbedded(detail) {
+      if (detail.id !== issueId || this.disposed || this.open || this.busy) return;
+      if (this.loading || this.linksUnavailable) await this.load();
+      if (this.disposed || this.open || this.linksUnavailable) return;
+      const provider = this.sources.find(item => item.source === detail.namespace + "_local")
+        || this.sources.find(item => item.source.startsWith(detail.namespace + "_"));
+      this.resetSearch();
+      if (provider) this.source = provider.source;
+      this.openLink();
+      if (!provider) {
+        this.error = "This provider isn't available. Check Metadata settings and the series link.";
+        return;
+      }
+      this.comparing = detail;
+      await this.browseIssues(0);
+      if (this.comparing !== null && this.open && this.searched && !this.nextProviderPage) {
+        const exact = this.providerRows.filter(row => row.issue_number_text === this.current.issue_number_text);
+        if (exact.length && exact.length <= 10) {
+          this.results = exact;
+          this.nextOffset = null;
+        }
+      }
+    },
+  };
 }
 
 function metadataEntityLinks(kind, localId) {
@@ -147,6 +173,10 @@ function metadataEntityLinks(kind, localId) {
     closeLink: function () {
       if (!this.open) return;
       this.open = false;
+      if (issueMode && this.comparing) {
+        this.comparing = null;
+        this.resetSearch();
+      }
       this.generation += 1;
       if (!this.linking) this.busy = false;
       var target = this.linksUnavailable ? this.retryTarget : this.trigger;
@@ -292,8 +322,11 @@ function metadataEntityLinks(kind, localId) {
         this.candidate = null;
         this.results = [];
         this.searched = false;
-        this.message = "Provider linked. Use Refresh metadata to fill metadata gaps. Files and issue " + (issueMode ? "numbers" : "matches") + " are unchanged.";
+        const reviewFile = issueMode && this.comparing && this.open;
+        this.message = reviewFile ? "Provider linked. The comic file is unchanged." :
+          "Provider linked. Use Refresh metadata to fill metadata gaps. Files and issue " + (issueMode ? "numbers" : "matches") + " are unchanged.";
         this.closeLink();
+        if (reviewFile) this.$nextTick(() => window.dispatchEvent(new CustomEvent("issue-editor-back", {detail: localId})));
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { this.busy = false; this.linking = false; }
     },

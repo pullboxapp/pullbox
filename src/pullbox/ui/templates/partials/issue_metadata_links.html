@@ -1,6 +1,6 @@
 {% from "components/metadata_sources_card.html" import card_class, metadata_sources_card, provider_row %}
 {% from "components/provider_link_dialog.html" import entity_link_dialog, provider_select %}
-<section class="{{ card_class }}" data-testid="issue-metadata-links" x-data="issueMetadataLinks({{ issue.id }})" @issue-file-metadata-accepted="syncReview = false" @issue-file-metadata-complete.window="syncReview = false; load()" aria-labelledby="issue-metadata-heading">
+<section class="{{ card_class }}" data-testid="issue-metadata-links" x-data="issueMetadataLinks({{ issue.id }})" @compare-issue-provider.window="compareEmbedded($event.detail)" @issue-file-metadata-accepted="syncReview = false" @issue-file-metadata-complete.window="syncReview = false; load()" aria-labelledby="issue-metadata-heading">
   {% call(slot) metadata_sources_card("issue-metadata-heading") %}
     {% if slot == "providers" %}
       <p x-show="loading" class="text-sm text-pb-text-sec">Loading linked providers...</p>
@@ -50,7 +50,8 @@
     </div>
   </details>
   {% call entity_link_dialog("issue-link-title", "Link issue metadata provider", "Link this issue") %}
-    <p class="text-sm text-pb-text-sec">Choose the same issue from a provider already linked to this series. Linking does not change the issue number or any files. Refresh metadata afterward to fill gaps using your source priority.</p>
+    <p class="text-sm text-pb-text-sec" x-show="!comparing">Choose the same issue from a provider already linked to this series. Linking does not change the issue number or any files. Refresh metadata afterward to fill gaps using your source priority.</p>
+    <p class="text-sm text-pb-warning" x-show="comparing" x-text="comparing ? 'Comic: ' + label(comparing.namespace) + ' ' + comparing.embedded + '. Confirm the correct issue for this series. You will return to the editor before changing the file.' : ''"></p>
     <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
     <p class="text-sm text-pb-text-sec" role="status" x-show="busy">Loading provider metadata...</p>
     <div x-show="!candidate" class="space-y-4">
