@@ -15,8 +15,8 @@
      hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
-    "Check verified links in Comic Vine Local and GCD Local. No online requests, library changes or file writes.",
-    "Preview only", "db-check", accent="LIBRARY METADATA"
+    "Fill missing fields from verified Comic Vine Local and GCD Local links. No online requests or file changes.",
+    "Library only", "db-check", accent="LIBRARY METADATA"
   ) }}
 
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
@@ -29,7 +29,10 @@
       </div>
     </form>
     {% if error %}
-      {% call inline_alert(tone="warning", icon="warning") %}<p role="alert">{{ error }}</p>{% endcall %}
+      {% call inline_alert(tone="warning", icon="warning") %}
+        <p role="alert">{{ error }}</p>
+        {% if series_id %}<a class="btn-secondary btn-sm mt-2" href="{{ selected }}&amp;page={{ page }}">Preview again</a>{% endif %}
+      {% endcall %}
     {% endif %}
     {% if matches %}
       <ul class="divide-y divide-pb-border" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
@@ -56,18 +59,24 @@
         <h2 class="section-title-plain">{{ preview.title }}{% if preview.year %} ({{ preview.year }}){% endif %}</h2>
         {% if query %}<a href="{{ search }}" class="btn-secondary btn-sm">Change series</a>{% endif %}
       </div>
+      {% if applied %}
+      <p role="status" class="text-sm text-pb-success">
+        Filled {{ preview.proposal_count }} missing value{{ '' if preview.proposal_count == 1 else 's' }} in the library. Comic files and series.json were not changed.
+      </p>
+      {% else %}
       <p class="text-sm">
         <strong>{{ preview.proposal_count }} suggested value{{ '' if preview.proposal_count == 1 else 's' }}</strong>
         for the series{% if preview.issue_count %} and issues {{ (page - 1) * page_size + 1 }}&ndash;{{ (page - 1) * page_size + preview.records|length - 1 }} of {{ preview.issue_count }}{% else %} (no library issues){% endif %}.
         <span class="text-pb-text-dim">Existing values, locks and intentional clears are excluded.</span>
       </p>
+      {% endif %}
       {% if preview.proposal_count %}
       <div class="table-shell">
         <div class="table-scroll">
-          <table class="table-base" aria-label="Metadata preview">
+          <table class="table-base" aria-label="{{ 'Saved metadata' if applied else 'Metadata preview' }}">
             <thead class="table-head">
               <tr class="table-head-row">
-                {% for header in ["Record", "Field", "Proposed value", "Source"] %}
+                {% for header in ["Record", "Field", "Saved value" if applied else "Proposed value", "Source"] %}
                   <th scope="col" class="table-head-cell">{{ header }}</th>
                 {% endfor %}
               </tr>
@@ -110,6 +119,19 @@
           </dl>
         </details>
       {% endif %}
+      {% if preview_token %}
+        <form method="post" action="{{ url }}/apply" hx-post="{{ url }}/apply"
+              hx-target="#enrichment" hx-select="#enrichment" hx-swap="outerHTML show:top"
+              hx-sync="#enrichment:drop" hx-indicator="#enrich-saving" hx-disabled-elt="find button"
+              class="flex flex-wrap items-center justify-between gap-3">
+          <input type="hidden" name="preview_token" value="{{ preview_token }}">
+          <input type="hidden" name="series_id" value="{{ series_id }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="q" value="{{ query }}">
+          <p class="text-sm text-pb-text-sec">Only the values shown on this page will be saved. Comic files and series.json stay unchanged.</p>
+          <button class="btn-primary" type="submit">Apply {{ preview.proposal_count }} missing value{{ '' if preview.proposal_count == 1 else 's' }}</button>
+        </form>
+      {% endif %}
     {% endcall %}
   {% endif %}
   {% if not error and (page > 1 or has_next) %}
@@ -122,6 +144,7 @@
   {% endif %}
   <div class="fixed inset-0 z-50 pointer-events-none">
     {{ comicvine_search_loading("enrich-loading", "enrich-loading", label="Checking local catalogs", detail="Comparing missing fields for this series and its issues.") }}
+    {{ comicvine_search_loading("enrich-saving", "enrich-saving", label="Applying missing values", detail="Rechecking the preview before saving to the library.") }}
   </div>
 </div>
 {% endblock %}

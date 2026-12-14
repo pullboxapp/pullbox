@@ -1,26 +1,37 @@
-"""Preview missing library values from exact local catalog links, never files."""
+"""Preview and fill missing library values from exact local catalog links, never files."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
-from pullbox.models import Issue
-from pullbox.schemas.metadata_snapshot import ContentRating
+from pullbox.models import Issue, Series
+from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
-from pullbox.services.gcd_unnumbered import is_gcd_unnumbered
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.metadata_assembly import missing_metadata_value
+from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_refresh_state import (
     RefreshEntityState,
+    SeriesRefreshState,
     read_series_refresh_state,
 )
+from pullbox.services.metadata_service import MetadataService
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 PAGE_SIZE = 25
@@ -47,6 +58,7 @@ _ISSUE = {
 
 @dataclass(frozen=True)
 class Proposal:
+    key: str
     field: str
     value: str
     source: str
@@ -57,18 +69,84 @@ class RecordPreview:
     label: str
     proposals: tuple[Proposal, ...] = ()
     notice: str = ""
+    write: MetadataBaselineWrite | None = None
+    unnumbered: bool = False
+
+
+@dataclass(frozen=True)
+class _Selection:
+    state: SeriesRefreshState
+    issue_ids: tuple[int, ...]
+    classified_ids: tuple[int, ...]
+    total: int
+    page: int
+
+
+_SELECTION = TypeAdapter(_Selection)
+
+
+def _signer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(get_application_secret(), salt="metadata-enrichment-page-v1")
 
 
 @dataclass(frozen=True)
 class EnrichmentPreview:
-    title: str
-    year: int | None
-    issue_count: int
+    selection: _Selection
     records: tuple[RecordPreview, ...]
+
+    @property
+    def title(self) -> str:
+        return self.selection.state.series.values.title or "Untitled"
+
+    @property
+    def year(self) -> int | None:
+        return self.selection.state.series.values.year_start
+
+    @property
+    def issue_count(self) -> int:
+        return self.selection.total
 
     @property
     def proposal_count(self) -> int:
         return sum(len(record.proposals) for record in self.records)
+
+    def fingerprint(self) -> str:
+        # Bind the native values (not truncated display strings) and their sources.
+        # Fresh observation times change on every read and are not part of consent.
+        evidence = hashlib.sha256(_SELECTION.dump_json(self.selection))
+        for record in self.records:
+            if record.write:
+                snapshot = record.write.snapshot
+                evidence.update(snapshot.values.model_dump_json().encode())
+                evidence.update(json.dumps([(p.key, p.source) for p in record.proposals]).encode())
+            evidence.update(record.notice.encode())
+        return evidence.hexdigest()
+
+    def confirmation(self, user_id: int) -> str:
+        return _signer().dumps(
+            [user_id, self.selection.state.series.local_id, self.selection.page, self.fingerprint()]
+        )
+
+
+def _fill_snapshot(
+    record: RefreshEntityState, proposed: MetadataSnapshot, changes: list[Proposal]
+) -> MetadataBaselineWrite:
+    """Merge only reviewed fields; do not adopt new crosswalks or relabel other edits."""
+    keys = {item.key for item in changes}
+    old = record.baseline
+    values = old.values if old else record.values
+    origins = old.origins if old else ()
+    observed = old.observed_identities if old else ()
+    verified = {ref.namespace for ref in record.identities}
+    snapshot = MetadataSnapshot(
+        entity_kind=proposed.entity_kind,
+        identities=record.identities,
+        values=values.model_copy(update={key: getattr(proposed.values, key) for key in keys}),
+        origins=origins + tuple(o for o in proposed.origins if o.field in keys),
+        observed_identities=tuple(ref for ref in observed if ref.namespace not in verified),
+        diagnostics=old.diagnostics if old else (),
+    )
+    return MetadataBaselineWrite(record.local_id, snapshot, record.baseline_revision)
 
 
 def _display(value: object) -> str:
@@ -85,19 +163,23 @@ async def _preview_record(
     parent: RefreshEntityState | None,
     *,
     only_issue: bool,
+    classified: bool = False,
 ) -> RecordPreview:
     number = record.values.issue_number_text
     label = f"#{number}" if parent else "Series"
     fields = _ISSUE if parent else _SERIES
     # An origin on a blank field can represent a deliberate clear even when unlocked.
     reserved = {o.field for o in record.baseline.origins} if record.baseline else set()
+    # A classification can be saved independently of its display label.
+    if classified:
+        reserved.add("content_rating")
     missing = frozenset(
         key
         for key in fields
         if key not in reserved
         and key not in record.overrides
         and missing_metadata_value(getattr(record.values, key))
-        and (not record.baseline or missing_metadata_value(getattr(record.baseline.values, key)))
+        and (not record.baseline or getattr(record.baseline.values, key) is None)
     )
     if not missing:
         return RecordPreview(label, notice="No eligible gaps.")
@@ -151,7 +233,7 @@ async def _preview_record(
             continue
         if key == "content_rating" and source != MetadataSource.GCD_LOCAL:
             continue
-        changes.append(Proposal(name, _display(value), SOURCE_LABELS[source]))
+        changes.append(Proposal(key, name, _display(value), SOURCE_LABELS[source]))
     notices = []
     for outcome in fetched.outcomes:
         if outcome.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
@@ -159,7 +241,40 @@ async def _preview_record(
             notices.append(f"{SOURCE_LABELS[outcome.source]}: {reason}.")
     if not changes and not notices:
         notices.append("No additional values found in local catalogs.")
-    return RecordPreview(label, tuple(changes), " ".join(notices))
+    return RecordPreview(
+        label,
+        tuple(changes),
+        " ".join(notices),
+        _fill_snapshot(record, fetched.snapshot, changes) if changes else None,
+        any(isinstance(c, ProviderIssueRead) and is_gcd_unnumbered(c) for c in fetched.candidates),
+    )
+
+
+async def _selection(session: AsyncSession, series_id: int, page: int) -> _Selection:
+    count = (
+        await session.scalar(select(func.count(Issue.id)).where(Issue.series_id == series_id)) or 0
+    )
+    offset = (page - 1) * PAGE_SIZE
+    if offset and offset >= count:
+        raise ValueError("This page is no longer available.")
+    rows = await session.execute(
+        select(Issue.id, Issue.age_classification)
+        .where(Issue.series_id == series_id)
+        .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
+        .offset(offset)
+        .limit(PAGE_SIZE)
+    )
+    members = rows.tuples().all()
+    ids = tuple(pk for pk, _ in members)
+    classified = tuple(pk for pk, rating in members if rating is not None)
+    state = await read_series_refresh_state(
+        session,
+        series_id,
+        issue_ids=ids or None,
+        include_issues=bool(ids),
+        allow_partial_catalog=bool(ids),
+    )
+    return _Selection(state, ids, classified, count, page)
 
 
 async def preview_series_enrichment(
@@ -168,38 +283,126 @@ async def preview_series_enrichment(
     """Inspect one bounded page; never invoke API, catalog discovery or write paths."""
     if page < 1 or session.new or session.dirty or session.deleted:
         raise ValueError("Preview requires a valid page and no pending changes.")
-    count = (
-        await session.scalar(select(func.count(Issue.id)).where(Issue.series_id == series_id)) or 0
-    )
-    offset = (page - 1) * PAGE_SIZE
-    if offset and offset >= count:
-        raise ValueError("This page is no longer available.")
-    ids = tuple(
-        await session.scalars(
-            select(Issue.id)
-            .where(Issue.series_id == series_id)
-            .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
-            .offset(offset)
-            .limit(PAGE_SIZE)
-        )
-    )
-    state = await read_series_refresh_state(
-        session,
-        series_id,
-        issue_ids=ids or None,
-        include_issues=bool(ids),
-        allow_partial_catalog=bool(ids),
-    )
+    selected = await _selection(session, series_id, page)
     reader = MetadataSourceRegistry(
         await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
     )
     await session.rollback()
-    parent = state.series
-    members = {issue.local_id: issue for issue in state.issues}
+    parent = selected.state.series
+    members = {issue.local_id: issue for issue in selected.state.issues}
     records = [await _preview_record(reader, parent, None, only_issue=False)]
     # Comic Vine Local admits only two reads. Leave a slot for normal browsing.
-    for pk in ids:
-        records.append(await _preview_record(reader, members[pk], parent, only_issue=count == 1))
-    return EnrichmentPreview(
-        parent.values.title or "Untitled", parent.values.year_start, count, tuple(records)
-    )
+    for pk in selected.issue_ids:
+        records.append(
+            await _preview_record(
+                reader,
+                members[pk],
+                parent,
+                only_issue=selected.total == 1,
+                classified=pk in selected.classified_ids,
+            )
+        )
+    return EnrichmentPreview(selected, tuple(records))
+
+
+async def _fill_series(
+    session: AsyncSession, series: Series, snapshot: MetadataSnapshot, fields: set[str]
+) -> None:
+    values = snapshot.values
+    if "publisher" in fields:
+        if series.publisher_id is not None or not values.publisher:
+            raise ValueError("Publisher is no longer missing.")
+        series.publisher_id = await MetadataService._ensure_publisher(session, values.publisher)
+    if "sort_title" in fields and values.sort_title:
+        series.sort_title = values.sort_title
+    if "description" in fields:
+        series.description = values.description
+    if "year_start" in fields:
+        series.year_start = values.year_start
+    if "year_end" in fields:
+        series.year_end = values.year_end
+    # Volume and language live in the canonical metadata baseline.
+    series.updated_at = datetime.now(UTC)
+
+
+def _fill_issue(issue: Issue, snapshot: MetadataSnapshot, fields: set[str]) -> None:
+    values = snapshot.values
+    if "title" in fields:
+        issue.title = values.title
+    if "description" in fields:
+        issue.description = values.description
+    if "cover_date" in fields:
+        issue.release_date = values.cover_date
+    if "store_date" in fields:
+        issue.store_date = values.store_date
+    if "page_count" in fields:
+        if not isinstance(values.page_count, int):
+            raise ValueError("Only exact catalog counts can be filled.")
+        issue.page_count = values.page_count
+    if "content_rating" in fields:
+        if issue.age_classification is not None or not values.content_rating:
+            raise ValueError("Rating is no longer missing.")
+        issue.content_rating = values.content_rating.label
+        issue.age_classification = values.content_rating.normalized
+    issue.updated_at = datetime.now(UTC)
+
+
+async def apply_series_enrichment(
+    session: AsyncSession, series_id: int, page: int, user_id: int, token: str
+) -> EnrichmentPreview:
+    """Rebuild a confirmed page, then fill it atomically in the caller's transaction."""
+    try:
+        proof = _signer().loads(token, max_age=900)
+    except BadSignature as exc:
+        raise ValueError("Preview has expired or is invalid.") from exc
+    if proof[:3] != [user_id, series_id, page]:
+        raise ValueError("Preview belongs to a different selection.")
+    preview = await preview_series_enrichment(session, series_id, page)
+    if not preview.proposal_count or preview.fingerprint() != proof[3]:
+        raise ValueError("The reviewed suggestions changed.")
+
+    async with metadata_write_scope(session):
+        # Lock in refresh order. Never hold a library lock across the catalog lookups.
+        await session.execute(
+            select(MetadataSourceConfig.id)
+            .order_by(MetadataSourceConfig.source)
+            .with_for_update(read=True)
+        )
+        series = await session.scalar(
+            select(Series).where(Series.id == series_id).with_for_update()
+        )
+        issues = {
+            issue.id: issue
+            for issue in await session.scalars(
+                select(Issue)
+                .where(Issue.series_id == series_id, Issue.id.in_(preview.selection.issue_ids))
+                .order_by(Issue.id)
+                .with_for_update()
+            )
+        }
+        if series is None or await _selection(session, series_id, page) != preview.selection:
+            raise ValueError("The library changed during the catalog check.")
+
+        writes = []
+        credits = {}
+        for record in preview.records:
+            write = record.write
+            if not write:
+                continue
+            fields = {p.key for p in record.proposals}
+            if write.snapshot.entity_kind == MetadataEntityKind.SERIES:
+                await _fill_series(session, series, write.snapshot, fields)
+            else:
+                if record.unnumbered:
+                    reader = MetadataSourceRegistry(
+                        await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
+                    )
+                    await recheck_standalone_issue(session, reader, series_id, write.local_id)
+                _fill_issue(issues[write.local_id], write.snapshot, fields)
+                if "credits" in fields:
+                    credits[write.local_id] = write.snapshot.values.credits
+            writes.append(write)
+        await write_issue_credits(session, credits)
+        await save_metadata_baselines(session, writes)
+        await session.flush()
+    return preview

@@ -3,22 +3,27 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import and_, case, func, not_, select
+from sqlalchemy.exc import IntegrityError
 from starlette.responses import Response
 
-from pullbox.api.deps import AuthenticatedUser, DbSession
+from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
-from pullbox.services.metadata_enrichment import PAGE_SIZE, preview_series_enrichment
+from pullbox.services.metadata_enrichment import (
+    PAGE_SIZE,
+    apply_series_enrichment,
+    preview_series_enrichment,
+)
 from pullbox.utilities.models import JobState, JobType, UtilityJob
 
 page_router = APIRouter()
@@ -779,6 +784,9 @@ async def utilities_enrichment(
             series_id=series_id,
             matches=matches[:PAGE_SIZE],
             preview=preview,
+            preview_token=preview.confirmation(user.id)
+            if preview and preview.proposal_count
+            else None,
             error=error,
             page=page,
             page_size=PAGE_SIZE,
@@ -787,6 +795,55 @@ async def utilities_enrichment(
             else len(matches) > PAGE_SIZE,
         ),
         status_code=status,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@page_router.post(
+    "/utilities/enrich-metadata/apply", response_class=HTMLResponse, include_in_schema=False
+)
+async def apply_utilities_enrichment(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    series_id: Annotated[int, Form(gt=0, le=2**63 - 1)],
+    page: Annotated[int, Form(ge=1, le=2**31 - 1)],
+    preview_token: Annotated[str, Form(min_length=1, max_length=512)],
+    q: Annotated[str, Form(max_length=500)] = "",
+) -> Response:
+    """Apply only the missing values reviewed on this page."""
+    if user in session:
+        session.expunge(user)
+    error = None
+    applied = None
+    try:
+        async with asyncio.timeout(15):
+            result = await apply_series_enrichment(session, series_id, page, user.id, preview_token)
+        await session.commit()
+        applied = result
+    except (ValueError, NotFoundError, IntegrityError):
+        await session.rollback()
+        error = "Nothing was saved. The preview expired or the library or catalog changed."
+    except TimeoutError:
+        await session.rollback()
+        error = "Nothing was saved. Rechecking the local catalogs took too long."
+    return _templates().TemplateResponse(
+        request,
+        "pages/utilities_enrichment.html",
+        _ctx(
+            request,
+            user,
+            query=q,
+            series_id=series_id,
+            matches=[],
+            error=error,
+            preview=applied,
+            applied=applied is not None,
+            page=page,
+            page_size=PAGE_SIZE,
+            has_next=applied is not None and page * PAGE_SIZE < applied.issue_count,
+        ),
+        headers={"Cache-Control": "no-store"},
     )
 
 

@@ -1,4 +1,4 @@
-"""One selected series, local catalogs only, no run or apply action."""
+"""One selected series: review, fill missing library values, verify on reload."""
 
 import asyncio
 import threading
@@ -18,9 +18,9 @@ from tests.e2e.pages.utilities import UtilitiesPage
 pytestmark = pytest.mark.e2e
 
 
-async def _seed() -> None:
+async def _seed(browser: str) -> str:
     async with get_session_factory().begin() as session:
-        series = Series(title="Example & Friends", sort_title="Example", year_start=2009)
+        series = Series(title=f"Example & Friends {browser}", sort_title="Example", year_start=2009)
         session.add(series)
         await session.flush()
         issue = Issue(series_id=series.id, issue_number=1)
@@ -33,19 +33,20 @@ async def _seed() -> None:
         )
         session.add_all(
             [
-                SeriesExternalIdentity(series_id=series.id, external_id="4001", **verified),
-                IssueExternalIdentity(issue_id=issue.id, external_id="4002", **verified),
+                SeriesExternalIdentity(
+                    series_id=series.id, external_id=str(4000 + series.id), **verified
+                ),
+                IssueExternalIdentity(
+                    issue_id=issue.id, external_id=str(5000 + issue.id), **verified
+                ),
             ]
         )
 
-
-@pytest.fixture(scope="module")
-def library(seeded_server):
-    seeded_server.run_on_server(_seed())
-    return seeded_server
+        return str(4000 + series.id)
 
 
-def test_preview_selected_series(authed_page, library, monkeypatch):
+def test_preview_selected_series(authed_page, seeded_server, browser_name, monkeypatch):
+    parent = seeded_server.run_on_server(_seed(browser_name))
     release = threading.Event()
 
     async def fetch_series(self, identifier, *, validator=None):
@@ -59,7 +60,7 @@ def test_preview_selected_series(authed_page, library, monkeypatch):
                 source=MetadataSource.COMICVINE_LOCAL,
                 identity_namespace=IdentityNamespace.COMICVINE,
                 external_id=identifier,
-                series_external_id="4001",
+                series_external_id=parent,
                 issue_number_text="1",
                 title="First meeting",
                 page_count=32,
@@ -69,12 +70,12 @@ def test_preview_selected_series(authed_page, library, monkeypatch):
     monkeypatch.setattr(ComicVineLocalSource, "series", fetch_series)
     monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
     page = authed_page
-    UtilitiesPage(page, library).goto()
+    UtilitiesPage(page, seeded_server).goto()
     page.get_by_test_id("utilities-overview-card-enrich-metadata").click()
     page.get_by_label("Series title", exact=True).fill("Example &")
     page.get_by_role("button", name="Search", exact=True).click()
     try:
-        page.get_by_role("link", name="Preview Example & Friends").focus()
+        page.get_by_role("link", name=f"Preview Example & Friends {browser_name}").focus()
         page.keyboard.press("Enter")
         expect(page.get_by_test_id("enrich-loading")).to_be_visible()
     finally:
@@ -83,9 +84,18 @@ def test_preview_selected_series(authed_page, library, monkeypatch):
     expect(table).to_contain_text("First meeting")
     expect(table).to_contain_text("ComicVine Local")
     expect(page.get_by_test_id("utilities-enrichment-page")).to_contain_text("2 suggested values")
-    expect(page.get_by_role("button", name="Apply")).to_have_count(0)
+    apply = page.get_by_role("button", name="Apply 2 missing values")
+    expect(apply).to_be_enabled()
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    apply.click()
+    expect(page.get_by_test_id("utilities-enrichment-page")).to_contain_text(
+        "Filled 2 missing values"
+    )
+    expect(apply).to_have_count(0)
+    page.reload()
+    expect(page.get_by_test_id("utilities-enrichment-page")).to_contain_text("0 suggested values")
+    expect(apply).to_have_count(0)
     page.get_by_role("link", name="Change series").click()
     expect(page.get_by_label("Series title", exact=True)).to_have_value("Example &")
     expect(table).to_have_count(0)

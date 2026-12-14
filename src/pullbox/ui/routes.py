@@ -643,6 +643,7 @@ utilities_integrity = utilities_routes.utilities_integrity
 utilities_db_check = utilities_routes.utilities_db_check
 utilities_export = utilities_routes.utilities_export
 utilities_enrichment = utilities_routes.utilities_enrichment
+apply_utilities_enrichment = utilities_routes.apply_utilities_enrichment
 _load_utility_queue_snapshot = utilities_routes.load_utility_queue_snapshot
 
 

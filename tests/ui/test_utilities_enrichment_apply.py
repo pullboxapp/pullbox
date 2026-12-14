@@ -1,0 +1,236 @@
+"""A reviewed page is an upper bound on what may change, never a write payload."""
+
+import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import func, select
+
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.models import Issue, Series
+from pullbox.models.metadata_baseline import IssueMetadataBaseline, SeriesMetadataBaseline
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.providers.metadata.sources import ComicVineLocalSource
+from pullbox.schemas.metadata_credits import MetadataCredit
+from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
+from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from pullbox.services.metadata_baselines import load_metadata_baseline
+from pullbox.services.metadata_credits import read_issue_credits
+from pullbox.utilities.models import UtilityJob
+from tests.ui.test_utilities_enrichment import LINK, URL, catalog, seed  # noqa: F401
+
+pytest_plugins = ["conftest_security"]
+pytestmark = pytest.mark.usefixtures("catalog")
+APPLY = URL + "/apply"
+
+
+async def preview(client, sid, page=1):
+    response = await client.get(URL, params={"series_id": sid, "page": page})
+    assert response.status_code == 200
+    token = re.search(r'name="preview_token" value="([^"]+)"', response.text)
+    assert token is not None, "Preview needs a signed Apply action"
+    return {"series_id": sid, "page": page, "preview_token": token[1]}
+
+
+async def submit(client, form):
+    csrf = AuthService.get_csrf_token_from_session(client.cookies[SESSION_COOKIE_NAME])
+    return await client.post(APPLY, data=form, headers={"X-CSRF-Token": csrf})
+
+
+async def test_apply_writes_only_previewed_gaps_and_keeps_provenance(authenticated_client, sec_db):
+    sid = await seed(sec_db, 6)
+    data = await preview(authenticated_client, sid)
+    result = await submit(authenticated_client, {**data, "title": "not previewed"})
+    assert result.status_code == 200 and "Filled 3 missing values" in result.text
+    assert 'name="preview_token"' not in result.text
+    replay = await submit(authenticated_client, data)
+    assert "Nothing was saved" in replay.text
+    async with sec_db() as session:
+        series = await session.get(Series, sid)
+        assert series.title == "Gap Finder" and series.description == "Catalog overview"
+        first, *others = list(await session.scalars(select(Issue).order_by(Issue.issue_number)))
+        assert first.title == "Already set" and first.description == "Catalog summary"
+        assert first.page_count == 37 and first.content_rating is None
+        assert all(row.description is None and row.title is None for row in others)
+        assert others[3].page_count == 0
+        saved = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, first.id)
+        assert saved.revision == 1
+        assert {
+            o.field for o in saved.snapshot.origins if o.source == MetadataSource.COMICVINE_LOCAL
+        } == {"description", "page_count"}
+        assert await session.scalar(select(func.count()).select_from(UtilityJob)) == 0
+    refreshed = await authenticated_client.get(URL, params={"series_id": sid})
+    assert "0 suggested values" in refreshed.text and 'name="preview_token"' not in refreshed.text
+
+
+@pytest.mark.parametrize("change", ["field", "source", "parent", "catalog", "page", "token"])
+async def test_changed_preview_stops_the_whole_page(
+    authenticated_client, sec_db, monkeypatch, change
+):
+    sid = await seed(sec_db, 1)
+    data = await preview(authenticated_client, sid)
+    async with sec_db.begin() as session:
+        if change == "field":
+            (await session.scalar(select(Issue))).description = "Just edited"
+        elif change == "source":
+            session.add(MetadataSourceConfig(source="comicvine_local", priority=90, enabled=True))
+        elif change == "parent":
+            (await session.scalar(select(SeriesExternalIdentity))).revision += 1
+        elif change == "catalog":
+            original = ComicVineLocalSource.issue
+
+            async def changed(*args, **kwargs):
+                result = await original(*args, **kwargs)
+                result.data.description = "Updated after preview"
+                return result
+
+            monkeypatch.setattr(ComicVineLocalSource, "issue", changed)
+        elif change == "page":
+            data["page"] = 2
+        else:
+            data["preview_token"] = "tampered"
+    response = await submit(authenticated_client, data)
+    assert "Nothing was saved" in response.text and "Preview again" in response.text
+    async with sec_db() as session:
+        assert (await session.get(Series, sid)).description is None
+        saved = await session.scalar(select(Issue))
+        assert saved.page_count is None
+        assert saved.description == ("Just edited" if change == "field" else None)
+        assert await session.scalar(select(SeriesMetadataBaseline)) is None
+
+
+async def test_only_a_csrf_protected_interactive_operator_can_apply(
+    authenticated_client, unauthenticated_client, sec_api_key, sec_db
+):
+    sid = await seed(sec_db)
+    data = await preview(authenticated_client, sid)
+    assert (await authenticated_client.post(APPLY, data=data)).status_code == 403
+    assert (
+        await unauthenticated_client.post(APPLY, data=data, headers={"X-API-Key": sec_api_key})
+    ).status_code in (401, 403)
+    async with sec_db() as session:
+        assert (await session.get(Series, sid)).description is None
+
+
+async def test_only_the_reviewed_page_is_saved(authenticated_client, sec_db):
+    sid = await seed(sec_db, 26)
+    result = await submit(authenticated_client, await preview(authenticated_client, sid, 2))
+    assert "Filled 4 missing values" in result.text
+    async with sec_db() as session:
+        changed = list(
+            await session.scalars(select(Issue.issue_number).where(Issue.description.is_not(None)))
+        )
+        assert changed == [26]
+
+
+async def test_recheck_under_lock_catches_an_edit_during_catalog_io(
+    authenticated_client, sec_db, monkeypatch
+):
+    sid = await seed(sec_db)
+    data = await preview(authenticated_client, sid)
+    original = ComicVineLocalSource.issue
+
+    async def edit(*args, **kwargs):
+        async with sec_db.begin() as session:
+            (await session.scalar(select(Issue))).page_count = 123
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", edit)
+    result = await submit(authenticated_client, data)
+    assert "Nothing was saved" in result.text
+    async with sec_db() as session:
+        assert (await session.get(Series, sid)).description is None
+        assert (await session.scalar(select(Issue))).page_count == 123
+        assert await session.scalar(select(IssueMetadataBaseline)) is None
+
+
+@pytest.mark.parametrize(("failure", "classified"), [(False, False), (True, False), (False, True)])
+async def test_gcd_credit_and_rating_fill_is_atomic(
+    authenticated_client, sec_db, monkeypatch, failure, classified
+):
+    sid = await seed(sec_db)
+    path = "/catalog/gcd.db"
+    async with sec_db.begin() as session:
+        issue = await session.scalar(select(Issue))
+        issue_id = issue.id
+        issue.manual_skip = True
+        if classified:
+            issue.age_classification = "Teen"
+        series = await session.get(Series, sid)
+        series.monitored = False
+        verified = {**LINK, "identity_namespace": IdentityNamespace.GCD}
+        session.add_all(
+            [
+                SeriesExternalIdentity(series_id=sid, external_id="80", **verified),
+                IssueExternalIdentity(issue_id=issue_id, external_id="82", **verified),
+                MetadataSourceConfig(
+                    source="gcd_local", enabled=True, priority=1, settings={"database_path": path}
+                ),
+            ]
+        )
+    monkeypatch.setattr(
+        "pullbox.services.gcd_local_activation.active_snapshot",
+        AsyncMock(return_value=SimpleNamespace(path=path)),
+    )
+    monkeypatch.setattr(
+        GcdLocalSource,
+        "series",
+        AsyncMock(return_value=MetadataFetch(status=SourceStatus.NOT_FOUND)),
+    )
+    monkeypatch.setattr(
+        GcdLocalSource,
+        "issue",
+        AsyncMock(
+            return_value=MetadataFetch(
+                status=SourceStatus.OK,
+                data=ProviderIssueRead(
+                    source=MetadataSource.GCD_LOCAL,
+                    identity_namespace=IdentityNamespace.GCD,
+                    external_id="82",
+                    series_external_id="80",
+                    issue_number_text="1",
+                    content_rating="Mature",
+                    credits=(MetadataCredit(name="A. Artist", role="Penciller"),),
+                ),
+            )
+        ),
+    )
+    data = await preview(authenticated_client, sid)
+    if failure:
+        from pullbox.services import metadata_enrichment
+
+        original = metadata_enrichment.save_metadata_baselines
+
+        async def fail_after_write(session, writes):
+            await original(session, writes)
+            raise ValueError("Synthetic failure after a flush")
+
+        monkeypatch.setattr(metadata_enrichment, "save_metadata_baselines", fail_after_write)
+    result = await submit(authenticated_client, data)
+    expected = 4 if classified else 5
+    assert ("Nothing was saved" if failure else f"Filled {expected} missing values") in result.text
+    async with sec_db() as session:
+        series = await session.get(Series, sid)
+        issue = await session.get(Issue, issue_id)
+        credits = await read_issue_credits(session, [issue_id])
+        assert not series.monitored and issue.manual_skip
+        assert await session.scalar(select(func.count()).select_from(IssueExternalIdentity)) == 2
+        snapshot = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, issue_id)
+        if failure:
+            assert not credits and snapshot is None
+            assert (
+                series.description is None
+                and issue.content_rating is None
+                and issue.page_count is None
+            )
+        else:
+            assert (issue.content_rating, issue.age_classification) == (
+                (None, "Teen") if classified else ("Mature", "Mature")
+            )
+            assert credits[issue_id] == (MetadataCredit(name="A. Artist", role="penciller"),)
+            assert {
+                o.field for o in snapshot.snapshot.origins if o.source == MetadataSource.GCD_LOCAL
+            } == ({"credits"} if classified else {"credits", "content_rating"})

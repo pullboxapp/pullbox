@@ -412,6 +412,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
         ("/utilities/permissions", ("GET",), "utilities_permissions", "utilities_permissions"),
         ("/utilities/export", ("GET",), "utilities_export", "utilities_export"),
         ("/utilities/enrich-metadata", ("GET",), "utilities_enrichment", "utilities_enrichment"),
+        (
+            "/utilities/enrich-metadata/apply",
+            ("POST",),
+            "apply_utilities_enrichment",
+            "apply_utilities_enrichment",
+        ),
         ("/settings", ("GET",), "settings", "settings"),
         ("/system", ("GET",), "system_page", "system_page"),
         ("/health", ("GET",), "health_page", "health_page"),

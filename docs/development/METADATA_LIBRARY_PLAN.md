@@ -573,8 +573,17 @@ It checks descriptive fields (including dates, catalog page counts, creator
 credits and GCD content ratings), not identity, artwork, lifecycle or catalog
 membership. Existing values, locks and intentional clears are not suggestions.
 It never fetches remote data or promotes editor-only comparisons. No job or
-write is created. Additional scopes, source selection and resumable application
-remain separate checkpoints; a preview is not proof for a later write.
+write is created by previewing.
+
+**Apply missing values** fills only the reviewed page, in one library transaction.
+The signed confirmation expires after 15 minutes and is specific to the operator,
+series, page, library state and proposed values and sources. Apply reads the local
+catalogs again, then rechecks the library under the metadata write lock. If the
+selection or proposals changed, nothing is saved; preview again. Preserve existing
+credits and ratings, including a classification without a rating label. Save
+field provenance without adopting new provider links. Comic files and
+`series.json` stay untouched. Additional scopes, source selection and resumable
+application remain separate checkpoints.
 
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly
