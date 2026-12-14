@@ -13,6 +13,28 @@ from pullbox.providers.metadata import comicvine as comicvine_module
 from pullbox.providers.metadata.comicvine import ComicVineError, ComicVineProvider
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("<h3>MINISERIES FINALE</h3><p>Marcus</p>", "MINISERIES FINALE\n\nMarcus"),
+        ("<P>First.</P> \n <p>Next<br />Line<br><br>Last</p>", "First.\n\nNext\nLine\n\nLast"),
+        ("<div>One <b>hero</b>!</div><div>A&nbsp;B &amp; C</div>", "One hero!\n\nA B & C"),
+        (
+            "<p>A</p><table><tr><th>Cover</th><th>Title</th></tr>"
+            "<tr><td>A</td><td>First</td></tr></table>",
+            "A\n\nCover Title\nA First",
+        ),
+        ("<p>Pre<i>view</i> &lt;literal&gt;.</p>", "Preview <literal>."),
+        ("First\n\nSecond", "First\n\nSecond"),
+        ("First.\n\nA <b>new</b> day", "First.\n\nA new day"),
+        ("First &amp; second\r\n\r\n  Last", "First & second\n\nLast"),
+        ("<p>First</p><script>ignored()</script><p>Second</p>", "First\n\nSecond"),
+    ],
+)
+def test_comicvine_preserves_summary_boundaries_without_splitting_inline_text(raw, expected):
+    assert comicvine_module._strip_html(raw) == expected
+
+
 def _volume_item(provider_id: int, title: str, year: int) -> dict[str, object]:
     return {
         "id": provider_id,

@@ -11,8 +11,17 @@
         <label class="flex items-start gap-2 rounded-lg border p-3 min-w-0 text-sm text-pb-text" :class="[selectableConflict(row, option) ? 'cursor-pointer' : 'opacity-60', selectedConflict(row) === option.source ? 'border-pb-interactive bg-pb-interactive-dim' : 'border-pb-border']">
           <input class="checkbox-pb !rounded-full shrink-0 mt-1" type="radio" :name="'resolve-' + row.key" :value="option.source" :disabled="!selectableConflict(row, option)" :checked="selectedConflict(row) === option.source" @change="selectConflict(row, option)">
           <span class="min-w-0">
-            <span class="{{ label_type }} block" x-text="option.source === 'library' ? 'Library' : option.source === 'combine' ? (row.suggest_combine ? 'Combine (suggested)' : 'Combine') : option.source"></span>
+            <span class="{{ label_type }} block" x-text="conflictLabel(row, option)"></span>
             <span class="block whitespace-pre-wrap break-words max-h-32 overflow-y-auto {{ helper_type }}" x-text="conflictValue(row, option)"></span>
+            {% if issue %}
+            <template x-if="option.source === 'cleanup'">
+              <span class="block mt-2">
+                <span class="{{ label_type }} block">Notes after cleanup</span>
+                <span class="block whitespace-pre-wrap break-words max-h-32 overflow-y-auto {{ helper_type }}" x-text="row.summary_cleanup.notes"></span>
+                <span class="block mt-2 {{ helper_type }}" x-show="row.summary_cleanup.retained_url">Both files keep the Comic Vine link.</span>
+              </span>
+            </template>
+            {% endif %}
           </span>
         </label>
       </template>

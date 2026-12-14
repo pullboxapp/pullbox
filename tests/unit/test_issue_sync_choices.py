@@ -2,11 +2,13 @@
 
 import pytest
 
+from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
 from pullbox.schemas.issue_file_metadata import FileMetadataConflict, FileMetadataOption
 from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorField,
     IssueMetadataEditorOption,
 )
+from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.issue_sync_choices import suggest_sync_choices
 
 
@@ -58,6 +60,10 @@ def test_only_proven_empty_unprotected_fields_are_suggested(key, value):
         ("A curse...but why?", "A curse...\n\nbut why?"),
         ("His power.THE NEXT", "His power.\n\nTHE NEXT"),
         ("D'Vana says she's here.", "D\u2019Vana says she\u2019s here."),
+        ("She's here...Next!", "She\u2019s here\u2026\n\nNext!"),
+        ("He's back!Now\u2014or never.", "He\u2019s back! Now \u2014 \u00a0or never."),
+        ("The end... Or is it?", "The end\u2026 Or is it?"),
+        ("No\u00a0space", "No space"),
     ],
 )
 def test_summary_spacing_or_apostrophes_copy_one_complete_document(flat, rich):
@@ -79,10 +85,110 @@ def test_summary_spacing_or_apostrophes_copy_one_complete_document(flat, rich):
         ("U.S.A.", "U. S. A."),
         ("example.com", "example. com"),
         ("Go!'Now'", "Go!\u2019Now\u2019"),
+        ("END!Next.", "End! Next."),
+        ("Hero!Next? Yes.", "Hero! Next. Yes."),
+        ("The extra-length story...", "The extralength story\u2026"),
+        ("One...Two.", "One... Two!"),
+        ("One....Two.", "One.\u2026 Two."),
+        ("First\n\nSecond", "First\nSecond"),
+        ("One\u2014two.", "One-two."),
+        ("GO!NEXT", "GO!\n\nnext"),
     ],
 )
 def test_summary_conflicts_do_not_guess_at_words_punctuation_or_layout(left, right):
     assert suggest("description", left, right).fill_source is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "different_text",
+        "different_library",
+        "locked_notes",
+        "locked_summary",
+        "notes_override",
+        "notes_disagree",
+        "unsafe_notes",
+        "duplicate_note",
+        "no_room_for_id",
+        "missing_reference",
+        "wrong_id",
+        "wrong_url",
+        "missing_proof",
+    ],
+)
+def test_summary_cleanup_only_offered_with_intact_references_and_safe_notes(case):
+    url = "https://comicvine.gamespot.com/example/4000-301/"
+    extra = (
+        "Tagged with ComicTagger 1.3.5 using info from Comic Vine on "
+        "2024-01-21 00:41:34.  [Issue ID 301]"
+    )
+    left = "Last?" if case == "different_text" else "Last."
+    right = f"Last.\n\n{extra}\n\n{url}"
+    note = {
+        "notes_disagree": "My note.",
+        "unsafe_notes": "Unknown cvid marker.",
+        "duplicate_note": extra,
+        "no_room_for_id": "x" * (4094 - len(extra)),
+    }.get(case, "")
+    ci = (
+        f"<ComicInfo><Summary>{left}</Summary><Web>{url}</Web>"
+        f"<Notes>{note} [cv_vol_id:300]</Notes></ComicInfo>"
+    )
+    link = url.replace("301", "302") if case == "wrong_url" else url
+    mi = (
+        '<MetronInfo><IDS><ID source="Metron" primary="true">42</ID></IDS>'
+        '<Series id="12"><Name>Example</Name></Series>'
+        f"<Number>50-X</Number><Summary>{right}</Summary>"
+    )
+    if case != "missing_reference":
+        mi += f"<URLs><URL>{link}</URL></URLs>"
+    mi += "</MetronInfo>"
+    archive = reconcile_archive_metadata(
+        ArchiveMetadataFiles(
+            MetadataFile("ComicInfo.xml", 1, ci.encode()),
+            MetadataFile("MetronInfo.xml", 1, mi.encode()),
+        )
+    )
+    summary = IssueMetadataEditorField(
+        key="issue.description",
+        label="Summary",
+        editable=True,
+        proposed="",
+        current="My version" if case == "different_library" else "",
+        options=[
+            IssueMetadataEditorOption(source="ComicInfo.xml", value=left, proof="proof"),
+            IssueMetadataEditorOption(
+                source="MetronInfo.xml",
+                value=right,
+                proof=None if case == "missing_proof" else "proof",
+            ),
+        ],
+    )
+    notes = IssueMetadataEditorField(
+        key="issue.notes",
+        label="Notes",
+        editable=True,
+        proposed="",
+        current="Library note." if case == "notes_disagree" else "",
+        overridden=case == "notes_override",
+    )
+    conflict = FileMetadataConflict(
+        key="issue.description",
+        label="Summary",
+        options=[FileMetadataOption(source=o.source, value=o.value) for o in summary.options],
+    )
+    protected = {"locked_notes": {"notes"}, "locked_summary": {"description"}}.get(case, set())
+    suggest_sync_choices(
+        [conflict],
+        [summary, notes],
+        protected,
+        archive=archive,
+        comicvine_id=302 if case == "wrong_id" else 301,
+    )
+    assert bool(conflict.summary_cleanup) == (case == "valid")
+    assert not conflict.fill_source and not conflict.selected
 
 
 @pytest.mark.parametrize(

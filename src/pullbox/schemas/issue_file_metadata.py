@@ -43,6 +43,12 @@ class FileMetadataOption(BaseModel):
     credit_removals: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
+class SummaryCleanup(BaseModel):
+    summary: str
+    notes: str
+    retained_url: str | None = None
+
+
 class FileMetadataConflict(BaseModel):
     key: FileMetadataField | Literal["issue.content_rating"]
     label: str
@@ -54,6 +60,7 @@ class FileMetadataConflict(BaseModel):
     )
     combined_value: str | None = Field(default=None, exclude_if=lambda v: v is None)
     suggest_combine: bool = Field(default=False, exclude_if=lambda v: not v)
+    summary_cleanup: SummaryCleanup | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class FileMetadataChange(BaseModel):

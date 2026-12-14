@@ -56,6 +56,8 @@ def refresh(authenticated_client, queue, monkeypatch):
         (None, "A curse...\n\nbut why?", "A curse...but why?", "ComicInfo.xml"),
         ("His power.NEXT", "His power.NEXT", "His power.\n\nNEXT", "MetronInfo.xml"),
         (None, "She's here.", "She\u2019s here.", "MetronInfo.xml"),
+        (None, "He's gone...Next!", "He\u2019s gone\u2026\n\nNext!", "MetronInfo.xml"),
+        (None, "MINISERIES FINALESunset.", "Sunset.", None),
         ("My wording.", "His power.NEXT", "His power.\n\nNEXT", None),
         (None, "His power?NEXT", "His power.\n\nNEXT", None),
         (None, "Story " * 90 + "End!Next", "Story " * 90 + "End! Last", None),
@@ -121,6 +123,108 @@ async def test_summary_sync_preserves_an_existing_text_and_its_paragraphs(
             again = await inspect_issue_sync(session, iid)
             assert again.preview.unchanged and not again.preview.conflicts
             assert "description" not in again.target.binding.metadata.issues[0].overrides
+
+
+@pytest.mark.parametrize("kind", ["heading", "covers", "tagger"])
+async def test_summary_cleanup_requires_review_and_keeps_supplements(sec_db, tmp_path, kind):
+    from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from pullbox.services.issue_metadata_editor import issue_library_revision
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        url = "https://comicvine.gamespot.com/example/4000-301/"
+        summary = "First!\n\nLast."
+        ci = "First!Last."
+        mi = summary
+        if kind == "heading":
+            extra = "MINISERIES FINALE"
+            ci = extra + ci
+        elif kind == "covers":
+            extra = (
+                "List of covers and their creators:CoverCover NamesCreator(s)"
+                "Sidebar LocationACover AJean1"
+            )
+            ci += extra
+        else:
+            extra = (
+                "Tagged with the example fork of ComicTagger 1.3.5 using info from "
+                "Comic Vine on 2024-01-21 00:41:34.  [Issue ID 301]"
+            )
+            mi += "\n\n" + extra + "\n\n" + url
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Summary>{ci}</Summary><Notes>[cv_vol_id:300]</Notes><Web>{url}</Web>",
+            mi_extra=(
+                f"<Summary>{mi}</Summary><Notes>Existing note.</Notes>"
+                f'<URLs><URL primary="true">{url}</URL></URLs>'
+            ),
+        )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            sid = plan.target.binding.metadata.series.local_id
+            claim = dict(
+                identity_namespace="comicvine",
+                verification_state="verified",
+                evidence_kind="provider_result",
+            )
+            session.add(SeriesExternalIdentity(series_id=sid, external_id="300", **claim))
+            session.add(IssueExternalIdentity(issue_id=iid, external_id="301", **claim))
+            (await session.get(Series, sid)).comicvine_id = 300
+            (await session.get(Issue, iid)).comicvine_id = 301
+        original = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            auto = await prepare_file_metadata(session, iid, automatic_pair=True)
+            assert any(c.key == "issue.description" for c in auto.preview.conflicts)
+            row = next(c for c in opened.preview.conflicts if c.key == "issue.description")
+            assert not row.selected and not row.fill_source
+            suggestion = row.summary_cleanup
+            assert suggestion and suggestion.summary == summary
+            assert suggestion.notes == "Existing note.\n\n" + extra
+            assert suggestion.retained_url == (url if kind == "tagger" else None)
+            draft = ManagedIssueReview.model_validate(
+                dict(
+                    library_revision=issue_library_revision(opened.target.binding.metadata),
+                    file_revision=opened.preview.editor_file_revision,
+                    edits={
+                        "description": dict(
+                            source="custom", value=suggestion.summary, protect=False
+                        ),
+                        "notes": dict(source="custom", value=suggestion.notes, protect=False),
+                    },
+                )
+            )
+            reviewed = await prepare_file_metadata(session, iid, editor=draft)
+            assert reviewed.preview.ready
+        assert path.read_bytes() == original
+        await write_file_metadata(
+            sec_db,
+            iid,
+            reviewed.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            editor=draft,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            left = fromstring(archive.read("ComicInfo.xml"))
+            right = fromstring(archive.read("MetronInfo.xml"))
+            assert left.findtext("Summary") == right.findtext("Summary") == summary
+            assert left.findtext("Notes") == suggestion.notes + " [cv_vol_id:300] [cv_issue_id:301]"
+            assert right.findtext("Notes") == suggestion.notes
+            assert left.findtext("Web") == right.findtext("URLs/URL") == url
+        async with sec_db() as session:
+            issue = await session.get(Issue, iid)
+            assert issue.description == summary and issue.notes == suggestion.notes
+            assert not (await inspect_issue_sync(session, iid)).preview.conflicts
 
 
 @pytest.mark.parametrize("value", [None, "His power.NEXT"])

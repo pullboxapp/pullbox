@@ -12,13 +12,25 @@ from pullbox.schemas.metadata_snapshot import (
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
 _APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
-_SEPARATOR = re.compile(r"(?:(?<=[!?])|(?<=\.\.\.)|(?<=[a-z]{2}\.))(?: (?=[A-Z])|\n\n(?=[^\W\d_]))")
+_ELLIPSIS = re.compile(r"(?<![.\u2026])\.\.\.(?![.\u2026])")
+_SEPARATOR = re.compile(
+    r"(?:(?<=[!?\u2026])|(?<=[a-z]{2}\.))(?: (?=[A-Z])|\n\n(?=[^\W\d_]))"
+    r"|(?<=\u2014) | (?=\u2014)"
+)
+
+
+def _typography(text: str) -> str:
+    # Comparison only. Never write a reconstructed or punctuation-stripped summary.
+    plain = _APOSTROPHE.sub("'", text).replace("\u00a0", " ")
+    return re.sub("\u2014 +", "\u2014 ", _ELLIPSIS.sub("\u2026", plain))
+
+
+def _preference(text: str) -> tuple[int, int]:
+    return -text.count("\u00a0"), text.count("\u2019") + text.count("\u2026")
 
 
 def _restores_formatting(rich: str, flat: str) -> bool:
-    if len(rich) == len(flat):
-        return _APOSTROPHE.sub("'", rich) == flat
-    if len(rich) < len(flat):
+    if len(rich) <= len(flat):
         return False
     # Only skip omitted separators. Even an existing single space may not
     # be replaced by a paragraph break, or a break moved to another sentence.
@@ -41,9 +53,14 @@ def summary_source(
         return None
     if library and library not in (comicinfo, metroninfo):
         return None
-    if _restores_formatting(metroninfo, comicinfo):
+    ci, mi = _typography(comicinfo), _typography(metroninfo)
+    if ci == mi:
+        if _preference(metroninfo) > _preference(comicinfo):
+            return "MetronInfo.xml"
+        return "ComicInfo.xml"
+    if _restores_formatting(mi, ci):
         return "MetronInfo.xml"
-    if _restores_formatting(comicinfo, metroninfo):
+    if _restores_formatting(ci, mi):
         return "ComicInfo.xml"
     return None
 

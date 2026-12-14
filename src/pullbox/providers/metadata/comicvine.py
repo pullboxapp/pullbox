@@ -17,6 +17,7 @@ import re
 import time
 import weakref
 from dataclasses import replace
+from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -183,13 +184,62 @@ def _rate_coordinator_for(
 # ---------------------------------------------------------------------------
 
 
+class _DescriptionText(HTMLParser):
+    """Keep block boundaries without inserting spaces inside styled words."""
+
+    _blocks = frozenset(
+        {"p", "div", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol"}
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self.breaks = 0
+
+    def _boundary(self, tag: str) -> None:
+        if tag in self._blocks:
+            self.breaks = 2
+        elif tag in {"li", "tr"}:
+            self.breaks = max(1, self.breaks)
+        elif tag in {"th", "td"}:
+            self.parts.append(" ")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "br":
+            self.breaks = min(2, self.breaks + 1)
+        else:
+            self._boundary(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        self._boundary(tag)
+
+    def handle_data(self, data: str) -> None:
+        if self.cdata_elem:
+            return
+        for index, part in enumerate(re.split(r"\n[^\S\n]*\n", data)):
+            if index:
+                self.breaks = 2
+            if self.breaks:
+                if not part.strip():
+                    continue
+                self.parts.append("\n" * self.breaks)
+                self.breaks = 0
+            self.parts.append(part.replace("\n", " "))
+
+
 def _strip_html(text: str | None) -> str | None:
-    """Remove HTML tags and decode entities from ComicVine descriptions."""
+    """Convert Comic Vine HTML to plain text, preserving paragraphs and line breaks."""
     if not text:
         return text
-    clean = re.sub(r"<[^>]+>", "", text)
-    clean = html.unescape(clean)
-    return re.sub(r"\s+", " ", clean).strip()
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "<" in text:
+        parser = _DescriptionText()
+        parser.feed(text)
+        parser.close()
+        plain = "".join(parser.parts)
+    else:
+        plain = html.unescape(text)
+    return "\n".join(" ".join(line.split()) for line in plain.split("\n")).strip()
 
 
 def _parse_issue_number(value: str | None) -> float:

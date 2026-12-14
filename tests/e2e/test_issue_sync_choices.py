@@ -355,6 +355,63 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         _run_async_blocking(replace(previous))
 
 
+def test_cleaned_summary_is_an_explicit_paired_edit(authed_page, seeded_server, credit_issue):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    _run_async_blocking(
+        source(
+            get_session_factory(),
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Summary>MINISERIES FINALEThe ending.</Summary>",
+            mi_extra="<Summary>The ending.</Summary><Notes>Existing note.</Notes>",
+        )
+    )
+    before = path.read_bytes()
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    cleanup = dialog.get_by_role("radio", name=re.compile("^Cleaned-up Summary"))
+    save = dialog.get_by_role("button", name=re.compile("^(Preview file changes|Save changes)$"))
+    summary = dialog.get_by_label("New Summary", exact=True)
+    notes = dialog.get_by_label("New Notes", exact=True)
+    expect(cleanup).to_be_visible()
+    expect(cleanup).not_to_be_checked()
+    expect(save).to_be_disabled()
+    expect(dialog.get_by_text("Notes after cleanup", exact=True)).to_be_visible()
+    cleanup.check()
+    expect(summary).to_have_value("The ending.")
+    expect(notes).to_have_value("Existing note.\n\nMINISERIES FINALE")
+    dialog.get_by_role("button", name="Undo Summary value change").click()
+    expect(notes).to_have_value("")
+    expect(save).to_be_disabled()
+    cleanup.check()
+    dialog.locator('input[name="resolve-issue.description"][value="ComicInfo.xml"]').check()
+    expect(notes).to_have_value("")
+    cleanup.check()
+    dialog.get_by_role("button", name="Compare Summary sources", exact=True).click()
+    dialog.get_by_role("menuitem", name="ComicInfo.xml: MINISERIES FINALEThe ending.").click()
+    expect(notes).to_have_value("")
+    cleanup.check()
+    notes.fill("My note.")
+    expect(cleanup).to_be_disabled()
+    dialog.locator('input[name="resolve-issue.description"][value="ComicInfo.xml"]').check()
+    expect(notes).to_have_value("My note.")
+    dialog.get_by_role("button", name="Undo Notes value change").click()
+    cleanup.check()
+    with page.expect_response("**/metadata-editor/preview") as preview:
+        save.click()
+    body = preview.value.request.post_data_json
+    assert body["file_revision"]
+    assert body["edits"]["description"]["selection"]["source"] == "MetronInfo.xml"
+    assert body["edits"]["notes"]["value"] == "Existing note.\n\nMINISERIES FINALE"
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+    assert path.read_bytes() == before
+
+
 def test_summary_paragraphs_are_suggested_only_for_the_untouched_file_draft(
     authed_page, seeded_server, credit_issue
 ):

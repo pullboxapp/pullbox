@@ -114,6 +114,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return rows.map(row => ({url: row.url.trim(), primary: row.primary}));
     },
     choose(field, option) {
+      if (this.drafts[field.key]?.cleanup && !this.locked(field) && !this.busy) this.undoValue(field);
       if (field.row) option = {...option, value: this.rowsFor(field, option.rows)};
       controls.choose.call(this, field, option);
     },
@@ -138,6 +139,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
     directEdit(field, badNumber = false) {
       if (field.row) return this.updateRows(field);
       controls.directEdit.call(this, field, badNumber);
+      if (this.drafts[field.key].cleanup) {
+        this.drafts.notes.cleanup = false;
+        this.drafts.description.cleanup = false;
+      }
       if (["isbn", "upc"].includes(field.key) && this.drafts.gtin?.source === field.key && !this.drafts[field.key].value)
         this.drafts.gtin = this.initialDraft(this.fields().find(f => f.key === "gtin"));
       this.drafts[field.key].autoFilled = false;
@@ -146,6 +151,14 @@ function issueLibraryEditor(id, managed, sync = {}) {
         const draft = this.drafts.content_rating;
         draft.classification = draft.value === field.current ? this.original.confirmed_classification || "auto" : "auto";
       }
+    },
+    undoValue(field) {
+      if (this.drafts[field.key].cleanup) {
+        const other = this.fields().find(f => f.key === (field.key === "notes" ? "description" : "notes"));
+        if (!this.locked(other)) controls.undoValue.call(this, other);
+        else this.drafts[other.key].cleanup = false;
+      }
+      controls.undoValue.call(this, field);
     },
     classificationOptions() {
       const labels = Object.keys(this.original?.classification_labels || {});
@@ -234,7 +247,14 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     conflictOptions(row) {
       const options = row.options || [];
+      if (row.summary_cleanup) return [...options, {source: "cleanup", value: row.summary_cleanup.summary}];
       return row.combined_value ? [...options, {source: "combine", value: row.combined_value}] : options;
+    },
+    conflictLabel(row, option) {
+      if (option.source === "library") return "Library";
+      if (option.source === "cleanup") return "Cleaned-up Summary";
+      if (option.source === "combine") return row.suggest_combine ? "Combine (suggested)" : "Combine";
+      return option.source;
     },
     creditWarning(row) {
       if (this.mode !== "file") return "";
@@ -270,6 +290,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (row.key.startsWith("series.")) return this.seriesChoices[row.key];
       const key = this.conflictField(row);
       const draft = this.drafts[key];
+      if (draft?.cleanup) return "cleanup";
       if (draft?.combined) return "combine";
       return draft?.selection?.source || draft?.source;
     },
@@ -282,6 +303,18 @@ function issueLibraryEditor(id, managed, sync = {}) {
       const key = this.conflictField(row);
       const field = this.fields().find(f => f.key === key);
       if (!field) return;
+      if (option.source === "cleanup") {
+        if (!this.selectableConflict(row, option)) return;
+        const notes = this.fields().find(f => f.key === "notes");
+        const original = this.choices(field).find(item => ["ComicInfo.xml", "MetronInfo.xml"].includes(item.key)
+          && item.selection?.proof && item.value === option.value);
+        this.directEditFromSource(field, original || {value: option.value, label: "Cleaned-up Summary", selection: null});
+        this.directEditFromSource(notes, {value: row.summary_cleanup.notes, label: "Notes after cleanup", selection: null});
+        this.drafts.description.cleanup = true;
+        this.drafts.notes.cleanup = true;
+        return;
+      }
+      if (this.drafts[key].cleanup) this.undoValue(field);
       const draft = this.drafts[key];
       if (option.source === "library") {
         this.drafts[key] = {...this.initialDraft(field), protection: draft.protection,
@@ -309,6 +342,11 @@ function issueLibraryEditor(id, managed, sync = {}) {
       const key = this.conflictField(row);
       const field = this.fields().find(f => f.key === key);
       if (!field || field.read_only) return false;
+      if (option.source === "cleanup") {
+        const notes = this.fields().find(f => f.key === "notes");
+        return !!row.summary_cleanup && !this.locked(field) && !this.locked(notes)
+          && (this.drafts.notes.source === "unchanged" || !!this.drafts.notes.cleanup);
+      }
       if (option.source === "combine")
         return !!row.combined_value && !this.locked(field);
       return option.source === "library" || (!this.locked(field) && this.choices(field).some(c => c.key === option.source));
@@ -477,7 +515,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         }
         if (!Object.keys(edits).length) body.sync_file = true;
         if (body.sync_file || body.series_choices || this.projectingBarcode() || this.hasExtraChanges()
-            || Object.values(this.drafts).some(d => d.autoFilled || d.combined))
+            || Object.values(this.drafts).some(d => d.autoFilled || d.combined || d.cleanup))
           body.file_revision = this.file.editor_file_revision;
       }
       return body;

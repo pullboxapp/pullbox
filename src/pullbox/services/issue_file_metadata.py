@@ -1270,7 +1270,14 @@ def _prepare(
     if suggest:
         from pullbox.services.issue_sync_choices import suggest_sync_choices
 
-        suggest_sync_choices(conflicts, editor_fields, binding.metadata.issues[0].overrides)
+        member = binding.metadata.issues[0]
+        suggest_sync_choices(
+            conflicts,
+            editor_fields,
+            member.overrides,
+            archive=archive,
+            comicvine_id=member.comicvine_id,
+        )
     credit_removals = []
     if (
         managed

@@ -419,12 +419,24 @@ to apply the saved core provider order. Refresh changes the library, not the
 comic. GCD issue summaries are plain text in the editor and both XML documents:
 an ampersand stays an ampersand and literal markup stays text.
 
-**Auto reconciled** can restore a missing sentence space or paragraph break
-or use curly apostrophes inside words when the two embedded summaries otherwise
-match. The library Summary must be unlocked and either blank or an exact match
-for one copy. Pullbox takes one complete text, never a blend. A different word,
-moved paragraph break or changed sentence punctuation still requires review.
-Switching to library-only editing leaves these suggestions out.
+Comic Vine descriptions keep headings and paragraphs separate, with line breaks
+for table rows and spaces between cells. **Auto reconciled** can restore a
+missing sentence space or paragraph break, including when the copies also
+differ in apostrophes within words, ellipsis typography, nonbreaking spaces
+or spacing around an em dash. The library Summary must be unlocked and either
+blank or an exact match for one copy. Pullbox takes one complete text, never a
+blend. A different word, moved paragraph break or changed sentence punctuation
+still requires review. Switching to library-only editing leaves automatic
+suggestions out.
+
+**Cleaned-up Summary** is an optional choice, not an automatic edit. It appears
+when removing a recognized miniseries heading, cover table or ComicTagger footer
+leaves matching story text. Check **Notes after cleanup** to see the existing
+note and the extra information together. The footer's Comic Vine URL must
+already be in both XML link fields and match the verified issue. Protected
+values, differing notes or insufficient room for file-specific ID markers
+prevent the suggestion. Choosing it fills both drafts. Undoing either untouched
+draft undoes the pair. Review the proposed changes before applying them.
 
 If a linked provider is unavailable, another verified source can still fill a
 blank field. Refresh reports the source that failed and what to check. A saved

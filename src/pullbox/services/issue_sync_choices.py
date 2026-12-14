@@ -17,9 +17,11 @@ from pullbox.schemas.metadata_snapshot import (
     MetadataSnapshot,
     field_domain,
 )
+from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.metadata_editor_origins import choice_proof
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
+from pullbox.services.summary_cleanup import suggest_summary_cleanup
 from pullbox.services.summary_sync import summary_source
 
 
@@ -105,9 +107,13 @@ def suggest_sync_choices(
     conflicts: list[FileMetadataConflict],
     fields: list[IssueMetadataEditorField],
     protected: Container[str],
+    *,
+    archive: ArchiveMetadataReconciliation | None = None,
+    comicvine_id: int | None = None,
 ) -> None:
     """Offer only lossless edits backed by the same file options as the editor."""
-    by_key = {f.xml_conflict_key or f.key: f for f in fields}
+    by_key = {f.key: f for f in fields}
+    by_key.update({f.xml_conflict_key: f for f in fields if f.xml_conflict_key})
     for row in conflicts:
         field = by_key.get(row.key)
         if not field or row.key.startswith("series."):
@@ -152,6 +158,15 @@ def suggest_sync_choices(
                 )
                 if source and _validated(key, texts[source]) == texts[source]:
                     row.fill_source = source
+                elif (
+                    archive
+                    and "notes" not in protected
+                    and "issue.notes" in by_key
+                    and not any(c.key == "xml.Notes" for c in conflicts)
+                ):
+                    row.summary_cleanup = suggest_summary_cleanup(
+                        field.current, by_key["issue.notes"], archive, comicvine_id
+                    )
             elif not field.current or any(o.source == "library" for o in row.options):
                 row.combined_value = _combine(
                     key, ([field.current] if field.current else []) + values
