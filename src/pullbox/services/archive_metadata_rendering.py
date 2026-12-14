@@ -745,10 +745,10 @@ def _render_credits(
             for tag in COMICINFO_ROLES:
                 set_text(ci, tag, None)
         return
+    billed = archive.comicinfo.issue.credits
     if archive.files.legacy_artist_projection:
-        if (
-            not archive.files.metroninfo.payload
-            and archive.comicinfo.issue.credits == cover_import_credits(credits, original=True)
+        if not archive.files.metroninfo.payload and billed == cover_import_credits(
+            credits, original=True, existing=billed
         ):
             corrected = cover_import_credits(credits, original=False)
             for tag in ("Penciller", "Translator"):
@@ -757,19 +757,21 @@ def _render_credits(
                 if names:
                     set_text(ci, tag, ", ".join(names))
     else:
+        projected = comicinfo_credits(credits, existing=billed)
         for tag, role in COMICINFO_ROLES.items():
-            names = [credit.name for credit in credits if role in credit.role.split(", ")]
+            names = [credit.name for credit in projected if role in credit.role.split(", ")]
             # Canonical credits sort by name. Keep the comic's billing order and
             # spacing only when every complete name occurs in the same role.
             billing = ci.findtext(tag)
             if (
                 billing
-                and len(names) > 1
-                and sorted(part.strip() for part in billing.split(",")) == sorted(names)
+                and names
+                and names == [c.name for c in billed or () if role in c.role.split(", ")]
+                and billing.count(",") == ", ".join(names).count(",")
             ):
                 continue
             set_text(ci, tag, ", ".join(names))
-        if not comicinfo_credits(credits):
+        if not projected:
             ET.SubElement(ci, "Writer")
     previous = archive.metroninfo.issue.credits
     if previous == credits:

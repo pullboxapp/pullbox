@@ -288,28 +288,32 @@ class _ComicInfoReader:
 
     def credit_names(self, value: str, role: str) -> list[str]:
         parts = [part.strip() for part in value.split(",")]
-        names = [
-            credit.name
-            for credit in self.structured_credits or ()
-            if role in credit.role.split(", ")
-        ]
+        required = set()
+        names = []
+        for credit in self.structured_credits or ():
+            roles = credit.role.split(", ")
+            if role in roles:
+                required.add(credit.name)
+            elif role != "editor" or "assistant editor" not in roles:
+                continue
+            names.append((credit.name, [part.strip() for part in credit.name.split(",")]))
         # ComicInfo has no name boundaries. Match complete paired names per role,
         # longest first (e.g. John and John, Jr.), never unordered name fragments.
-        remaining = sorted(
-            ([part.strip() for part in name.split(",")] for name in names),
-            key=len,
-            reverse=True,
-        )
+        remaining = sorted(names, key=lambda item: len(item[1]), reverse=True)
+        matched = []
         offset = 0
-        while remaining:
+        while offset < len(parts):
             match = next(
-                (name for name in remaining if parts[offset : offset + len(name)] == name), None
+                (item for item in remaining if parts[offset : offset + len(item[1])] == item[1]),
+                None,
             )
             if match is None:
                 return parts
-            offset += len(match)
+            matched.append(match[0])
+            offset += len(match[1])
             remaining.remove(match)
-        return names if names and offset == len(parts) else parts
+        # An assistant may be credited only in MetronInfo, never a missing regular editor.
+        return matched if required.issubset(matched) else parts
 
     def diagnostic(self, code: str, locator: str) -> None:
         item = ArchiveMetadataDiagnostic("ComicInfo.xml", code, locator)

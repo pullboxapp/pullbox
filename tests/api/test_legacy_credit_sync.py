@@ -8,6 +8,7 @@ import pytest
 from defusedxml.ElementTree import fromstring
 from sqlalchemy import select
 
+from pullbox.models.creator import Creator, IssueCreator
 from pullbox.models.import_job import ImportedFile, ImportJobAction
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
 from pullbox.schemas.metadata_credits import MetadataCredit, parse_credits
@@ -35,6 +36,54 @@ CREDITS = parse_credits(
         MetadataCredit(name="Jodie Muir", role="artist"),
     ]
 )
+
+
+@pytest.mark.parametrize(
+    ("assistant", "role"),
+    [("Austin Hatch", "editor, assistant"), ("Lee, Jr.", "assistant, editor")],
+)
+async def test_assistant_editor_survives_legacy_artist_refresh(
+    sec_db, tmp_path, refresh, assistant, role
+):
+    xml = f"<Penciller>Roge Antonio</Penciller><Editor>{assistant}, Tom Brevoort</Editor>"
+    async with legacy_copy(sec_db, tmp_path, provisional=False, count=2, credits=xml) as (
+        path,
+        sid,
+        iid,
+    ):
+        async with sec_db.begin() as session:
+            for name, stored in (
+                (assistant, role),
+                ("Tom Brevoort", "editor"),
+                ("Roge Antonio", "artist"),
+            ):
+                creator = Creator(name=name)
+                session.add(creator)
+                await session.flush()
+                session.add(IssueCreator(issue_id=iid, creator_id=creator.id, role=stored))
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert not opened.preview.conflicts
+            assert not pair_review_reason(opened)
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Editor") == f"{assistant}, Tom Brevoort"
+            assert ci.findtext("Penciller") == "Roge Antonio"
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert {
+                c.findtext("Creator"): [r.text for r in c.findall("Roles/Role")]
+                for c in mi.findall("Credits/Credit")
+            } == {
+                assistant: ["Assistant Editor"],
+                "Roge Antonio": ["Artist"],
+                "Tom Brevoort": ["Editor"],
+            }
+            assert archive.read("page.jpg") == b"page bytes"
+        done = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert done == (path.read_bytes(), path.stat().st_mtime_ns)
 
 
 async def test_verified_import_keeps_artist_without_adding_library_penciller(

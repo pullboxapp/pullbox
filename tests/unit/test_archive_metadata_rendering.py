@@ -785,6 +785,76 @@ def test_unknown_role_is_reviewable_not_silently_changed_to_other():
         render_archive_metadata(series, issue, files())
 
 
+@pytest.mark.parametrize("billing", ["Tom Brevoort,Noah Sharma", "Tom Brevoort"])
+def test_assistant_editor_keeps_existing_comicinfo_billing_and_metron_role(billing):
+    series, issue = snapshots(
+        credits=(
+            {"name": "Noah Sharma", "role": "assistant editor"},
+            {"name": "Tom Brevoort", "role": "editor"},
+        )
+    )
+    pair = render_archive_metadata(
+        series, issue, files(ci=f"<ComicInfo><Editor>{billing}</Editor></ComicInfo>")
+    )
+    assert ET.fromstring(pair.comicinfo).findtext("Editor") == billing
+    assert [
+        (node.findtext("Creator"), node.findtext("Roles/Role"))
+        for node in ET.fromstring(pair.metroninfo).findall("Credits/Credit")
+    ] == [("Noah Sharma", "Assistant Editor"), ("Tom Brevoort", "Editor")]
+    incoming = files(pair.comicinfo.decode(), pair.metroninfo.decode())
+    reconciled = reconcile_archive_metadata(incoming)
+    assert not reconciled.requires_review
+    assert reconciled.issue.credits == issue.values.credits
+    assert render_archive_metadata(series, issue, incoming) == pair
+
+
+def test_assistant_editor_preserves_structured_name_and_native_ids():
+    series, issue = snapshots(
+        credits=(
+            {"name": "Lee, Jr.", "role": "assistant editor"},
+            {"name": "Tom Brevoort", "role": "editor"},
+        )
+    )
+    incoming = files(
+        ci="<ComicInfo><Editor>Tom Brevoort,Lee, Jr.</Editor></ComicInfo>",
+        mi=metron(
+            '<IDS><ID source="Comic Vine" primary="true">7</ID></IDS>'
+            '<Credits><Credit><Creator id="23">Lee, Jr.</Creator>'
+            '<Roles><Role id="24">Assistant Editor</Role></Roles></Credit>'
+            "<Credit><Creator>Tom Brevoort</Creator>"
+            "<Roles><Role>Editor</Role></Roles></Credit></Credits>"
+        ),
+    )
+    pair = render_archive_metadata(series, issue, incoming)
+    assert ET.fromstring(pair.comicinfo).findtext("Editor") == "Tom Brevoort,Lee, Jr."
+    credit = ET.fromstring(pair.metroninfo).find("Credits/Credit")
+    assert credit.find("Creator").get("id") == "23"
+    assert credit.find("Roles/Role").get("id") == "24"
+
+
+def test_unbilled_assistant_editor_does_not_split_another_editors_name():
+    incoming = files(
+        ci="<ComicInfo><Editor>Lee, Jr.</Editor></ComicInfo>",
+        mi=metron(
+            "<Credits><Credit><Creator>Lee, Jr.</Creator>"
+            "<Roles><Role>Editor</Role></Roles></Credit>"
+            "<Credit><Creator>Noah Sharma</Creator>"
+            "<Roles><Role>Assistant Editor</Role></Roles></Credit></Credits>"
+        ),
+    )
+    reconciled = reconcile_archive_metadata(incoming)
+    assert not reconciled.requires_review
+    assert [credit.name for credit in reconciled.comicinfo.issue.credits] == ["Lee, Jr."]
+
+
+def test_assistant_editor_does_not_authorize_removing_another_editor():
+    series, issue = snapshots(credits=({"name": "Austin Hatch", "role": "assistant editor"},))
+    with pytest.raises(ArchiveMetadataRenderError, match="unreconciled_field"):
+        render_archive_metadata(
+            series, issue, files(ci="<ComicInfo><Editor>Austin Hatch, Other</Editor></ComicInfo>")
+        )
+
+
 def test_watchmen_gcd_illustrations_credit_survives_paired_edit():
     series, issue = snapshots(
         description="Reviewed summary",

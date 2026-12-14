@@ -220,6 +220,12 @@ within a role when the complete names match exactly. Sorting the library
 credits does not change that billing order. A different name or role is
 not an ordering correction.
 
+The exact split roles `editor, assistant` and `assistant, editor` mean
+**Assistant Editor** in the library and MetronInfo. ComicInfo has no separate
+field for this role. Pullbox preserves assistants already listed in **Editor**
+without adding them to files that credit them only in MetronInfo. A standalone
+**Assistant** or a different combination of roles is not this correction.
+
 Older managed imports used ComicInfo's **Penciller** field for **Artist**.
 Pullbox keeps that field without adding a second library role when the
 import record, issue identity, checksum and complete credit list agree.

@@ -38,7 +38,7 @@ def _matches(files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]) -
         return False
     archive = reconcile_archive_metadata(files)
     existing = archive.comicinfo.issue.credits
-    if not existing or existing == comicinfo_credits(credits):
+    if not existing or existing == comicinfo_credits(credits, existing=existing):
         return False
     if files.metroninfo.payload:
         # The publication journal and digest must independently verify this pair.
@@ -58,7 +58,8 @@ def _matches(files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]) -
         root.findtext(tag) != expected.get(tag) for tag in COMICINFO_ROLES if tag != "Penciller"
     ):
         return False
-    if root.findtext("Penciller") != expected.get("Penciller"):
+    older_projection = root.findtext("Penciller") != expected.get("Penciller")
+    if older_projection:
         # Before e53614c6, the importer skipped the entire Penciller role if
         # any role for the same person mentioned the cover. Require an exact replay.
         older = creator_roles_to_comicinfo_fields(
@@ -66,16 +67,15 @@ def _matches(files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]) -
         )
         if root.findtext("Penciller") != older.get("Penciller"):
             return False
-        projected = cover_import_credits(credits, original=True)
-    else:
-        projected = comicinfo_credits(credits, legacy_artist=True)
     if any("," in c.name for c in credits):
         # Only consider structured name boundaries after every original field matched.
         archive = reconcile_archive_metadata(
             replace(files, legacy_artist_projection=True), import_credits=credits
         )
         existing = archive.comicinfo.issue.credits
-    return existing == projected
+    if older_projection:
+        return existing == cover_import_credits(credits, original=True, existing=existing)
+    return existing == comicinfo_credits(credits, legacy_artist=True, existing=existing)
 
 
 async def artist_projection_digest(

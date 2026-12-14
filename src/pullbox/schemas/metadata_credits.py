@@ -33,6 +33,9 @@ class MetadataCredit(BaseModel):
         roles = [role.strip().casefold() for role in value.split(",")]
         if any(not role for role in roles):
             raise ValueError("Credits require nonempty roles")
+        # Comic Vine and older snapshots can split this single role in either order.
+        if len(roles) == 2 and set(roles) == {"assistant", "editor"}:
+            return "assistant editor"
         roles = [_ROLE_ALIASES.get(role, role) for role in roles]
         return ", ".join(sorted(set(roles)))
 

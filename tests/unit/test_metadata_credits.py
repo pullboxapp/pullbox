@@ -214,3 +214,17 @@ def test_penciler_and_penciller_are_one_descriptive_role():
     assert parse_credits([{"name": "David Finch", "role": "penciler, writer"}]) == parse_credits(
         [{"name": "David Finch", "role": "penciller, writer"}]
     )
+
+
+@pytest.mark.parametrize("role", ["editor, assistant", "Assistant,Editor", "Assistant Editor"])
+def test_assistant_editor_uses_one_role_across_provider_and_saved_metadata(role):
+    credit = {"name": "Austin Hatch", "role": role}
+    expected = parse_credits([{"name": "Austin Hatch", "role": "assistant editor"}])
+    assert candidate(CV, [credit]).credits == expected
+    assert candidate(METRON, metron_credits("Austin Hatch", "Assistant Editor")).credits == expected
+    assert MetadataValues.model_validate({"credits": [credit]}).credits == expected
+
+
+@pytest.mark.parametrize("role", ["assistant", "assistant, colorist", "assistant, editor, writer"])
+def test_assistant_editor_does_not_guess_other_assistant_roles(role):
+    assert parse_credits([{"name": "A Creator", "role": role}])[0].role == role

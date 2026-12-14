@@ -57,26 +57,37 @@ def canonical_archive_format(value: str) -> str:
 
 
 def comicinfo_credits(
-    credits: tuple[MetadataCredit, ...], *, legacy_artist: bool = False
+    credits: tuple[MetadataCredit, ...],
+    *,
+    legacy_artist: bool = False,
+    existing: tuple[MetadataCredit, ...] | None = None,
 ) -> tuple[MetadataCredit, ...]:
     """Project supported roles, without losing rich roles in the canonical record."""
     supported = set(COMICINFO_ROLES.values())
     if legacy_artist:
         supported.add("artist")
-    return parse_credits(
-        tuple(
-            {
-                "name": credit.name,
-                "role": ", ".join("penciller" if role == "artist" else role for role in roles),
-            }
-            for credit in credits
-            if (roles := [role for role in credit.role.split(", ") if role in supported])
-        )
-    )
+    # ComicInfo has no Assistant Editor field. Retain a name already billed under
+    # Editor without adding it to comics that only credit it in MetronInfo.
+    billed = {c.name for c in existing or () if "editor" in c.role.split(", ")}
+    projected = []
+    for credit in credits:
+        roles = set(credit.role.split(", "))
+        visible = roles & supported
+        if "assistant editor" in roles and credit.name in billed:
+            visible.add("editor")
+        if "artist" in visible:
+            visible.remove("artist")
+            visible.add("penciller")
+        if visible:
+            projected.append({"name": credit.name, "role": ", ".join(sorted(visible))})
+    return parse_credits(projected)
 
 
 def cover_import_credits(
-    credits: tuple[MetadataCredit, ...], *, original: bool
+    credits: tuple[MetadataCredit, ...],
+    *,
+    original: bool,
+    existing: tuple[MetadataCredit, ...] | None = None,
 ) -> tuple[MetadataCredit, ...]:
     """The old writer excluded cover contributors from Penciller and had no Translator."""
     projected = []
@@ -90,7 +101,7 @@ def cover_import_credits(
         if original:
             roles.discard("translator")
         projected.append(MetadataCredit(name=credit.name, role=", ".join(sorted(roles))))
-    return comicinfo_credits(tuple(projected), legacy_artist=True)
+    return comicinfo_credits(tuple(projected), legacy_artist=True, existing=existing)
 
 
 def comicinfo_credits_match(
@@ -100,6 +111,8 @@ def comicinfo_credits_match(
     legacy_artist: bool,
     unpaired: bool = False,
 ) -> bool:
-    if existing == comicinfo_credits(credits, legacy_artist=legacy_artist):
+    if existing == comicinfo_credits(credits, legacy_artist=legacy_artist, existing=existing):
         return True
-    return legacy_artist and existing == cover_import_credits(credits, original=unpaired)
+    return legacy_artist and existing == cover_import_credits(
+        credits, original=unpaired, existing=existing
+    )
