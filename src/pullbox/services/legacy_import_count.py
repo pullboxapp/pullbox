@@ -30,6 +30,7 @@ async def legacy_import_digest(
     *,
     previous: int | None = None,
     require_matched_issue: bool = False,
+    require_single_comicinfo: bool = False,
     original_title: str | None = None,
 ) -> str | None:
     binding = target.binding
@@ -106,6 +107,18 @@ async def legacy_import_digest(
         or naming.get("target_path") != str(target.path)
     ):
         return None
+
+    if require_single_comicinfo:
+        source = diagnostics.get("source_metadata")
+        if (
+            not imported.has_comicinfo
+            or not isinstance(source, dict)
+            or source.get("archive_metadata_loaded") is not True
+            or source.get("has_comicinfo") is not True
+            or type(source.get("comicinfo_entry_count")) is not int
+            or source["comicinfo_entry_count"] != 1
+        ):
+            return None
 
     provisional = imported.match_method == "import_reconcile_provisional_issue"
     if original_title is not None and (not provisional or parent.get("title") != original_title):

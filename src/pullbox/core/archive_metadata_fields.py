@@ -104,6 +104,30 @@ def cover_import_credits(
     return comicinfo_credits(tuple(projected), legacy_artist=True, existing=existing)
 
 
+def retained_inker(
+    existing: tuple[MetadataCredit, ...], credits: tuple[MetadataCredit, ...]
+) -> str | None:
+    """Recognize one more-specific billing, never infer an Inker from Artist."""
+    if len(existing) != len(credits):
+        return None
+    name = None
+    for billed, saved in zip(existing, credits, strict=True):
+        if billed.name != saved.name or "," in saved.name:
+            return None
+        if billed.role == saved.role:
+            if {"inker", "penciller"} & set(billed.role.split(", ")):
+                return None
+            continue
+        if (
+            name is not None
+            or saved.role != "artist, cover"
+            or billed.role != "cover, inker, penciller"
+        ):
+            return None
+        name = billed.name
+    return name
+
+
 def comicinfo_credits_match(
     existing: tuple[MetadataCredit, ...],
     credits: tuple[MetadataCredit, ...],
@@ -113,6 +137,7 @@ def comicinfo_credits_match(
 ) -> bool:
     if existing == comicinfo_credits(credits, legacy_artist=legacy_artist, existing=existing):
         return True
-    return legacy_artist and existing == cover_import_credits(
-        credits, original=unpaired, existing=existing
+    return legacy_artist and (
+        existing == cover_import_credits(credits, original=unpaired, existing=existing)
+        or retained_inker(existing, credits) is not None
     )

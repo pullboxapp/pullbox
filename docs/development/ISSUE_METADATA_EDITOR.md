@@ -233,6 +233,13 @@ MetronInfo keeps **Artist**. After a paired save, only the verified output
 of that save can carry this exception forward. It does not apply to
 protected credits, a changed file or a different set of contributors.
 
+Some imports also kept an existing **Inker** credit. When the library lists
+one person as **Artist, Cover** and ComicInfo already names that person as
+the sole **Penciller** and **Inker** and a cover artist, Pullbox can retain
+that billing. All other credits must match, and the verified import must
+record exactly one source ComicInfo. The library and MetronInfo keep
+**Artist, Cover**. Pullbox never adds an Inker credit based on Artist alone.
+
 One older importer also omitted a contributor from **Penciller** whenever
 they had a cover credit. If the entire credit list matches that importer,
 Pullbox can restore an explicit library **Penciller** credit alongside the

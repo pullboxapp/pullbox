@@ -2,16 +2,23 @@
 
 import asyncio
 from dataclasses import replace
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.archive import ArchiveError
+from pullbox.core.archive_metadata import (
+    MAX_METADATA_BYTES,
+    ArchiveMetadataFiles,
+    read_archive_metadata,
+)
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ROLES,
     comicinfo_credits,
     comicinfo_credits_match,
     cover_import_credits,
+    retained_inker,
 )
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import metron_credit_roles
@@ -29,35 +36,49 @@ from pullbox.services.archive_metadata_reconciliation import reconcile_archive_m
 from pullbox.services.legacy_import_count import legacy_import_digest
 from pullbox.utilities.comicinfo_creators import creator_roles_to_comicinfo_fields
 
+type _Projection = Literal["import", "retained_inker", "paired"]
 
-def _matches(files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]) -> bool:
+
+def _projection(
+    files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]
+) -> _Projection | None:
     roles = {role for credit in credits for role in credit.role.split(", ")}
     if not files.comicinfo.payload or not {role.title() for role in roles} <= set(
         metron_credit_roles()
     ):
-        return False
+        return None
     archive = reconcile_archive_metadata(files)
     existing = archive.comicinfo.issue.credits
     if not existing or existing == comicinfo_credits(credits, existing=existing):
-        return False
+        return None
     if files.metroninfo.payload:
         # The publication journal and digest must independently verify this pair.
-        return archive.metroninfo.issue.credits == credits and comicinfo_credits_match(
+        if archive.metroninfo.issue.credits == credits and comicinfo_credits_match(
             existing, credits, legacy_artist=True
-        )
+        ):
+            return "paired"
+        return None
     # The importer supported fewer fields than today's editor. Require both
     # its actual output and an unambiguous round trip through the XML reader.
     try:
         root = parse_metadata_xml(files.comicinfo.payload, root_name="ComicInfo")
     except MetadataXmlError:
-        return False
+        return None
     if any(len(root.findall(tag)) > 1 for tag in COMICINFO_ROLES):
-        return False
+        return None
     expected = creator_roles_to_comicinfo_fields((c.name, c.role) for c in credits)
+    # Import kept an existing Inker when the provider supplied none. Require
+    # the exact raw billing too, not just the parser's deduplicated names.
+    inker = retained_inker(existing, credits)
+    if inker is not None and "Inker" not in expected and expected.get("Penciller") == inker:
+        expected["Inker"] = inker
+        if all(root.findtext(tag) == expected.get(tag) for tag in COMICINFO_ROLES):
+            return "retained_inker"
+        return None
     if any(
         root.findtext(tag) != expected.get(tag) for tag in COMICINFO_ROLES if tag != "Penciller"
     ):
-        return False
+        return None
     older_projection = root.findtext("Penciller") != expected.get("Penciller")
     if older_projection:
         # Before e53614c6, the importer skipped the entire Penciller role if
@@ -66,20 +87,23 @@ def _matches(files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]) -
             (c.name, c.role) for c in credits if "cover" not in c.role
         )
         if root.findtext("Penciller") != older.get("Penciller"):
-            return False
+            return None
     if any("," in c.name for c in credits):
         # Only consider structured name boundaries after every original field matched.
         archive = reconcile_archive_metadata(
             replace(files, legacy_artist_projection=True), import_credits=credits
         )
         existing = archive.comicinfo.issue.credits
-    if older_projection:
-        return existing == cover_import_credits(credits, original=True, existing=existing)
-    return existing == comicinfo_credits(credits, legacy_artist=True, existing=existing)
+    projected = (
+        cover_import_credits(credits, original=True, existing=existing)
+        if older_projection
+        else comicinfo_credits(credits, legacy_artist=True, existing=existing)
+    )
+    return "import" if existing == projected else None
 
 
 async def artist_projection_digest(
-    session: AsyncSession, target: ArchiveMetadataTarget, *, paired: bool | None = None
+    session: AsyncSession, target: ArchiveMetadataTarget, *, projection: _Projection | None = None
 ) -> str | None:
     """After the first paired save, only its finalized output can carry the projection."""
     binding = target.binding
@@ -98,10 +122,28 @@ async def artist_projection_digest(
         )
     ).first()
     if row is None:
-        if paired is True:
+        if projection is None:
+            # At publication, recheck which import evidence is required rather
+            # than trusting a decision from an earlier preview.
+            try:
+                files = await asyncio.to_thread(
+                    read_archive_metadata,
+                    target.path,
+                    "cbz",
+                    max_solid_scan_bytes=MAX_METADATA_BYTES,
+                )
+            except ArchiveError:
+                return None
+            projection = await asyncio.to_thread(_projection, files, issue.values.credits or ())
+        if projection is None or projection == "paired":
             return None
-        return await legacy_import_digest(session, target, require_matched_issue=True)
-    if paired is False:
+        return await legacy_import_digest(
+            session,
+            target,
+            require_matched_issue=True,
+            require_single_comicinfo=projection == "retained_inker",
+        )
+    if projection is not None and projection != "paired":
         return None
     try:
         plan = _receipt(row[0]).plan
@@ -150,12 +192,12 @@ async def verified_artist_projection(
         or files.comicinfo.diagnostics
         or files.metroninfo.diagnostics
         or files.metroninfo.entry_count != int(bool(files.metroninfo.payload))
-        or not await asyncio.to_thread(_matches, files, credits)
     ):
         return False
-    expected = await artist_projection_digest(
-        session, target, paired=bool(files.metroninfo.payload)
-    )
+    projection = await asyncio.to_thread(_projection, files, credits)
+    if projection is None:
+        return False
+    expected = await artist_projection_digest(session, target, projection=projection)
     await session.commit()
     return bool(
         expected

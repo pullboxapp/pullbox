@@ -37,6 +37,143 @@ CREDITS = parse_credits(
     ]
 )
 
+INKED_XML = (
+    "<Writer>Deniz Camp</Writer><Penciller>Stipan Morian</Penciller>"
+    "<Inker>Stipan Morian</Inker><CoverArtist>Chris Bachalo, Stipan Morian</CoverArtist>"
+)
+INKED_CREDITS = parse_credits(
+    [
+        MetadataCredit(name="Chris Bachalo", role="cover"),
+        MetadataCredit(name="Deniz Camp", role="writer"),
+        MetadataCredit(name="Stipan Morian", role="artist, cover"),
+    ]
+)
+
+
+async def _record_original_comicinfo(session, count=1):
+    imported = await session.scalar(select(ImportedFile))
+    imported.has_comicinfo = True
+    imported.diagnostics = {
+        **imported.diagnostics,
+        "source_metadata": {
+            "archive_metadata_loaded": True,
+            "has_comicinfo": True,
+            "comicinfo_entry_count": count,
+        },
+    }
+
+
+async def test_imported_inker_preserves_billing_without_inventing_library_roles(
+    sec_db, tmp_path, refresh
+):
+    async with legacy_copy(sec_db, tmp_path, provisional=False, count=2, credits=INKED_XML) as (
+        path,
+        sid,
+        iid,
+    ):
+        async with sec_db.begin() as session:
+            await _record_original_comicinfo(session)
+            await write_issue_credits(session, {iid: INKED_CREDITS})
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert not opened.preview.conflicts
+            assert not pair_review_reason(opened)
+        assert path.read_bytes() == before
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Inker") == ci.findtext("Penciller") == "Stipan Morian"
+            assert ci.findtext("CoverArtist") == "Chris Bachalo, Stipan Morian"
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert {
+                c.findtext("Creator"): ", ".join(r.text.lower() for r in c.findall("Roles/Role"))
+                for c in mi.findall("Credits/Credit")
+            } == {c.name: c.role for c in INKED_CREDITS}
+        async with sec_db() as session:
+            assert (await read_issue_credits(session, [iid]))[iid] == INKED_CREDITS
+            reopened = await inspect_issue_sync(session, iid)
+            assert not reopened.preview.conflicts
+            assert reopened.preview.unchanged
+        saved = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert saved == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "different_inker",
+        "extra_inker",
+        "writer",
+        "ambiguous",
+        "no_evidence",
+        "changed",
+        "paired",
+        "protected",
+        "provisional",
+        "other_role",
+        "missing_pencils",
+        "duplicate_inker",
+        "artist_only",
+    ],
+)
+async def test_imported_inker_requires_exact_credit_and_file_proof(sec_db, tmp_path, case):
+    xml = INKED_XML
+    if case == "different_inker":
+        xml = xml.replace("<Inker>Stipan Morian", "<Inker>Chris Bachalo")
+    if case == "extra_inker":
+        xml = xml.replace("<Inker>Stipan Morian", "<Inker>Stipan Morian, Chris Bachalo")
+    if case == "duplicate_inker":
+        xml = xml.replace("<Inker>Stipan Morian", "<Inker>Stipan Morian, Stipan Morian")
+    if case == "artist_only":
+        xml = xml.replace("Chris Bachalo, Stipan Morian", "Chris Bachalo")
+    if case == "writer":
+        xml = xml.replace("Deniz Camp", "New Writer")
+    if case == "missing_pencils":
+        xml = xml.replace("<Penciller>Stipan Morian</Penciller>", "")
+    async with legacy_copy(
+        sec_db,
+        tmp_path,
+        provisional=case == "provisional",
+        count=2,
+        credits=xml,
+        paired=case == "paired",
+    ) as (path, _, iid):
+        async with sec_db.begin() as session:
+            if case != "no_evidence":
+                await _record_original_comicinfo(session, 2 if case == "ambiguous" else 1)
+            credits = INKED_CREDITS
+            if case == "artist_only":
+                credits = (*credits[:-1], MetadataCredit(name="Stipan Morian", role="artist"))
+            if case == "other_role":
+                credits = (*credits, MetadataCredit(name="Additional Creator", role="production"))
+            await write_issue_credits(session, {iid: credits})
+        if case == "protected":
+            async with sec_db.begin() as session:
+                revision = library_read(await issue_editor_state(session, iid)).revision
+                await save_issue_library(
+                    session,
+                    iid,
+                    IssueMetadataEditorReview.model_validate(
+                        {
+                            "library_revision": revision,
+                            "edits": {"credits": {"source": "library", "protect": True}},
+                        }
+                    ),
+                )
+        if case == "changed":
+            info = path.stat()
+            path.write_bytes(path.read_bytes().replace(b"page.jpg", b"scan.jpg"))
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert any(c.key == "issue.credits" for c in opened.preview.conflicts)
+        assert before == path.read_bytes()
+
 
 @pytest.mark.parametrize(
     ("assistant", "role"),
@@ -206,14 +343,20 @@ async def test_unproven_artist_projection_still_needs_review(sec_db, tmp_path, c
             assert any(c.key == "issue.credits" for c in opened.preview.conflicts)
 
 
-async def test_artist_projection_rechecked_before_replacement(sec_db, tmp_path, monkeypatch):
-    async with legacy_copy(sec_db, tmp_path, provisional=False, count=2, credits=XML) as (
+@pytest.mark.parametrize("retained_inker", [False, True])
+async def test_artist_projection_rechecked_before_replacement(
+    sec_db, tmp_path, monkeypatch, retained_inker
+):
+    xml = INKED_XML if retained_inker else XML
+    async with legacy_copy(sec_db, tmp_path, provisional=False, count=2, credits=xml) as (
         path,
         _,
         iid,
     ):
         async with sec_db.begin() as session:
-            await write_issue_credits(session, {iid: CREDITS})
+            if retained_inker:
+                await _record_original_comicinfo(session)
+            await write_issue_credits(session, {iid: INKED_CREDITS if retained_inker else CREDITS})
         before = path.read_bytes(), path.stat().st_mtime_ns
         async with sec_db() as session:
             opened = await issue_file_metadata.prepare_file_metadata(
@@ -226,8 +369,11 @@ async def test_artist_projection_rechecked_before_replacement(sec_db, tmp_path, 
         async def invalidate_after_staging(session, operation):
             nonlocal reached
             async with sec_db.begin() as writer:
-                action = await writer.scalar(select(ImportJobAction))
-                action.payload = dict(action.payload, embedded_comicinfo_updated=False)
+                if retained_inker:
+                    await _record_original_comicinfo(writer, 2)
+                else:
+                    action = await writer.scalar(select(ImportJobAction))
+                    action.payload = dict(action.payload, embedded_comicinfo_updated=False)
             reached = True
             return await publish(session, operation)
 
