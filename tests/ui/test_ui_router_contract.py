@@ -413,6 +413,19 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
         ("/utilities/export", ("GET",), "utilities_export", "utilities_export"),
         ("/utilities/enrich-metadata", ("GET",), "utilities_enrichment", "utilities_enrichment"),
         (
+            "/utilities/enrich-metadata/whole",
+            ("POST",),
+            "preview_whole_series",
+            "preview_whole_series",
+        ),
+        ("/utilities/enrich-metadata/jobs/{job_id}", ("GET",), "enrichment_job", "enrichment_job"),
+        (
+            "/utilities/enrich-metadata/jobs/{job_id}/{action}",
+            ("POST",),
+            "control_enrichment_job",
+            "control_enrichment_job",
+        ),
+        (
             "/utilities/enrich-metadata/apply",
             ("POST",),
             "apply_utilities_enrichment",

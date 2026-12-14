@@ -143,7 +143,7 @@ class JobQueueManager:
             raise ValueError("Rescans do not support rollback; source files were not changed.")
         if job.job_type == JobType.STORY_ARC_CLEANUP:
             raise ValueError("Story Arc deletion does not support utility rollback.")
-        if job.job_type == JobType.FILE_METADATA:
+        if job.job_type in {JobType.FILE_METADATA, JobType.METADATA_ENRICHMENT}:
             raise ValueError(
                 "Metadata writes do not support utility rollback. "
                 "Preview the current metadata before writing again."

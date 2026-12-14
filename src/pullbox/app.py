@@ -779,6 +779,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     from pullbox.utilities.executors.library_permissions import LibraryPermissionsExecutor
     from pullbox.utilities.executors.mass_convert_pipeline import MassConvertPipelineExecutor
     from pullbox.utilities.executors.mass_rename import MassRenameExecutor
+    from pullbox.utilities.executors.metadata_enrichment import EnrichmentExecutor
     from pullbox.utilities.executors.rollback_executor import RollbackExecutor
     from pullbox.utilities.executors.series_rescan import SeriesRescanExecutor
     from pullbox.utilities.executors.story_arc_cleanup import StoryArcCleanupExecutor
@@ -788,6 +789,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     queue_mgr = JobQueueManager(session_factory=get_session_factory())
     queue_mgr.register_executor("file_convert", FileConverterExecutor)
     queue_mgr.register_executor("file_metadata", FileMetadataExecutor)
+    queue_mgr.register_executor("metadata_enrichment", EnrichmentExecutor)
     queue_mgr.register_executor("story_arc_cleanup", StoryArcCleanupExecutor)
     queue_mgr.register_executor("mass_convert_pipeline", MassConvertPipelineExecutor)
     queue_mgr.register_executor("mass_rename", MassRenameExecutor)

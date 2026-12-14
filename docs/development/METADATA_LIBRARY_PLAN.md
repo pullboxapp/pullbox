@@ -582,8 +582,23 @@ catalogs again, then rechecks the library under the metadata write lock. If the
 selection or proposals changed, nothing is saved; preview again. Preserve existing
 credits and ratings, including a classification without a rating label. Save
 field provenance without adopting new provider links. Comic files and
-`series.json` stay untouched. Additional scopes, source selection and resumable
-application remain separate checkpoints.
+`series.json` stay untouched.
+
+**Preview whole series** queues a read-only comparison of a fixed set of issues
+and the series. It does not modify library metadata. Review results in pages of
+25 records; the whole-series Apply action explicitly covers every page. The
+operator's signed confirmation expires in 15 minutes. Reopening the completed
+preview renews the confirmation, not the results. A repeated submission opens
+the same Apply job. Each record is fetched and checked again; changed records
+are skipped, never replaced. Process the series last so that changes to it do
+not invalidate the issue previews.
+
+Progress counts records, not fields. Apply commits each library change with
+its queue checkpoint. Pause and cancellation take effect between records.
+Resume continues unfinished work, including after restart; cancellation keeps
+finished changes and requires a fresh preview for further work. Recent runs
+are available from the utility and background activity. Other scopes, filters
+and provider selection remain separate checkpoints.
 
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly

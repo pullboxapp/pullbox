@@ -80,6 +80,8 @@ class _Selection:
     classified_ids: tuple[int, ...]
     total: int
     page: int
+    # None selects a page; a background job targets one issue, or 0 for the series.
+    target: int | None = None
 
 
 _SELECTION = TypeAdapter(_Selection)
@@ -113,7 +115,11 @@ class EnrichmentPreview:
     def fingerprint(self) -> str:
         # Bind the native values (not truncated display strings) and their sources.
         # Fresh observation times change on every read and are not part of consent.
-        evidence = hashlib.sha256(_SELECTION.dump_json(self.selection))
+        state = _SELECTION.dump_python(self.selection, mode="json")
+        # A paused run can resume in another process with a different set order.
+        parent = state["state"]["series"]
+        parent["overrides"] = sorted(parent["overrides"])
+        evidence = hashlib.sha256(json.dumps(state, sort_keys=True).encode())
         for record in self.records:
             if record.write:
                 snapshot = record.write.snapshot
@@ -250,22 +256,27 @@ async def _preview_record(
     )
 
 
-async def _selection(session: AsyncSession, series_id: int, page: int) -> _Selection:
+async def _selection(
+    session: AsyncSession, series_id: int, page: int, target: int | None = None
+) -> _Selection:
     count = (
         await session.scalar(select(func.count(Issue.id)).where(Issue.series_id == series_id)) or 0
     )
     offset = (page - 1) * PAGE_SIZE
     if offset and offset >= count:
         raise ValueError("This page is no longer available.")
+    query = select(Issue.id, Issue.age_classification).where(Issue.series_id == series_id)
+    if target is not None:
+        query = query.where(Issue.id == target)
     rows = await session.execute(
-        select(Issue.id, Issue.age_classification)
-        .where(Issue.series_id == series_id)
-        .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
+        query.order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
         .offset(offset)
         .limit(PAGE_SIZE)
     )
     members = rows.tuples().all()
     ids = tuple(pk for pk, _ in members)
+    if target and ids != (target,):
+        raise ValueError("The issue is no longer in this series.")
     classified = tuple(pk for pk, rating in members if rating is not None)
     state = await read_series_refresh_state(
         session,
@@ -274,23 +285,23 @@ async def _selection(session: AsyncSession, series_id: int, page: int) -> _Selec
         include_issues=bool(ids),
         allow_partial_catalog=bool(ids),
     )
-    return _Selection(state, ids, classified, count, page)
+    return _Selection(state, ids, classified, count, page, target)
 
 
 async def preview_series_enrichment(
-    session: AsyncSession, series_id: int, page: int = 1
+    session: AsyncSession, series_id: int, page: int = 1, *, target: int | None = None
 ) -> EnrichmentPreview:
     """Inspect one bounded page; never invoke API, catalog discovery or write paths."""
     if page < 1 or session.new or session.dirty or session.deleted:
         raise ValueError("Preview requires a valid page and no pending changes.")
-    selected = await _selection(session, series_id, page)
+    selected = await _selection(session, series_id, page, target)
     reader = MetadataSourceRegistry(
         await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
     )
     await session.rollback()
     parent = selected.state.series
     members = {issue.local_id: issue for issue in selected.state.issues}
-    records = [await _preview_record(reader, parent, None, only_issue=False)]
+    records = [] if target else [await _preview_record(reader, parent, None, only_issue=False)]
     # Comic Vine Local admits only two reads. Leave a slot for normal browsing.
     for pk in selected.issue_ids:
         records.append(
@@ -360,7 +371,13 @@ async def apply_series_enrichment(
     preview = await preview_series_enrichment(session, series_id, page)
     if not preview.proposal_count or preview.fingerprint() != proof[3]:
         raise ValueError("The reviewed suggestions changed.")
+    await save_reviewed_enrichment(session, preview)
+    return preview
 
+
+async def save_reviewed_enrichment(session: AsyncSession, preview: EnrichmentPreview) -> None:
+    """Persist a freshly rebuilt, verified result with its caller's checkpoint."""
+    series_id = preview.selection.state.series.local_id
     async with metadata_write_scope(session):
         # Lock in refresh order. Never hold a library lock across the catalog lookups.
         await session.execute(
@@ -380,7 +397,13 @@ async def apply_series_enrichment(
                 .with_for_update()
             )
         }
-        if series is None or await _selection(session, series_id, page) != preview.selection:
+        if (
+            series is None
+            or await _selection(
+                session, series_id, preview.selection.page, preview.selection.target
+            )
+            != preview.selection
+        ):
             raise ValueError("The library changed during the catalog check.")
 
         writes = []
@@ -405,4 +428,3 @@ async def apply_series_enrichment(
         await write_issue_credits(session, credits)
         await save_metadata_baselines(session, writes)
         await session.flush()
-    return preview

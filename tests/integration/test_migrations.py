@@ -3712,10 +3712,38 @@ class TestMigrationChain:
         finally:
             engine.dispose()
 
+    def test_enrichment_job_upgrade_preserves_history(self, alembic_cfg):
+        cfg, url = alembic_cfg
+        command.upgrade(cfg, "a06f789c9012")
+        engine = create_engine(url)
+        insert = text(
+            "INSERT INTO utility_jobs(id,job_type,display_name,state,config) "
+            "VALUES (:id,:kind,'Test','COMPLETED','{}')"
+        )
+        try:
+            with engine.begin() as db:
+                db.execute(insert, {"id": "old", "kind": "story_arc_cleanup"})
+            command.upgrade(cfg, "head")
+            with engine.begin() as db:
+                db.execute(insert, {"id": "new", "kind": "metadata_enrichment"})
+                assert db.scalar(text("SELECT count(*) FROM utility_jobs")) == 2
+            with pytest.raises(RuntimeError, match="enrichment"):
+                command.downgrade(cfg, "a06f789c9012")
+            with engine.begin() as db:
+                db.execute(text("DELETE FROM utility_jobs WHERE id='new'"))
+            command.downgrade(cfg, "a06f789c9012")
+            with engine.begin() as db:
+                assert db.scalar(text("SELECT id FROM utility_jobs")) == "old"
+                with pytest.raises(IntegrityError):
+                    db.execute(insert, {"id": "new", "kind": "metadata_enrichment"})
+        finally:
+            engine.dispose()
+
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["a06f789c9012"]
+        assert script.get_heads() == ["b17089ad0123"]
+        assert script.get_revision("b17089ad0123").down_revision == "a06f789c9012"
         assert script.get_revision("a06f789c9012").down_revision == "z95e678b8901"
         assert script.get_revision("z95e678b8901").down_revision == "y84d567a7890"
         assert script.get_revision("y84d567a7890").down_revision == "x73c456f6789"

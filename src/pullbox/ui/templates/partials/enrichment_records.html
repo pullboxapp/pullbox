@@ -1,0 +1,49 @@
+{% if has_proposals %}
+<div class="table-shell">
+  <div class="table-scroll">
+    <table class="table-base" aria-label="{{ 'Saved metadata' if applied else 'Metadata preview' }}">
+      <thead class="table-head">
+        <tr class="table-head-row">
+          {% for header in ["Record", "Field", "Saved value" if applied else "Proposed value", "Source"] %}
+            <th scope="col" class="table-head-cell">{{ header }}</th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody class="table-body table-row-hover">
+        {% for record in records %}
+          {% for change in record.proposals %}
+            <tr class="table-row">
+              <th scope="row" class="table-cell table-cell-nowrap text-left">{{ record.label }}</th>
+              <td class="table-cell">{{ change.field }}</td>
+              <td class="table-cell whitespace-pre-wrap break-words">
+                {%- if change.field in ("Cover date", "Store date") -%}
+                  {{ change.value|publication_date }}
+                {%- elif change.value|length > 180 -%}
+                  <details><summary class="cursor-pointer">{{ change.value|truncate(150) }}</summary>{{ change.value }}</details>
+                {%- else -%}
+                  {{ change.value }}
+                {%- endif -%}
+              </td>
+              <td class="table-cell table-cell-nowrap">{{ change.source }}</td>
+            </tr>
+          {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% set notes = records|selectattr("notice")|list %}
+{% if notes %}
+  <details class="text-sm" {% if not has_proposals %}open{% endif %}>
+    <summary class="cursor-pointer font-medium">Skipped records and catalog notices ({{ notes|length }})</summary>
+    <dl class="mt-3 space-y-2">
+      {% for record in notes %}
+        <div class="flex gap-3">
+          <dt class="w-16 shrink-0 font-medium">{{ record.label }}</dt>
+          <dd class="text-pb-text-sec">{{ record.notice }}</dd>
+        </div>
+      {% endfor %}
+    </dl>
+  </details>
+{% endif %}

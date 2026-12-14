@@ -1,0 +1,122 @@
+"""One library record per checkpoint, with catalog I/O outside the write transaction."""
+
+import asyncio
+import json
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from pullbox.core.exceptions import NotFoundError
+from pullbox.services.metadata_enrichment import (
+    EnrichmentPreview,
+    preview_series_enrichment,
+    save_reviewed_enrichment,
+)
+from pullbox.utilities.base_executor import (
+    ApplyResult,
+    ExecutionMode,
+    ItemResult,
+    JobExecutor,
+    JobRunSummary,
+    ProcessedItem,
+)
+from pullbox.utilities.models import ItemState, UtilityJobItem
+
+_CHANGED = "Changed since preview. Preview again to check the current values."
+
+
+@dataclass
+class _VerifiedItem(ProcessedItem):
+    # Only the display rows and fingerprint are persisted. Never deserialize a write payload.
+    reviewed: EnrichmentPreview | None = None
+
+
+class EnrichmentExecutor(JobExecutor):
+    execution_mode = ExecutionMode.ASYNC
+
+    async def build_job_context(self, session: Any, job_config: dict[str, Any]) -> dict[str, Any]:
+        return {"factory": async_sessionmaker(session.bind, expire_on_commit=False)}
+
+    async def generate_items(
+        self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        return [
+            {"operation": job_config["mode"], "index": index}
+            for index in range(len(job_config["targets"]))
+        ]
+
+    def process_item(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        raise RuntimeError("Enrichment requires the asynchronous queue.")
+
+    def rollback_item(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        raise ValueError("Enrichment cannot roll back later edits.")
+
+    async def process_item_async(
+        self,
+        item_data: dict[str, Any],
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None = None,
+    ) -> ProcessedItem:
+        assert job_context is not None
+        target = job_config["targets"][item_data["index"]]
+        item_id = item_data["id"]
+        applying = job_config["mode"] == "apply"
+        result = {"target": target["id"], "label": target["label"]}
+        try:
+            async with asyncio.timeout(15), job_context["factory"]() as db:
+                preview = await preview_series_enrichment(
+                    db, job_config["series_id"], target=target["id"]
+                )
+        except (ValueError, NotFoundError, TimeoutError):
+            result["notice"] = "Could not verify this record. Check the series and preview again."
+            return ProcessedItem(item_id, ItemResult.SKIPPED, after_state=result)
+        (record,) = preview.records
+        fingerprint = preview.fingerprint()
+        if applying and (not preview.proposal_count or target["fingerprint"] != fingerprint):
+            result["notice"] = _CHANGED
+            return ProcessedItem(item_id, ItemResult.SKIPPED, after_state=result)
+        result.update(
+            label=record.label,
+            proposals=[asdict(p) for p in record.proposals],
+            notice=record.notice,
+            fingerprint=fingerprint,
+        )
+        return _VerifiedItem(
+            item_id,
+            ItemResult.COMPLETED if record.proposals else ItemResult.SKIPPED,
+            after_state=result,
+            reviewed=preview if applying else None,
+        )
+
+    async def apply_item_result(
+        self,
+        session: Any,
+        item: UtilityJobItem,
+        item_data: dict[str, Any],
+        processed: ProcessedItem,
+        job_config: dict[str, Any],
+        job_context: dict[str, Any] | None,
+        summary: JobRunSummary,
+    ) -> ApplyResult:
+        if isinstance(processed, _VerifiedItem) and processed.reviewed is not None:
+            # The queue commits the library, baseline, progress and item receipt together.
+            try:
+                await save_reviewed_enrichment(session, processed.reviewed)
+            except (ValueError, NotFoundError):
+                processed.result = ItemResult.SKIPPED
+                item.state = ItemState.SKIPPED
+                item.after_state = json.dumps(
+                    {"label": processed.after_state["label"], "notice": _CHANGED}
+                )
+        return ApplyResult()

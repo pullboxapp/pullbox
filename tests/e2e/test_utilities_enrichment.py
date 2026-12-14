@@ -99,3 +99,50 @@ def test_preview_selected_series(authed_page, seeded_server, browser_name, monke
     page.get_by_role("link", name="Change series").click()
     expect(page.get_by_label("Series title", exact=True)).to_have_value("Example &")
     expect(table).to_have_count(0)
+
+
+def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):
+    name = f"Whole {browser_name}"
+    parent = seeded_server.run_on_server(_seed(name))
+    release = threading.Event()
+
+    async def fetch_series(self, identifier, *, validator=None):
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        await asyncio.to_thread(release.wait, 12)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                title="Whole series title",
+                page_count=32,
+            ),
+        )
+
+    monkeypatch.setattr(ComicVineLocalSource, "series", fetch_series)
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    page.get_by_label("Series title", exact=True).fill(name)
+    page.get_by_role("button", name="Search", exact=True).click()
+    button = page.get_by_role("button", name="Preview whole series", exact=True)
+    try:
+        button.click()
+        expect(page.get_by_role("progressbar", name="Records processed")).to_be_visible()
+        expect(page.get_by_role("button", name="Pause", exact=True)).to_be_visible()
+    finally:
+        release.set()
+    expect(page.get_by_role("table", name="Metadata preview")).to_contain_text("Whole series title")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.get_by_role("button", name="Apply 2 missing values across series").click()
+    expect(page.locator("#enrichment-job")).to_contain_text("Filled 2 missing values")
+    expect(page.get_by_role("table", name="Saved metadata")).to_contain_text("Whole series title")
+    page.get_by_role("button", name="Preview again").click()
+    expect(page.locator("#enrichment-job")).to_contain_text("0 suggested values")
+    expect(page.get_by_role("button", name="Apply 2 missing values across series")).to_have_count(0)

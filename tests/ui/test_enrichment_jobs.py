@@ -1,0 +1,194 @@
+"""Exercise the real queue on disposable catalogs, including interruption and review."""
+
+import re
+
+import pytest
+from sqlalchemy import select
+
+from pullbox.models import Issue, Series
+from pullbox.providers.metadata.sources import ComicVineLocalSource
+from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from pullbox.utilities import router
+from pullbox.utilities.job_queue import JobQueueManager
+from pullbox.utilities.models import JobState, UtilityJob
+from tests.ui.test_utilities_enrichment import URL, catalog, seed  # noqa: F401
+
+pytest_plugins = ["conftest_security"]
+pytestmark = pytest.mark.usefixtures("catalog")
+
+
+@pytest.fixture
+def manager(sec_db, monkeypatch):
+    from pullbox.utilities.executors.metadata_enrichment import EnrichmentExecutor
+
+    queue = JobQueueManager(sec_db)
+    queue.register_executor("metadata_enrichment", EnrichmentExecutor)
+    monkeypatch.setattr(router, "_queue_manager", queue)
+    monkeypatch.setattr(router, "_schedule_dispatch", lambda mgr: None)
+    return queue
+
+
+def headers(client):
+    csrf = AuthService.get_csrf_token_from_session(client.cookies[SESSION_COOKIE_NAME])
+    return {"X-CSRF-Token": csrf}
+
+
+async def post(client, path, **data):
+    response = await client.post(path, data=data, headers=headers(client), follow_redirects=False)
+    assert response.status_code == 303, response.text[:300]
+    return response.headers["location"]
+
+
+async def whole(client, sid):
+    return await post(client, URL + "/whole", series_id=sid)
+
+
+async def apply(client, path):
+    response = await client.get(path)
+    proof = re.search(r'name="preview_token" value="([^"]+)"', response.text)
+    assert proof, response.text[-500:]
+    return await post(client, path + "/apply", preview_token=proof[1])
+
+
+async def test_whole_offer_is_separate_from_page_apply(authenticated_client, sec_db):
+    sid = await seed(sec_db, 26)
+    response = await authenticated_client.get(URL, params={"q": "Gap"})
+    assert "Preview whole series" in response.text
+    assert (
+        await authenticated_client.post(URL + "/whole", data={"series_id": sid})
+    ).status_code == 403
+    async with sec_db() as session:
+        assert await session.scalar(select(UtilityJob)) is None
+
+
+async def test_whole_preview_then_apply_skips_only_changed_records(
+    authenticated_client, sec_db, manager
+):
+    client = authenticated_client
+    sid = await seed(sec_db, 26)
+    path = await whole(client, sid)
+    assert "Queued" in (await client.get(path)).text
+    await manager.dispatch_next()
+    preview = await client.get(path)
+    assert "Catalog title 126" in (await client.get(path + "?page=2")).text
+    assert "Apply" in preview.text
+    async with sec_db.begin() as session:
+        assert (await session.get(Series, sid)).description is None
+        first = await session.scalar(select(Issue).where(Issue.issue_number == 1))
+        assert first.page_count is None
+        first.description = "Manual change"
+    proof = re.search(r'name="preview_token" value="([^"]+)"', preview.text)
+    assert proof
+    applied = await post(client, path + "/apply", preview_token=proof[1])
+    assert await post(client, path + "/apply", preview_token=proof[1]) == applied
+    assert "View Apply run" in (await client.get(path)).text
+    await manager.dispatch_next()
+    result = await client.get(applied)
+    assert "Changed since preview" in result.text
+    assert "Filled" in result.text
+    async with sec_db() as session:
+        assert (await session.get(Series, sid)).description == "Catalog overview"
+        rows = list(await session.scalars(select(Issue).order_by(Issue.issue_number)))
+        assert rows[0].description == "Manual change" and rows[0].page_count is None
+        assert all(i.description is None for i in rows[1:6])
+        assert all(i.description == "Catalog summary" for i in rows[6:])
+        assert rows[-1].title == "Catalog title 126"
+        assert len((await session.scalars(select(UtilityJob))).all()) == 2
+
+
+async def test_edit_during_apply_is_preserved_with_a_skipped_receipt(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    path = await whole(client, sid)
+    await manager.dispatch_next()
+    path = await apply(client, path)
+    original = ComicVineLocalSource.issue
+
+    async def edit(*args, **kwargs):
+        async with sec_db.begin() as db:
+            (await db.scalar(select(Issue))).page_count = 123
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", edit)
+    await manager.dispatch_next()
+    result = await client.get(path)
+    assert "Changed since preview" in result.text
+    assert "Filled 1 missing value in the library" in result.text
+    async with sec_db() as db:
+        issue = await db.scalar(select(Issue))
+        assert issue.page_count == 123 and issue.description is None
+        assert (await db.get(Series, sid)).description == "Catalog overview"
+        job = await db.get(UtilityJob, path.split("/")[-1])
+        assert (job.completed_items, job.skipped_items, job.failed_items) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+async def test_apply_stops_at_record_boundary_and_resumes_without_replaying(
+    authenticated_client, sec_db, manager, monkeypatch, action
+):
+    client = authenticated_client
+    sid = await seed(sec_db, 8)
+    path = await whole(client, sid)
+    await manager.dispatch_next()
+    path = await apply(client, path)
+    seen = []
+    original = ComicVineLocalSource.issue
+
+    async def intercept(self, identifier, **kwargs):
+        seen.append(identifier)
+        if len(seen) == 1:
+            await post(client, path + "/" + action)
+        return await original(self, identifier, **kwargs)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", intercept)
+    await manager.dispatch_next()
+    assert seen == ["101"]
+    page = await client.get(path)
+    async with sec_db() as session:
+        assert (await session.scalar(select(Issue).where(Issue.issue_number == 1))).page_count == 37
+        assert (await session.get(Series, sid)).description is None
+    if action == "pause":
+        assert "Resume" in page.text
+        await post(client, path + "/resume")
+        await manager.dispatch_next()
+        assert seen == ["101", "107", "108"]
+        async with sec_db() as session:
+            assert (await session.get(Series, sid)).description == "Catalog overview"
+    else:
+        assert "Cancelled" in page.text
+        await manager.dispatch_next()
+        assert seen == ["101"]
+
+
+async def test_interrupted_preview_and_unapproved_submission(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    generic = await client.post(
+        "/api/v1/utilities/jobs",
+        json={
+            "job_type": "metadata_enrichment",
+            "display_name": "Unsafe",
+            "config": {"mode": "apply"},
+        },
+        headers=headers(client),
+    )
+    assert generic.status_code in (400, 422)
+    path = await whole(client, sid)
+    async with sec_db.begin() as session:
+        job = await session.scalar(select(UtilityJob))
+        job.state = JobState.RUNNING
+    await manager.recover_and_dispatch()
+    assert "Resume" in (await client.get(path)).text
+    await post(client, path + "/resume")
+    await manager.dispatch_next()
+    response = await client.post(
+        path + "/apply", data={"preview_token": "forged"}, headers=headers(client)
+    )
+    assert response.status_code == 409
+    async with sec_db() as session:
+        assert (await session.get(Series, sid)).description is None
+        assert len((await session.scalars(select(UtilityJob))).all()) == 1

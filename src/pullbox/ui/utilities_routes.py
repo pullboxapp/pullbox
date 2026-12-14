@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import and_, case, func, not_, select
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +19,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
+from pullbox.services import enrichment_jobs
 from pullbox.services.metadata_enrichment import (
     PAGE_SIZE,
     apply_series_enrichment,
@@ -430,6 +431,7 @@ async def load_utility_history_context(
                     JobType.SERIES_RESCAN,
                     JobType.FILE_METADATA,
                     JobType.STORY_ARC_CLEANUP,
+                    JobType.METADATA_ENRICHMENT,
                 }
                 and job.state in (JobState.COMPLETED, JobState.CANCELLED)
                 and job.id not in blocked_rollback_parent_ids
@@ -744,6 +746,7 @@ async def utilities_enrichment(
     """Search library titles first; only an explicit series selection reads catalogs."""
     query = q.strip()
     matches = []
+    recent: Sequence[UtilityJob] = ()
     preview = None
     error = None
     status = 200
@@ -765,7 +768,14 @@ async def utilities_enrichment(
         matches = list(
             await session.execute(
                 select(
-                    Series.id, Series.title, Series.year_start, Publisher.name.label("publisher")
+                    Series.id,
+                    Series.title,
+                    Series.year_start,
+                    Publisher.name.label("publisher"),
+                    select(func.count(Issue.id))
+                    .where(Issue.series_id == Series.id)
+                    .scalar_subquery()
+                    .label("issue_total"),
                 )
                 .outerjoin(Publisher, Publisher.id == Series.publisher_id)
                 .where(Series.title.icontains(query, autoescape=True))
@@ -774,6 +784,18 @@ async def utilities_enrichment(
                 .limit(PAGE_SIZE + 1)
             )
         )
+    else:
+        recent = (
+            await session.scalars(
+                select(UtilityJob)
+                .where(
+                    UtilityJob.job_type == JobType.METADATA_ENRICHMENT,
+                    UtilityJob.created_by == user.username,
+                )
+                .order_by(UtilityJob.created_at.desc())
+                .limit(8)
+            )
+        ).all()
     return _templates().TemplateResponse(
         request,
         "pages/utilities_enrichment.html",
@@ -783,6 +805,7 @@ async def utilities_enrichment(
             query=query,
             series_id=series_id,
             matches=matches[:PAGE_SIZE],
+            recent=recent,
             preview=preview,
             preview_token=preview.confirmation(user.id)
             if preview and preview.proposal_count
@@ -797,6 +820,103 @@ async def utilities_enrichment(
         status_code=status,
         headers={"Cache-Control": "no-store"},
     )
+
+
+_ENRICHMENT = "/utilities/enrich-metadata"
+
+
+async def _open_enrichment_job(request: Request, session: DbSession, job: UtilityJob) -> Response:
+    from pullbox.utilities.router import _get_manager, _schedule_dispatch
+
+    url = f"{_ENRICHMENT}/jobs/{job.id}"
+    dispatch = job.state == JobState.QUEUED
+    await session.commit()
+    if dispatch:
+        _schedule_dispatch(_get_manager())
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
+
+
+@page_router.post(_ENRICHMENT + "/whole", include_in_schema=False)
+async def preview_whole_series(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    series_id: Annotated[int, Form(gt=0, le=2**63 - 1)],
+) -> Response:
+    from pullbox.utilities.router import _get_manager
+
+    try:
+        job = await enrichment_jobs.queue_preview(
+            session, _get_manager(), series_id, user.id, user.username
+        )
+    except ValueError as exc:
+        raise HTTPException(404, "Series no longer available.") from exc
+    return await _open_enrichment_job(request, session, job)
+
+
+@page_router.get(
+    _ENRICHMENT + "/jobs/{job_id}", response_class=HTMLResponse, include_in_schema=False
+)
+async def enrichment_job(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    job_id: str,
+    page: int = Query(1, ge=1, le=2**31 - 1),
+) -> Response:
+    job = await enrichment_jobs.owned_job(session, job_id, user.id)
+    if job is None:
+        raise HTTPException(404, "Enrichment job not found.")
+    return _templates().TemplateResponse(
+        request,
+        "partials/enrichment_job.html"
+        if request.headers.get("HX-Target") == "enrichment-job"
+        else "pages/utilities_enrichment_job.html",
+        _ctx(request, user, **await enrichment_jobs.job_view(session, job, page)),
+        headers={"Cache-Control": "no-store", "Vary": "HX-Target"},
+    )
+
+
+@page_router.post(_ENRICHMENT + "/jobs/{job_id}/{action}", include_in_schema=False)
+async def control_enrichment_job(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    job_id: str,
+    action: str,
+    preview_token: Annotated[str, Form(max_length=512)] = "",
+) -> Response:
+    from pullbox.utilities.router import _get_manager
+
+    manager = _get_manager()
+    job = await enrichment_jobs.owned_job(session, job_id, user.id)
+    if job is None:
+        raise HTTPException(404, "Enrichment job not found.")
+    controls = {
+        "pause": manager.pause_job,
+        "cancel": manager.cancel_job,
+        "resume": manager.resume_job,
+    }
+    try:
+        if action == "apply":
+            job = await enrichment_jobs.queue_apply(
+                session, manager, job, preview_token, user.username
+            )
+        elif action in controls:
+            await controls[action](session, job_id)
+        else:
+            raise HTTPException(404, "Unknown job action.")
+        return await _open_enrichment_job(request, session, job)
+    except (ValueError, IntegrityError) as exc:
+        await session.rollback()
+        if request.headers.get("HX-Request"):
+            return HTMLResponse(
+                '<p class="text-sm text-pb-warning" role="alert">The run changed or your '
+                "preview expired. Reload this page to review the latest results.</p>"
+            )
+        raise HTTPException(409, "Reload the job to check the current preview and status.") from exc
 
 
 @page_router.post(

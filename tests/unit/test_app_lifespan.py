@@ -366,6 +366,7 @@ async def test_lifespan_starts_background_services_and_shuts_down_cleanly(
             "library_permissions",
             "mass_convert_pipeline",
             "mass_rename",
+            "metadata_enrichment",
             "rollback",
             "series_rescan",
             "story_arc_cleanup",

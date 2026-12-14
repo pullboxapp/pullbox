@@ -81,6 +81,8 @@ def build_utility_operation_update(
 
     message = job.error_message or job_state.value.replace("_", " ").title()
     detail_url = "/utilities?tab=queue"
+    if job.job_type == JobType.METADATA_ENRICHMENT:
+        detail_url = f"/utilities/enrich-metadata/jobs/{job.id}"
     if job.job_type == JobType.SERIES_RESCAN:
         config = json.loads(job.config)
         detail_url = f"/series/{int(config['series_id'])}?rescan={job.id}"

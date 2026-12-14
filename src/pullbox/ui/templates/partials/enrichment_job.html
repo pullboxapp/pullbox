@@ -1,0 +1,77 @@
+{% from "components/settings_shell.html" import section_card %}
+{% set base = "/utilities/enrich-metadata" %}
+{% set path = base ~ "/jobs/" ~ job.id %}
+{% macro control(action, label, primary=false) %}
+  <form method="post" action="{{ path }}/{{ action }}" hx-post="{{ path }}/{{ action }}"
+        hx-sync="#enrichment-job:replace" hx-target="#enrich-message" hx-disabled-elt="find button">
+    {% if action == "apply" %}<input type="hidden" name="preview_token" value="{{ preview_token }}">{% endif %}
+    <button class="{{ 'btn-primary' if primary else 'btn-secondary' }} btn-sm" type="submit">{{ label }}</button>
+  </form>
+{% endmacro %}
+<div id="enrichment-job" class="space-y-4"
+     {% if not job.is_terminal and job.state != "PAUSED" %}
+       hx-get="{{ path }}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop"
+     {% endif %}>
+  {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="section-title-plain break-words">{{ title }}</h2>
+      <span class="text-sm font-medium">{{ "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
+    </div>
+    <div class="space-y-2" role="status">
+      <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
+        {% if not applying %} &middot; {{ total - 1 }} issue{{ "" if total == 2 else "s" }} and the series{% endif %}
+        {% if job.skipped_items %} &middot; {{ job.skipped_items }} skipped{% endif %}
+        {% if job.failed_items %} &middot; {{ job.failed_items }} failed{% endif %}
+      </p>
+      <div class="app-progress-track" role="progressbar" aria-label="Records processed"
+           aria-valuemin="0" aria-valuemax="{{ total }}" aria-valuenow="{{ done }}">
+        <div class="app-progress-fill app-progress-fill--interactive" style="width: {{ job.progress_pct }}%"></div>
+      </div>
+    </div>
+    {% if not job.is_terminal %}
+      <p class="text-sm text-pb-text-sec">
+        {% if applying %}Pause or cancel after the current record. Saved values stay in the library. Only paused runs can resume.
+        {% else %}No library changes are made during preview. Return to this run from Enrich library metadata.{% endif %}
+      </p>
+      <div class="flex flex-wrap justify-end gap-2">
+        {% if job.state in ("QUEUED", "RUNNING", "PAUSED") %}{{ control("cancel", "Cancel") }}{% endif %}
+        {% if job.state == "RUNNING" %}{{ control("pause", "Pause") }}{% endif %}
+        {% if job.state == "PAUSED" %}{{ control("resume", "Resume", true) }}{% endif %}
+      </div>
+    {% else %}
+      <p class="text-sm font-medium">
+        {% if applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
+        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} across the whole series.
+        {% else %}Preview incomplete. No library changes were made.{% endif %}
+      </p>
+      {% if job.state != "COMPLETED" %}
+        <p class="text-sm text-pb-text-sec">Unfinished records were not changed. Start a new preview to check remaining gaps.</p>
+      {% endif %}
+      {% with applied=applying, has_proposals=records|selectattr("proposals")|list %}
+        {% include "partials/enrichment_records.html" %}
+      {% endwith %}
+      {% if page > 1 or has_next %}
+        <nav class="flex flex-wrap items-center justify-end gap-2" aria-label="Review pages">
+          {% if page > 1 %}<a class="btn-secondary btn-sm" href="{{ path }}?page={{ page-1 }}">Previous</a>{% endif %}
+          <span class="text-sm">Page {{ page }}</span>
+          {% if has_next %}<a class="btn-secondary btn-sm" href="{{ path }}?page={{ page+1 }}">Next</a>{% endif %}
+        </nav>
+      {% endif %}
+      {% if preview_token %}
+        <p class="text-sm text-pb-text-sec">Apply includes all pages. Records that changed since preview will be skipped.</p>
+      {% endif %}
+      <div class="flex flex-wrap justify-end gap-2">
+        <form method="post" action="{{ base }}/whole" hx-post="{{ base }}/whole" hx-disabled-elt="find button" hx-target="#enrich-message">
+          <input type="hidden" name="series_id" value="{{ series_id }}">
+          <button class="btn-secondary btn-sm" type="submit">Preview again</button>
+        </form>
+        {% if applied_id %}
+          <a class="btn-primary btn-sm" href="{{ base }}/jobs/{{ applied_id }}">View Apply run</a>
+        {% elif preview_token %}
+          {{ control("apply", "Apply " ~ count ~ " missing " ~ ("value" if count == 1 else "values") ~ " across series", true) }}
+        {% endif %}
+      </div>
+    {% endif %}
+    <div id="enrich-message" role="status"></div>
+  {% endcall %}
+</div>
