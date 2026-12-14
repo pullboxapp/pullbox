@@ -334,7 +334,7 @@ def render_archive_metadata(
         ci,
         mi,
         shared_choices,
-        preserve_rating=issue.values.content_rating is not None,
+        content_rating=issue.values.content_rating,
         approved_rating=rating,
     )
     return _validated_pair(

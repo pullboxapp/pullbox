@@ -134,6 +134,36 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         _run_async_blocking(replace(previous))
 
 
+def test_unclassified_rating_is_a_file_suggestion_not_a_library_only_edit(
+    authed_page, seeded_server, credit_issue
+):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    _run_async_blocking(
+        source(get_session_factory(), plan, path, "", "", ci_extra="<AgeRating>MA15+</AgeRating>")
+    )
+    original = path.read_bytes(), path.stat().st_mtime_ns
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_text("Content rating from ComicInfo.xml", exact=True)).to_be_visible()
+    rating = dialog.get_by_label("New Content rating", exact=True)
+    expect(rating).to_have_value("MA15+")
+    dialog.get_by_role("button", name="Keep changes in library only").click()
+    expect(rating).to_have_value("")
+    dialog.get_by_role("button", name="Review comic file").click()
+    expect(rating).to_have_value("MA15+")
+    with page.expect_response("**/metadata-editor/preview") as preview:
+        dialog.get_by_role("button", name="Save changes").click()
+    payload = preview.value.request.post_data_json
+    assert payload["edits"]["content_rating"]["selection"]["source"] == "ComicInfo.xml"
+    assert "classification" not in payload["edits"]["content_rating"]
+    assert "age_rating" not in payload["edits"]
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == original
+
+
 @pytest.mark.parametrize("fill", [True, False], ids=["automatic-only", "no-differences"])
 def test_reconciliation_card_visibility(authed_page, seeded_server, credit_issue, fill):
     path, plan = credit_issue

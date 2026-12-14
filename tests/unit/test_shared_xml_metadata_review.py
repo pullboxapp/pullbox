@@ -51,6 +51,25 @@ def test_distinct_xml_ratings_require_the_correct_pair_and_adult_approval():
     assert [c.key for c in conflicts] == ["xml.AgeRating"]
 
 
+@pytest.mark.parametrize(
+    "label,other",
+    [("PARENTAL ADVISORY", "Teen"), ("MA15+", "Unknown"), ("PG", None), ("Adults Only 18+", None)],
+)
+def test_library_label_cannot_bypass_inconsistent_or_unrecognized_ratings(label, other):
+    series, issue = snapshots()
+    issue = issue.model_copy(
+        update={
+            "values": issue.values.model_copy(update={"content_rating": ContentRating(label=label)})
+        }
+    )
+    incoming = files(
+        f"<ComicInfo><AgeRating>{label}</AgeRating></ComicInfo>",
+        metron(f"<AgeRating>{other}</AgeRating>" if other else ""),
+    )
+    with pytest.raises(ArchiveMetadataRenderError, match="unreconciled_field"):
+        render_archive_metadata(series, issue, incoming)
+
+
 def test_library_content_rating_does_not_fill_or_replace_an_embedded_rating():
     series, issue = snapshots()
     issue = issue.model_copy(

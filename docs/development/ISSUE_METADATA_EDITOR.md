@@ -113,6 +113,12 @@ that exactly match an age classification.
 Choose an **Age classification** to classify other labels without renaming them.
 Changing the label resets that decision. A community score is a different field.
 
+If only ComicInfo.xml has **Parental Advisory** or **MA15+**, synchronization
+can fill an empty, unprotected Content rating from that document. The editor
+shows this under **Auto reconciled**. Pullbox preserves the original spelling,
+leaves Age classification unset and does not invent a MetronInfo.xml rating.
+Conflicting labels and protected blanks still need review.
+
 When you edit a rating with comic synchronization enabled, the editor shows
 what each XML document will receive. For example, choosing **Teen** for
 **Parental Advisory** writes Teen to both documents without renaming the

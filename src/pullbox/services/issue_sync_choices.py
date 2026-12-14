@@ -1,12 +1,80 @@
 """Suggestions for the interactive Issue editor, never write approvals."""
 
 from collections.abc import Container
+from datetime import UTC, datetime
 
+from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metroninfo_schema import metron_credit_roles
-from pullbox.schemas.issue_file_metadata import FileMetadataConflict
-from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorField
+from pullbox.schemas.issue_file_metadata import FileMetadataConflict, FileMetadataOption
+from pullbox.schemas.issue_metadata_editor import (
+    IssueMetadataEditorField,
+    IssueMetadataEditorOption,
+)
 from pullbox.schemas.metadata_credits import parse_credits
+from pullbox.schemas.metadata_snapshot import (
+    ContentRating,
+    FieldOrigin,
+    MetadataSnapshot,
+    field_domain,
+)
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
+from pullbox.services.metadata_editor_origins import choice_proof
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState
+
+
+def fill_content_rating(
+    member: RefreshEntityState,
+    issue: MetadataSnapshot,
+    rating: ContentRating,
+    conflicts: list[FileMetadataConflict],
+    fields: list[IssueMetadataEditorField] | None,
+) -> MetadataSnapshot:
+    """Fill only an untouched gap. The editor must submit the signed suggestion."""
+    keys = {"content_rating", "age_rating"}
+    if (
+        member.values.content_rating is not None
+        or issue.values.content_rating is not None
+        or issue.values.age_rating is not None
+        or member.overrides.intersection(keys)
+        or any(o.field in keys for o in issue.origins)
+    ):
+        return issue
+    origin = FieldOrigin(
+        field="content_rating",
+        domain=field_domain(issue.entity_kind, "content_rating"),
+        observed_at=datetime.now(UTC),
+        embedded_documents=("ComicInfo.xml",),
+    )
+    filled = issue.model_copy(
+        update={
+            "values": issue.values.model_copy(update={"content_rating": rating}),
+            "origins": (*issue.origins, origin),
+        }
+    )
+    if fields is None:
+        return filled
+    label = rating.label
+    proof = choice_proof(
+        MetadataEntityKind.ISSUE, member.local_id, "content_rating", label, "ComicInfo.xml"
+    )
+    fields.append(
+        IssueMetadataEditorField(
+            key="issue.content_rating",
+            label="Content rating",
+            current="",
+            proposed=label,
+            editable=True,
+            options=[IssueMetadataEditorOption(source="ComicInfo.xml", value=label, proof=proof)],
+        )
+    )
+    conflicts.append(
+        FileMetadataConflict(
+            key="issue.content_rating",
+            label="Content rating",
+            options=[FileMetadataOption(source="ComicInfo.xml", value=label)],
+        )
+    )
+    return filled
 
 
 def _validated(key: str, text: str) -> str:

@@ -85,6 +85,7 @@ async def process_projection(
                         propagation_fields=None if pair else inspect_fields,
                         expected_series_id=plan.series_id,
                         check_catalog_count=plan.refresh_paths is not None,
+                        automatic_pair=pair,
                     )
                     break
                 except ArchiveMetadataRenderError as exc:

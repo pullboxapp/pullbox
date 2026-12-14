@@ -43,7 +43,7 @@ class FileMetadataOption(BaseModel):
 
 
 class FileMetadataConflict(BaseModel):
-    key: FileMetadataField
+    key: FileMetadataField | Literal["issue.content_rating"]
     label: str
     options: list[FileMetadataOption]
     selected: FileMetadataSource | None = None

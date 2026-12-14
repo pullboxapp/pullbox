@@ -47,6 +47,99 @@ def refresh(authenticated_client, queue, monkeypatch):
     return run
 
 
+async def install_comicinfo_rating(factory, path, plan, label):
+    with ZipFile(path, "w") as archive:
+        archive.writestr("page.jpg", b"page bytes")
+        archive.writestr(
+            "ComicInfo.xml",
+            f"<ComicInfo><Number>50-X</Number><AgeRating>{label}</AgeRating></ComicInfo>",
+        )
+    async with factory.begin() as session:
+        file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+        file.file_size = path.stat().st_size
+        file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+
+
+@pytest.mark.parametrize("label", ["PARENTAL ADVISORY", "Parental Advisory", "MA15+"])
+async def test_comicinfo_only_rating_retains_label_without_assigning_a_classification(
+    sec_db, tmp_path, refresh, label
+):
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.issue_library_editor import library_read
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        await install_comicinfo_rating(sec_db, path, plan, label)
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db() as session:
+            # A plain review (including download recovery) is not a sync request.
+            plain = await prepare_file_metadata(session, iid)
+            assert [c.key for c in plain.preview.conflicts] == ["xml.AgeRating"]
+            assert plain.issue.values.content_rating is None
+            opened = await inspect_issue_sync(session, iid)
+            assert not [c.key for c in opened.preview.conflicts if not c.fill_source]
+            suggestion = next(
+                c for c in opened.preview.conflicts if c.key == "issue.content_rating"
+            )
+            assert suggestion.fill_source == "ComicInfo.xml"
+            assert suggestion.options[0].value == label
+            assert (await session.get(Issue, iid)).content_rating is None
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("AgeRating") == label
+            assert fromstring(archive.read("MetronInfo.xml")).find("AgeRating") is None
+            assert archive.read("page.jpg") == b"page bytes"
+        async with sec_db() as session:
+            issue = await session.get(Issue, iid)
+            assert (issue.content_rating, issue.age_classification) == (label, None)
+            saved = library_read(await issue_editor_state(session, iid))
+            assert saved.source_labels["content_rating"] == "ComicInfo.xml"
+            assert saved.xml_rating_choice is None
+            assert not (await inspect_issue_sync(session, iid)).preview.conflicts
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("saved", ["Teen", None])
+async def test_comicinfo_label_does_not_replace_saved_rating_or_protected_blank(
+    sec_db, tmp_path, refresh, saved
+):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_library_editor import library_read, save_issue_library
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        await install_comicinfo_rating(sec_db, path, plan, "PARENTAL ADVISORY")
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            rev = library_read(await issue_editor_state(session, iid)).revision
+            edit = (
+                {"source": "custom", "value": saved, "protect": False}
+                if saved
+                else {"source": "clear", "protect": True}
+            )
+            await save_issue_library(
+                session,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {"library_revision": rev, "edits": {"content_rating": edit}}
+                ),
+            )
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert any(
+                c.key == "xml.AgeRating" and not c.fill_source for c in opened.preview.conflicts
+            )
+        assert (await refresh(sid))["counts"] == {"attention": 1}
+        async with sec_db() as session:
+            assert (await session.get(Issue, iid)).content_rating == saved
+        assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("embedded,catalog", [(1, 36), (1, None), (3, 36)])
 async def test_file_page_count_sync_preserves_catalog_and_requires_verified_xml(
     sec_db, tmp_path, refresh, embedded, catalog

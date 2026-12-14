@@ -55,7 +55,9 @@ from pullbox.services.archive_metadata_binding import (
 from pullbox.services.archive_metadata_finalization import finalize_archive_publication
 from pullbox.services.archive_metadata_preservation import (
     SHARED_FIELD_LABELS,
-    review_preserved_fields,
+    comicinfo_only_rating,
+    preserved_roots,
+    review_preserved_roots,
     shared_xml_choices,
 )
 from pullbox.services.archive_metadata_publication import (
@@ -409,6 +411,7 @@ async def prepare_file_metadata(
     propagation_fields: frozenset[str] | None = None,
     expected_series_id: int | None = None,
     check_catalog_count: bool = False,
+    automatic_pair: bool = False,
 ) -> PreparedFileMetadata:
     """Release the clean read transaction before archive I/O; never fetch providers."""
     if session.new or session.dirty or session.deleted:
@@ -521,7 +524,13 @@ async def prepare_file_metadata(
                 raise
         else:
             prepared = await asyncio.to_thread(
-                _prepare, target, files, choices or {}, editor, previous_count=previous_count
+                _prepare,
+                target,
+                files,
+                choices or {},
+                editor,
+                previous_count=previous_count,
+                automatic_pair=automatic_pair,
             )
         from pullbox.services.series_title_sync import TITLE_PATHS, inspect_title
 
@@ -545,6 +554,7 @@ async def prepare_file_metadata(
                     choices or {},
                     editor,
                     previous_count=previous_count,
+                    automatic_pair=automatic_pair,
                 )
         prepared = replace(
             prepared,
@@ -649,6 +659,7 @@ def review_metadata_pair(
     editor: IssueMetadataEditorReview | None,
     *,
     managed_editor: bool = False,
+    fill_rating: bool = False,
 ) -> tuple[
     MetadataSnapshot,
     MetadataSnapshot,
@@ -719,11 +730,20 @@ def review_metadata_pair(
         series, issue, conflicts = review_metadata_fields(metadata, archive, series, issue, choices)
     shared_choices = shared_xml_choices(choices)
     reviewed_xml_fields = editor.reviewed_xml_fields if editor else frozenset()
-    shared_conflicts = review_preserved_fields(
-        files,
+    ci, mi = preserved_roots(files, allow_price_review=editor is not None)
+    file_rating = comicinfo_only_rating(ci, mi)
+    if fill_rating and file_rating is not None:
+        from pullbox.services.issue_sync_choices import fill_content_rating
+
+        issue = fill_content_rating(
+            metadata.issues[0], issue, file_rating, conflicts, editor_fields if editor else None
+        )
+    shared_conflicts = review_preserved_roots(
+        ci,
+        mi,
         shared_choices,
         editor=editor is not None,
-        preserve_rating=issue.values.content_rating is not None,
+        content_rating=issue.values.content_rating,
         approved_rating=issue.values.age_rating,
     )
     for editor_field, key in EDITOR_XML_FIELDS.items() if editor else ():
@@ -749,10 +769,13 @@ def review_metadata_pair(
             and (embedded.get("ComicInfo.xml") != embedded.get("MetronInfo.xml"))
             and not (
                 editor_field == "age_rating"
-                and paired_rating(
-                    embedded.get("ComicInfo.xml"),
-                    embedded.get("MetronInfo.xml"),
-                    issue.values.age_rating,
+                and (
+                    paired_rating(
+                        embedded.get("ComicInfo.xml"),
+                        embedded.get("MetronInfo.xml"),
+                        issue.values.age_rating,
+                    )
+                    or (file_rating is not None and file_rating == issue.values.content_rating)
                 )
             )
         )
@@ -996,6 +1019,7 @@ def _prepare(
     editor: IssueMetadataEditorReview | None = None,
     *,
     previous_count: int | None = None,
+    automatic_pair: bool = False,
 ) -> PreparedFileMetadata:
     binding = target.binding
     managed = editor if isinstance(editor, ManagedIssueReview) else None
@@ -1021,6 +1045,12 @@ def _prepare(
         choices = {**choices, "series.series_type": "library"}
     series, issue = assemble_bound_archive_metadata(binding, archive, now=datetime.now(UTC))
     primary = archive_primary_identity(binding, archive)
+    suggest = bool(
+        managed
+        and managed.library_revision
+        and not managed.edits
+        and not isinstance(managed, RefreshedIssueReview)
+    )
     series, issue, editor_fields, conflicts, shared_choices, rendered, effective = (
         review_metadata_pair(
             binding.metadata,
@@ -1032,18 +1062,14 @@ def _prepare(
             choices,
             editor,
             managed_editor=True,
+            fill_rating=not converts and (suggest or (automatic_pair and editor is None)),
         )
     )
     if previous_count is not None:
         conflicts = [row for row in conflicts if row.key != "series.issue_count"]
     if normalize_format:
         conflicts = [row for row in conflicts if row.key != "series.series_type"]
-    if (
-        managed
-        and managed.library_revision
-        and not managed.edits
-        and not isinstance(managed, RefreshedIssueReview)
-    ):
+    if suggest:
         from pullbox.services.issue_sync_choices import suggest_sync_choices
 
         suggest_sync_choices(conflicts, editor_fields, binding.metadata.issues[0].overrides)
@@ -1241,6 +1267,7 @@ async def write_file_metadata(
             editor=editor,
             propagation_fields=propagation_fields,
             check_catalog_count=automatic_pair,
+            automatic_pair=automatic_pair,
         )
         if automatic_pair:
             from pullbox.services.metadata_sync import enabled, pair_review_reason

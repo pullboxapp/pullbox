@@ -361,7 +361,9 @@ async def queue_issue_refresh(
     if not before.preview.ready or before.preview.conflicts or before.preview.changes:
         # The editor treats existing file-only data as a choice. Plain reconciliation
         # can preserve it when the other document and library fields are empty.
-        candidate = await prepare_file_metadata(session, issue_id, check_catalog_count=True)
+        candidate = await prepare_file_metadata(
+            session, issue_id, check_catalog_count=True, automatic_pair=True
+        )
         if (
             candidate.target.fingerprint != before.target.fingerprint
             or candidate.preview.file_id != before.preview.file_id

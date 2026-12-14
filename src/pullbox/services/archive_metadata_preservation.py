@@ -23,7 +23,7 @@ from pullbox.schemas.metadata_issue_arcs import ARC_LIST, IssueArcEntry
 from pullbox.schemas.metadata_issue_prices import PRICE_LIST, IssuePriceEntry
 from pullbox.schemas.metadata_issue_universes import UNIVERSE_LIST, IssueUniverseEntry
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS
-from pullbox.schemas.metadata_snapshot import SharedAgeRating, paired_rating
+from pullbox.schemas.metadata_snapshot import ContentRating, SharedAgeRating, paired_rating
 
 _SCHEMA_HINT = "{http://www.w3.org/2001/XMLSchema-instance}noNamespaceSchemaLocation"
 _CI_FIELDS = frozenset(
@@ -397,6 +397,18 @@ _AGE_RATINGS = frozenset(
 )
 
 
+def comicinfo_only_rating(ci: ET.Element, mi: ET.Element) -> ContentRating | None:
+    """Keep publisher/regional wording without guessing a shared age threshold."""
+    label = ci.findtext("AgeRating")
+    if (
+        label
+        and label.casefold() in {"parental advisory", "ma15+"}
+        and mi.find("AgeRating") is None
+    ):
+        return ContentRating(label=label)
+    return None
+
+
 def shared_xml_choices(choices: FileMetadataChoices) -> SharedXmlChoices:
     result: SharedXmlChoices = {}
     for key, source in choices.items():
@@ -412,16 +424,16 @@ def review_preserved_fields(
     choices: SharedXmlChoices,
     *,
     editor: bool = False,
-    preserve_rating: bool = False,
+    content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
 ) -> list[FileMetadataConflict]:
     ci, mi = preserved_roots(files, allow_price_review=editor)
-    return _resolve_shared_fields(
+    return review_preserved_roots(
         ci,
         mi,
         choices,
         editor=editor,
-        preserve_rating=preserve_rating,
+        content_rating=content_rating,
         approved_rating=approved_rating,
     )
 
@@ -590,16 +602,16 @@ def apply_reviewed_arcs(ci: ET.Element, mi: ET.Element, entries: tuple[IssueArcE
     )
 
 
-def _resolve_shared_fields(
+def review_preserved_roots(
     ci: ET.Element,
     mi: ET.Element,
     choices: SharedXmlChoices,
     *,
     editor: bool = False,
-    preserve_rating: bool = False,
+    content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
 ) -> list[FileMetadataConflict]:
-    if not preserve_rating:
+    if content_rating is None:
         _normalize_rating(ci, mi)
     conflicts: list[FileMetadataConflict] = []
 
@@ -666,6 +678,12 @@ def _resolve_shared_fields(
         if field == "AgeRating" and left_text and left_text not in _AGE_RATINGS and not right_text:
             if "xml.AgeRating" in choices:
                 raise ArchiveMetadataRenderError("invalid_choice", field)
+            if (
+                approved_rating is None
+                and content_rating is not None
+                and content_rating == comicinfo_only_rating(ci, mi)
+            ):
+                continue
             conflicts.append(
                 FileMetadataConflict(
                     key="xml.AgeRating",
@@ -738,12 +756,12 @@ def coordinate_preserved_fields(
     mi: ET.Element,
     choices: SharedXmlChoices | None = None,
     *,
-    preserve_rating: bool = False,
+    content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
 ) -> None:
     """Build shared values from agreeing existing evidence, never attach identities."""
-    for conflict in _resolve_shared_fields(
-        ci, mi, choices or {}, preserve_rating=preserve_rating, approved_rating=approved_rating
+    for conflict in review_preserved_roots(
+        ci, mi, choices or {}, content_rating=content_rating, approved_rating=approved_rating
     ):
         if conflict.selected is None:
             raise ArchiveMetadataRenderError("unreconciled_field", conflict.key.split(".")[1])
@@ -767,7 +785,7 @@ def coordinate_preserved_fields(
     for ci_tag, mi_path in _SCALAR_FIELDS:
         left_text, right_text = ci.findtext(ci_tag), mi.findtext(mi_path)
         if ci_tag == "AgeRating" and (
-            preserve_rating or paired_rating(left_text, right_text, approved_rating)
+            content_rating is not None or paired_rating(left_text, right_text, approved_rating)
         ):
             continue  # Never mirror one format's native label into the other.
         if left_text and right_text and left_text != right_text:
