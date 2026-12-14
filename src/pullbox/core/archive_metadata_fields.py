@@ -114,6 +114,18 @@ def comicinfo_credits(
     return parse_credits(projected)
 
 
+def distinct_penciller_billing(billing: str, names: list[str]) -> str | None:
+    """Keep the first billing of each exact name, never infer a name from fragments."""
+    parts = [part.strip() for part in billing.split(",")]
+    distinct = list(dict.fromkeys(parts))
+    if len(distinct) == len(parts) or sorted(distinct) != sorted(names):
+        return None
+    folded = {name.casefold().rstrip(".") for name in distinct}
+    if len(folded) != len(distinct) or folded & {"jr", "sr", "ii", "iii", "iv", "v"}:
+        return None
+    return ", ".join(distinct)
+
+
 def cover_import_credits(
     credits: tuple[MetadataCredit, ...],
     *,

@@ -15,6 +15,7 @@ from pullbox.core.archive_metadata_fields import (
     comicinfo_credits,
     comicinfo_credits_match,
     cover_import_credits,
+    distinct_penciller_billing,
 )
 from pullbox.core.archive_metadata_fields import archive_format_label as _format_text
 from pullbox.core.catalog_page_count import CatalogPageCount
@@ -809,7 +810,12 @@ def _render_credits(
                 and billing.count(",") == ", ".join(names).count(",")
             ):
                 continue
-            set_text(ci, tag, ", ".join(names))
+            distinct = (
+                distinct_penciller_billing(billing, names)
+                if billing and tag == "Penciller"
+                else None
+            )
+            set_text(ci, tag, distinct or ", ".join(names))
         if not projected:
             ET.SubElement(ci, "Writer")
     previous = archive.metroninfo.issue.credits

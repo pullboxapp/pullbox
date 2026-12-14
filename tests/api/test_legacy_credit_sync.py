@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.models import LibraryFile, Series
+from pullbox.models.config import SystemConfig
 from pullbox.models.creator import Creator, IssueCreator
 from pullbox.models.import_job import ImportedFile, ImportJobAction
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
@@ -24,9 +25,11 @@ from pullbox.services.issue_library_editor import (
 from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
 from pullbox.services.metadata_sync import inspect_issue_sync, pair_review_reason
 from tests.api.test_automatic_metadata_sync import refresh as refresh
+from tests.api.test_automatic_metadata_sync import refresh_issue as refresh_issue
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_legacy_catalog_count_sync import legacy_copy
 from tests.api.test_series_metadata_propagation import queue as queue
+from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
 
 pytest_plugins = ["conftest_security"]
@@ -360,6 +363,85 @@ async def test_artist_projection_uses_post_enrichment_digest(sec_db, tmp_path, r
         else:
             assert (await refresh(sid))["counts"] == {"attention": 1}
             assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["empty", "saved", "protected", "other_role"])
+async def test_duplicate_penciller_preserves_first_billing_and_other_roles(
+    sec_db, tmp_path, queue, refresh_issue, refresh, mode
+):
+    xml = (
+        "<ComicInfo><Number>50-X</Number><Penciller>Zed Ray, Ada Lee, Zed Ray</Penciller>"
+        "<Inker>Zed Ray</Inker><CoverArtist>Ada Lee</CoverArtist></ComicInfo>"
+    )
+    credits = parse_credits(
+        [
+            MetadataCredit(name="Ada Lee", role="cover, penciller"),
+            MetadataCredit(name="Zed Ray", role="inker, penciller"),
+        ]
+    )
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        sid = plan.target.binding.metadata.series.local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            if mode == "other_role":
+                await write_issue_credits(
+                    session, {iid: (MetadataCredit(name="Zed Ray", role="writer"),)}
+                )
+            elif mode != "empty":
+                await write_issue_credits(session, {iid: credits})
+        if mode == "protected":
+            async with sec_db.begin() as session:
+                revision = library_read(await issue_editor_state(session, iid)).revision
+                await save_issue_library(
+                    session,
+                    iid,
+                    IssueMetadataEditorReview.model_validate(
+                        {
+                            "library_revision": revision,
+                            "edits": {"credits": {"source": "library", "protect": True}},
+                        }
+                    ),
+                )
+        before = path.read_bytes()
+        if mode in {"protected", "other_role"}:
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        if mode == "empty":
+            assert (await refresh(sid))["counts"] == {"written": 1}
+        else:
+            assert await refresh_issue(iid) == "queued"
+            await queue.dispatch_next()
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Penciller") == "Zed Ray, Ada Lee"
+            assert ci.findtext("Inker") == "Zed Ray"
+            assert ci.findtext("CoverArtist") == "Ada Lee"
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert [
+                (c.findtext("Creator"), [r.text for r in c.findall("Roles/Role")])
+                for c in mi.findall("Credits/Credit")
+            ] == [("Ada Lee", ["Cover", "Penciller"]), ("Zed Ray", ["Inker", "Penciller"])]
+        async with sec_db() as session:
+            assert (await read_issue_credits(session, [iid]))[iid] == credits
+        settled = path.read_bytes(), path.stat().st_mtime_ns
+        assert await refresh_issue(iid) == "current"
+        assert settled == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+@pytest.mark.parametrize("names", ["Sam Lee, Jr., Kim Ray, Jr.", "Sam Lee, SAM LEE, Sam Lee"])
+async def test_duplicate_penciller_ambiguous_names_need_review(
+    sec_db, tmp_path, refresh_issue, names
+):
+    xml = f"<ComicInfo><Number>50-X</Number><Penciller>{names}</Penciller></ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        before = path.read_bytes()
+        assert await refresh_issue(plan.target.binding.metadata.issues[0].local_id) == "review"
+        assert path.read_bytes() == before
 
 
 async def test_verified_import_keeps_artist_without_adding_library_penciller(

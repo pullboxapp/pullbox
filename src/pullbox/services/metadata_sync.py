@@ -11,6 +11,7 @@ from pullbox.core.archive_metadata_fields import (
     archive_format_label,
     archive_language_code,
     cover_import_credits,
+    distinct_penciller_billing,
 )
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.config import SystemConfig
@@ -215,17 +216,34 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
-    if "issue.characters" in prepared.comicinfo_corrections:
-        if change.field == "ComicInfo/Characters[1]":
-            return change.before is not None and change.after is not None
-        if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
-            return change.before is None and change.after is not None
     if "issue.credits" in prepared.comicinfo_corrections and xml_changes_match(
         {"credits"}, [change]
     ):
         # Adding a name shifts indexed Metron rows. The verified comparison used
         # complete name/role pairs; unrelated fields (including IDs) still block.
         return change.document == "MetronInfo.xml" or change.after is not None
+    if change.field == "ComicInfo/Penciller[1]" and not prepared.legacy_artist_projection:
+        bound = prepared.target.binding.metadata.issues[0]
+        credits = prepared.issue.values.credits
+        if (
+            change.document != "ComicInfo.xml"
+            or not change.before
+            # The preview caps XML text at 500 characters. Never compare a prefix.
+            or len(change.before) >= 500
+            or not change.after
+            or not credits
+            or "credits" in bound.overrides
+            or any(o.field == "credits" and o.user_override for o in prepared.issue.origins)
+            or (bound.values.credits and bound.values.credits != credits)
+        ):
+            return False
+        names = [c.name for c in credits if "penciller" in c.role.split(", ")]
+        return distinct_penciller_billing(change.before, names) == change.after
+    if "issue.characters" in prepared.comicinfo_corrections:
+        if change.field == "ComicInfo/Characters[1]":
+            return change.before is not None and change.after is not None
+        if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
+            return change.before is None and change.after is not None
     if (
         "issue.age_rating" in prepared.comicinfo_corrections
         and change.field == "MetronInfo/AgeRating[1]"
@@ -341,7 +359,10 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         expected = expected.model_copy(update={"description": prepared.issue.values.description})
     safe_corrections = (
         bool(preview.changes)
-        and all(safe_sync_correction(prepared, change) for change in preview.changes)
+        and (
+            prepared.verified_id_additions_only
+            or all(safe_sync_correction(prepared, change) for change in preview.changes)
+        )
         and prepared.issue.values == expected
     )
     if (

@@ -78,6 +78,7 @@ from pullbox.services.archive_metadata_publication import (
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.archive_metadata_rendering import (
+    _SOURCES,
     ArchiveMetadataRenderError,
     render_archive_metadata,
 )
@@ -442,6 +443,7 @@ class PreparedFileMetadata:
     preserve_genre_variants: bool = False
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
+    verified_id_additions_only: bool = False
 
 
 async def prepare_file_metadata(
@@ -1235,6 +1237,31 @@ def preview_xml_changes(
     return changes[:200]
 
 
+def _only_verified_id_additions(
+    mi: ET.Element, verified: tuple[ExternalIdentityRef, ...], changes: list[FileMetadataChange]
+) -> bool:
+    """Prove the entire diff appends missing issue IDs to an already identified comic."""
+    if not changes or any(c.document != "MetronInfo.xml" or c.before is not None for c in changes):
+        return False
+    existing = mi.findall("IDS/ID")
+    if not any(node.get("primary") == "true" for node in existing):
+        return False
+    missing = {_SOURCES[ref.namespace]: ref.external_id for ref in verified}
+    for node in existing:
+        if missing.pop(node.get("source", ""), None) != (node.text or "").strip():
+            return False
+    if len(changes) != 2 * len(missing):
+        return False
+    # Require both halves at the same new index. No primary edits or replacements.
+    additions = {change.field: change.after for change in changes}
+    for index in range(len(existing) + 1, len(verified) + 1):
+        key = f"MetronInfo/IDS[1]/ID[{index}]"
+        source = additions.get(key + "/@source")
+        if not source or source not in missing or missing.pop(source) != additions.get(key):
+            return False
+    return not missing
+
+
 def _prepare(
     target: ArchiveMetadataTarget,
     archive: ArchiveMetadataReconciliation,
@@ -1523,6 +1550,8 @@ def _prepare(
         preserve_genre_variants=preserve_genre_variants,
         comicinfo_corrections=corrections,
         equivalent_alias_changes=equivalent_alias_changes,
+        verified_id_additions_only=automatic_pair
+        and _only_verified_id_additions(roots[1], binding.metadata.issues[0].identities, changes),
     )
 
 

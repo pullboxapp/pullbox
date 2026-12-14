@@ -1744,6 +1744,65 @@ async def test_issue_refresh_normalizes_only_matching_file_language(
         assert await refresh_issue(iid) == "current"
 
 
+@pytest.mark.parametrize("case", ["append", "changed_link", "unrelated_title"])
+async def test_issue_refresh_only_appends_missing_verified_ids(
+    sec_db, tmp_path, refresh_issue, queue, case
+):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        state = plan.target.binding.metadata
+        iid = state.issues[0].local_id
+        await seed_languages(sec_db, path, staged, plan, None, None)
+        claim = dict(
+            identity_namespace="gcd", verification_state="verified", evidence_kind="user_selection"
+        )
+        async with sec_db.begin() as session:
+            session.add_all(
+                [
+                    SeriesExternalIdentity(
+                        series_id=state.series.local_id, external_id="333", **claim
+                    ),
+                    IssueExternalIdentity(issue_id=iid, external_id="987", **claim),
+                ]
+            )
+            if case == "unrelated_title":
+                (await session.get(Issue, iid)).title = "Unsynchronized title"
+        before = path.read_bytes()
+        with ZipFile(path) as archive:
+            original = archive.read("ComicInfo.xml")
+            old = fromstring(archive.read("MetronInfo.xml"))
+            primary = old.find("IDS/ID")
+            assert primary.get("primary") == "true"
+        if case == "unrelated_title":
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        assert await refresh_issue(iid) == "queued"
+        assert path.read_bytes() == before
+        if case == "changed_link":
+            async with sec_db.begin() as session:
+                link = await session.scalar(
+                    select(IssueExternalIdentity).where(
+                        IssueExternalIdentity.issue_id == iid,
+                        IssueExternalIdentity.identity_namespace == "gcd",
+                    )
+                )
+                link.external_id = "988"
+        await queue.dispatch_next()
+        if case == "changed_link":
+            assert path.read_bytes() == before
+            return
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert archive.read("ComicInfo.xml") == original
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert [(node.text, node.attrib) for node in mi.findall("IDS/ID")] == [
+                (primary.text, primary.attrib),
+                ("987", {"source": "Grand Comics Database"}),
+            ]
+            assert mi.find("Series").attrib == old.find("Series").attrib
+        assert await refresh_issue(iid) == "current"
+
+
 @pytest.mark.parametrize("changed", [False, True])
 async def test_issue_refresh_rechecks_missing_document_before_write(
     sec_db, refresh_issue, queue, tmp_path, changed

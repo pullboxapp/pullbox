@@ -286,6 +286,11 @@ the comic without changing the shared series. An embedded provider ID
 alone cannot prove a link. Pullbox checks the verified parent catalog,
 the issue number and an existing verified issue identity first.
 
+On issue refresh, an existing MetronInfo.xml can receive missing verified
+issue IDs when those additions are the only changes. Each new ID and source
+must match a verified library link. Existing IDs and the primary provider
+stay unchanged. The queued write rechecks the file and links.
+
 If the series language is blank and unlocked, Pullbox keeps an agreed
 two-letter language code from either XML document for that comic only.
 It writes lowercase codes to both documents (for example, `EN` becomes
@@ -306,6 +311,11 @@ ComicInfo keeps the existing order and comma spacing of multiple creators
 within a role when the complete names match exactly. Sorting the library
 credits does not change that billing order. A different name or role is
 not an ordering correction.
+
+For repeated ComicInfo pencillers, automatic synchronization keeps each
+exact name once in first-billed order. It checks the complete penciller list
+against the reconciled credits and keeps other roles separate. Ambiguous
+names, protected credits and conflicting roles still need review.
 
 **Auto reconciled** also lists new creators and roles from a verified
 library source when both XML documents still match the last confirmed

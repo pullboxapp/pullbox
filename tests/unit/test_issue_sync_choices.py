@@ -1,15 +1,62 @@
 """Suggestions must never turn a protected, ambiguous or unsafe field into an edit."""
 
 import pytest
+from defusedxml.ElementTree import fromstring
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile
-from pullbox.schemas.issue_file_metadata import FileMetadataConflict, FileMetadataOption
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
+from pullbox.schemas.issue_file_metadata import (
+    FileMetadataChange,
+    FileMetadataConflict,
+    FileMetadataOption,
+)
 from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorField,
     IssueMetadataEditorOption,
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+from pullbox.services.issue_file_metadata import _only_verified_id_additions
 from pullbox.services.issue_sync_choices import suggest_sync_choices
+
+
+def test_id_additions_require_intact_primary_and_exact_source_value_pairs():
+    mi = fromstring(
+        '<MetronInfo><IDS><ID source="Comic Vine" primary="true">10</ID></IDS></MetronInfo>'
+    )
+    verified = tuple(
+        ExternalIdentityRef(ns, MetadataEntityKind.ISSUE, key)
+        for ns, key in (
+            (IdentityNamespace.COMICVINE, "10"),
+            (IdentityNamespace.GCD, "20"),
+            (IdentityNamespace.METRON, "30"),
+        )
+    )
+
+    def addition(index, value, source):
+        path = f"MetronInfo/IDS[1]/ID[{index}]"
+        return [
+            FileMetadataChange(document="MetronInfo.xml", field=key, before=None, after=text)
+            for key, text in [(path, value), (path + "/@source", source)]
+        ]
+
+    gcd = addition(2, "20", "Grand Comics Database")
+    metron = addition(3, "30", "Metron")
+    assert _only_verified_id_additions(mi, verified, gcd + metron)
+    for invalid in (
+        gcd + metron[:1],
+        gcd + addition(3, "20", "Metron"),
+        gcd + addition(3, "30", "Grand Comics Database"),
+        gcd + addition(1, "30", "Metron"),
+        gcd + addition(3, "30", "Other"),
+        [*gcd, metron[0].model_copy(update={"before": "31"}), metron[1]],
+    ):
+        assert not _only_verified_id_additions(mi, verified, invalid)
+    mi.find("IDS/ID").attrib.pop("primary")
+    assert not _only_verified_id_additions(mi, verified, gcd + metron)
 
 
 def suggest(key, left, right=None, *, current="", protected=False, verified=True):
