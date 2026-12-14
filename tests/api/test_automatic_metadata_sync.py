@@ -125,6 +125,191 @@ async def test_summary_sync_preserves_an_existing_text_and_its_paragraphs(
             assert "description" not in again.target.binding.metadata.issues[0].overrides
 
 
+async def test_format_corrections_require_two_documents_and_an_unprotected_series(sec_db, tmp_path):
+    from dataclasses import replace
+
+    from pullbox.services.issue_file_metadata import (
+        equivalent_format_change,
+        preserve_edition_format,
+    )
+
+    async with prepared(sec_db, tmp_path) as (_, _, plan):
+        state = plan.target.binding.metadata
+        for check, kind, ci, mi in (
+            (equivalent_format_change, "standard", "Series", "Single Issue"),
+            (equivalent_format_change, "tpb", "TPB", "Trade Paperback"),
+            (preserve_edition_format, "standard", "Limited Series", "Limited Series"),
+        ):
+            values = state.series.values.model_copy(update={"series_type": kind})
+            series = replace(state.series, values=values)
+            bound = replace(state, series=series)
+            assert check(bound, ci, mi)
+            assert not check(bound, ci, None)
+            assert not check(bound, ci, "Hardcover")
+            assert not check(bound, "Unrecognized", mi)
+            for field in ("series_type", "archive_format"):
+                locked = replace(series, overrides=frozenset({field}))
+                assert not check(replace(state, series=locked), ci, mi)
+            explicit = replace(
+                series, values=values.model_copy(update={"archive_format": "Hardcover"})
+            )
+            assert not check(replace(state, series=explicit), ci, mi)
+
+
+@pytest.mark.parametrize("label", ["Limited Series", "Digital Chapter"])
+async def test_automatic_pair_keeps_agreed_edition_and_unrelated_conflicts(sec_db, tmp_path, label):
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        for disagreement in (False, True):
+            await source(
+                sec_db,
+                plan,
+                path,
+                "",
+                "",
+                ci_extra=f"<Format>{label}</Format>"
+                + ("<Summary>A</Summary>" if disagreement else ""),
+                mi_extra="<Summary>B</Summary>" if disagreement else "",
+                series_extra=f"<Format>{label}</Format>",
+            )
+            before = path.read_bytes()
+            async with sec_db() as session:
+                editor = await inspect_issue_sync(session, iid)
+                pair = await prepare_file_metadata(session, iid, automatic_pair=True)
+                for item in (editor, pair):
+                    assert [c.key for c in item.preview.conflicts] == (
+                        ["issue.description"] if disagreement else []
+                    )
+                    assert item.preview.ready == (not disagreement)
+                    assert item.series.values.series_type == "standard"
+                    assert item.series.values.archive_format == label
+                    assert not any("Format" in c.field for c in item.preview.changes)
+                strict = await prepare_file_metadata(session, iid)
+                assert any(c.key == "series.series_type" for c in strict.preview.conflicts)
+            assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("alias", "canonical", "label"),
+    [
+        ("TPB", "tpb", "Trade Paperback"),
+        ("Trade Paper Back", "tpb", "Trade Paperback"),
+        ("One Shot", "one_shot", "One-Shot"),
+    ],
+)
+async def test_format_aliases_compare_only_against_the_same_edition(
+    sec_db, tmp_path, alias, canonical, label
+):
+    from pullbox.models.series import SeriesType
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.metadata_sync import safe_sync_correction
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        sid = plan.target.binding.metadata.series.local_id
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Format>{alias}</Format>",
+            series_extra=f"<Format>{label}</Format>",
+        )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Series, sid)).series_type = SeriesType(canonical)
+        before = path.read_bytes()
+        async with sec_db() as session:
+            editor = await inspect_issue_sync(session, iid)
+            pair = await prepare_file_metadata(session, iid, automatic_pair=True)
+            series = await prepare_file_metadata(
+                session, iid, propagation_fields=frozenset({"format"})
+            )
+            for item in (editor, pair, series):
+                assert item.preview.ready and not item.preview.conflicts
+                changes = [c for c in item.preview.changes if "Format" in c.field]
+                assert [(c.before, c.after) for c in changes] == [(alias, label)]
+                assert safe_sync_correction(item, changes[0])
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("ci", "mi", "library", "expected"),
+    [
+        ("TPB", "Trade Paperback", "hardcover", "Trade Paperback"),
+        ("TPB", "Trade Paperback", "volume", "Trade Paperback"),
+        ("Trade Paper Back", None, "omnibus", "Trade Paperback"),
+        ("One Shot", "One-Shot", "standard", "One-Shot"),
+        ("Limited Series", "Single Issue", "standard", "Limited Series"),
+    ],
+)
+async def test_format_conflict_allows_explicit_file_choice_without_reclassifying_series(
+    sec_db, tmp_path, ci, mi, library, expected
+):
+    from pullbox.models.series import SeriesType
+    from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from pullbox.services.issue_metadata_editor import issue_library_revision
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        sid = plan.target.binding.metadata.series.local_id
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Format>{ci}</Format>",
+            series_extra=f"<Format>{mi}</Format>" if mi else "",
+        )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Series, sid)).series_type = SeriesType(library)
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            auto = await prepare_file_metadata(session, iid, automatic_pair=True)
+            for item in (opened, auto):
+                assert not item.preview.ready
+                assert [c.key for c in item.preview.conflicts] == ["series.series_type"]
+            draft = ManagedIssueReview.model_validate(
+                dict(
+                    library_revision=issue_library_revision(opened.target.binding.metadata),
+                    file_revision=opened.preview.editor_file_revision,
+                    series_choices={"series.series_type": "ComicInfo.xml"},
+                    edits={},
+                )
+            )
+            selected = await prepare_file_metadata(session, iid, editor=draft)
+            assert selected.preview.ready
+        assert path.read_bytes() == before
+        await write_file_metadata(
+            sec_db,
+            iid,
+            selected.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            editor=draft,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("Format") == expected
+            assert fromstring(archive.read("MetronInfo.xml")).findtext("Series/Format") == expected
+        async with sec_db() as session:
+            assert (await session.get(Series, sid)).series_type == SeriesType(library)
+
+
 @pytest.mark.parametrize(
     ("comicinfo", "metron"),
     [

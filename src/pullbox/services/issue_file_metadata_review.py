@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 from typing import cast
 
 from pullbox.core.archive_metadata_fields import (
+    COMICINFO_FORMAT_ALIASES,
     archive_issue_title,
     archive_language_code,
     canonical_archive_format,
@@ -248,6 +249,8 @@ def review_metadata_fields(
     series: MetadataSnapshot,
     issue: MetadataSnapshot,
     choices: FileMetadataChoices,
+    *,
+    managed_format_choice: bool = False,
 ) -> tuple[MetadataSnapshot, MetadataSnapshot, list[FileMetadataConflict]]:
     """A choice names a source; its actual value comes only from this bound read."""
     conflicts: list[FileMetadataConflict] = []
@@ -382,6 +385,9 @@ def review_metadata_fields(
             if selected is not None:
                 values[field] = options[selected]
                 if kind == "series" and field == "series_type":
+                    if managed_format_choice and selected == "ComicInfo.xml":
+                        raw = str(options[selected])
+                        values[field] = COMICINFO_FORMAT_ALIASES.get(raw, raw)
                     values["archive_format"] = None
                     origins.pop("archive_format", None)
                 origins[field] = FieldOrigin(

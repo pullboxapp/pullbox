@@ -18,7 +18,7 @@ from pullbox.services.issue_file_metadata import (
     PreparedFileMetadata,
     _fields,
     equivalent_comicinfo_alias_changes,
-    equivalent_standard_format,
+    equivalent_format_change,
 )
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
@@ -115,7 +115,7 @@ def prepare_projection(
             unchanged=not changes,
         ),
         equivalent_alias_changes=aliases,
-        equivalent_standard_format=equivalent_standard_format(
+        equivalent_format_change=equivalent_format_change(
             bound, formats["ComicInfo.xml"], formats["MetronInfo.xml"]
         ),
     )

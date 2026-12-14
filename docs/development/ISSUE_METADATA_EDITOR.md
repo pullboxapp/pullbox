@@ -336,6 +336,16 @@ rather than merging the lists or picking one as the library value. This
 does not override locked fields, accept duplicate genres, or resolve
 different sets of genres. Explicit changes to Genres still use the editor.
 
+If both XML files say **Limited Series** or both say **Digital Chapter**,
+the editor and automatic sync keep that edition label on a standard series.
+Pullbox also recognizes **TPB** and **Trade Paper Back** as **Trade Paperback**,
+and **One Shot** as **One-Shot**. It corrects those ComicInfo.xml spellings
+automatically only when MetronInfo.xml and the library confirm the same format.
+Neither rule overrides a locked field or an explicit library archive format.
+If the library says **Hardcover** but the comic says **TPB**, you can choose
+ComicInfo.xml to write **Trade Paperback** to this comic without changing
+the shared series classification.
+
 When only ComicInfo.xml lists characters and the library field is empty and
 unprotected, Pullbox can keep the first occurrence of each exactly repeated
 name in source order. Different capitalization, invalid entries or existing

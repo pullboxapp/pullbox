@@ -27,6 +27,8 @@ ARCHIVE_FORMATS = {
     "graphic_novel": "Graphic Novel",
 }
 COMICINFO_ONLY_FORMATS = frozenset({"special", "compendium", "deluxe", "volume"})
+# Historical ComicInfo spellings are not Metron labels or library classifications.
+COMICINFO_FORMAT_ALIASES = {"TPB": "tpb", "Trade Paper Back": "tpb", "One Shot": "one_shot"}
 
 
 def archive_issue_title(value: str | None) -> str | None:

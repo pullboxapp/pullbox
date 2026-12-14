@@ -24,7 +24,18 @@ from tests.integration.metadata_identity.test_issue_metadata_editor import (
 )
 
 
-async def source(factory, plan, path, ci_tags, mi_tags, *, ci_extra="", mi_extra="", number="50-X"):
+async def source(
+    factory,
+    plan,
+    path,
+    ci_tags,
+    mi_tags,
+    *,
+    ci_extra="",
+    mi_extra="",
+    number="50-X",
+    series_extra="",
+):
     with ZipFile(path, "w") as archive:
         archive.writestr("page.jpg", b"page bytes")
         archive.writestr(
@@ -34,7 +45,7 @@ async def source(factory, plan, path, ci_tags, mi_tags, *, ci_extra="", mi_extra
         archive.writestr(
             "MetronInfo.xml",
             '<MetronInfo><IDS><ID source="Metron" primary="true">42</ID></IDS>'
-            '<Series id="12"><Name>Example</Name></Series>'
+            f'<Series id="12"><Name>Example</Name>{series_extra}</Series>'
             f"<Number>{number}</Number>{mi_extra}<Tags>{mi_tags}</Tags></MetronInfo>",
         )
     async with factory.begin() as session:

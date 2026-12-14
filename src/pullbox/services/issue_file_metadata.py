@@ -24,7 +24,9 @@ from pullbox.core.archive_metadata import (
 )
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ALIASES,
+    COMICINFO_FORMAT_ALIASES,
     COMICINFO_ROLES,
+    archive_format_label,
     archive_language_code,
 )
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
@@ -424,7 +426,7 @@ class PreparedFileMetadata:
     legacy_artist_projection: bool = False
     verified_series_title: str | None = None
     title_from_import: bool = False
-    equivalent_standard_format: bool = False
+    equivalent_format_change: tuple[str, str] | None = None
     preserve_genre_variants: bool = False
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
@@ -755,17 +757,23 @@ def _for_render(
     return snapshot.model_copy(update={"origins": origins})
 
 
-def equivalent_standard_format(
+def equivalent_format_change(
     metadata: SeriesRefreshState, comicinfo: str | None, metroninfo: str | None
-) -> bool:
-    """'Series' alone is ambiguous. Require both the other document and the library."""
-    return (
-        comicinfo == "Series"
-        and metroninfo in {"standard", "Single Issue"}
-        and metadata.series.values.series_type == "standard"
-        and not metadata.series.values.archive_format
-        and not {"series_type", "archive_format"}.intersection(metadata.series.overrides)
-    )
+) -> tuple[str, str] | None:
+    """Approve only the exact spelling change corroborated by Metron and the library."""
+    if not comicinfo:
+        return None
+    kind = "standard" if comicinfo == "Series" else COMICINFO_FORMAT_ALIASES.get(comicinfo)
+    label = archive_format_label(kind)
+    if (
+        not label
+        or metroninfo not in (kind, label)
+        or metadata.series.values.series_type != kind
+        or metadata.series.values.archive_format
+        or {"series_type", "archive_format"}.intersection(metadata.series.overrides)
+    ):
+        return None
+    return comicinfo, label
 
 
 def preserve_edition_format(
@@ -817,37 +825,26 @@ def review_metadata_pair(
         series, issue, editor_fields, editor = prepare_issue_editor(
             metadata, archive, series, issue, files, editor
         )
-        if managed_editor and isinstance(editor, ManagedIssueReview) and editor.library_revision:
+        managed_review = (
+            managed_editor
+            and isinstance(editor, ManagedIssueReview)
+            and bool(editor.library_revision)
+        )
+        if managed_review:
             series = file_series_values(series, issue, archive)
         # Assembly already excludes protected blanks and conflicting file values.
         # Only a bound, issue-only save may retain this comic's language.
-        if (
-            managed_editor
-            and isinstance(editor, ManagedIssueReview)
-            and editor.library_revision
-            and not series.values.language
-            and file_language
-        ):
+        if managed_review and not series.values.language and file_language:
             series = series.model_copy(
                 update={"values": series.values.model_copy(update={"language": file_language})}
             )
-        # The two embedded labels describe this edition, not the library classification.
-        # Preserve them only when both files agree and no explicit library format wins.
-        keep_format = (
-            managed_editor
-            and isinstance(editor, ManagedIssueReview)
-            and editor.library_revision
-            and "series.series_type" not in choices
-            and preserve_edition_format(
-                metadata,
-                archive.comicinfo.series.series_type,
-                archive.metroninfo.series.series_type,
-            )
-        )
-        if keep_format:
-            choices = {**choices, "series.series_type": "ComicInfo.xml"}
         reviewed_series, _, conflicts = review_metadata_fields(
-            metadata, archive, series, issue, choices
+            metadata,
+            archive,
+            series,
+            issue,
+            choices,
+            managed_format_choice=managed_review,
         )
         if isinstance(editor, RefreshedIssueReview):
             # The pre-refresh pair was verified to agree. Never resolve other fields.
@@ -857,8 +854,6 @@ def review_metadata_pair(
                 if c.key.removeprefix("issue.") not in editor.refreshed_fields
                 or not c.key.startswith("issue.")
             ]
-        if keep_format:
-            conflicts = [row for row in conflicts if row.key != "series.series_type"]
         if choices:
             series = reviewed_series
         chosen_values = {
@@ -1214,13 +1209,21 @@ def _prepare(
             and archive.comicinfo.series.publisher == publisher_change.publisher
         ):
             removal = publisher_change
-    normalize_format = "series.series_type" not in choices and equivalent_standard_format(
-        binding.metadata,
-        archive.comicinfo.series.series_type,
-        archive.metroninfo.series.series_type,
+    formats = (archive.comicinfo.series.series_type, archive.metroninfo.series.series_type)
+    managed_sync = not converts and (automatic_pair or bool(managed and managed.library_revision))
+    normalize_format = None
+    if "series.series_type" not in choices and (managed_sync or formats[0] == "Series"):
+        normalize_format = equivalent_format_change(binding.metadata, *formats)
+    # Agreed file-only edition labels never reclassify the shared library series.
+    keep_format = (
+        managed_sync
+        and "series.series_type" not in choices
+        and preserve_edition_format(binding.metadata, *formats)
     )
     if normalize_format:
         choices = {**choices, "series.series_type": "library"}
+    elif keep_format:
+        choices = {**choices, "series.series_type": "ComicInfo.xml"}
     series, issue = assemble_bound_archive_metadata(binding, archive, now=datetime.now(UTC))
     primary = archive_primary_identity(binding, archive)
     corrections: frozenset[str] = frozenset()
@@ -1314,7 +1317,7 @@ def _prepare(
             )
     if previous_count is not None:
         conflicts = [row for row in conflicts if row.key != "series.issue_count"]
-    if normalize_format:
+    if normalize_format or keep_format:
         conflicts = [row for row in conflicts if row.key != "series.series_type"]
     if suggest:
         member = binding.metadata.issues[0]
@@ -1457,7 +1460,7 @@ def _prepare(
         ),
         shared_choices=shared_choices,
         effective_editor=effective,
-        equivalent_standard_format=normalize_format,
+        equivalent_format_change=normalize_format,
         preserve_genre_variants=preserve_genre_variants,
         comicinfo_corrections=corrections,
         equivalent_alias_changes=equivalent_alias_changes,

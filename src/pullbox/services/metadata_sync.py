@@ -309,10 +309,8 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
         safe_language_change(change)
         or proven_count_change(prepared, change)
         or (
-            prepared.equivalent_standard_format
-            and change.field == "ComicInfo/Format[1]"
-            and change.before == "Series"
-            and change.after == "Single Issue"
+            change.field == "ComicInfo/Format[1]"
+            and prepared.equivalent_format_change == (change.before, change.after)
         )
     )
 
