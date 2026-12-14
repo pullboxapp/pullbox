@@ -86,6 +86,13 @@ from pullbox.services.issue_file_metadata_review import (
     review_metadata_fields,
     verified_comicinfo_corrections,
 )
+from pullbox.services.issue_sync_choices import (
+    fill_characters,
+    fill_content_rating,
+    repeated_labels,
+    suggest_distinct_labels,
+    suggest_sync_choices,
+)
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.summary_sync import reconcile_summary
 from pullbox.services.verified_issue_sync import apply_repairs, repair_fields, verified_repairs
@@ -787,6 +794,7 @@ def review_metadata_pair(
     publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
     corrections: frozenset[str] = frozenset(),
+    roots: tuple[ET.Element, ET.Element] | None = None,
 ) -> tuple[
     MetadataSnapshot,
     MetadataSnapshot,
@@ -867,11 +875,9 @@ def review_metadata_pair(
     reviewed_xml_fields = repair_fields(corrections)
     if editor:
         reviewed_xml_fields |= editor.reviewed_xml_fields
-    ci, mi = preserved_roots(files, allow_price_review=editor is not None)
+    ci, mi = roots or preserved_roots(files, allow_price_review=editor is not None)
     file_rating = comicinfo_only_rating(ci, mi)
     if fill_rating and file_rating is not None:
-        from pullbox.services.issue_sync_choices import fill_content_rating
-
         issue = fill_content_rating(
             metadata.issues[0], issue, file_rating, conflicts, editor_fields if editor else None
         )
@@ -1247,6 +1253,19 @@ def _prepare(
         and not managed.edits
         and not isinstance(managed, RefreshedIssueReview)
     )
+    roots = preserved_roots(files, allow_price_review=editor is not None)
+    fill_gaps = not converts and (suggest or (automatic_pair and editor is None))
+    repeated: dict[str, tuple[str, ...]] = {}
+    if fill_gaps:
+        for tag in ("Characters", "Locations"):
+            names = repeated_labels(*roots, binding.metadata.issues[0], issue, tag)
+            if names is None:
+                continue
+            if automatic_pair and tag == "Characters" and names:
+                issue = fill_characters(issue, names)
+                corrections = corrections | {"issue.characters"}
+            else:
+                repeated[tag] = names
     series, issue, editor_fields, conflicts, shared_choices, rendered, effective = (
         review_metadata_pair(
             binding.metadata,
@@ -1260,16 +1279,35 @@ def _prepare(
             managed_editor=True,
             publisher_id_removal=removal,
             corrections=corrections,
-            fill_rating=not converts and (suggest or (automatic_pair and editor is None)),
+            fill_rating=fill_gaps,
+            roots=roots,
         )
     )
+    for tag, names in repeated.items():
+        row = next((c for c in conflicts if c.key == f"xml.{tag}"), None)
+        if row and suggest and names:
+            suggest_distinct_labels(
+                binding.metadata.issues[0].local_id,
+                editor_fields,
+                row,
+                roots[0].findtext(tag) or "",
+                names,
+            )
+        elif not row and automatic_pair:
+            # Mirroring a single document must not silently publish ambiguous names.
+            rendered = None
+            conflicts.append(
+                FileMetadataConflict(
+                    key="xml.Characters" if tag == "Characters" else "xml.Locations",
+                    label=tag,
+                    options=[],
+                )
+            )
     if previous_count is not None:
         conflicts = [row for row in conflicts if row.key != "series.issue_count"]
     if normalize_format:
         conflicts = [row for row in conflicts if row.key != "series.series_type"]
     if suggest:
-        from pullbox.services.issue_sync_choices import suggest_sync_choices
-
         member = binding.metadata.issues[0]
         suggest_sync_choices(
             conflicts,

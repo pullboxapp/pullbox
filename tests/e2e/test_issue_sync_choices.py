@@ -355,6 +355,47 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         _run_async_blocking(replace(previous))
 
 
+def test_duplicate_characters_fill_but_locations_need_a_choice(
+    authed_page, seeded_server, credit_issue
+):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    locations = "Cheyenne Mountain, Colorado, Denver, Colorado"
+    _run_async_blocking(
+        source(
+            get_session_factory(),
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Characters>Emiko, Usama, Usama</Characters><Locations>{locations}</Locations>",
+        )
+    )
+    before = path.read_bytes()
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_text("Characters from ComicInfo.xml", exact=True)).to_be_visible()
+    expect(dialog.get_by_text(re.compile(locations))).to_be_visible()
+    expect(dialog.locator("footer").get_by_role("status")).to_contain_text("resolution: Locations")
+    cleanup = dialog.get_by_role("radio", name=re.compile("^Cleaned-up Locations"))
+    save = dialog.get_by_role("button", name=re.compile("^(Preview file changes|Save changes)$"))
+    expect(cleanup).not_to_be_checked()
+    expect(save).to_be_disabled()
+    cleanup.check()
+    expect(save).to_be_enabled()
+    with page.expect_response("**/metadata-editor/preview") as preview:
+        save.click()
+    body = preview.value.request.post_data_json
+    assert body["file_revision"]
+    assert body["edits"]["characters"]["selection"]["source"] == "ComicInfo.xml"
+    assert body["edits"]["characters"]["value"] == "Emiko\nUsama"
+    assert body["edits"]["locations"]["value"] == "Cheyenne Mountain\nColorado\nDenver"
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+    assert path.read_bytes() == before
+
+
 def test_cleaned_summary_is_an_explicit_paired_edit(authed_page, seeded_server, credit_issue):
     path, plan = credit_issue
     issue = plan.target.binding.metadata.issues[0].local_id

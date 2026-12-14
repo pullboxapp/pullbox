@@ -253,6 +253,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     conflictLabel(row, option) {
       if (option.source === "library") return "Library";
       if (option.source === "cleanup") return "Cleaned-up Summary";
+      if (option.source === "combine" && row.key === "xml.Locations") return "Cleaned-up Locations";
       if (option.source === "combine") return row.suggest_combine ? "Combine (suggested)" : "Combine";
       return option.source;
     },
@@ -266,7 +267,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     pendingChoices() {
       if (this.mode !== "file" || this.screen !== "editor") return [];
       return this.issueConflicts().filter(row => !this.resolved(row)
-        && this.drafts[this.conflictField(row)] && row.options?.length);
+        && this.drafts[this.conflictField(row)] && this.conflictOptions(row).length);
     },
     changeStatus() {
       if (this.review?.correct_provider_id) return "Review the provider ID before writing.";
@@ -321,7 +322,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
           source: field.current ? "library" : "clear"};
       } else {
         if (option.source === "combine" && row.combined_value && this.selectableConflict(row, option)) {
-          this.directEditFromSource(field, {value: row.combined_value, label: "Combine", selection: null});
+          this.directEditFromSource(field, {value: row.combined_value, label: this.conflictLabel(row, option), selection: null});
           draft.combined = true;
           return;
         }
@@ -372,7 +373,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (this.additionalOpen) return [];
       return this.changes().filter(field => field.additional && !this.drafts[field.key].autoFilled
         && !this.issueConflicts().some(row => field.key === this.conflictField(row)
-          && row.options.some(o => o.source === this.selectedConflict(row))));
+          && this.conflictOptions(row).some(o => o.source === this.selectedConflict(row))));
     },
     barcodeSources() {
       if (this.mode !== "file" || !this.file) return [];

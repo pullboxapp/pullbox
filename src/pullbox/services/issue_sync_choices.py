@@ -1,7 +1,8 @@
-"""Suggestions for the interactive Issue editor, never write approvals."""
+"""Bounded gap fills and explicit suggestions for managed comic synchronization."""
 
 from collections.abc import Container
 from datetime import UTC, datetime
+from xml.etree.ElementTree import Element
 
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metroninfo_schema import metron_credit_roles
@@ -11,6 +12,7 @@ from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorOption,
 )
 from pullbox.schemas.metadata_credits import parse_credits
+from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
     FieldOrigin,
@@ -23,6 +25,83 @@ from pullbox.services.metadata_editor_origins import choice_proof
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 from pullbox.services.summary_cleanup import suggest_summary_cleanup
 from pullbox.services.summary_sync import summary_source
+
+
+def repeated_labels(
+    ci: Element, mi: Element, member: RefreshEntityState, issue: MetadataSnapshot, tag: str
+) -> tuple[str, ...] | None:
+    """None means no repetition; an empty tuple requires review without a suggestion."""
+    nodes = ci.findall(tag)
+    if not nodes:
+        return None
+    raw = nodes[0].text or ""
+    labels = tuple(part.strip() for part in raw.split(","))
+    if len({name.casefold() for name in labels}) == len(labels):
+        return None
+    key = tag.lower()
+    distinct = tuple(dict.fromkeys(labels))
+    if (
+        len(labels) > 128
+        or not raw.isprintable()
+        or not selectable_labels(distinct)
+        or len(nodes) != 1
+        or nodes[0].attrib
+        or len(nodes[0])
+        or mi.find(tag) is not None
+        or getattr(member.values, key)
+        or getattr(issue.values, key)
+        or key in member.overrides
+        or any(o.field == key for o in issue.origins)
+        or (member.baseline and any(o.field == key for o in member.baseline.origins))
+    ):
+        return ()
+    return distinct
+
+
+def fill_characters(issue: MetadataSnapshot, names: tuple[str, ...]) -> MetadataSnapshot:
+    origin = FieldOrigin(
+        field="characters",
+        domain=field_domain(issue.entity_kind, "characters"),
+        observed_at=datetime.now(UTC),
+        embedded_documents=("ComicInfo.xml",),
+    )
+    return issue.model_copy(
+        update={
+            "values": issue.values.model_copy(update={"characters": names}),
+            "origins": (*issue.origins, origin),
+        }
+    )
+
+
+def suggest_distinct_labels(
+    issue_id: int,
+    fields: list[IssueMetadataEditorField],
+    conflict: FileMetadataConflict,
+    raw: str,
+    names: tuple[str, ...],
+) -> None:
+    field = next((f for f in fields if f.xml_conflict_key == conflict.key), None)
+    if not field or not field.editable or field.overridden or field.current or conflict.options:
+        return
+    text = "\n".join(names)
+    if conflict.key == "xml.Locations":
+        conflict.note = (
+            f"ComicInfo.xml: {raw}. Repeated names may belong to different places. "
+            "Check the list below or edit Locations in Additional file fields."
+        )
+        conflict.combined_value = text
+    elif conflict.key == "xml.Characters":
+        proof = choice_proof(
+            MetadataEntityKind.ISSUE, issue_id, "characters", text, "ComicInfo.xml"
+        )
+        field.options = [o for o in field.options if o.source != "ComicInfo.xml"]
+        field.options.append(
+            IssueMetadataEditorOption(source="ComicInfo.xml", value=text, proof=proof)
+        )
+        field.proposed = text
+        conflict.options = [FileMetadataOption(source="ComicInfo.xml", value=text)]
+        conflict.note = ""
+        conflict.fill_source = "ComicInfo.xml"
 
 
 def fill_content_rating(

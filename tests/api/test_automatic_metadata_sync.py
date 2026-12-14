@@ -125,6 +125,151 @@ async def test_summary_sync_preserves_an_existing_text_and_its_paragraphs(
             assert "description" not in again.target.binding.metadata.issues[0].overrides
 
 
+async def test_duplicate_characters_fill_once_in_source_order(sec_db, tmp_path):
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from pullbox.services.metadata_sync import pair_review_reason
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        with ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", b"page bytes")
+            archive.writestr(
+                "ComicInfo.xml",
+                "<ComicInfo><Number>50-X</Number>"
+                "<Characters>Taro, Emiko, Usama, Usama</Characters></ComicInfo>",
+            )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        async with sec_db() as session:
+            initial = await inspect_issue_sync(session, iid)
+            fill = next(c for c in initial.preview.conflicts if c.label == "Characters")
+            assert fill.fill_source == "ComicInfo.xml"
+            pair = await prepare_file_metadata(session, iid, automatic_pair=True)
+            assert pair.issue.values.characters == ("Taro", "Emiko", "Usama")
+            assert pair_review_reason(pair) is None, pair.preview.changes
+        await write_file_metadata(
+            sec_db,
+            iid,
+            pair.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            automatic_pair=True,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            ci, mi = (fromstring(archive.read(doc)) for doc in ("ComicInfo.xml", "MetronInfo.xml"))
+            assert ci.findtext("Characters") == "Taro, Emiko, Usama"
+            assert [n.text for n in mi.findall("Characters/Character")] == [
+                "Taro",
+                "Emiko",
+                "Usama",
+            ]
+        async with sec_db() as session:
+            state = await issue_editor_state(session, iid)
+            member = state.issues[0]
+            assert member.values.characters == ("Taro", "Emiko", "Usama")
+            assert "characters" not in member.overrides
+            origin = next(o for o in member.baseline.origins if o.field == "characters")
+            assert origin.embedded_documents == ("ComicInfo.xml",)
+            again = await inspect_issue_sync(session, iid)
+            assert again.preview.unchanged and not again.preview.conflicts
+
+
+@pytest.mark.parametrize(
+    ("field", "text", "other", "suggestion"),
+    [
+        (
+            "Locations",
+            "Cheyenne Mountain, Colorado, Denver, Colorado",
+            "",
+            "Cheyenne Mountain\nColorado\nDenver",
+        ),
+        ("Locations", "Memphis, Tennessee, Tennessee", '<Location id="8">Memphis</Location>', None),
+        ("Characters", "Usama, Usama", '<Character id="9">Usama</Character>', None),
+        ("Characters", "Usama, USAMA", "", None),
+        ("Characters", "Taro,,Usama, Usama", "", None),
+    ],
+)
+async def test_repeated_labels_needing_review_are_not_auto_written(
+    sec_db, tmp_path, field, text, other, suggestion
+):
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.metadata_sync import pair_review_reason
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<{field}>{text}</{field}>",
+            mi_extra=f"<{field}>{other}</{field}>" if other else "",
+        )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            conflict = next(c for c in opened.preview.conflicts if c.key == "xml." + field)
+            assert not conflict.fill_source and not conflict.selected
+            assert conflict.combined_value == suggestion
+            if suggestion:
+                assert text in conflict.note
+            pair = await prepare_file_metadata(session, iid, automatic_pair=True)
+            assert not pair.preview.ready
+            assert pair_review_reason(pair)
+            assert "issue.characters" not in pair.comicinfo_corrections
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("saved", ["Another character", None])
+async def test_duplicate_characters_respect_existing_value_or_locked_blank(sec_db, tmp_path, saved):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.issue_library_editor import library_read, save_issue_library
+    from pullbox.services.metadata_sync import pair_review_reason
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        await source(sec_db, plan, path, "", "", ci_extra="<Characters>Usama, Usama</Characters>")
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            revision = library_read(await issue_editor_state(session, iid)).revision
+            edit = (
+                {"source": "custom", "value": saved, "protect": False}
+                if saved
+                else {"source": "clear", "protect": True}
+            )
+            await save_issue_library(
+                session,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {"library_revision": revision, "edits": {"characters": edit}}
+                ),
+            )
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            row = next(c for c in opened.preview.conflicts if c.key == "xml.Characters")
+            assert not row.fill_source
+            if saved is None:
+                with pytest.raises(ArchiveMetadataRenderError, match="label_override_changed"):
+                    await prepare_file_metadata(session, iid, automatic_pair=True)
+                return
+            pair = await prepare_file_metadata(session, iid, automatic_pair=True)
+            assert "issue.characters" not in pair.comicinfo_corrections
+            assert pair_review_reason(pair)
+
+
 @pytest.mark.parametrize("kind", ["heading", "covers", "tagger"])
 async def test_summary_cleanup_requires_review_and_keeps_supplements(sec_db, tmp_path, kind):
     from pullbox.schemas.issue_metadata_editor import ManagedIssueReview

@@ -329,6 +329,14 @@ For compatible credits, genres and tags, **Combine** previews the merged
 value and is never preselected. Choose it explicitly or edit the field
 below. A combined value is an edit, not a claim that one provider supplied it.
 
+When only ComicInfo.xml lists characters and the library field is empty and
+unprotected, Pullbox can keep the first occurrence of each exactly repeated
+name in source order. Different capitalization, invalid entries or existing
+MetronInfo resources are not automatically merged. Repeated locations can
+be part of a city and state pair. Compare the original ComicInfo.xml text
+with **Cleaned-up Locations** before choosing it, or edit **Locations**
+under **Additional file fields**. Automatic sync leaves that decision to you.
+
 After a successful write, Pullbox checks the same
 file before clearing the series warning. A file changed during editing
 or a change outside the approved edit still needs review.

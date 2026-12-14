@@ -215,6 +215,11 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if "issue.characters" in prepared.comicinfo_corrections:
+        if change.field == "ComicInfo/Characters[1]":
+            return change.before is not None and change.after is not None
+        if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
+            return change.before is None and change.after is not None
     if "issue.credits" in prepared.comicinfo_corrections and xml_changes_match(
         {"credits"}, [change]
     ):
@@ -322,6 +327,8 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         return f"Review {fields} in Edit metadata. The existing file was not changed."
     bound = prepared.target.binding.metadata.issues[0]
     expected = bound.values
+    if "issue.characters" in prepared.comicinfo_corrections:
+        expected = expected.model_copy(update={"characters": prepared.issue.values.characters})
     if "issue.age_rating" in prepared.comicinfo_corrections:
         expected = expected.model_copy(
             update={
