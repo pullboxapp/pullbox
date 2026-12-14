@@ -47,6 +47,54 @@ def refresh(authenticated_client, queue, monkeypatch):
     return run
 
 
+@pytest.mark.parametrize(
+    "case", ["matching", "lowercase_only", "paired", "different_writer", "different_number"]
+)
+async def test_refresh_reconciles_only_lossless_comicinfo_aliases(sec_db, tmp_path, refresh, case):
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        writer = "Different Writer" if case == "different_writer" else "Ryan North"
+        number = "50" if case == "different_number" else "50-X"
+        fields = f"<Issue>{number}</Issue>"
+        if case != "paired":
+            fields += f"<writer>{writer}</writer>"
+            if case != "lowercase_only":
+                fields += "<Writer>Ryan North</Writer>"
+        with ZipFile(staged.path) as source, ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", source.read("page.jpg"))
+            if case == "paired":
+                archive.writestr("MetronInfo.xml", source.read("MetronInfo.xml"))
+            ci = source.read("ComicInfo.xml")
+            archive.writestr(
+                "ComicInfo.xml", ci.replace(b"</ComicInfo>", fields.encode() + b"</ComicInfo>")
+            )
+        async with sec_db.begin() as session:
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        report = await refresh(sid)
+        if case.startswith("different"):
+            assert report["counts"] == {"attention": 1}, report["targets"]
+            assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+            return
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as result:
+            assert result.read("page.jpg") == b"page bytes"
+            ci_root = fromstring(result.read("ComicInfo.xml"))
+            mi_root = fromstring(result.read("MetronInfo.xml"))
+            assert ci_root.findall("Issue") == ci_root.findall("writer") == []
+            assert [n.text for n in ci_root.findall("Number")] == ["50-X"]
+            assert mi_root.findtext("Number") == "50-X"
+            if case != "paired":
+                assert [n.text for n in ci_root.findall("Writer")] == ["Ryan North"]
+                assert mi_root.findtext("Credits/Credit/Creator") == "Ryan North"
+        done = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == done
+
+
 async def seed_provider_dates(factory, sid, iid, *, evidence=True):
     from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
     from pullbox.models.publisher import Publisher

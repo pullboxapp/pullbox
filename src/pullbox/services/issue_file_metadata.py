@@ -22,7 +22,11 @@ from pullbox.core.archive_metadata import (
     MetadataFile,
     read_archive_metadata,
 )
-from pullbox.core.archive_metadata_fields import COMICINFO_ROLES, archive_language_code
+from pullbox.core.archive_metadata_fields import (
+    COMICINFO_ALIASES,
+    COMICINFO_ROLES,
+    archive_language_code,
+)
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -403,6 +407,7 @@ class PreparedFileMetadata:
     title_from_import: bool = False
     equivalent_standard_format: bool = False
     comicinfo_corrections: frozenset[str] = frozenset()
+    equivalent_alias_changes: frozenset[str] = frozenset()
 
 
 async def prepare_file_metadata(
@@ -996,16 +1001,37 @@ def xml_changes_match(requested: set[str], changes: list[FileMetadataChange]) ->
     return True
 
 
+def equivalent_comicinfo_alias_changes(old: dict[str, str], new: dict[str, str]) -> frozenset[str]:
+    # Rendering has rejected ambiguous nodes. Prove the original text survives
+    # in the canonical tag before truncating the display values.
+    equivalent = set()
+    for alias, canonical in COMICINFO_ALIASES.items():
+        source, target = f"ComicInfo/{alias}[1]", f"ComicInfo/{canonical}[1]"
+        if (
+            source in old
+            and source not in new
+            and old[source] == new.get(target)
+            and (target not in old or old[target] == old[source])
+        ):
+            equivalent.add(source)
+            if target not in old:
+                equivalent.add(target)
+    return frozenset(equivalent)
+
+
 def _xml_changes(
     files: ArchiveMetadataFiles, rendered: RenderedArchiveMetadata
-) -> list[FileMetadataChange]:
+) -> tuple[list[FileMetadataChange], frozenset[str]]:
     changes = []
+    equivalent: frozenset[str] = frozenset()
     pairs = (
         ("ComicInfo.xml", files.comicinfo.payload, rendered.comicinfo),
         ("MetronInfo.xml", files.metroninfo.payload, rendered.metroninfo),
     )
     for name, previous, output in pairs:
         old, new = _fields(previous), _fields(output)
+        if name == "ComicInfo.xml":
+            equivalent = equivalent_comicinfo_alias_changes(old, new)
         for field in sorted(old.keys() | new.keys()):
             if old.get(field) != new.get(field):
                 changes.append(
@@ -1023,13 +1049,14 @@ def _xml_changes(
                     document=name, field="Document", before=None, after="Add reconciled metadata"
                 ),
             )
-    return changes
+    return changes, equivalent
 
 
 def preview_xml_changes(
     files: ArchiveMetadataFiles, rendered: RenderedArchiveMetadata
 ) -> list[FileMetadataChange]:
-    return _xml_changes(files, rendered)[:200]
+    changes, _ = _xml_changes(files, rendered)
+    return changes[:200]
 
 
 def _prepare(
@@ -1143,7 +1170,7 @@ def _prepare(
             shared_choices=shared_choices,
             effective_editor=effective,
         )
-    changes = _xml_changes(files, rendered)
+    changes, equivalent_alias_changes = _xml_changes(files, rendered)
     confirm_adult = bool(
         effective
         and "age_rating" in effective.edits
@@ -1213,6 +1240,7 @@ def _prepare(
         effective_editor=effective,
         equivalent_standard_format=normalize_format,
         comicinfo_corrections=corrections,
+        equivalent_alias_changes=equivalent_alias_changes,
     )
 
 

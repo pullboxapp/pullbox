@@ -219,6 +219,8 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if change.document == "ComicInfo.xml" and change.field in prepared.equivalent_alias_changes:
+        return True
     if prepared.comicinfo_corrections and change.document == "ComicInfo.xml":
         if (
             "series.publisher" in prepared.comicinfo_corrections

@@ -23,8 +23,14 @@ from typing import Any
 import structlog
 from defusedxml.common import DefusedXmlException
 
+from pullbox.core.archive_metadata_fields import (
+    COMICINFO_ALIASES,
+    normalize_comicinfo_aliases,
+    plain_comicinfo_field,
+)
 from pullbox.core.comicinfo_sanitizer import scrub_stale_retailer_value
 from pullbox.core.file_publication import publish_file_without_overwrite
+from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.xml_security import parse_untrusted_xml
 
 logger = structlog.get_logger(__name__)
@@ -101,6 +107,10 @@ _RETAILER_SCRUBBED_FIELDS = frozenset({"Web", "Notes"})
 
 class PreserveOriginalComicArchiveError(Exception):
     """A comparison declined a one-document write; place the original without repacking."""
+
+
+class ComicInfoAliasConflictError(ValueError):
+    """An import cannot safely replace an existing alternate spelling."""
 
 
 def issue_web_fields(comicvine_id: int | None, stored_url: str | None) -> dict[str, Any]:
@@ -184,16 +194,35 @@ def _build_comicinfo_tree(
 
 def _parse_existing_comicinfo(
     xml_content: str,
-) -> tuple[dict[str, str], list[ET.Element]]:
+    incoming: dict[str, Any],
+) -> tuple[dict[str, str], list[ET.Element], bool]:
     """Parse existing ComicInfo.xml into known-field data plus extra nodes."""
     root = parse_untrusted_xml(xml_content)
+    if any(len(root.findall(tag)) > 1 for tag in COMICINFO_ALIASES.values()):
+        raise ComicInfoAliasConflictError
+    aliased = {tag for alias, tag in COMICINFO_ALIASES.items() if root.find(alias) is not None}
+    if aliased:
+        # The legacy parser drops comments. Check the original nodes before
+        # treating an alias as plain text or removing a redundant copy.
+        try:
+            root = parse_metadata_xml(xml_content, root_name="ComicInfo", preserve_misc=True)
+        except MetadataXmlError as exc:
+            raise ComicInfoAliasConflictError from exc
+        normalize_comicinfo_aliases(root)
+        for tag in aliased:
+            nodes = root.findall(tag)
+            proposed = _normalize_comicinfo_value(tag, incoming.get(tag))
+            if (
+                len(nodes) != 1
+                or not plain_comicinfo_field(nodes[0])
+                or (proposed is not None and proposed != nodes[0].text)
+            ):
+                raise ComicInfoAliasConflictError
     existing_data: dict[str, str] = {}
     extra_nodes: list[ET.Element] = []
 
     for child in list(root):
-        tag = child.tag if isinstance(child.tag, str) else None
-        if not tag:
-            continue
+        tag = child.tag
         if tag in _KNOWN_FIELDS:
             normalized = _normalize_comicinfo_value(tag, child.text, log_invalid=False)
             if normalized is not None:
@@ -201,7 +230,7 @@ def _parse_existing_comicinfo(
         else:
             extra_nodes.append(child)
 
-    return existing_data, extra_nodes
+    return existing_data, extra_nodes, bool(aliased)
 
 
 def _merge_comicinfo_data(
@@ -283,12 +312,12 @@ def merged_comicinfo_xml_from_existing(
         return generate_comicinfo_xml(data), "generated", False
 
     try:
-        existing_data, extra_nodes = _parse_existing_comicinfo(existing_xml)
+        existing_data, extra_nodes, canonicalized = _parse_existing_comicinfo(existing_xml, data)
         merged_data = _merge_comicinfo_data(existing_data, data)
         merged_root = _build_comicinfo_tree(merged_data, extra_nodes=extra_nodes)
         xml_content = _serialize_comicinfo_root(merged_root)
         current_root = _build_comicinfo_tree(existing_data, extra_nodes=extra_nodes)
-        unchanged = _serialize_comicinfo_root(current_root) == xml_content
+        unchanged = not canonicalized and _serialize_comicinfo_root(current_root) == xml_content
         return xml_content, "merged", unchanged
     except (ET.ParseError, DefusedXmlException):
         logger.warning("comicinfo_existing_malformed", path=str(archive_path))
@@ -312,6 +341,13 @@ def _render_open_comicinfo(
         paired = pair_renderer(src, data, path)
         if paired is not None:
             return paired
+    return merge_open_comicinfo(src, data, path)
+
+
+def merge_open_comicinfo(
+    src: zipfile.ZipFile, data: dict[str, Any], path: Path
+) -> tuple[str, str, bool]:
+    """Render a single-document update from the already-open source archive."""
     member = _find_comicinfo_member(src)
     existing = (
         src.read(member.filename).decode("utf-8", errors="replace") if member is not None else None

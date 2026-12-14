@@ -8,7 +8,11 @@ from pullbox.core.archive import ArchiveError, ArchiveReader, count_archive_page
 from pullbox.core.archive_metadata import ArchiveMetadataFiles, MetadataFile, read_open_zip_metadata
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
-from pullbox.utilities.comicinfo import merged_comicinfo_xml_from_existing
+from pullbox.utilities.comicinfo import (
+    ComicInfoAliasConflictError,
+    merge_open_comicinfo,
+    merged_comicinfo_xml_from_existing,
+)
 
 
 class ImportPairReviewError(ValueError):
@@ -77,7 +81,7 @@ def check_import_pair(
         rendered = merged_comicinfo_xml_from_existing(
             existing.decode("utf-8") if existing is not None else None, payload, archive_path=path
         )
-    except (MetadataXmlError, UnicodeError) as exc:
+    except (ComicInfoAliasConflictError, MetadataXmlError, UnicodeError) as exc:
         raise ImportPairReviewError from exc
     if rendered[1] == "replaced_malformed":
         raise ImportPairReviewError
@@ -110,4 +114,18 @@ def render_open_import_pair(
 ) -> tuple[str, str, bool] | None:
     """Render from the actual input of the writer, including after cached preparation."""
     pair = _existing_pair(archive)
-    return None if pair is None else check_import_pair(pair, payload, path)
+    if pair is not None:
+        return check_import_pair(pair, payload, path)
+    members = [
+        name
+        for name in archive.namelist()
+        if name.replace("\\", "/").rsplit("/", 1)[-1].casefold() == "comicinfo.xml"
+    ]
+    if not members:
+        return None
+    if len(members) != 1 or members[0].casefold() != "comicinfo.xml":
+        raise ImportPairReviewError
+    try:
+        return merge_open_comicinfo(archive, payload, path)
+    except ComicInfoAliasConflictError as exc:
+        raise ImportPairReviewError from exc

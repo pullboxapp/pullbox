@@ -17,6 +17,7 @@ from pullbox.services.archive_metadata_rendering import (
 from pullbox.services.issue_file_metadata import (
     PreparedFileMetadata,
     _fields,
+    equivalent_comicinfo_alias_changes,
     equivalent_standard_format,
 )
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
@@ -82,12 +83,15 @@ def prepare_projection(
     issue = canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE)
     pair = render_archive_metadata(series, issue, files, propagation_fields=fields)
     changes: list[FileMetadataChange] = []
+    aliases: frozenset[str] = frozenset()
     formats = {}
     for name, original, rendered in (
         ("ComicInfo.xml", files.comicinfo.payload, pair.comicinfo),
         ("MetronInfo.xml", files.metroninfo.payload, pair.metroninfo),
     ):
         old, new = _fields(original), _fields(rendered)
+        if name == "ComicInfo.xml":
+            aliases = equivalent_comicinfo_alias_changes(old, new)
         key = "ComicInfo/Format[1]" if name == "ComicInfo.xml" else "MetronInfo/Series[1]/Format[1]"
         formats[name] = old.get(key)
         changes.extend(
@@ -110,6 +114,7 @@ def prepare_projection(
             review_key=key,
             unchanged=not changes,
         ),
+        equivalent_alias_changes=aliases,
         equivalent_standard_format=equivalent_standard_format(
             bound, formats["ComicInfo.xml"], formats["MetronInfo.xml"]
         ),

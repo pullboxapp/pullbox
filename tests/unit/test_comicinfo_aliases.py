@@ -32,11 +32,37 @@ def test_known_aliases_are_read_and_rendered_as_canonical_fields():
     assert incoming.comicinfo.payload == original
 
 
+@pytest.mark.parametrize("alias_first", [True, False])
+def test_matching_plain_aliases_are_one_value_in_both_documents(alias_first):
+    canonical = "<Number>50-X</Number><Writer>Ryan North</Writer>"
+    aliases = "<Issue>50-X</Issue><writer>Ryan North</writer>"
+    body = aliases + canonical if alias_first else canonical + aliases
+    incoming = files(f"<ComicInfo><!--keep-->{body}</ComicInfo>")
+    evidence = reconcile_archive_metadata(incoming)
+    assert not evidence.diagnostics
+    assert evidence.issue.issue_number_text == "50-X"
+    assert [c.name for c in evidence.issue.credits] == ["Ryan North"]
+    series, issue = snapshots(credits=({"name": "Ryan North", "role": "writer"},))
+    rendered = render_archive_metadata(series, issue, incoming)
+    ci = ET.fromstring(rendered.comicinfo)
+    assert ci.findall("Issue") == ci.findall("writer") == []
+    assert [n.text for n in ci.findall("Number")] == [issue.values.issue_number_text]
+    assert [n.text for n in ci.findall("Writer")] == ["Ryan North"]
+    assert b"<!--keep-->" in rendered.comicinfo
+
+
 @pytest.mark.parametrize(
     "xml",
     [
-        "<Number>50-X</Number><Issue>50-X</Issue>",
         "<Number>50-X</Number><Issue>3</Issue>",
+        "<Number>50-X</Number><Issue>50-x</Issue>",
+        "<Number>50-X</Number><Number>50-X</Number>",
+        "<Number>50-X</Number><Issue>50-X</Issue><Issue>50-X</Issue>",
+        '<Number>50-X</Number><Issue note="keep">50-X</Issue>',
+        "<Number>50-X</Number><Issue>50-X</Issue>keep",
+        "<Number>50-X</Number><Issue>50-X<!--keep--></Issue>",
+        "<Writer>One</Writer><writer>One<Name/></writer>",
+        "<Writer/><writer/>",
         "<Issue>50-X</Issue><Issue>50-X</Issue>",
         "<Writer>One</Writer><writer>Two</writer>",
         '<Issue other="value">50-X</Issue>',

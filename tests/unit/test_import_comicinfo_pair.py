@@ -3,12 +3,69 @@
 from zipfile import ZipFile
 
 import pytest
+from defusedxml.ElementTree import fromstring
 
 from pullbox.services.import_comicinfo_pair import ImportPairReviewError, render_open_import_pair
 from pullbox.utilities.comicinfo import embed_comicinfo_in_cbz, materialize_cbz_with_comicinfo
 
 CI = "<ComicInfo><PageCount>12</PageCount></ComicInfo>"
 MI = "<MetronInfo><PageCount>12</PageCount></MetronInfo>"
+
+
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize("already_duplicated", [False, True])
+def test_import_merges_only_matching_legacy_aliases(tmp_path, paired, already_duplicated):
+    source = tmp_path / "source.cbz"
+    canonical = "<Number>1</Number><Writer>Ryan North</Writer>" if already_duplicated else ""
+    with ZipFile(source, "w") as archive:
+        archive.writestr("page.jpg", b"page")
+        archive.writestr(
+            "ComicInfo.xml",
+            f"<ComicInfo>{canonical}<Issue>1</Issue><writer>Ryan North</writer>"
+            "<Tags>Keep me</Tags></ComicInfo>",
+        )
+        if paired:
+            archive.writestr("MetronInfo.xml", MI)
+    values = {"Number": "1", "Writer": "Ryan North"}
+    assert embed_comicinfo_in_cbz(source, values, pair_renderer=render_open_import_pair)
+    with ZipFile(source) as archive:
+        root = fromstring(archive.read("ComicInfo.xml"))
+        assert [n.text for n in root.findall("Number")] == ["1"]
+        assert [n.text for n in root.findall("Writer")] == ["Ryan North"]
+        assert root.findall("Issue") == root.findall("writer") == []
+        assert root.findtext("Tags") == "Keep me"
+        assert archive.read("page.jpg") == b"page"
+        if paired:
+            assert archive.read("MetronInfo.xml") == MI.encode()
+    assert not embed_comicinfo_in_cbz(source, values, pair_renderer=render_open_import_pair)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<Issue>2</Issue>",
+        "<writer>Local Writer</writer>",
+        "<Writer>Two</Writer><writer>Ryan North</writer>",
+        "<Writer>Two</Writer><writer>Two</writer>",
+        "<Issue>1</Issue><Issue>1</Issue>",
+        "<Number>1</Number><Number>2</Number>",
+        "<Issue>1</Issue><Writer>One</Writer><Writer>Two</Writer>",
+        "<Writer>Ryan North</Writer><Writer>Ryan North</Writer>",
+        '<writer credit="original">Ryan North</writer>',
+        "<Number>1</Number><Issue>1<!--keep--></Issue>",
+    ],
+)
+def test_import_keeps_competing_or_annotated_aliases_for_review(tmp_path, body):
+    source = tmp_path / "source.cbz"
+    with ZipFile(source, "w") as archive:
+        archive.writestr("page.jpg", b"page")
+        archive.writestr("ComicInfo.xml", f"<ComicInfo>{body}</ComicInfo>")
+    before = source.read_bytes()
+    with pytest.raises(ImportPairReviewError):
+        embed_comicinfo_in_cbz(
+            source, {"Number": "1", "Writer": "Ryan North"}, pair_renderer=render_open_import_pair
+        )
+    assert source.read_bytes() == before
 
 
 def test_plain_comicinfo_update_does_not_create_metroninfo(tmp_path):
@@ -32,6 +89,7 @@ def test_plain_comicinfo_update_does_not_create_metroninfo(tmp_path):
         [("ComicInfo.xml", "<broken/>"), ("MetronInfo.xml", MI)],
         [("ComicInfo.xml", CI), ("MetronInfo.xml", MI), ("other/MetronInfo.xml", MI)],
         [("nested/ComicInfo.xml", CI), ("MetronInfo.xml", MI)],
+        [("nested/ComicInfo.xml", CI), ("ComicInfo.xml", CI)],
         [
             ("ComicInfo.xml", "<ComicInfo><Number>3</Number></ComicInfo>"),
             ("MetronInfo.xml", "<MetronInfo><Number>7</Number></MetronInfo>"),
@@ -43,6 +101,7 @@ def test_plain_comicinfo_update_does_not_create_metroninfo(tmp_path):
         "unreadable-comicinfo",
         "duplicate",
         "nested",
+        "duplicate-comicinfo",
         "issue-number",
     ],
 )

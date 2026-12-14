@@ -4,6 +4,8 @@ from xml.etree import ElementTree as ET
 
 from pullbox.schemas.metadata_credits import MetadataCredit, parse_credits
 
+COMICINFO_ALIASES = {"Issue": "Number", "writer": "Writer"}
+
 COMICINFO_ROLES = {
     "Writer": "writer",
     "Penciller": "penciller",
@@ -41,12 +43,32 @@ def archive_language_code(value: str | None) -> str | None:
     return None
 
 
+def plain_comicinfo_field(node: ET.Element) -> bool:
+    return bool(
+        not node.attrib
+        and not len(node)
+        and not (node.tail or "").strip()
+        and (node.text or "").strip()
+    )
+
+
 def normalize_comicinfo_aliases(root: ET.Element) -> None:
-    """Normalize only known aliases in a parsed copy; retain duplicates for rejection."""
-    aliases = {"Issue": "Number", "writer": "Writer"}
-    for node in root:
-        if isinstance(node.tag, str) and node.tag in aliases:
-            node.tag = aliases[node.tag]
+    """Collapse only one identical alias/canonical pair; leave ambiguity detectable."""
+    for alias, canonical in COMICINFO_ALIASES.items():
+        aliases = root.findall(alias)
+        if not aliases:
+            continue
+        fields = root.findall(canonical)
+        if (
+            len(aliases) == len(fields) == 1
+            and plain_comicinfo_field(aliases[0])
+            and plain_comicinfo_field(fields[0])
+            and aliases[0].text == fields[0].text
+        ):
+            root.remove(aliases[0])
+        else:
+            for node in aliases:
+                node.tag = canonical
 
 
 def archive_format_label(value: str | None) -> str | None:
