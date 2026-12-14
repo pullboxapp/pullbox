@@ -280,6 +280,18 @@ within a role when the complete names match exactly. Sorting the library
 credits does not change that billing order. A different name or role is
 not an ordering correction.
 
+**Auto reconciled** also lists new creators and roles from a verified
+library source when both XML documents still match the last confirmed
+write. Pullbox checks the file checksum, issue and series links, and requires
+every existing name and role to be retained. This does not approve other
+file changes, such as adding provider IDs.
+
+When ComicInfo has an additional editor and its other credits match the
+imported Artist billing, **Combine (suggested)** keeps both sets of roles.
+You still choose whether to combine. Selecting a source that would drop
+credits lists those names and roles before saving. The file preview also
+warns about removals from manual edits, including clearing the field.
+
 The exact split roles `editor, assistant` and `assistant, editor` mean
 **Assistant Editor** in the library and MetronInfo. ComicInfo has no separate
 field for this role. Pullbox preserves assistants already listed in **Editor**

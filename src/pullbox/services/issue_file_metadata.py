@@ -81,6 +81,8 @@ from pullbox.services.archive_metadata_rendering import (
 )
 from pullbox.services.archive_series_metadata import file_series_values
 from pullbox.services.issue_file_metadata_review import (
+    additive_credits,
+    review_credit_losses,
     review_metadata_fields,
     verified_comicinfo_corrections,
 )
@@ -601,23 +603,35 @@ async def prepare_file_metadata(
         ):
             verified_title, from_import = await inspect_title(session, target, files)
         repairs: frozenset[str] = frozenset()
+        additions: list[str] = []
+        reviewable = (managed or automatic_pair) and not isinstance(editor, RefreshedIssueReview)
+        unresolved: set[str] = {c.key for c in prepared.preview.conflicts if not c.fill_source}
         if (
             archive is not None
             and kind in {"cbz", "zip"}
-            and (managed or automatic_pair)
-            and not isinstance(editor, RefreshedIssueReview)
-            and any(
-                c.key in {"issue.description", "xml.AgeRating"} and not c.fill_source
-                for c in prepared.preview.conflicts
-            )
+            and reviewable
+            and unresolved.intersection({"issue.description", "xml.AgeRating", "issue.credits"})
         ):
-            repairs = await verified_repairs(
-                session,
-                binding.metadata,
-                archive,
-                {c.key for c in prepared.preview.conflicts if not c.fill_source},
-                editor.edits if editor else (),
-            )
+            edits = editor.edits if editor else ()
+            if unresolved.intersection({"issue.description", "xml.AgeRating"}):
+                repairs = await verified_repairs(
+                    session, binding.metadata, archive, unresolved, edits
+                )
+            if (
+                "issue.credits" in unresolved
+                and "credits" not in edits
+                and archive.metroninfo.issue.credits
+            ):
+                from pullbox.services.legacy_credit_sync import verified_credit_output
+
+                proposed = await asyncio.to_thread(
+                    additive_credits, binding.metadata, archive, prepared.issue
+                )
+                if proposed and await verified_credit_output(
+                    session, target, archive.metroninfo.issue.credits
+                ):
+                    additions = proposed
+                    repairs = repairs | {"issue.credits"}
         # Rebuild a blocked preview once, with the independently checked corrections.
         if archive is not None and (paired_date or repairs or (verified_title and title_conflict)):
             prepared = await asyncio.to_thread(
@@ -632,6 +646,7 @@ async def prepare_file_metadata(
                 paired_date=paired_date,
                 repairs=repairs,
             )
+            prepared.preview.credit_additions = additions
             if "issue.notes" in repairs:
                 prepared.preview.verified_repair = "summary_note"
             elif "issue.age_rating" in repairs:
@@ -1256,6 +1271,15 @@ def _prepare(
         from pullbox.services.issue_sync_choices import suggest_sync_choices
 
         suggest_sync_choices(conflicts, editor_fields, binding.metadata.issues[0].overrides)
+    credit_removals = []
+    if (
+        managed
+        and managed.library_revision
+        and ("credits" in managed.edits or any(c.key == "issue.credits" for c in conflicts))
+    ):
+        credit_removals = review_credit_losses(
+            binding.metadata.issues[0], archive, issue, conflicts
+        )
     if managed and managed.library_revision:
         from pullbox.services.publisher_id_review import describe_publisher_choices
 
@@ -1296,6 +1320,7 @@ def _prepare(
                 unchanged=False,
                 ready=False,
                 editor_file_revision=revision,
+                credit_removals=credit_removals,
                 editor_direct_save=False if revision else None,
                 conflicts=conflicts,
                 converts_to_cbz=converts,
@@ -1353,11 +1378,13 @@ def _prepare(
             file_name=target.path.name,
             changes=changes[:200],
             editor_file_revision=revision,
+            credit_removals=credit_removals,
             rating_confirmation="Adults Only" if confirm_adult else None,
             publisher_id_removal=removal,
             editor_direct_save=(
                 canonical_names
                 and not confirm_adult
+                and not credit_removals
                 and not removal
                 and not conflicts
                 and not choices

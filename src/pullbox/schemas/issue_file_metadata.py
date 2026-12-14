@@ -40,6 +40,7 @@ class FileMetadataOption(BaseModel):
     source: FileMetadataSource
     value: str
     selectable: bool = True
+    credit_removals: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 class FileMetadataConflict(BaseModel):
@@ -52,6 +53,7 @@ class FileMetadataConflict(BaseModel):
         default=None, exclude_if=lambda v: v is None
     )
     combined_value: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    suggest_combine: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class FileMetadataChange(BaseModel):
@@ -80,6 +82,8 @@ class PublisherIdRemoval(BaseModel):
 
 
 class FileMetadataPreview(BaseModel):
+    credit_additions: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    credit_removals: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     verified_repair: Literal["summary_note", "mature_rating"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )

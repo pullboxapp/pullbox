@@ -1,4 +1,4 @@
-"""Recognize the old Artist projection only on a proven, unchanged managed copy."""
+"""Verify managed archive history before accepting a creator credit correction."""
 
 import asyncio
 from dataclasses import replace
@@ -28,6 +28,7 @@ from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
 from pullbox.services.archive_metadata_publication import (
     ArchivePublicationError,
+    ArchivePublicationPlan,
     _digest,
     _file_work,
     _receipt,
@@ -102,25 +103,76 @@ def _projection(
     return "import" if existing == projected else None
 
 
+async def _latest_publication(
+    session: AsyncSession, file_id: int
+) -> tuple[ArchiveMetadataPublication, str | None] | None:
+    return (
+        (
+            await session.execute(
+                select(ArchiveMetadataPublication, LibraryFile.file_hash)
+                .join(LibraryFile, LibraryFile.id == ArchiveMetadataPublication.library_file_id)
+                .where(
+                    LibraryFile.id == file_id,
+                    ArchiveMetadataPublication.state == PublicationState.FINALIZED,
+                )
+                .order_by(ArchiveMetadataPublication.id.desc())
+                .limit(1)
+                .execution_options(populate_existing=True)
+            )
+        )
+        .tuples()
+        .first()
+    )
+
+
+def _matching_plan(
+    target: ArchiveMetadataTarget, row: tuple[ArchiveMetadataPublication, str | None]
+) -> ArchivePublicationPlan | None:
+    binding = target.binding
+    issue = binding.metadata.issues[0]
+    try:
+        plan = _receipt(row[0]).plan
+    except ArchivePublicationError:
+        return None
+    old = plan.target.binding
+    if (
+        plan.output_digest != row[1]
+        or plan.target.path != target.path
+        or old.library_file_id != binding.library_file_id
+        or old.library_root_id != binding.library_root_id
+        or old.metadata.series.local_id != binding.metadata.series.local_id
+        or len(old.metadata.issues) != 1
+        or old.metadata.issues[0].local_id != issue.local_id
+        or not set(plan.series.identities) <= set(binding.metadata.series.identities)
+        or not set(plan.issue.identities) <= set(issue.identities)
+        or plan.issue.values.issue_number_text != issue.values.issue_number_text
+    ):
+        return None
+    return plan
+
+
+async def verified_credit_output(
+    session: AsyncSession, target: ArchiveMetadataTarget, previous: tuple[MetadataCredit, ...]
+) -> bool:
+    """Only the latest matching output can establish the old, complete credit list."""
+    row = await _latest_publication(session, target.binding.library_file_id)
+    plan = _matching_plan(target, row) if row else None
+    if not plan or plan.identity_only or plan.issue.values.credits != previous:
+        return False
+    await session.commit()
+    return (
+        await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop))
+        == plan.output_digest
+    )
+
+
 async def artist_projection_digest(
     session: AsyncSession, target: ArchiveMetadataTarget, *, projection: _Projection | None = None
 ) -> str | None:
     """After the first paired save, only its finalized output can carry the projection."""
     binding = target.binding
     issue = binding.metadata.issues[0]
-    row = (
-        await session.execute(
-            select(ArchiveMetadataPublication, LibraryFile.file_hash)
-            .join(LibraryFile, LibraryFile.id == ArchiveMetadataPublication.library_file_id)
-            .where(
-                LibraryFile.id == binding.library_file_id,
-                ArchiveMetadataPublication.state == PublicationState.FINALIZED,
-            )
-            .order_by(ArchiveMetadataPublication.id.desc())
-            .limit(1)
-            .execution_options(populate_existing=True)
-        )
-    ).first()
+    row = await _latest_publication(session, binding.library_file_id)
     if row is None:
         if projection is None:
             # At publication, recheck which import evidence is required rather
@@ -145,23 +197,10 @@ async def artist_projection_digest(
         )
     if projection is not None and projection != "paired":
         return None
-    try:
-        plan = _receipt(row[0]).plan
-    except ArchivePublicationError:
-        return None
-    old = plan.target.binding
+    plan = _matching_plan(target, row)
     if (
-        not plan.legacy_artist_projection
-        or plan.output_digest != row[1]
-        or plan.target.path != target.path
-        or old.library_file_id != binding.library_file_id
-        or old.library_root_id != binding.library_root_id
-        or old.metadata.series.local_id != binding.metadata.series.local_id
-        or len(old.metadata.issues) != 1
-        or old.metadata.issues[0].local_id != issue.local_id
-        or not set(plan.series.identities) <= set(binding.metadata.series.identities)
-        or not set(plan.issue.identities) <= set(issue.identities)
-        or plan.issue.values.issue_number_text != issue.values.issue_number_text
+        not plan
+        or not plan.legacy_artist_projection
         or plan.issue.values.credits != issue.values.credits
     ):
         return None

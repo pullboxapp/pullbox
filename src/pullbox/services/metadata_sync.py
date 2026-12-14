@@ -215,6 +215,12 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if "issue.credits" in prepared.comicinfo_corrections and xml_changes_match(
+        {"credits"}, [change]
+    ):
+        # Adding a name shifts indexed Metron rows. The verified comparison used
+        # complete name/role pairs; unrelated fields (including IDs) still block.
+        return change.document == "MetronInfo.xml" or change.after is not None
     if (
         "issue.age_rating" in prepared.comicinfo_corrections
         and change.field == "MetronInfo/AgeRating[1]"

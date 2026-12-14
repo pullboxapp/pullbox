@@ -137,6 +137,7 @@
       {% if can_edit_file_metadata %}
       <template x-if="screen === 'preview'"><div class="space-y-4">
         <h3 class="{{ label_type }} break-all" x-text="preview?.file_name"></h3>
+        <p class="text-sm text-pb-warning break-words" role="status" x-show="preview?.credit_removals?.length" x-text="creditWarning()"></p>
         <p class="text-sm text-pb-warning" x-show="preview?.converts_to_cbz">This managed file will be converted to CBZ with both reconciled XML files. Its original is saved in your configured library trash directory.</p>
         <template x-if="preview?.publisher_id_removal">
           <fieldset class="min-w-0 rounded-lg border border-pb-warning px-4 pb-4 pt-2 space-y-2">

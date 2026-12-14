@@ -155,6 +155,93 @@ def test_review_embedded_provider_id_before_editing(authed_page, seeded_server, 
     assert not errors
 
 
+def test_credit_removal_warning_and_optional_combine(authed_page, seeded_server, credit_issue):
+    page = authed_page
+    path, plan = credit_issue
+    iid = plan.target.binding.metadata.issues[0].local_id
+    factory = get_session_factory()
+
+    async def replace(credits):
+        async with factory.begin() as session:
+            original = (await read_issue_credits(session, [iid])).get(iid, ())
+            await write_issue_credits(session, {iid: credits})
+        return original
+
+    _run_async_blocking(
+        source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=(
+                "<Penciller>Jason Felix</Penciller><CoverArtist>Jason Felix</CoverArtist>"
+                "<Editor>Sandy King</Editor>"
+            ),
+        )
+    )
+    before = path.read_bytes()
+    old = _run_async_blocking(replace((MetadataCredit(name="Jason Felix", role="artist, cover"),)))
+    try:
+        page.goto(f"{seeded_server}/issues/{iid}")
+        page.get_by_role("button", name="Edit metadata", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Edit issue metadata")
+        combine = dialog.get_by_role("radio", name=re.compile(r"^Combine \(suggested\)"))
+        expect(combine).to_be_visible()
+        expect(combine).not_to_be_checked()
+        expect(dialog.get_by_role("button", name="Preview file changes")).to_be_disabled()
+        warning = dialog.get_by_text("This would remove creator credits:", exact=False)
+        expect(warning).not_to_be_visible()
+        dialog.get_by_role("radio", name=re.compile("^Library")).check()
+        expect(warning).to_contain_text("Sandy King (editor)")
+        expect(warning).to_contain_text("Jason Felix (penciller)")
+        assert_no_axe_violations(
+            page, name="credit-removal-warning", include=['[aria-labelledby="issue-editor-title"]']
+        )
+        dialog.get_by_role("radio", name=re.compile("^ComicInfo.xml")).check()
+        expect(warning).to_contain_text("Jason Felix (artist)")
+        expect(warning).not_to_contain_text("Sandy King")
+        combine.check()
+        expect(warning).not_to_be_visible()
+        expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
+            "Jason Felix | artist, cover, penciller\nSandy King | editor"
+        )
+        dialog.get_by_role("radio", name=re.compile("^Library")).check()
+        dialog.get_by_role("button", name="Save changes").click()
+        expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+        expect(warning).to_contain_text("Sandy King (editor)")
+        assert path.read_bytes() == before
+    finally:
+        _run_async_blocking(replace(old))
+
+
+def test_verified_additions_show_name_and_role_without_manual_conflict(
+    authed_page, seeded_server, credit_issue
+):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    _run_async_blocking(source(get_session_factory(), plan, path, "", ""))
+    page = authed_page
+
+    def preview(route):
+        response = route.fetch()
+        additions = ["Drew Gill (designer)", "Rob Liefeld (penciller)"]
+        route.fulfill(response=response, json={**response.json(), "credit_additions": additions})
+
+    page.route("**/metadata-editor/preview", preview)
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    card = dialog.get_by_role("group", name=re.compile("^Resolve metadata differences"))
+    expect(card.get_by_role("heading", name="Auto reconciled")).to_be_visible()
+    expect(card.get_by_role("listitem")).to_have_text(
+        ["Creator credits from the library: Drew Gill (designer); Rob Liefeld (penciller)."]
+    )
+    expect(card.get_by_role("radio")).to_have_count(0)
+    dialog.get_by_label("New Creator credits", exact=True).fill("Different | writer")
+    expect(card).to_have_count(0)
+
+
 @pytest.mark.parametrize("roles", [True, False], ids=["overlapping-roles", "different-genres"])
 def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue, roles):
     page = authed_page

@@ -7,11 +7,13 @@ from pullbox.core.archive_metadata_fields import (
     archive_issue_title,
     archive_language_code,
     canonical_archive_format,
+    comicinfo_credits,
     comicinfo_credits_match,
 )
 from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
+from pullbox.core.metroninfo_schema import metron_credit_roles
 from pullbox.schemas.issue_file_metadata import (
     FileMetadataChoices,
     FileMetadataConflict,
@@ -19,6 +21,7 @@ from pullbox.schemas.issue_file_metadata import (
     FileMetadataOption,
     FileMetadataSource,
 )
+from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBinding
 from pullbox.services.archive_metadata_preservation import (
@@ -99,6 +102,97 @@ def _verified_source(
         )
         else None
     )
+
+
+def _billing(credits: tuple[MetadataCredit, ...] | None) -> set[tuple[str, str]]:
+    return {(c.name, role) for c in credits or () for role in c.role.split(", ")}
+
+
+def _credit_labels(pairs: set[tuple[str, str]]) -> list[str]:
+    return [f"{name} ({role})" if role else name for name, role in sorted(pairs)]
+
+
+def additive_credits(
+    metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
+) -> list[str]:
+    """Compare whole credited names and roles, not the positions of XML elements."""
+    member = metadata.issues[0]
+    source = _verified_source(member, issue, "credits")
+    saved = issue.values.credits
+    ci = archive.comicinfo.issue.credits
+    mi = archive.metroninfo.issue.credits
+    previous, current = _billing(mi), _billing(saved)
+    if (
+        not source
+        or not saved
+        or not mi
+        or not ci
+        or archive.identity_conflicts
+        or any(o.field == "credits" and o.user_override for o in issue.origins)
+        or not any(r.namespace == source.identity_namespace for r in metadata.series.identities)
+        or archive.comicinfo.issue.issue_number_text != member.values.issue_number_text
+        or archive.metroninfo.issue.issue_number_text != member.values.issue_number_text
+        or not comicinfo_credits_match(ci, mi, legacy_artist=False)
+        or len({c.name.casefold() for c in saved}) != len(saved)
+        or not previous < current
+        or not {role.title() for _, role in current} <= set(metron_credit_roles())
+    ):
+        return []
+    evidence = {e.identity for e in archive.metroninfo.evidence}
+    if not any(
+        parent in evidence and ref in evidence and parent.namespace == ref.namespace
+        for parent in metadata.series.identities
+        for ref in member.identities
+    ):
+        return []
+    _, root = preserved_roots(archive.files)
+    container = root.find("Credits")
+    if (
+        container is None
+        or len(container.findall("Credit")) != len(mi)
+        or any("id" in node.attrib for node in container.iter())
+    ):
+        return []
+    return _credit_labels(current - previous)
+
+
+def review_credit_losses(
+    member: RefreshEntityState,
+    archive: ArchiveMetadataReconciliation,
+    issue: MetadataSnapshot,
+    conflicts: list[FileMetadataConflict],
+) -> list[str]:
+    """Use full typed values; preview paths shift whenever an earlier name is added."""
+    library = member.values.credits
+    ci = archive.comicinfo.issue.credits
+    mi = archive.metroninfo.issue.credits
+    existing = _billing(library) | _billing(ci) | _billing(mi)
+
+    def losses(chosen: tuple[MetadataCredit, ...] | None) -> list[str]:
+        visible = comicinfo_credits(
+            chosen or (), existing=ci, legacy_artist=archive.files.legacy_artist_projection
+        )
+        return _credit_labels(existing - _billing(chosen) - _billing(visible))
+
+    for row in conflicts:
+        if row.key != "issue.credits":
+            continue
+        sources = {"library": library, "ComicInfo.xml": ci, "MetronInfo.xml": mi}
+        for option in row.options:
+            option.credit_removals = losses(sources[option.source])
+        # A narrow suggestion, not a selection: keep a separately billed editor
+        # when the rest of ComicInfo matches the old Artist projection exactly.
+        if row.combined_value and library and ci and not mi:
+            projected = _billing(comicinfo_credits(library, legacy_artist=True, existing=ci))
+            extra = _billing(ci) - projected
+            names = {c.name.casefold() for c in library}
+            row.suggest_combine = (
+                bool(projected)
+                and projected < _billing(ci)
+                and all(role == "editor" and name.casefold() not in names for name, role in extra)
+            )
+        return []
+    return losses(issue.values.credits)
 
 
 def verified_comicinfo_corrections(

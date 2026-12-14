@@ -222,6 +222,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         fills.push("Library Summary kept; on-sale citation preserved in Notes.");
       if (repair === "mature_rating" && !this.changes().some(f => ["age_rating", "content_rating"].includes(f.key)))
         fills.push("Mature 17+ from ComicInfo.xml; Mature in MetronInfo.xml.");
+      if (this.mode === "file" && this.file?.credit_additions?.length && !this.changes().some(f => f.key === "credits"))
+        fills.push("Creator credits from the library: " + this.file.credit_additions.join("; ") + ".");
       return fills;
     },
     switchMode(mode) {
@@ -233,6 +235,13 @@ function issueLibraryEditor(id, managed, sync = {}) {
     conflictOptions(row) {
       const options = row.options || [];
       return row.combined_value ? [...options, {source: "combine", value: row.combined_value}] : options;
+    },
+    creditWarning(row) {
+      if (this.mode !== "file") return "";
+      const losses = row
+        ? row.options.find(o => o.source === this.selectedConflict(row))?.credit_removals
+        : this.preview?.credit_removals;
+      return losses?.length ? "This would remove creator credits: " + losses.join("; ") + "." : "";
     },
     pendingChoices() {
       if (this.mode !== "file" || this.screen !== "editor") return [];
