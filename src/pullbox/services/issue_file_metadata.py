@@ -74,7 +74,10 @@ from pullbox.services.archive_metadata_rendering import (
     ArchiveMetadataRenderError,
     render_archive_metadata,
 )
-from pullbox.services.issue_file_metadata_review import review_metadata_fields
+from pullbox.services.issue_file_metadata_review import (
+    review_metadata_fields,
+    verified_comicinfo_corrections,
+)
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metadata_interruptible
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
@@ -399,6 +402,7 @@ class PreparedFileMetadata:
     verified_series_title: str | None = None
     title_from_import: bool = False
     equivalent_standard_format: bool = False
+    comicinfo_corrections: frozenset[str] = frozenset()
 
 
 async def prepare_file_metadata(
@@ -595,31 +599,41 @@ def _fields(payload: bytes | None) -> dict[str, str]:
     return result
 
 
-def _issue_for_render(
-    issue: MetadataSnapshot, editor: IssueMetadataEditorReview | None
+def _for_render(
+    snapshot: MetadataSnapshot,
+    corrections: frozenset[str],
+    editor: IssueMetadataEditorReview | None = None,
 ) -> MetadataSnapshot:
     # The renderer requires explicit authority to replace embedded values. Grant it
     # for this render only; publication must persist the actual refresh locks.
-    if not editor or not editor.library_revision:
-        return issue
-    unlocked: set[str] = {
-        key
-        for key, edit in editor.edits.items()
-        if key in (*ISSUE_EDITOR_FIELDS, "age_rating")
-        and edit.protect is False
-        and edit.source != "reset"
-    }
-    if isinstance(editor, RefreshedIssueReview):
-        unlocked.update(editor.refreshed_fields)
+    prefix = f"{snapshot.entity_kind.value}."
+    unlocked = {key.removeprefix(prefix) for key in corrections if key.startswith(prefix)}
+    if editor and editor.library_revision:
+        unlocked.update(
+            key
+            for key, edit in editor.edits.items()
+            if key in (*ISSUE_EDITOR_FIELDS, "age_rating")
+            and edit.protect is False
+            and edit.source != "reset"
+        )
+        if isinstance(editor, RefreshedIssueReview):
+            unlocked.update(editor.refreshed_fields)
     if not unlocked:
-        return issue
+        return snapshot
     origins = tuple(
-        origin.model_copy(update={"user_override": True, "provider_managed": False})
+        origin.model_copy(
+            update={
+                "user_override": True,
+                "provider_managed": False,
+                "source": None,
+                "source_updated_at": None,
+            }
+        )
         if origin.field in unlocked
         else origin
-        for origin in issue.origins
+        for origin in snapshot.origins
     )
-    return issue.model_copy(update={"origins": origins})
+    return snapshot.model_copy(update={"origins": origins})
 
 
 def equivalent_standard_format(
@@ -660,6 +674,7 @@ def review_metadata_pair(
     *,
     managed_editor: bool = False,
     fill_rating: bool = False,
+    corrections: frozenset[str] = frozenset(),
 ) -> tuple[
     MetadataSnapshot,
     MetadataSnapshot,
@@ -728,6 +743,11 @@ def review_metadata_pair(
         conflicts = [conflict for conflict in conflicts if conflict.key not in chosen_values]
     else:
         series, issue, conflicts = review_metadata_fields(metadata, archive, series, issue, choices)
+    if corrections:
+        conflicts = [c for c in conflicts if c.key not in corrections]
+        for row in editor_fields:
+            if row.key in corrections:
+                row.differs = False
     shared_choices = shared_xml_choices(choices)
     reviewed_xml_fields = editor.reviewed_xml_fields if editor else frozenset()
     ci, mi = preserved_roots(files, allow_price_review=editor is not None)
@@ -797,8 +817,8 @@ def review_metadata_pair(
     ready = all(item.selected is not None for item in conflicts)
     try:
         rendered = render_archive_metadata(
-            series,
-            _issue_for_render(issue, editor) if managed_editor else issue,
+            _for_render(series, corrections),
+            _for_render(issue, corrections, editor) if managed_editor else issue,
             files,
             primary_identity=primary,
             previous_series=metadata.series.baseline,
@@ -1045,6 +1065,12 @@ def _prepare(
         choices = {**choices, "series.series_type": "library"}
     series, issue = assemble_bound_archive_metadata(binding, archive, now=datetime.now(UTC))
     primary = archive_primary_identity(binding, archive)
+    corrections: frozenset[str] = frozenset()
+    if not converts:
+        corrections = verified_comicinfo_corrections(binding.metadata, archive, series, issue)
+        corrections = corrections.difference(choices)
+        if editor and {"store_date", "cover_date"}.intersection(editor.edits):
+            corrections = corrections.difference({"issue.cover_date"})
     suggest = bool(
         managed
         and managed.library_revision
@@ -1062,6 +1088,7 @@ def _prepare(
             choices,
             editor,
             managed_editor=True,
+            corrections=corrections,
             fill_rating=not converts and (suggest or (automatic_pair and editor is None)),
         )
     )
@@ -1185,6 +1212,7 @@ def _prepare(
         shared_choices=shared_choices,
         effective_editor=effective,
         equivalent_standard_format=normalize_format,
+        comicinfo_corrections=corrections,
     )
 
 
@@ -1301,8 +1329,8 @@ async def write_file_metadata(
         async with stage_cbz_metadata_interruptible(
             target.path,
             target.path.parent,
-            series,
-            _issue_for_render(issue, editor),
+            _for_render(series, prepared.comicinfo_corrections),
+            _for_render(issue, prepared.comicinfo_corrections, editor),
             max_uncompressed_bytes=limit,
             primary_identity=prepared.primary,
             previous_series=target.binding.metadata.series.baseline,

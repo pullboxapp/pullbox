@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -426,6 +427,23 @@ async def _review_case(factory, tmp_path, *, suffix=".cbz", remove_copy=False):
             issue = await session.get(Issue, issue_id)
             issue.status = IssueStatus.WANTED
         return pending.id, attempt_id, issue_id, source
+
+
+@pytest.mark.usefixtures("paired_download_setting")
+async def test_expiry_keeps_retained_direct_metadata_review_usable(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    pending_id, attempt_id, _, source = await _review_case(factory, tmp_path)
+    original = source.read_bytes()
+    async with factory.begin() as session:
+        pending = await session.get(PendingMatch, pending_id)
+        pending.created_at = datetime.now(UTC) - timedelta(days=11)
+        await session.flush()
+        assert await InterventionService().expire_stale(session, max_age_days=10) == 0
+    async with factory() as session:
+        review = await prepare_direct_metadata_recovery(session, pending_id)
+        assert review.owner.attempt_id == attempt_id
+        assert review.preview.conflicts
+    assert source.read_bytes() == original
 
 
 async def _remounted_marker(factory, attempt_id, *, legacy=False):

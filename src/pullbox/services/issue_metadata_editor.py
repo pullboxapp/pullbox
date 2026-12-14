@@ -9,6 +9,7 @@ from xml.etree.ElementTree import Element
 from pydantic import ValidationError
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.archive_metadata_fields import archive_issue_title
 from pullbox.core.catalog_page_count import parse_catalog_pages
 from pullbox.core.comicinfo_text import (
     COMICINFO_ONLY_TAGS,
@@ -962,6 +963,11 @@ def prepare_issue_editor(
                 keeps_average=proposed.community_rating == options.get("MetronInfo.xml"),
             )
         differs = any(value != current for value in options.values())
+        if field == "title":
+            projected_title = archive_issue_title(issue_state.values.title)
+            differs = any(
+                value != projected_title for source, value in options.items() if source != "library"
+            )
         if field == "credits" and files.legacy_artist_projection:
             # Keep the literal file choice visible without suggesting an extra role.
             differs = False

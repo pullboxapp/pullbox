@@ -897,33 +897,31 @@ class InterventionService:
         """Expire PENDING matches older than max_age_days. Returns count expired."""
         cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
 
-        # Count first, then update — avoids mypy issues with CursorResult.rowcount
-        stale = await session.execute(
-            select(PendingMatch.id).where(
+        # Retained downloads are recovery work, not aging search suggestions.
+        details = PendingMatch.match_details
+        source = func.coalesce(details["source_kind"].as_string(), "")
+        expired = await session.scalars(
+            update(PendingMatch)
+            .where(
                 PendingMatch.status == PendingMatchStatus.PENDING,
                 PendingMatch.created_at < cutoff,
+                ~((source == "dc") & details["failure_class"].as_string().is_not(None)),
                 ~(
-                    (
-                        func.coalesce(PendingMatch.match_details["source_kind"].as_string(), "")
-                        == "dc"
+                    (source == "direct")
+                    & (
+                        func.coalesce(details["failure_code"].as_string(), "")
+                        == "direct_metadata_review_required"
                     )
-                    & PendingMatch.match_details["failure_class"].as_string().is_not(None)
                 ),
             )
-        )
-        stale_ids = [row[0] for row in stale.all()]
-
-        if stale_ids:
-            await session.execute(
-                update(PendingMatch)
-                .where(PendingMatch.id.in_(stale_ids))
-                .values(
-                    status=PendingMatchStatus.EXPIRED,
-                    resolved_at=datetime.now(UTC),
-                    resolved_by="expiry",
-                )
+            .values(
+                status=PendingMatchStatus.EXPIRED,
+                resolved_at=datetime.now(UTC),
+                resolved_by="expiry",
             )
-        count = len(stale_ids)
+            .returning(PendingMatch.id)
+        )
+        count = len(expired.all())
 
         if count:
             logger.info("pending_matches_expired", count=count, max_age_days=max_age_days)

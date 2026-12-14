@@ -219,6 +219,23 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if prepared.comicinfo_corrections and change.document == "ComicInfo.xml":
+        if (
+            "series.publisher" in prepared.comicinfo_corrections
+            and change.field == "ComicInfo/Publisher[1]"
+        ):
+            return {change.before, change.after} == {
+                "DC",
+                "DC Comics",
+            } and change.after == prepared.target.binding.metadata.series.values.publisher
+        if "issue.cover_date" in prepared.comicinfo_corrections:
+            values = prepared.target.binding.metadata.issues[0].values
+            if values.store_date and values.cover_date:
+                for part in ("year", "month", "day"):
+                    if change.field == f"ComicInfo/{part.title()}[1]":
+                        return change.before == str(
+                            getattr(values.store_date, part)
+                        ) and change.after == str(getattr(values.cover_date, part))
     if prepared.verified_series_title and change.field in TITLE_PATHS:
         return (
             change.before == prepared.verified_series_title

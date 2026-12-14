@@ -1,6 +1,6 @@
 """Automatic file synchronization must prove existing values before filling gaps."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from zipfile import ZipFile
 
 import pytest
@@ -45,6 +45,216 @@ def refresh(authenticated_client, queue, monkeypatch):
         return (await client.get(f"/api/v1/series/{sid}/metadata-propagation/job")).json()
 
     return run
+
+
+async def seed_provider_dates(factory, sid, iid, *, evidence=True):
+    from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+    from pullbox.models.publisher import Publisher
+    from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+
+    async with factory.begin() as session:
+        session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        publisher = Publisher(name="DC Comics")
+        session.add(publisher)
+        await session.flush()
+        (await session.get(Series, sid)).publisher_id = publisher.id
+        issue = await session.get(Issue, iid)
+        issue.release_date = date(2026, 3, 1)
+        issue.store_date = date(2026, 1, 7)
+        await session.flush()
+        if not evidence:
+            return
+        state = await read_series_refresh_state(session, sid)
+        writes = []
+        for kind, item, fields in (
+            (MetadataEntityKind.SERIES, state.series, ["publisher"]),
+            (MetadataEntityKind.ISSUE, state.issues[0], ["cover_date", "store_date"]),
+        ):
+            snapshot = MetadataSnapshot(
+                entity_kind=kind,
+                identities=item.identities,
+                values=item.values,
+                origins=tuple(
+                    FieldOrigin(
+                        field=field,
+                        domain=field_domain(kind, field),
+                        source=MetadataSource.METRON_API,
+                        observed_at=datetime.now(UTC),
+                    )
+                    for field in fields
+                ),
+            )
+            writes.append(MetadataBaselineWrite(item.local_id, snapshot))
+        await save_metadata_baselines(session, writes)
+
+
+@pytest.mark.parametrize(
+    "day,publisher,evidence,expected",
+    [
+        ("<Day>7</Day>", "DC", True, set()),
+        ("", "DC", True, {"issue.cover_date"}),
+        ("<Day>8</Day>", "DC", True, {"issue.cover_date"}),
+        ("<Day>7</Day><Volume>1989</Volume>", "DC", True, {"issue.cover_date", "series.publisher"}),
+        ("<Day>7</Day>", "DC Black Label", True, {"series.publisher"}),
+        ("<Day>7</Day>", "DC", False, {"issue.cover_date", "series.publisher"}),
+    ],
+)
+async def test_verified_store_date_and_publisher_alias(
+    sec_db, tmp_path, refresh, day, publisher, evidence, expected
+):
+    xml = (
+        "<ComicInfo><Series>Example</Series><Number>50-X</Number>"
+        f"<Year>2026</Year><Month>1</Month>{day}<Publisher>{publisher}</Publisher></ComicInfo>"
+    )
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        await seed_provider_dates(sec_db, sid, iid, evidence=evidence)
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert {c.key for c in opened.preview.conflicts} == expected
+            if not expected:
+                assert opened.preview.ready
+                assert not next(
+                    f for f in opened.preview.editor_fields if f.key == "issue.cover_date"
+                ).differs
+        report = await refresh(sid)
+        if expected:
+            assert report["counts"] == {"attention": 1}
+            assert path.read_bytes() == before
+            return
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert [ci.findtext(k) for k in ("Year", "Month", "Day")] == ["2026", "3", "1"]
+            assert mi.findtext("CoverDate") == "2026-03-01"
+            assert mi.findtext("StoreDate") == "2026-01-07"
+            assert ci.findtext("Publisher") == mi.findtext("Publisher/Name") == "DC Comics"
+            assert archive.read("page.jpg") == b"page bytes"
+        async with sec_db() as session:
+            saved = (await inspect_issue_sync(session, iid)).target.binding.metadata
+            assert not saved.issues[0].overrides and not saved.series.overrides
+            assert saved.issues[0].values.cover_date == date(2026, 3, 1)
+            assert saved.issues[0].values.store_date == date(2026, 1, 7)
+            for item, fields in (
+                (saved.issues[0], {"cover_date", "store_date"}),
+                (saved.series, {"publisher"}),
+            ):
+                assert {
+                    o.field for o in item.baseline.origins if o.source == "metron_api"
+                } >= fields
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
+@pytest.mark.parametrize("case", ["protected", "changed", "paired", "explicit_choice"])
+async def test_store_date_correction_requires_unchanged_provider_evidence(sec_db, tmp_path, case):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.issue_library_editor import library_read, save_issue_library
+
+    xml = (
+        "<ComicInfo><Series>Example</Series><Number>50-X</Number>"
+        "<Year>2026</Year><Month>1</Month><Day>7</Day></ComicInfo>"
+    )
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, staged, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        await seed_provider_dates(sec_db, sid, iid)
+        async with sec_db.begin() as session:
+            if case == "protected":
+                revision = library_read(await issue_editor_state(session, iid)).revision
+                await save_issue_library(
+                    session,
+                    iid,
+                    IssueMetadataEditorReview.model_validate(
+                        {
+                            "library_revision": revision,
+                            "edits": {
+                                "store_date": {
+                                    "source": "custom",
+                                    "value": "2026-01-07",
+                                    "protect": True,
+                                }
+                            },
+                        }
+                    ),
+                )
+            elif case == "changed":
+                (await session.get(Issue, iid)).release_date = date(2026, 3, 2)
+            elif case == "paired":
+                path.write_bytes(staged.path.read_bytes())
+                file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+                file.file_size = path.stat().st_size
+                file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            else:
+                reviewed = await prepare_file_metadata(
+                    session, iid, choices={"issue.cover_date": "ComicInfo.xml"}
+                )
+                assert reviewed.issue.values.cover_date == date(2026, 1, 7)
+                assert not reviewed.comicinfo_corrections
+                return
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert any(c.key == "issue.cover_date" for c in opened.preview.conflicts)
+            assert not opened.comicinfo_corrections
+
+
+@pytest.mark.parametrize("title", [" Part 1", " Part 2", "Dudleytown "])
+async def test_issue_title_padding_does_not_block_sync_or_change_library(
+    sec_db, tmp_path, refresh, title
+):
+    xml = f"<ComicInfo><Number>50-X</Number><Title>{title.strip()}</Title></ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Issue, iid)).title = title
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert not opened.preview.conflicts
+            field = next(f for f in opened.preview.editor_fields if f.key == "issue.title")
+            assert not field.differs
+            assert opened.preview.ready
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            assert fromstring(archive.read("ComicInfo.xml")).findtext("Title") == title.strip()
+            assert (
+                fromstring(archive.read("MetronInfo.xml")).findtext("Stories/Story")
+                == title.strip()
+            )
+            assert archive.read("page.jpg") == b"page bytes"
+        async with sec_db() as session:
+            assert (await session.get(Issue, iid)).title == title
+            assert not (await inspect_issue_sync(session, iid)).preview.conflicts
+        done = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == done
+
+
+@pytest.mark.parametrize("title", [" Part  1 ", " part 1 ", " Part 1! ", " Part 2 "])
+async def test_issue_title_substantive_differences_still_need_review(
+    sec_db, tmp_path, refresh, title
+):
+    xml = "<ComicInfo><Number>50-X</Number><Title>Part 1</Title></ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=xml) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Issue, iid)).title = title
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert [c.key for c in opened.preview.conflicts] == ["issue.title"]
+            assert next(f for f in opened.preview.editor_fields if f.key == "issue.title").differs
+        assert (await refresh(sid))["counts"] == {"attention": 1}
+        assert path.read_bytes() == before
 
 
 async def install_comicinfo_rating(factory, path, plan, label):

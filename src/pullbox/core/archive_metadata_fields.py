@@ -27,6 +27,13 @@ ARCHIVE_FORMATS = {
 COMICINFO_ONLY_FORMATS = frozenset({"special", "compendium", "deluxe", "volume"})
 
 
+def archive_issue_title(value: str | None) -> str | None:
+    """Match the XML readers' outer trim without turning a blank into a clear."""
+    if not value:
+        return value
+    return value.strip() or value
+
+
 def archive_language_code(value: str | None) -> str | None:
     """Both XML formats can share a two-letter code. Never truncate a locale."""
     if value and len(value) == 2 and value.isascii() and value.isalpha():

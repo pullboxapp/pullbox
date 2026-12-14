@@ -10,6 +10,7 @@ from pullbox.core.archive_metadata_fields import (
 )
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ROLES,
+    archive_issue_title,
     archive_language_code,
     comicinfo_credits,
     comicinfo_credits_match,
@@ -153,10 +154,12 @@ def render_archive_metadata(
         and isinstance(issue.values.page_count, int)
     ):
         pages = files.file_page_count
-    if pages is not None:
-        issue = issue.model_copy(
-            update={"values": issue.values.model_copy(update={"page_count": pages})}
-        )
+    title = archive_issue_title(issue.values.title)
+    if pages is not None or title != issue.values.title:
+        projection: dict[str, object] = {"title": title}
+        if pages is not None:
+            projection["page_count"] = pages
+        issue = issue.model_copy(update={"values": issue.values.model_copy(update=projection)})
     ci, mi = preserved_roots(files, allow_price_review="prices" in reviewed_xml_fields)
     primary = _primary(issue, archive, primary_identity)
     _namespace_guard(mi, archive, primary)

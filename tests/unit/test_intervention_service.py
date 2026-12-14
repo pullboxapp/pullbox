@@ -1282,6 +1282,34 @@ class TestExpireStale:
     """Tests for InterventionService.expire_stale."""
 
     @pytest.mark.asyncio
+    async def test_retained_metadata_review_survives_expiry(
+        self, db_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        from pullbox.services.intervention_service import InterventionService
+
+        async with db_factory() as session:
+            issue = await _seed_issue(session)
+            rows = []
+            for code in ("direct_metadata_review_required", "other", None):
+                row = _make_pending(
+                    issue.id,
+                    url=f"https://a.com/{code}",
+                    created_at=datetime.now(UTC) - timedelta(days=11),
+                )
+                row.match_details = {"source_kind": "direct", "direct_attempt_id": 193}
+                if code:
+                    row.match_details["failure_code"] = code
+                rows.append(row)
+            session.add_all(rows)
+            await session.flush()
+            assert await InterventionService().expire_stale(session, max_age_days=10) == 2
+            for row in rows:
+                await session.refresh(row)
+            assert rows[0].status == PendingMatchStatus.PENDING
+            assert rows[0].resolved_at is None and rows[0].resolved_by is None
+            assert all(row.status == PendingMatchStatus.EXPIRED for row in rows[1:])
+
+    @pytest.mark.asyncio
     async def test_expires_old_pending(self, db_factory: async_sessionmaker[AsyncSession]) -> None:
         """Pending matches older than threshold get EXPIRED."""
         from pullbox.services.intervention_service import InterventionService

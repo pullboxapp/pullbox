@@ -94,6 +94,21 @@ def test_archive_summary_projects_only_provider_escaped_gcd_notes(source, user, 
     assert issue.values.description == stored
 
 
+def test_issue_title_padding_preserves_existing_metron_story_id():
+    series, issue = snapshots(title=" Part 2 ")
+    incoming = files(
+        "<ComicInfo><Title>Part 2</Title></ComicInfo>",
+        metron(
+            '<IDS><ID source="Comic Vine" primary="true">7</ID></IDS>'
+            '<Stories><Story id="37">Part 2</Story></Stories>'
+        ),
+    )
+    pair = render_archive_metadata(series, issue, incoming)
+    story = ET.fromstring(pair.metroninfo).find("Stories/Story")
+    assert (story.text, story.get("id")) == ("Part 2", "37")
+    assert issue.values.title == " Part 2 "
+
+
 def test_file_page_count_fills_missing_xml_without_copying_catalog_length():
     series, issue = snapshots(page_count=36)
     incoming = replace(files(), file_page_count=37)

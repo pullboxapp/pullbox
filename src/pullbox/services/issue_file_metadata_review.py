@@ -4,12 +4,13 @@ from datetime import UTC, date, datetime
 from typing import cast
 
 from pullbox.core.archive_metadata_fields import (
+    archive_issue_title,
     archive_language_code,
     canonical_archive_format,
     comicinfo_credits_match,
 )
 from pullbox.core.catalog_page_count import CatalogPageCount
-from pullbox.core.metadata_identity import MetadataEntityKind
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.schemas.issue_file_metadata import (
     FileMetadataChoices,
@@ -20,11 +21,14 @@ from pullbox.schemas.issue_file_metadata import (
 )
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBinding
-from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
+from pullbox.services.archive_metadata_preservation import (
+    ArchiveMetadataRenderError,
+    preserved_roots,
+)
 from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
 from pullbox.services.archive_metadata_rendering import series_title_matches
 from pullbox.services.archive_series_metadata import project_archive_series
-from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 
 _FIELDS = {
     "series": (
@@ -71,6 +75,79 @@ def _equal(
     return old == new
 
 
+def _verified_source(
+    state: RefreshEntityState, proposed: MetadataSnapshot, field: str
+) -> MetadataSource | None:
+    baseline = state.baseline
+    value = getattr(state.values, field)
+    if (
+        baseline is None
+        or value is None
+        or field in state.overrides
+        or value != getattr(baseline.values, field)
+        or value != getattr(proposed.values, field)
+    ):
+        return None
+    source = next((o.source for o in baseline.origins if o.field == field), None)
+    if source is None or not any(o.field == field and o.source == source for o in proposed.origins):
+        return None
+    return (
+        source
+        if any(
+            ref.namespace == source.identity_namespace and ref in baseline.identities
+            for ref in state.identities
+        )
+        else None
+    )
+
+
+def verified_comicinfo_corrections(
+    metadata: SeriesRefreshState,
+    archive: ArchiveMetadataReconciliation,
+    series: MetadataSnapshot,
+    issue: MetadataSnapshot,
+) -> frozenset[str]:
+    """Recognize known projections in an otherwise identified, unpaired ComicInfo."""
+    ci = archive.comicinfo
+    parent, member = metadata.series, metadata.issues[0]
+    if (
+        archive.files.metroninfo.payload is not None
+        or not ci.series.title
+        or ci.series.title != parent.values.title
+        or not ci.issue.issue_number_text
+        or ci.issue.issue_number_text != member.values.issue_number_text
+        or not any(
+            ref.namespace == parent_ref.namespace
+            for ref in member.identities
+            for parent_ref in parent.identities
+        )
+        or archive.identity_conflicts
+    ):
+        return frozenset()
+    fields = set()
+    if (
+        ci.issue.cover_date is not None
+        and ci.issue.cover_date == member.values.store_date
+        and ci.issue.cover_date != member.values.cover_date
+        and (source := _verified_source(member, issue, "store_date")) is not None
+        and source == _verified_source(member, issue, "cover_date")
+        and any(ref.namespace == source.identity_namespace for ref in parent.identities)
+    ):
+        fields.add("issue.cover_date")
+    if {ci.series.publisher, parent.values.publisher} == {"DC", "DC Comics"} and _verified_source(
+        parent, series, "publisher"
+    ) is not None:
+        fields.add("series.publisher")
+    if fields:
+        root, _ = preserved_roots(archive.files)
+        volume = root.findtext("Volume")
+        if volume is not None and volume.strip() not in {
+            str(v) for v in (parent.values.volume, parent.values.year_start) if v
+        }:
+            return frozenset()
+    return frozenset(fields)
+
+
 def review_metadata_fields(
     binding: ArchiveMetadataBinding | SeriesRefreshState,
     archive: ArchiveMetadataReconciliation,
@@ -112,6 +189,8 @@ def review_metadata_fields(
                 embedded = {value for key, value in options.items() if key != "library"}
                 if len(embedded) <= 1:
                     continue
+            if kind == "issue" and field == "title":
+                proposed = archive_issue_title(snapshot.values.title)
             if kind == "issue" and field == "description":
                 if field not in current.overrides:
                     options["library"] = plain_description(
