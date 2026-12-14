@@ -115,6 +115,9 @@ def retained_inker(
     existing: tuple[MetadataCredit, ...], credits: tuple[MetadataCredit, ...]
 ) -> str | None:
     """Recognize one more-specific billing, never infer an Inker from Artist."""
+    # ComicInfo cannot bill these standalone roles. Keep mixed roles in the
+    # comparison and the full credit list in both the library and MetronInfo.
+    credits = tuple(c for c in credits if c.role not in {"production", "other"})
     if len(existing) != len(credits):
         return None
     name = None

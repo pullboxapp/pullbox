@@ -48,6 +48,14 @@ INKED_CREDITS = parse_credits(
         MetadataCredit(name="Stipan Morian", role="artist, cover"),
     ]
 )
+RICH_CREDITS = parse_credits(
+    [
+        *INKED_CREDITS,
+        MetadataCredit(name="Ariana Osborne", role="production"),
+        MetadataCredit(name="David Marks", role="other"),
+        MetadataCredit(name="Mark Seifert", role="other"),
+    ]
+)
 
 
 async def _record_original_comicinfo(session, count=1):
@@ -63,8 +71,11 @@ async def _record_original_comicinfo(session, count=1):
     }
 
 
+@pytest.mark.parametrize(
+    "credits", [INKED_CREDITS, RICH_CREDITS], ids=["basic", "production-other"]
+)
 async def test_imported_inker_preserves_billing_without_inventing_library_roles(
-    sec_db, tmp_path, refresh
+    sec_db, tmp_path, refresh, credits
 ):
     async with legacy_copy(sec_db, tmp_path, provisional=False, count=2, credits=INKED_XML) as (
         path,
@@ -73,7 +84,7 @@ async def test_imported_inker_preserves_billing_without_inventing_library_roles(
     ):
         async with sec_db.begin() as session:
             await _record_original_comicinfo(session)
-            await write_issue_credits(session, {iid: INKED_CREDITS})
+            await write_issue_credits(session, {iid: credits})
         before = path.read_bytes()
         async with sec_db() as session:
             opened = await inspect_issue_sync(session, iid)
@@ -87,13 +98,17 @@ async def test_imported_inker_preserves_billing_without_inventing_library_roles(
             ci = fromstring(archive.read("ComicInfo.xml"))
             assert ci.findtext("Inker") == ci.findtext("Penciller") == "Stipan Morian"
             assert ci.findtext("CoverArtist") == "Chris Bachalo, Stipan Morian"
+            assert ci.findtext("Writer") == "Deniz Camp"
+            for credit in credits:
+                if credit.role in {"production", "other"}:
+                    assert credit.name not in "".join(ci.itertext())
             mi = fromstring(archive.read("MetronInfo.xml"))
             assert {
                 c.findtext("Creator"): ", ".join(r.text.lower() for r in c.findall("Roles/Role"))
                 for c in mi.findall("Credits/Credit")
-            } == {c.name: c.role for c in INKED_CREDITS}
+            } == {c.name: c.role for c in credits}
         async with sec_db() as session:
-            assert (await read_issue_credits(session, [iid]))[iid] == INKED_CREDITS
+            assert (await read_issue_credits(session, [iid]))[iid] == credits
             reopened = await inspect_issue_sync(session, iid)
             assert not reopened.preview.conflicts
             assert reopened.preview.unchanged
@@ -114,7 +129,10 @@ async def test_imported_inker_preserves_billing_without_inventing_library_roles(
         "paired",
         "protected",
         "provisional",
-        "other_role",
+        "missing_editor",
+        "mixed_role",
+        "rich_changed",
+        "rich_no_evidence",
         "missing_pencils",
         "duplicate_inker",
         "artist_only",
@@ -143,13 +161,14 @@ async def test_imported_inker_requires_exact_credit_and_file_proof(sec_db, tmp_p
         paired=case == "paired",
     ) as (path, _, iid):
         async with sec_db.begin() as session:
-            if case != "no_evidence":
+            if case not in {"no_evidence", "rich_no_evidence"}:
                 await _record_original_comicinfo(session, 2 if case == "ambiguous" else 1)
-            credits = INKED_CREDITS
+            credits = RICH_CREDITS if case.startswith("rich_") else INKED_CREDITS
             if case == "artist_only":
                 credits = (*credits[:-1], MetadataCredit(name="Stipan Morian", role="artist"))
-            if case == "other_role":
-                credits = (*credits, MetadataCredit(name="Additional Creator", role="production"))
+            if case in {"missing_editor", "mixed_role"}:
+                role = "editor" if case == "missing_editor" else "production, writer"
+                credits = (*RICH_CREDITS, MetadataCredit(name="Additional Creator", role=role))
             await write_issue_credits(session, {iid: credits})
         if case == "protected":
             async with sec_db.begin() as session:
@@ -164,7 +183,7 @@ async def test_imported_inker_requires_exact_credit_and_file_proof(sec_db, tmp_p
                         }
                     ),
                 )
-        if case == "changed":
+        if case in {"changed", "rich_changed"}:
             info = path.stat()
             path.write_bytes(path.read_bytes().replace(b"page.jpg", b"scan.jpg"))
             os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
