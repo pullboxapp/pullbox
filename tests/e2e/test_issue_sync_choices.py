@@ -343,6 +343,39 @@ def test_unclassified_rating_is_a_file_suggestion_not_a_library_only_edit(
     assert (path.read_bytes(), path.stat().st_mtime_ns) == original
 
 
+@pytest.mark.parametrize(
+    ("repair", "message"),
+    [
+        ("summary_note", "Library Summary kept; on-sale citation preserved in Notes."),
+        ("mature_rating", "Mature 17+ from ComicInfo.xml; Mature in MetronInfo.xml."),
+    ],
+)
+def test_verified_repair_is_explained_only_for_file_sync(
+    authed_page, seeded_server, credit_issue, repair, message
+):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    # A separate file suggestion makes the library-only alternative available.
+    _run_async_blocking(
+        source(get_session_factory(), plan, path, "", "", ci_extra="<PageCount>33</PageCount>")
+    )
+    page = authed_page
+
+    def preview(route):
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "verified_repair": repair})
+
+    page.route("**/metadata-editor/preview", preview)
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(dialog.get_by_text(message, exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Keep changes in library only").click()
+    expect(dialog.get_by_text(message, exact=True)).to_have_count(0)
+    dialog.get_by_role("button", name="Review comic file").click()
+    expect(dialog.get_by_text(message, exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize("fill", [True, False], ids=["automatic-only", "no-differences"])
 def test_reconciliation_card_visibility(authed_page, seeded_server, credit_issue, fill):
     path, plan = credit_issue

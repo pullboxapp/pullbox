@@ -86,6 +86,7 @@ from pullbox.services.issue_file_metadata_review import (
 )
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.summary_sync import reconcile_summary
+from pullbox.services.verified_issue_sync import apply_repairs, repair_fields, verified_repairs
 from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metadata_interruptible
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.job_queue_cancellation import drain_task
@@ -599,8 +600,26 @@ async def prepare_file_metadata(
             or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
         ):
             verified_title, from_import = await inspect_title(session, target, files)
-        # Rebuild a blocked preview once, with both independently checked corrections.
-        if archive is not None and (paired_date or (verified_title and title_conflict)):
+        repairs: frozenset[str] = frozenset()
+        if (
+            archive is not None
+            and kind in {"cbz", "zip"}
+            and (managed or automatic_pair)
+            and not isinstance(editor, RefreshedIssueReview)
+            and any(
+                c.key in {"issue.description", "xml.AgeRating"} and not c.fill_source
+                for c in prepared.preview.conflicts
+            )
+        ):
+            repairs = await verified_repairs(
+                session,
+                binding.metadata,
+                archive,
+                {c.key for c in prepared.preview.conflicts if not c.fill_source},
+                editor.edits if editor else (),
+            )
+        # Rebuild a blocked preview once, with the independently checked corrections.
+        if archive is not None and (paired_date or repairs or (verified_title and title_conflict)):
             prepared = await asyncio.to_thread(
                 _prepare,
                 target,
@@ -611,7 +630,12 @@ async def prepare_file_metadata(
                 previous_count=previous_count,
                 automatic_pair=automatic_pair,
                 paired_date=paired_date,
+                repairs=repairs,
             )
+            if "issue.notes" in repairs:
+                prepared.preview.verified_repair = "summary_note"
+            elif "issue.age_rating" in repairs:
+                prepared.preview.verified_repair = "mature_rating"
         prepared = replace(
             prepared,
             approved_resource_limit=approved_resource_limit,
@@ -819,12 +843,15 @@ def review_metadata_pair(
     else:
         series, issue, conflicts = review_metadata_fields(metadata, archive, series, issue, choices)
     if corrections:
+        issue = apply_repairs(issue, archive, corrections)
         conflicts = [c for c in conflicts if c.key not in corrections]
         for row in editor_fields:
             if row.key in corrections:
                 row.differs = False
     shared_choices = shared_xml_choices(choices)
-    reviewed_xml_fields = editor.reviewed_xml_fields if editor else frozenset()
+    reviewed_xml_fields = repair_fields(corrections)
+    if editor:
+        reviewed_xml_fields |= editor.reviewed_xml_fields
     ci, mi = preserved_roots(files, allow_price_review=editor is not None)
     file_rating = comicinfo_only_rating(ci, mi)
     if fill_rating and file_rating is not None:
@@ -841,6 +868,8 @@ def review_metadata_pair(
         content_rating=issue.values.content_rating,
         approved_rating=issue.values.age_rating,
     )
+    if "issue.age_rating" in corrections:
+        shared_conflicts = [c for c in shared_conflicts if c.key != "xml.AgeRating"]
     for editor_field, key in EDITOR_XML_FIELDS.items() if editor else ():
         if editor_field in reviewed_xml_fields:
             shared_conflicts = [c for c in shared_conflicts if c.key != key]
@@ -1139,6 +1168,7 @@ def _prepare(
     previous_count: int | None = None,
     automatic_pair: bool = False,
     paired_date: bool = False,
+    repairs: frozenset[str] = frozenset(),
     publisher_change: PublisherIdRemoval | None = None,
 ) -> PreparedFileMetadata:
     binding = target.binding
@@ -1170,7 +1200,9 @@ def _prepare(
     primary = archive_primary_identity(binding, archive)
     corrections: frozenset[str] = frozenset()
     if not converts:
-        corrections = verified_comicinfo_corrections(binding.metadata, archive, series, issue)
+        corrections = (
+            verified_comicinfo_corrections(binding.metadata, archive, series, issue) | repairs
+        )
         if paired_date:
             corrections = corrections | {"issue.cover_date"}
         corrections = corrections.difference(choices)
@@ -1271,6 +1303,7 @@ def _prepare(
                 editor_changed=bool(effective and effective.edits),
             ),
             shared_choices=shared_choices,
+            comicinfo_corrections=corrections,
             effective_editor=effective,
         )
     changes, equivalent_alias_changes = _xml_changes(files, rendered)
@@ -1476,7 +1509,8 @@ async def write_file_metadata(
             cancellation_check=check_control,
             progress_callback=progress,
             shared_choices=prepared.shared_choices,
-            reviewed_xml_fields=editor.reviewed_xml_fields if editor else frozenset(),
+            reviewed_xml_fields=repair_fields(prepared.comicinfo_corrections)
+            | (editor.reviewed_xml_fields if editor else frozenset()),
             legacy_artist_projection=prepared.legacy_artist_projection,
             verified_series_title=prepared.verified_series_title,
             publisher_id_removal=removal,

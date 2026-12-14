@@ -215,6 +215,20 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if (
+        "issue.age_rating" in prepared.comicinfo_corrections
+        and change.field == "MetronInfo/AgeRating[1]"
+    ):
+        return change.before == "Unknown" and change.after == "Mature"
+    if "issue.notes" in prepared.comicinfo_corrections and change.field == "ComicInfo/Notes[1]":
+        note = prepared.issue.values.notes
+        bound = prepared.target.binding.metadata.issues[0]
+        if not note or not change.before or not change.after or len(change.after) >= 500:
+            return False
+        expected = (
+            change.before if change.before.startswith(note + " ") else f"{note} {change.before}"
+        )
+        return change.after in (expected, f"{expected} [cv_issue_id:{bound.comicvine_id}]")
     if "issue.description" in prepared.comicinfo_corrections and change.field in {
         "ComicInfo/Summary[1]",
         "MetronInfo/Summary[1]",
@@ -302,6 +316,13 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         return f"Review {fields} in Edit metadata. The existing file was not changed."
     bound = prepared.target.binding.metadata.issues[0]
     expected = bound.values
+    if "issue.age_rating" in prepared.comicinfo_corrections:
+        expected = expected.model_copy(
+            update={
+                "age_rating": prepared.issue.values.age_rating,
+                "content_rating": prepared.issue.values.content_rating,
+            }
+        )
     if (
         "issue.description" in prepared.comicinfo_corrections
         and "description" not in bound.overrides

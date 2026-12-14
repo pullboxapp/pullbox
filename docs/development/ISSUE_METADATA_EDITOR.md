@@ -167,6 +167,12 @@ shows this under **Auto reconciled**. Pullbox preserves the original spelling,
 leaves Age classification unset and does not invent a MetronInfo.xml rating.
 Conflicting labels and protected blanks still need review.
 
+For a verified Metron pair with **Mature 17+** in ComicInfo.xml and **Unknown**
+in MetronInfo.xml, sync can fill an empty, unprotected library rating and
+write **Mature** to MetronInfo.xml. This requires an exact linked GCD Local
+issue and no contrary rating in its catalog or retained Metron or GCD API
+observations. A label such as **Teen Plus** still requires a choice.
+
 When you edit a rating with comic synchronization enabled, the editor shows
 what each XML document will receive. For example, choosing **Teen** for
 **Parental Advisory** writes Teen to both documents without renaming the
@@ -541,8 +547,11 @@ the other XML source, enter explicit pairs, or choose **Clear value**.
 **Notes** is independent of **Summary**. GCD Local and GCD API offer publication
 notes such as on-sale date citations here, not as plot summaries. Selecting a
 note records its source. Saving to the library alone does not change the comic.
-Upgrading does not move old summaries. If you want to move one, choose the
-note and edit the summary separately.
+Upgrading does not move old summaries. During synchronization of a legacy
+ComicInfo-only file, Pullbox can keep the library synopsis and preserve an
+on-sale citation from Summary in both Notes fields when it exactly matches
+the linked GCD Local issue's note. Different notes and protected fields are
+not replaced. The editor lists this decision under **Auto reconciled**.
 
 For example, copying a scan note from ComicInfo
 to MetronInfo does not copy a trailing `[CVDB1234]` marker. Clearing Notes

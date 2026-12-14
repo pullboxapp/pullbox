@@ -77,6 +77,7 @@ async def process_projection(
                 raise ArchiveMetadataRenderError("approval_changed")
             inspect_fields = frozenset(FIELDS) if plan.refresh_paths is not None else plan.fields
             verified = False
+            rating_conflict = False
             while True:
                 try:
                     prepared = await prepare_file_metadata(
@@ -87,8 +88,19 @@ async def process_projection(
                         check_catalog_count=plan.refresh_paths is not None,
                         automatic_pair=pair,
                     )
+                    if rating_conflict and "issue.age_rating" not in prepared.comicinfo_corrections:
+                        raise ArchiveMetadataRenderError("unreconciled_field", "xml.AgeRating")
                     break
                 except ArchiveMetadataRenderError as exc:
+                    # Only a full refresh can check issue-level evidence for a missing rating.
+                    if (
+                        not pair
+                        and plan.refresh_paths is not None
+                        and exc.code == "unreconciled_field"
+                        and exc.field == "xml.AgeRating"
+                    ):
+                        rating_conflict = pair = True
+                        continue
                     if not pair and exc.code == "propagation_pair_required":
                         pair = True
                         continue

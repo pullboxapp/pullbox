@@ -215,8 +215,14 @@ function issueLibraryEditor(id, managed, sync = {}) {
       }
     },
     filledFields() {
-      return this.fields().filter(field => this.drafts[field.key]?.autoFilled)
+      const fills = this.fields().filter(field => this.drafts[field.key]?.autoFilled)
         .map(field => field.label + " from " + this.drafts[field.key].selectionLabel);
+      const repair = this.mode === "file" && this.file?.verified_repair;
+      if (repair === "summary_note" && !this.changes().some(f => ["description", "notes"].includes(f.key)))
+        fills.push("Library Summary kept; on-sale citation preserved in Notes.");
+      if (repair === "mature_rating" && !this.changes().some(f => ["age_rating", "content_rating"].includes(f.key)))
+        fills.push("Mature 17+ from ComicInfo.xml; Mature in MetronInfo.xml.");
+      return fills;
     },
     switchMode(mode) {
       this.mode = mode;

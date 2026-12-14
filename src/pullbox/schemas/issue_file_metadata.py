@@ -80,6 +80,9 @@ class PublisherIdRemoval(BaseModel):
 
 
 class FileMetadataPreview(BaseModel):
+    verified_repair: Literal["summary_note", "mature_rating"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     publisher_id_removal: PublisherIdRemoval | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
