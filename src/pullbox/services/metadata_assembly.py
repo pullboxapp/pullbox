@@ -135,9 +135,15 @@ def assemble_metadata(
         for item in (previous.diagnostics if previous else ())
         if item.startswith("archive:") and archive is None
     }
-    evidence = _identity_map(
-        (*identities, *(previous.observed_identities if previous else ())), kind
-    )
+    evidence = _identity_map(previous.observed_identities if previous else (), kind)
+    for namespace, identity in verified.items():
+        if namespace in evidence and evidence[namespace] != identity:
+            if kind is not MetadataEntityKind.ISSUE:
+                raise MetadataAssemblyError("Exact identities disagree. Review the match.")
+            # A later verified issue link supersedes an old hint, never a current
+            # archive ID or provider claim. Both are checked against this map below.
+            diagnostics.add(f"{namespace}:superseded_issue_observation")
+        evidence[namespace] = identity
     normalized: dict[MetadataSource, tuple[MetadataCandidate, MetadataValues]] = {}
     designations: set[str] = set()
     archive_values = _archive_values(

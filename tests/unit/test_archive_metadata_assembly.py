@@ -266,6 +266,52 @@ def test_foreign_archive_ids_are_observed_not_attached_and_survive_refresh():
     assert later.observed_identities == (METRON,) and later.identities == (CV,)
 
 
+def test_verified_issue_link_supersedes_only_the_old_observation():
+    base = ExternalIdentityRef(Namespace.GCD, Kind.ISSUE, "2819807")
+    variant = ExternalIdentityRef(Namespace.GCD, Kind.ISSUE, "2825506")
+    before = assemble(candidates=[candidate(cross_identities=[variant, METRON])])
+    assert variant in before.observed_identities
+
+    def linked(archive=None, candidates=()):
+        return assemble_metadata(
+            Kind.ISSUE,
+            (CV, base),
+            candidates,
+            [runtime(Source.COMICVINE_API).policy],
+            now=NOW,
+            parent_identities=(PARENT,),
+            previous=before,
+            archive=archive,
+        )
+
+    result = linked(embedded(mi='<IDS><ID source="Grand Comics Database">2819807</ID></IDS>'))
+    assert set(result.identities) == {CV, base}
+    assert result.observed_identities == (METRON,)
+    assert "gcd:superseded_issue_observation" in result.diagnostics
+    assert MetadataSnapshot.model_validate_json(result.model_dump_json()) == result
+    assert variant in before.observed_identities
+    with pytest.raises(EmbeddedIdentityMismatchError) as error:
+        linked(embedded(mi='<IDS><ID source="Grand Comics Database">2825506</ID></IDS>'))
+    assert error.value.embedded == variant and error.value.verified == base
+    with pytest.raises(MetadataAssemblyError, match="Exact identities disagree"):
+        linked(candidates=[candidate(cross_identities=[variant])])
+    with pytest.raises(MetadataAssemblyError, match="previous snapshot"):
+        assemble_metadata(Kind.ISSUE, (CV, variant), (), (), now=NOW, previous=result)
+
+
+@pytest.mark.parametrize("kind", [Kind.SERIES, Kind.STORY_ARC])
+def test_verified_issue_precedence_does_not_change_other_identity_rules(kind):
+    previous = MetadataSnapshot(
+        entity_kind=kind,
+        identities=(),
+        values=MetadataValues(),
+        observed_identities=(ExternalIdentityRef(Namespace.GCD, kind, "10"),),
+    )
+    linked = ExternalIdentityRef(Namespace.GCD, kind, "20")
+    with pytest.raises(MetadataAssemblyError, match="Exact identities disagree"):
+        assemble_metadata(kind, (linked,), (), (), now=NOW, previous=previous)
+
+
 def test_prior_observed_identity_cannot_disappear_or_be_contradicted_on_refresh():
     prior = assemble().model_copy(update={"observed_identities": (METRON,)})
     assert assemble(previous=prior).observed_identities == (METRON,)

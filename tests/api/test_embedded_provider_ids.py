@@ -64,6 +64,61 @@ async def imported(factory, tmp_path):
         yield path, sid, iid, fid
 
 
+async def test_linked_base_issue_opens_despite_a_previous_variant_observation(
+    authenticated_client, sec_db, tmp_path
+):
+    from pullbox.models.metadata_baseline import IssueMetadataBaseline
+    from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        state = plan.target.binding.metadata
+        issue = state.issues[0]
+        prior = MetadataSnapshot(
+            entity_kind=Kind.ISSUE,
+            identities=issue.identities,
+            observed_identities=(ExternalIdentityRef(Namespace.GCD, Kind.ISSUE, "2825506"),),
+            values=MetadataValues(issue_number_text="50-X"),
+        )
+        claim = dict(
+            identity_namespace="gcd", verification_state="verified", evidence_kind="provider_result"
+        )
+        async with sec_db.begin() as session:
+            session.add_all(
+                [
+                    IssueMetadataBaseline(
+                        issue_id=issue.local_id, revision=1, snapshot_json=prior.model_dump_json()
+                    ),
+                    SeriesExternalIdentity(
+                        series_id=state.series.local_id, external_id="234549", **claim
+                    ),
+                    IssueExternalIdentity(issue_id=issue.local_id, external_id="2819807", **claim),
+                ]
+            )
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        url = f"/api/v1/issues/{issue.local_id}"
+        client = authenticated_client
+        links = await client.get(url + "/metadata-links")
+        assert links.status_code == 200, links.text
+        assert {link["external_id"] for link in links.json()["identities"]} == {"42", "2819807"}
+        library = await client.get(url + "/metadata-editor/library")
+        assert library.status_code == 200, library.text
+        preview = await client.post(
+            url + "/metadata-editor/preview",
+            json={"edits": {}, "library_revision": library.json()["revision"]},
+            headers=csrf(client),
+        )
+        assert preview.status_code == 200, preview.text
+        assert not preview.json().get("provider_ids")
+        assert before == (path.read_bytes(), path.stat().st_mtime_ns)
+        async with sec_db() as session:
+            saved = await session.scalar(
+                select(IssueMetadataBaseline).where(
+                    IssueMetadataBaseline.issue_id == issue.local_id
+                )
+            )
+            assert saved.revision == 1 and saved.snapshot_json == prior.model_dump_json()
+
+
 def providers(monkeypatch, case):
     def result(data):
         return MetadataFetch(status=SourceStatus.OK, data=data)

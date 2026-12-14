@@ -57,6 +57,11 @@ New series links require corroborating series and issue cross-references
 to verified Comic Vine records and a unique match in the native catalog.
 An in-progress series synchronization never adds a new parent link.
 
+A verified issue link takes precedence over an older, unverified observation
+from the same provider. Opening the editor does not change the link, saved
+snapshot or file. A different ID in the current comic, a new provider
+response or a previously verified link still requires review.
+
 Compare the issue under its linked series and confirm the provider match
 before correcting a file. Linking alone does not edit the archive. For a
 single conflicting MetronInfo issue ID, **Preview ID correction** shows
