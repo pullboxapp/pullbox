@@ -781,8 +781,8 @@ async def test_refresh_synchronizes_changed_series_fields(
                 SystemConfig(key="metadata_sync_comics", value="true", value_type="bool")
             )
 
-        async def refresh(session, series_id, *, defer_unverified):
-            assert defer_unverified
+        async def refresh(session, series_id, *, defer_unverified, link_metron_ids):
+            assert defer_unverified and link_metron_ids
             series = await session.get(Series, series_id)
             if changed:
                 series.title = "Updated series"
