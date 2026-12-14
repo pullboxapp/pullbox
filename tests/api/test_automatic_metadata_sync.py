@@ -1,6 +1,7 @@
 """Automatic file synchronization must prove existing values before filling gaps."""
 
 from datetime import UTC, date, datetime
+from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
@@ -20,6 +21,7 @@ from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_metadata_sources_api import csrf, policy
 from tests.api.test_series_metadata_propagation import queue as queue
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
+from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
 from tests.unit.test_metadata_source_reads import issue_row
 
 pytest_plugins = ["conftest_security"]
@@ -45,6 +47,124 @@ def refresh(authenticated_client, queue, monkeypatch):
         return (await client.get(f"/api/v1/series/{sid}/metadata-propagation/job")).json()
 
     return run
+
+
+@pytest.mark.parametrize(
+    ("library", "ci", "mi", "expected"),
+    [
+        (None, "GO!Next one.And now...Plus", "GO! Next one. And now... Plus", "MetronInfo.xml"),
+        (None, "A curse...\n\nbut why?", "A curse...but why?", "ComicInfo.xml"),
+        ("His power.NEXT", "His power.NEXT", "His power.\n\nNEXT", "MetronInfo.xml"),
+        (None, "She's here.", "She\u2019s here.", "MetronInfo.xml"),
+        ("My wording.", "His power.NEXT", "His power.\n\nNEXT", None),
+        (None, "His power?NEXT", "His power.\n\nNEXT", None),
+        (None, "Story " * 90 + "End!Next", "Story " * 90 + "End! Last", None),
+    ],
+)
+async def test_summary_sync_preserves_an_existing_text_and_its_paragraphs(
+    sec_db, tmp_path, library, ci, mi, expected
+):
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from pullbox.services.metadata_sync import pair_review_reason
+
+    async with prepared(sec_db, tmp_path) as (path, staged, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        texts = {"ComicInfo.xml": ci, "MetronInfo.xml": mi}
+        with ZipFile(staged.path) as original, ZipFile(path, "w") as archive:
+            archive.writestr("page.jpg", original.read("page.jpg"))
+            for name, summary in texts.items():
+                end = f"</{name[:-4]}>".encode()
+                archive.writestr(
+                    name,
+                    original.read(name).replace(
+                        end, f"<Summary>{summary}</Summary>".encode() + end
+                    ),
+                )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Issue, iid)).description = library
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        original_bytes = path.read_bytes()
+        async with sec_db() as session:
+            editor = await inspect_issue_sync(session, iid)
+            pair = await prepare_file_metadata(
+                session, iid, automatic_pair=True, check_catalog_count=True
+            )
+            conflict = next(c for c in editor.preview.conflicts if c.key == "issue.description")
+            assert conflict.fill_source == expected
+            if not expected:
+                assert pair_review_reason(pair)
+                assert path.read_bytes() == original_bytes
+                return
+            assert pair.issue.values.description == texts[expected]
+            origin = next(o for o in pair.issue.origins if o.field == "description")
+            assert origin.embedded_documents == (expected,) and not origin.user_override
+            assert pair_review_reason(pair) is None, pair.preview.changes
+        await write_file_metadata(
+            sec_db,
+            iid,
+            pair.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            automatic_pair=True,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            for name in texts:
+                assert fromstring(archive.read(name)).findtext("Summary") == texts[expected]
+        async with sec_db() as session:
+            assert (await session.get(Issue, iid)).description == texts[expected]
+            again = await inspect_issue_sync(session, iid)
+            assert again.preview.unchanged and not again.preview.conflicts
+            assert "description" not in again.target.binding.metadata.issues[0].overrides
+
+
+@pytest.mark.parametrize("value", [None, "His power.NEXT"])
+async def test_summary_formatting_does_not_override_a_lock(sec_db, tmp_path, value):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_file_metadata import prepare_file_metadata
+    from pullbox.services.issue_library_editor import library_read, save_issue_library
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<Summary>His power.NEXT</Summary>",
+            mi_extra="<Summary>His power.\n\nNEXT</Summary>",
+        )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            await session.flush()
+            revision = library_read(await issue_editor_state(session, iid)).revision
+            edit = {"source": "custom", "value": value} if value else {"source": "clear"}
+            await save_issue_library(
+                session,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": revision,
+                        "edits": {"description": {**edit, "protect": True}},
+                    }
+                ),
+            )
+        async with sec_db() as session:
+            for view in (
+                await inspect_issue_sync(session, iid),
+                await prepare_file_metadata(session, iid, automatic_pair=True),
+            ):
+                assert any(
+                    c.key == "issue.description" and not c.fill_source
+                    for c in view.preview.conflicts
+                )
 
 
 @pytest.mark.parametrize(

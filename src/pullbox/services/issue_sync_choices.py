@@ -20,6 +20,7 @@ from pullbox.schemas.metadata_snapshot import (
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.metadata_editor_origins import choice_proof
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
+from pullbox.services.summary_sync import summary_source
 
 
 def fill_content_rating(
@@ -144,6 +145,13 @@ def suggest_sync_choices(
                     row.fill_source = (
                         "ComicInfo.xml" if "ComicInfo.xml" in sources else "MetronInfo.xml"
                     )
+            elif key == "description":
+                texts = {o.source: o.value for o in options}
+                source = summary_source(
+                    field.current, texts.get("ComicInfo.xml"), texts.get("MetronInfo.xml")
+                )
+                if source and _validated(key, texts[source]) == texts[source]:
+                    row.fill_source = source
             elif not field.current or any(o.source == "library" for o in row.options):
                 row.combined_value = _combine(
                     key, ([field.current] if field.current else []) + values

@@ -6,6 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from pullbox.database import get_session_factory
+from pullbox.models import Issue
 from pullbox.schemas.metadata_credits import MetadataCredit
 from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
 from tests.e2e.accessibility import assert_no_axe_violations
@@ -265,6 +266,51 @@ def test_gap_fills_and_explicit_combine(authed_page, seeded_server, credit_issue
         assert (path.read_bytes(), path.stat().st_mtime_ns) == original
     finally:
         _run_async_blocking(replace(previous))
+
+
+def test_summary_paragraphs_are_suggested_only_for_the_untouched_file_draft(
+    authed_page, seeded_server, credit_issue
+):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+    factory = get_session_factory()
+    flat, rich = "His power.NEXT", "His power.\n\nNEXT"
+
+    async def set_summary(text):
+        async with factory.begin() as session:
+            row = await session.get(Issue, issue)
+            previous, row.description = row.description, text
+            return previous
+
+    _run_async_blocking(
+        source(
+            factory,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Summary>{flat}</Summary>",
+            mi_extra=f"<Summary>{rich}</Summary>",
+        )
+    )
+    original = path.read_bytes()
+    previous = _run_async_blocking(set_summary(flat))
+    try:
+        page = authed_page
+        page.goto(f"{seeded_server}/issues/{issue}")
+        page.get_by_role("button", name="Edit metadata", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Edit issue metadata")
+        field = dialog.get_by_label("New Summary", exact=True)
+        expect(dialog.get_by_text("Summary from MetronInfo.xml", exact=True)).to_be_visible()
+        expect(field).to_have_value(rich)
+        dialog.get_by_role("button", name="Keep changes in library only").click()
+        expect(field).to_have_value(flat)
+        field.fill("My own summary.")
+        dialog.get_by_role("button", name="Review comic file").click()
+        expect(field).to_have_value("My own summary.")
+        assert path.read_bytes() == original
+    finally:
+        _run_async_blocking(set_summary(previous))
 
 
 def test_unclassified_rating_is_a_file_suggestion_not_a_library_only_edit(

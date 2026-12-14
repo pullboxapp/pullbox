@@ -204,7 +204,10 @@ function issueLibraryEditor(id, managed, sync = {}) {
           if (draft.autoFilled) this.drafts[key] = this.initialDraft(field);
           continue;
         }
-        if (draft.source !== "unchanged" || draft.badNumber || draft.value || field.current) continue;
+        if (draft.source !== "unchanged" || draft.badNumber) continue;
+        // A proven formatting repair can restore an existing, untouched Summary.
+        const summaryRepair = key === "description" && draft.value === field.current;
+        if ((draft.value || field.current) && !summaryRepair) continue;
         const choice = this.choices(field).find(item => item.key === row.fill_source);
         if (!choice?.selection?.proof) continue;
         this.directEditFromSource(field, choice);

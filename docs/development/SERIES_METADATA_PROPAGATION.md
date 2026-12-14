@@ -45,9 +45,11 @@ for a file that needs attention.
   ComicInfo `Count` and MetronInfo `Series/IssueCount` together when the
   saved catalog is complete and verified, both values match a smaller
   count Pullbox previously published, and the managed comic still matches
-  that publication's SHA-256 and identities. Imported counts without that
-  evidence, decreases, and conflicting values require review. No file
-  count changes the library catalog.
+  that publication's SHA-256 and identities. If a legacy import supplied only
+  ComicInfo's count and MetronInfo omits the count, advancing both also requires
+  the original import checksum, the verified import record and exact verified
+  Metron series and issue IDs. A present MetronInfo count cannot use this
+  exception. No file count changes the library catalog.
 - A series refresh can catch up an older `series.json` count when its saved
   series identity, count and provenance match the earlier library snapshot
   in a finalized publication. Other metadata differences and pending file

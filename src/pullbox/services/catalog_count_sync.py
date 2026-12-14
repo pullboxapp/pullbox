@@ -19,6 +19,7 @@ from pullbox.services.archive_metadata_publication import (
     _receipt,
 )
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
+from pullbox.services.archive_series_metadata import verified_metron_pair
 from pullbox.services.legacy_import_count import legacy_import_digest
 from pullbox.services.metadata_catalog_checkpoints import load_catalog_checkpoint
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
@@ -328,7 +329,19 @@ async def inspect_count(
     ):
         return True, None
     if ci < current and paired and ci != mi:
-        return True, None
+        if (
+            mi is not None
+            or files.comicinfo.diagnostics
+            or files.metroninfo.diagnostics
+            or any(d.code != "unmapped_content" for d in archive.diagnostics)
+            or not verified_metron_pair(
+                metadata.series.identities, metadata.issues[0].identities, archive
+            )
+        ):
+            return True, None
+        # Only ComicInfo supplied a count. Require the legacy import receipt,
+        # not an unrelated paired publication or pack receipt.
+        paired = False
     digest = await previous_output(session, target, ci, paired=paired)
     await session.commit()
     if (

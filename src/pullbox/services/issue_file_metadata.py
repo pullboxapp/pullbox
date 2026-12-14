@@ -85,6 +85,7 @@ from pullbox.services.issue_file_metadata_review import (
     verified_comicinfo_corrections,
 )
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
+from pullbox.services.summary_sync import reconcile_summary
 from pullbox.utilities.executors.archive_metadata_staging import stage_cbz_metadata_interruptible
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.job_queue_cancellation import drain_task
@@ -697,6 +698,7 @@ def _for_render(
                 "provider_managed": False,
                 "source": None,
                 "source_updated_at": None,
+                "embedded_documents": (),
             }
         )
         if origin.field in unlocked
@@ -1183,6 +1185,15 @@ def _prepare(
                 corrections = corrections | {"series.publisher"}
             if automatic_pair:
                 series = projected
+                summary = reconcile_summary(
+                    binding.metadata.issues[0],
+                    issue,
+                    archive.comicinfo.issue.description,
+                    archive.metroninfo.issue.description,
+                )
+                if summary is not None:
+                    issue = summary
+                    corrections = corrections | {"issue.description"}
     suggest = bool(
         managed
         and managed.library_revision

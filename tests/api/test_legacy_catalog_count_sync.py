@@ -22,6 +22,7 @@ from pullbox.models.metadata_identity import (
 )
 from pullbox.models.series import IssueCatalogState
 from pullbox.services import issue_file_metadata
+from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.import_file_edit_history import EDIT_KEY
 from pullbox.services.issue_library_editor import issue_editor_state
@@ -39,7 +40,16 @@ pytest_plugins = ["conftest_security"]
 
 @asynccontextmanager
 async def legacy_copy(
-    factory, tmp_path, *, provisional=True, count=1, paired=False, credits="", number="50-X"
+    factory,
+    tmp_path,
+    *,
+    provisional=True,
+    count=1,
+    paired=False,
+    credits="",
+    number="50-X",
+    metron_series=None,
+    metron_ids=True,
 ):
     async with prepared(factory, tmp_path) as (path, _, plan):
         sid = plan.target.binding.metadata.series.local_id
@@ -52,7 +62,15 @@ async def legacy_copy(
                 "ComicInfo.xml",
                 f"<ComicInfo><Number>{number}</Number><Count>{count}</Count>{credits}</ComicInfo>",
             )
-            if paired:
+            if metron_series is not None:
+                ids = '<IDS><ID source="Metron" primary="true">42</ID></IDS>' if metron_ids else ""
+                parent = ' id="12"' if metron_ids else ""
+                archive.writestr(
+                    "MetronInfo.xml",
+                    f"<MetronInfo>{ids}<Series{parent}><Name>Example</Name>{metron_series}"
+                    f"</Series><Number>{number}</Number></MetronInfo>",
+                )
+            elif paired:
                 archive.writestr(
                     "MetronInfo.xml",
                     "<MetronInfo><Series><Name>Example</Name><IssueCount>1</IssueCount>"
@@ -179,6 +197,70 @@ async def legacy_copy(
             snapshot = _with_derived(baseline, "issue_count", 2, datetime.now(UTC))
             await save_metadata_baselines(session, [MetadataBaselineWrite(sid, snapshot)])
         yield path, sid, iid
+
+
+@pytest.mark.parametrize("provisional", [True, False])
+async def test_verified_import_advances_count_when_metron_omits_it(
+    sec_db, tmp_path, refresh, provisional
+):
+    async with legacy_copy(sec_db, tmp_path, provisional=provisional, metron_series="") as (
+        path,
+        sid,
+        iid,
+    ):
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert opened.previous_catalog_count == 1
+            assert not opened.preview.conflicts
+            pair = await issue_file_metadata.prepare_file_metadata(
+                session, iid, check_catalog_count=True, automatic_pair=True
+            )
+            assert pair.previous_catalog_count == 1 and pair.preview.ready
+        assert path.read_bytes() == before
+        report = await refresh(sid)
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("Count") == mi.findtext("Series/IssueCount") == "2"
+            assert mi.findtext("IDS/ID") == "42" and mi.find("Series").get("id") == "12"
+            assert archive.read("page.jpg") == b"page bytes"
+        assert (await refresh(sid))["counts"] == {"current": 1}
+
+
+@pytest.mark.parametrize(
+    "case", ["different", "same", "empty", "unverified", "modified", "partial"]
+)
+async def test_missing_metron_count_requires_exact_import_and_verified_pair(sec_db, tmp_path, case):
+    count = {
+        "different": "<IssueCount>3</IssueCount>",
+        "same": "<IssueCount>1</IssueCount>",
+        "empty": "<IssueCount/>",
+    }.get(case, "")
+    async with legacy_copy(
+        sec_db, tmp_path, metron_series=count, metron_ids=case != "unverified"
+    ) as (path, sid, iid):
+        if case == "modified":
+            info = path.stat()
+            with ZipFile(path) as source:
+                docs = {name: source.read(name) for name in source.namelist()}
+            with ZipFile(path, "w") as output:
+                for name, payload in docs.items():
+                    output.writestr(name, b"page edits" if name == "page.jpg" else payload)
+            assert path.stat().st_size == info.st_size
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        if case == "partial":
+            async with sec_db.begin() as session:
+                (await session.get(Series, sid)).issue_catalog_state = IssueCatalogState.PARTIAL
+        async with sec_db() as session:
+            if case == "empty":
+                with pytest.raises(ArchiveMetadataRenderError, match="invalid_input"):
+                    await inspect_issue_sync(session, iid)
+                return
+            result = await inspect_issue_sync(session, iid)
+            assert result.previous_catalog_count is None
+            assert "series.issue_count" in {c.key for c in result.preview.conflicts}
 
 
 @pytest.mark.parametrize("provisional", [True, False])

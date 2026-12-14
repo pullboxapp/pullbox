@@ -208,17 +208,20 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
         and change.field in COUNT_PATHS
         and (
             change.before == str(previous)
-            or (
-                previous > current
-                and change.field == "MetronInfo/Series[1]/IssueCount[1]"
-                and change.before is None
-            )
+            or (change.field == "MetronInfo/Series[1]/IssueCount[1]" and change.before is None)
         )
         and change.after == str(current)
     )
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if "issue.description" in prepared.comicinfo_corrections and change.field in {
+        "ComicInfo/Summary[1]",
+        "MetronInfo/Summary[1]",
+    }:
+        # The complete texts were compared before preview truncation, and the
+        # renderer verified the chosen Summary in both output documents.
+        return change.before is not None and change.after is not None
     if (
         "issue.cover_date" in prepared.comicinfo_corrections
         and change.document == "MetronInfo.xml"
@@ -298,10 +301,16 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
         )
         return f"Review {fields} in Edit metadata. The existing file was not changed."
     bound = prepared.target.binding.metadata.issues[0]
+    expected = bound.values
+    if (
+        "issue.description" in prepared.comicinfo_corrections
+        and "description" not in bound.overrides
+    ):
+        expected = expected.model_copy(update={"description": prepared.issue.values.description})
     safe_corrections = (
         bool(preview.changes)
         and all(safe_sync_correction(prepared, change) for change in preview.changes)
-        and prepared.issue.values == bound.values
+        and prepared.issue.values == expected
     )
     if (
         not preview.ready
@@ -312,7 +321,7 @@ def pair_review_reason(prepared: PreparedFileMetadata) -> str | None:
     ):
         return "Review the comic's embedded metadata before synchronization."
     for key in LIBRARY_ISSUE_FIELDS:
-        previous = getattr(bound.values, key)
+        previous = getattr(expected, key)
         if previous != getattr(prepared.issue.values, key) and (
             previous not in (None, "", ()) or key in bound.overrides
         ):

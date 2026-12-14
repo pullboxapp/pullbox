@@ -399,8 +399,14 @@ For an issue linked to ComicVine and a second verified provider, opening the
 issue does not fill a blank description from ComicVine. Use **Refresh metadata**
 to apply the saved core provider order. Refresh changes the library, not the
 comic. GCD issue summaries are plain text in the editor and both XML documents:
-an ampersand stays an ampersand and literal markup stays text. A previously
-written summary that differs still requires review.
+an ampersand stays an ampersand and literal markup stays text.
+
+**Auto reconciled** can restore a missing sentence space or paragraph break
+or use curly apostrophes inside words when the two embedded summaries otherwise
+match. The library Summary must be unlocked and either blank or an exact match
+for one copy. Pullbox takes one complete text, never a blend. A different word,
+moved paragraph break or changed sentence punctuation still requires review.
+Switching to library-only editing leaves these suggestions out.
 
 If a linked provider is unavailable, another verified source can still fill a
 blank field. Refresh reports the source that failed and what to check. A saved

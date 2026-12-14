@@ -28,7 +28,7 @@ from pullbox.services.archive_metadata_rendering import (
     _identities,
     _validated_pair,
 )
-from pullbox.services.archive_series_metadata import file_series_values
+from pullbox.services.archive_series_metadata import file_series_values, verified_metron_pair
 
 FIELDS = {
     "title": "Series name",
@@ -119,12 +119,12 @@ def render_series_propagation(
         previous = archive.comicinfo.series.issue_count
         current = series.values.issue_count
         other = archive.metroninfo.series.issue_count
-        if (
-            not previous
-            or not current
-            or (previous <= current and other != previous)
-            or (previous > current and other is not None)
-        ):
+        if not previous or not current:
+            raise ArchiveMetadataRenderError("catalog_count_review")
+        if previous < current and other is None:
+            if not verified_metron_pair(series.identities, issue.identities, archive):
+                raise ArchiveMetadataRenderError("catalog_count_review")
+        elif other != (previous if previous <= current else None):
             raise ArchiveMetadataRenderError("catalog_count_review")
     if any(item.code != "unmapped_content" for item in archive.diagnostics):
         raise ArchiveMetadataRenderError("invalid_input")

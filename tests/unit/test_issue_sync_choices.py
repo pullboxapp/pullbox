@@ -52,6 +52,40 @@ def test_only_proven_empty_unprotected_fields_are_suggested(key, value):
 
 
 @pytest.mark.parametrize(
+    ("flat", "rich"),
+    [
+        ("GO!Next one.And now...Plus", "GO! Next one. And now... Plus"),
+        ("A curse...but why?", "A curse...\n\nbut why?"),
+        ("His power.THE NEXT", "His power.\n\nTHE NEXT"),
+        ("D'Vana says she's here.", "D\u2019Vana says she\u2019s here."),
+    ],
+)
+def test_summary_spacing_or_apostrophes_copy_one_complete_document(flat, rich):
+    assert suggest("description", flat, rich).fill_source == "MetronInfo.xml"
+    assert suggest("description", rich, flat).fill_source == "ComicInfo.xml"
+    for options in ({"protected": True}, {"verified": False}, {"current": "Different text"}):
+        assert suggest("description", flat, rich, **options).fill_source is None
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("His power.THE NEXT", "His power? THE NEXT"),
+        ("His power.THE NEXT", "His power.\n\nthe next"),
+        ("His power. THE NEXT", "His power.\n\nTHE NEXT"),
+        ("One.\n\nTwo.Three.", "One.Two.\n\nThree."),
+        ("The re-print.", "The reprint."),
+        ("Part 2.5", "Part 2. 5"),
+        ("U.S.A.", "U. S. A."),
+        ("example.com", "example. com"),
+        ("Go!'Now'", "Go!\u2019Now\u2019"),
+    ],
+)
+def test_summary_conflicts_do_not_guess_at_words_punctuation_or_layout(left, right):
+    assert suggest("description", left, right).fill_source is None
+
+
+@pytest.mark.parametrize(
     ("key", "left", "right"),
     [
         ("description", "First\n\nSecond", "First Second"),
