@@ -22,8 +22,13 @@ from pullbox.schemas.issue_file_metadata import (
 from pullbox.schemas.metadata_issue_arcs import ARC_LIST, IssueArcEntry
 from pullbox.schemas.metadata_issue_prices import PRICE_LIST, IssuePriceEntry
 from pullbox.schemas.metadata_issue_universes import UNIVERSE_LIST, IssueUniverseEntry
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS
-from pullbox.schemas.metadata_snapshot import ContentRating, SharedAgeRating, paired_rating
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, selectable_labels
+from pullbox.schemas.metadata_snapshot import (
+    ContentRating,
+    MetadataSnapshot,
+    SharedAgeRating,
+    paired_rating,
+)
 
 _SCHEMA_HINT = "{http://www.w3.org/2001/XMLSchema-instance}noNamespaceSchemaLocation"
 _CI_FIELDS = frozenset(
@@ -391,10 +396,45 @@ SHARED_FIELD_LABELS = {
     "StoryArcNumber": "story-arc positions",
 }
 _LIST_FIELDS = tuple(LABEL_XML_PATHS.values())
+_NON_GENRE_FIELDS = tuple(pair for pair in _LIST_FIELDS if pair != LABEL_XML_PATHS["genres"])
 _SCALAR_FIELDS = (("Imprint", "Publisher/Imprint"), ("AgeRating", "AgeRating"))
 _AGE_RATINGS = frozenset(
     {"Unknown", "Everyone", "Teen", "Teen Plus", "Mature", "Explicit", "Adult"}
 )
+
+
+def _shared_lists(
+    ci: ET.Element, mi: ET.Element, genre_context: MetadataSnapshot | None
+) -> tuple[tuple[str, str], ...]:
+    """Keep equivalent native genre lists intact, including Metron resource IDs."""
+    if genre_context is None or any(
+        o.field == "genres" and o.user_override for o in genre_context.origins
+    ):
+        return _LIST_FIELDS
+    raw = ci.findtext("Genre")
+    nodes = mi.findall("Genres/Genre")
+    if not raw or not nodes or len(ci.findall("Genre")) != 1 or len(mi.findall("Genres")) != 1:
+        return _LIST_FIELDS
+    left = tuple(part.strip() for part in raw.split(","))
+    right = tuple((node.text or "").strip() for node in nodes)
+    if left == right:
+        return _LIST_FIELDS
+
+    def names(labels: tuple[str, ...]) -> set[str]:
+        return {"Super-Hero" if name == "Superhero" else name for name in labels}
+
+    expected = names(right)
+    ids = [node.attrib["id"] for node in nodes if "id" in node.attrib]
+    if len(set(ids)) != len(ids):
+        return _LIST_FIELDS
+    for labels in (left, right, genre_context.values.genres or right):
+        if (
+            not selectable_labels(labels)
+            or len(labels) != len(expected)
+            or names(labels) != expected
+        ):
+            return _LIST_FIELDS
+    return _NON_GENRE_FIELDS
 
 
 def comicinfo_only_rating(ci: ET.Element, mi: ET.Element) -> ContentRating | None:
@@ -426,6 +466,7 @@ def review_preserved_fields(
     editor: bool = False,
     content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
+    genre_context: MetadataSnapshot | None = None,
 ) -> list[FileMetadataConflict]:
     ci, mi = preserved_roots(files, allow_price_review=editor)
     return review_preserved_roots(
@@ -435,6 +476,7 @@ def review_preserved_fields(
         editor=editor,
         content_rating=content_rating,
         approved_rating=approved_rating,
+        genre_context=genre_context,
     )
 
 
@@ -610,6 +652,7 @@ def review_preserved_roots(
     editor: bool = False,
     content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
+    genre_context: MetadataSnapshot | None = None,
 ) -> list[FileMetadataConflict]:
     if content_rating is None:
         _normalize_rating(ci, mi)
@@ -647,7 +690,7 @@ def review_preserved_roots(
         )
         return selected
 
-    for field, path in _LIST_FIELDS:
+    for field, path in _shared_lists(ci, mi, genre_context):
         left = _parts(ci.findtext(field))
         right = tuple((n.text or "").strip() for n in mi.findall(path))
         if any(not value or "," in value for value in right):
@@ -758,14 +801,20 @@ def coordinate_preserved_fields(
     *,
     content_rating: ContentRating | None = None,
     approved_rating: SharedAgeRating | None = None,
+    genre_context: MetadataSnapshot | None = None,
 ) -> None:
     """Build shared values from agreeing existing evidence, never attach identities."""
     for conflict in review_preserved_roots(
-        ci, mi, choices or {}, content_rating=content_rating, approved_rating=approved_rating
+        ci,
+        mi,
+        choices or {},
+        content_rating=content_rating,
+        approved_rating=approved_rating,
+        genre_context=genre_context,
     ):
         if conflict.selected is None:
             raise ArchiveMetadataRenderError("unreconciled_field", conflict.key.split(".")[1])
-    for ci_tag, mi_path in _LIST_FIELDS:
+    for ci_tag, mi_path in _shared_lists(ci, mi, genre_context):
         left = _parts(ci.findtext(ci_tag))
         right = tuple((node.text or "").strip() for node in mi.findall(mi_path))
         if any(not value or "," in value for value in right):

@@ -125,6 +125,132 @@ async def test_summary_sync_preserves_an_existing_text_and_its_paragraphs(
             assert "description" not in again.target.binding.metadata.issues[0].overrides
 
 
+@pytest.mark.parametrize(
+    ("comicinfo", "metron"),
+    [
+        ("Superhero", [("Super-Hero", "10")]),
+        ("Horror,Humor,Superhero", [("Horror", "5"), ("Humor", "6"), ("Super-Hero", "10")]),
+        ("Horror,Crime", [("Crime", "13"), ("Horror", "5")]),
+    ],
+)
+async def test_equivalent_genres_keep_both_native_lists_during_issue_sync(
+    sec_db, tmp_path, comicinfo, metron
+):
+    from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
+    from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+    from pullbox.services.issue_metadata_editor import issue_library_revision
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        nodes = "".join(f'<Genre id="{ref}">{name}</Genre>' for name, ref in metron)
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Genre>{comicinfo}</Genre>",
+            mi_extra=f"<Genres>{nodes}</Genres>",
+        )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            auto = await prepare_file_metadata(session, iid, automatic_pair=True)
+            for result in (opened, auto):
+                assert result.preview.ready, result.preview.conflicts
+                assert not any("Genre" in c.field for c in result.preview.changes)
+            strict = await prepare_file_metadata(session, iid)
+            assert any(c.key == "xml.Genre" for c in strict.preview.conflicts)
+            draft = ManagedIssueReview.model_validate(
+                dict(
+                    library_revision=issue_library_revision(opened.target.binding.metadata),
+                    file_revision=opened.preview.editor_file_revision,
+                    edits={"title": dict(source="custom", value="A new title", protect=False)},
+                )
+            )
+            reviewed = await prepare_file_metadata(session, iid, editor=draft)
+            assert reviewed.preview.ready and not reviewed.preview.conflicts
+        assert path.read_bytes() == before
+        await write_file_metadata(
+            sec_db,
+            iid,
+            reviewed.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            editor=draft,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            left = fromstring(archive.read("ComicInfo.xml"))
+            right = fromstring(archive.read("MetronInfo.xml"))
+            assert left.findtext("Title") == "A new title"
+            assert left.findtext("Genre") == comicinfo
+            assert [(n.text, n.get("id")) for n in right.findall("Genres/Genre")] == metron
+        async with sec_db() as session:
+            again = await inspect_issue_sync(session, iid)
+            assert again.preview.unchanged and not again.preview.conflicts
+            assert not again.target.binding.metadata.issues[0].values.genres
+            series = await prepare_file_metadata(
+                session, iid, propagation_fields=frozenset({"title"})
+            )
+            assert series.preview.ready and not any(
+                "Genre" in c.field for c in series.preview.changes
+            )
+
+
+@pytest.mark.parametrize(
+    ("ci", "mi", "saved"),
+    [
+        ("Crime, Horror", ("Crime",), None),
+        ("Horror,Crime", ("Crime", "Horror", "Horror"), None),
+        ("Superhero,Super-Hero", ("Super-Hero",), None),
+        ("Super Hero", ("Super-Hero",), None),
+        ("Horror,,Crime", ("Crime", "Horror"), None),
+        ("Superhero", ("Super-Hero",), {"source": "clear", "protect": True}),
+        ("Superhero", ("Super-Hero",), {"source": "custom", "value": "Mystery", "protect": False}),
+    ],
+)
+async def test_unsafe_genre_comparisons_still_require_review(sec_db, tmp_path, ci, mi, saved):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_library_editor import library_read, save_issue_library
+    from tests.integration.metadata_identity.test_issue_tag_editor import source
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        nodes = "".join(f"<Genre>{name}</Genre>" for name in mi)
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra=f"<Genre>{ci}</Genre>",
+            mi_extra=f"<Genres>{nodes}</Genres>",
+        )
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            if saved:
+                revision = library_read(await issue_editor_state(session, iid)).revision
+                await save_issue_library(
+                    session,
+                    iid,
+                    IssueMetadataEditorReview.model_validate(
+                        {"library_revision": revision, "edits": {"genres": saved}}
+                    ),
+                )
+        before = path.read_bytes()
+        async with sec_db() as session:
+            opened = await inspect_issue_sync(session, iid)
+            assert not opened.preview.ready
+            assert any(c.key == "xml.Genre" and not c.fill_source for c in opened.preview.conflicts)
+        assert path.read_bytes() == before
+
+
 async def test_duplicate_characters_fill_once_in_source_order(sec_db, tmp_path):
     from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
     from pullbox.services.metadata_sync import pair_review_reason

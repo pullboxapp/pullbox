@@ -425,6 +425,7 @@ class PreparedFileMetadata:
     verified_series_title: str | None = None
     title_from_import: bool = False
     equivalent_standard_format: bool = False
+    preserve_genre_variants: bool = False
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
 
@@ -791,6 +792,7 @@ def review_metadata_pair(
     editor: IssueMetadataEditorReview | None,
     *,
     managed_editor: bool = False,
+    preserve_genre_variants: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
     corrections: frozenset[str] = frozenset(),
@@ -885,6 +887,7 @@ def review_metadata_pair(
         ci,
         mi,
         shared_choices,
+        genre_context=issue if preserve_genre_variants else None,
         editor=editor is not None,
         content_rating=issue.values.content_rating,
         approved_rating=issue.values.age_rating,
@@ -949,6 +952,7 @@ def review_metadata_pair(
             previous_series=metadata.series.baseline,
             previous_issue=metadata.issues[0].baseline,
             shared_choices=shared_choices,
+            preserve_genre_variants=preserve_genre_variants,
             reviewed_xml_fields=reviewed_xml_fields,
             publisher_id_removal=publisher_id_removal,
         )
@@ -1254,6 +1258,10 @@ def _prepare(
         and not isinstance(managed, RefreshedIssueReview)
     )
     roots = preserved_roots(files, allow_price_review=editor is not None)
+    preserve_genre_variants = not converts and (
+        automatic_pair
+        or bool(managed and managed.library_revision and "genres" not in managed.edits)
+    )
     fill_gaps = not converts and (suggest or (automatic_pair and editor is None))
     repeated: dict[str, tuple[str, ...]] = {}
     if fill_gaps:
@@ -1277,6 +1285,7 @@ def _prepare(
             choices,
             editor,
             managed_editor=True,
+            preserve_genre_variants=preserve_genre_variants,
             publisher_id_removal=removal,
             corrections=corrections,
             fill_rating=fill_gaps,
@@ -1449,6 +1458,7 @@ def _prepare(
         shared_choices=shared_choices,
         effective_editor=effective,
         equivalent_standard_format=normalize_format,
+        preserve_genre_variants=preserve_genre_variants,
         comicinfo_corrections=corrections,
         equivalent_alias_changes=equivalent_alias_changes,
     )
@@ -1581,6 +1591,7 @@ async def write_file_metadata(
             cancellation_check=check_control,
             progress_callback=progress,
             shared_choices=prepared.shared_choices,
+            preserve_genre_variants=prepared.preserve_genre_variants,
             reviewed_xml_fields=repair_fields(prepared.comicinfo_corrections)
             | (editor.reviewed_xml_fields if editor else frozenset()),
             legacy_artist_projection=prepared.legacy_artist_projection,
@@ -1595,6 +1606,7 @@ async def write_file_metadata(
                 staged,
                 series,
                 issue,
+                preserve_genre_variants=prepared.preserve_genre_variants,
                 propagation_fields=propagation_fields,
                 previous_catalog_count=prepared.previous_catalog_count,
                 legacy_artist_projection=prepared.legacy_artist_projection,

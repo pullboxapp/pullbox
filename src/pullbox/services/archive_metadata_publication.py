@@ -218,6 +218,7 @@ async def prepare_archive_publication(
     previous_catalog_count: int | None = None,
     legacy_artist_projection: bool = False,
     identity_only: bool = False,
+    preserve_genre_variants: bool = False,
 ) -> ArchivePublicationPlan:
     """Hash verified evidence outside DB sessions; change only the private stage mode."""
     return await _file_work(
@@ -231,6 +232,7 @@ async def prepare_archive_publication(
             previous_catalog_count,
             legacy_artist_projection,
             identity_only,
+            preserve_genre_variants,
         )
     )
 
@@ -245,6 +247,7 @@ def _prepare(
     previous_catalog_count: int | None = None,
     legacy_artist_projection: bool = False,
     identity_only: bool = False,
+    preserve_genre_variants: bool = False,
 ) -> ArchivePublicationPlan:
     _check_cancelled(stop)
     bound = target.binding.metadata
@@ -278,7 +281,11 @@ def _prepare(
             pair = render_archive_metadata(series, issue, original, identity_only=True)
         else:
             pair = render_archive_metadata(
-                series, issue, files, propagation_fields=propagation_fields
+                series,
+                issue,
+                files,
+                propagation_fields=propagation_fields,
+                preserve_genre_variants=preserve_genre_variants,
             )
         if pair.comicinfo != files.comicinfo.payload or pair.metroninfo != files.metroninfo.payload:
             raise ArchivePublicationError("snapshot_disagrees")

@@ -329,6 +329,13 @@ For compatible credits, genres and tags, **Combine** previews the merged
 value and is never preselected. Choose it explicitly or edit the field
 below. A combined value is an edit, not a claim that one provider supplied it.
 
+When syncing managed comics, the same genres in a different order do not
+need review. Pullbox also recognizes **Superhero** and **Super-Hero** as
+the same genre. It keeps each XML list's spelling, order and Metron IDs
+rather than merging the lists or picking one as the library value. This
+does not override locked fields, accept duplicate genres, or resolve
+different sets of genres. Explicit changes to Genres still use the editor.
+
 When only ComicInfo.xml lists characters and the library field is empty and
 unprotected, Pullbox can keep the first occurrence of each exactly repeated
 name in source order. Different capitalization, invalid entries or existing

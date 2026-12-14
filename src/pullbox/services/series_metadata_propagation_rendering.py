@@ -137,6 +137,7 @@ def render_series_propagation(
     conflicts = review_preserved_fields(
         files,
         {},
+        genre_context=issue,
         content_rating=issue.values.content_rating,
         approved_rating=issue.values.age_rating,
     )

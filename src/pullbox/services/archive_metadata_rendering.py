@@ -104,6 +104,7 @@ def render_archive_metadata(
     previous_issue: MetadataSnapshot | None = None,
     replace_managed: bool = False,
     shared_choices: SharedXmlChoices | None = None,
+    preserve_genre_variants: bool = False,
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
     identity_only: bool = False,
@@ -358,6 +359,7 @@ def render_archive_metadata(
         ci,
         mi,
         shared_choices,
+        genre_context=issue if preserve_genre_variants else None,
         content_rating=issue.values.content_rating,
         approved_rating=rating,
     )
