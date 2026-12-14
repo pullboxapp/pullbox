@@ -525,7 +525,7 @@ async def prepare_file_metadata(
 
             if (
                 kind != "cbz"
-                or files.comicinfo.entry_count != 2
+                or files.comicinfo.entry_count not in (1, 2)
                 or automatic_pair
                 or choices
                 or propagation_fields is not None
@@ -608,6 +608,26 @@ async def prepare_file_metadata(
                 reviewing_stories=editor is not None
                 and "story_titles" in editor.reviewed_xml_fields,
             )
+            if (
+                interactive_review
+                and kind == "cbz"
+                and not automatic_pair
+                and not choices
+                and isinstance(editor, ManagedIssueReview)
+                and not isinstance(editor, RefreshedIssueReview)
+                and not editor.comicinfo_merge
+                and any(
+                    item.code == "ambiguous_field" and item.locator == "Writer"
+                    for item in archive.comicinfo.diagnostics
+                )
+            ):
+                from pullbox.services.issue_comicinfo_copies import review_copies
+
+                result = await asyncio.to_thread(review_copies, target, files, editor, limit)
+                await asyncio.to_thread(target.check_unchanged)
+                if isinstance(result, PreparedFileMetadata):
+                    return result
+                raise ArchiveMetadataRenderError("approval_changed")
             if managed and not isinstance(editor, RefreshedIssueReview):
                 from pullbox.services.publisher_id_review import verified_publisher_change
 

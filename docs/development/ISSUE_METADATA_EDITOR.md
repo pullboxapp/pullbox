@@ -41,6 +41,15 @@ paths, conflicting identifiers, unsupported structures and changes since
 preview block consolidation. Automatic refresh, imports and recovery
 do not choose between copies.
 
+**Compare writer credits** appears when a managed CBZ has two plain writer
+lists in one ComicInfo.xml, including the older lowercase writer tag.
+Choose **First list**, **Second list**, or **Combine**. Combine keeps the
+first occurrence of each exact name in file order. It does not infer aliases.
+Select **Continue to editor** to correct **Creator credits** or resolve
+other differences. Applying the final preview consolidates the lists and
+syncs MetronInfo.xml. Neither automatic sync nor a library-only save chooses
+a list or changes the file. Changing either list invalidates the review.
+
 **Review provider IDs** appears when an otherwise identifiable managed CBZ
 contains unverified provider IDs. Issue refresh can verify individual links
 independently, but an unresolved ID still blocks automatic file changes.

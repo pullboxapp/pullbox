@@ -201,6 +201,16 @@ function issueLibraryEditor(id, managed, sync = {}) {
           || this.file?.rating_confirmation || this.preview?.rating_confirmation || this.error);
     },
     comparingCopies() { return this.mode === "file" && !!this.file?.comicinfo_copies; },
+    comparingWriters() {
+      const comparison = this.copyPreview?.comicinfo_copies;
+      return !!comparison && !comparison.nested_path;
+    },
+    copySources() {
+      return this.comparingWriters() ? ["first", "second", "combine"] : ["root", "nested"];
+    },
+    copySourceLabel(source) {
+      return {first: "First list", second: "Second list", combine: "Combine", root: "Root", nested: "Nested"}[source];
+    },
     copyLabel(key) {
       return ({LanguageISO: "Language", Web: "Web link", PageCount: "Page count", Number: "Issue number",
         Count: "Issue count", ScanInformation: "Scan information", CoverArtist: "Cover artist"})[key] || key;

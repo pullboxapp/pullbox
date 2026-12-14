@@ -1,4 +1,4 @@
-"""Explicit two-document review for a managed issue. Never pick a document by ZIP order."""
+"""Review competing ComicInfo documents or writer lists without choosing by position."""
 
 from __future__ import annotations
 
@@ -13,13 +13,16 @@ from pullbox.core.archive_metadata import (
     MetadataFile,
     read_open_metadata_members,
 )
-from pullbox.core.comicinfo_text import comicinfo_text_ids
+from pullbox.core.archive_metadata_fields import normalize_comicinfo_aliases, plain_comicinfo_field
+from pullbox.core.comicinfo_text import comicinfo_text_ids, descriptive_text
 from pullbox.core.file_safety import FileSafetyError
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
+from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.schemas.issue_file_metadata import (
     ComicInfoCopies,
     ComicInfoDifference,
+    ComicInfoWriterLists,
     FileMetadataPreview,
 )
 from pullbox.services.archive_metadata_preservation import (
@@ -73,6 +76,61 @@ def _checked_root(
     return root
 
 
+def _review_writer_lists(
+    member: ZipInfo,
+    files: ArchiveMetadataFiles,
+    series: MetadataSnapshot,
+    issue: MetadataSnapshot,
+    merge: ComicInfoMerge | None,
+) -> ComicInfoCopies | ArchiveMetadataFiles:
+    payload = files.comicinfo.payload
+    if not payload or files.comicinfo.diagnostics:
+        raise ArchiveMetadataRenderError("invalid_input", "ComicInfo")
+    signature = hashlib.sha256(b"ComicInfo.Writer")
+    for data in (member.filename.encode(), payload, files.metroninfo.payload or b""):
+        signature.update(hashlib.sha256(data).digest())
+    digest = signature.hexdigest()
+    if merge and merge.digest != digest:
+        raise ArchiveMetadataRenderError("approval_changed")
+    try:
+        root = parse_metadata_xml(payload, root_name="ComicInfo", preserve_misc=True)
+    except MetadataXmlError as exc:
+        raise ArchiveMetadataRenderError("invalid_input", "ComicInfo") from exc
+    _verify_text_ids(root, series, issue)
+    normalize_comicinfo_aliases(root)
+    writers = root.findall("Writer")
+    if len(writers) != 2 or not all(plain_comicinfo_field(node) for node in writers):
+        raise ArchiveMetadataRenderError("unsupported_content", "Writer")
+    first, second = writers
+    left, right = (first.text or "").strip(), (second.text or "").strip()
+    names = dict.fromkeys(name.strip() for text in (left, right) for name in text.split(","))
+    if "" in names:
+        raise ArchiveMetadataRenderError("invalid_input", "Writer")
+    options = {"first": left, "second": right, "combine": ", ".join(names)}
+    root.remove(second)
+    # Validate every alternative, including identities in the list that won't be kept.
+    candidates = {}
+    for key, text in options.items():
+        try:
+            first.text = descriptive_text(text, limit=4096)
+        except ValueError as exc:
+            raise ArchiveMetadataRenderError("invalid_input", "Writer") from exc
+        candidate = replace(
+            files, comicinfo=MetadataFile("ComicInfo.xml", 1, ET.tostring(root, encoding="utf-8"))
+        )
+        _checked_root(candidate, series, issue)
+        candidates[key] = candidate
+    if merge is None:
+        return ComicInfoCopies(
+            digest=digest,
+            additions=[],
+            conflicts=[ComicInfoWriterLists(first=left, second=right, combine=options["combine"])],
+        )
+    if set(merge.choices) != {"Writer"} or merge.choices["Writer"] not in candidates:
+        raise ArchiveMetadataRenderError("invalid_choice")
+    return candidates[merge.choices["Writer"]]
+
+
 def reconcile_comicinfo_copies(
     entries: Sequence[ZipInfo],
     open_member: Callable[[ZipInfo], AbstractContextManager[IO[bytes]]],
@@ -95,7 +153,11 @@ def reconcile_comicinfo_copies(
         ):
             raise ArchiveMetadataRenderError("comicinfo_layout")
         docs[location] = entry
-    if set(docs) != {"root", "nested"} or files.metroninfo.entry_count > 1:
+    if files.metroninfo.entry_count > 1:
+        raise ArchiveMetadataRenderError("comicinfo_layout")
+    if len(docs) == files.comicinfo.entry_count == 1:
+        return _review_writer_lists(next(iter(docs.values())), files, series, issue, merge)
+    if set(docs) != {"root", "nested"}:
         raise ArchiveMetadataRenderError("comicinfo_layout")
 
     signature = hashlib.sha256()
@@ -144,7 +206,9 @@ def reconcile_comicinfo_copies(
             additions=additions,
             conflicts=conflicts,
         )
-    if set(merge.choices) != {row.field for row in conflicts}:
+    if set(merge.choices) != {row.field for row in conflicts} or not set(
+        merge.choices.values()
+    ) <= {"root", "nested"}:
         raise ArchiveMetadataRenderError("invalid_choice")
     _verify_text_ids(root, series, issue)
     payload = ET.tostring(root, encoding="utf-8")

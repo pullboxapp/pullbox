@@ -388,13 +388,14 @@ class IssueMetadataEditorReview(BaseModel):
 
 
 class ComicInfoMerge(BaseModel):
-    """Only source selectors travel in the job. Both XML payloads come from the CBZ."""
+    """Only source selectors travel in the job. The original XML comes from the CBZ."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
-    choices: dict[Annotated[str, Field(pattern=r"^[A-Za-z]{1,40}$")], Literal["root", "nested"]] = (
-        Field(max_length=48)
-    )
+    choices: dict[
+        Annotated[str, Field(pattern=r"^[A-Za-z]{1,40}$")],
+        Literal["root", "nested", "first", "second", "combine"],
+    ] = Field(max_length=48)
 
 
 class ManagedIssueReview(IssueMetadataEditorReview):
@@ -431,7 +432,7 @@ class ManagedIssueReview(IssueMetadataEditorReview):
             or isinstance(self, RefreshedIssueReview)
             or ((self.edits or self.sync_file or self.series_choices) and not self.file_revision)
         ):
-            raise ValueError("Review both ComicInfo documents before editing this comic.")
+            raise ValueError("Review the conflicting ComicInfo values before editing this comic.")
         if self.confirmed_publisher_id and "series.publisher" not in self.series_choices:
             raise ValueError("Choose the publisher before confirming a publisher ID removal.")
         if self.correct_provider_id and (

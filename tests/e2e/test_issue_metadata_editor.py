@@ -88,6 +88,85 @@ def test_review_both_comicinfo_copies_before_editing(authed_page, seeded_server,
     assert not errors, "\n".join(errors)
 
 
+def test_compare_writer_lists_requires_explicit_choice_and_allows_manual_edits(
+    authed_page, seeded_server
+):
+    page = authed_page
+    errors, previews, writes = [], [], []
+    page.on("pageerror", lambda error: errors.append(error.stack or str(error)))
+    page.set_viewport_size({"width": 390, "height": 800})
+
+    def preview(route):
+        body = route.request.post_data_json
+        previews.append(body)
+        data = dict(
+            file_id=1,
+            file_name="Issue.cbz",
+            changes=[],
+            review_key="a" * 64,
+            unchanged=False,
+            editor_fields=[],
+            conflicts=[],
+            ready=False,
+        )
+        if "comicinfo_merge" not in body:
+            data["comicinfo_copies"] = dict(
+                digest="c" * 64,
+                nested_path=None,
+                additions=[],
+                conflicts=[
+                    dict(
+                        field="Writer",
+                        first="Alex, Sam",
+                        second="Sam, Lee",
+                        combine="Alex, Sam, Lee",
+                    )
+                ],
+            )
+        else:
+            data.update(
+                ready=True,
+                editor_file_revision="b" * 64,
+                editor_changed=True,
+                editor_direct_save=False,
+            )
+        route.fulfill(json=data)
+
+    page.route("**/issues/1/metadata-editor/preview", preview)
+
+    def reject_write(route):
+        writes.append(route.request)
+        route.abort()
+
+    page.route("**/issues/1/metadata-editor/write", reject_write)
+    page.goto(f"{seeded_server}/issues/1")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    compare = dialog.get_by_role("group", name="Compare writer credits")
+    expect(compare).to_be_visible()
+    expect(compare.get_by_role("radio", name="First list Alex, Sam")).to_be_visible()
+    expect(compare.get_by_role("radio", name="Second list Sam, Lee")).to_be_visible()
+    proceed = dialog.get_by_role("button", name="Continue to editor")
+    expect(proceed).to_be_disabled()
+    combine = compare.get_by_role("radio", name="Combine Alex, Sam, Lee")
+    combine.check()
+    proceed.click()
+    dialog.get_by_role("button", name="Compare writers again").click()
+    expect(combine).to_be_checked()
+    proceed.click()
+    dialog.get_by_label("New Creator credits", exact=True).fill("Alex | Writer\nLee | Writer")
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(
+        dialog.get_by_text("One Writer field will replace both lists.", exact=False)
+    ).to_be_visible()
+    expect(dialog.get_by_text("The nested copy will be removed", exact=False)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Apply selected changes")).to_be_enabled()
+    assert previews[-1]["comicinfo_merge"] == dict(digest="c" * 64, choices={"Writer": "combine"})
+    assert previews[-1]["edits"]["credits"]["value"] == "Alex | Writer\nLee | Writer"
+    assert not writes
+    assert not errors, "\n".join(errors)
+
+
 def test_additional_fields_share_one_editor_and_keep_drafts_until_discard(
     authed_page, seeded_server
 ):

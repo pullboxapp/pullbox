@@ -94,11 +94,18 @@ class ComicInfoDifference(BaseModel):
     nested: str
 
 
+class ComicInfoWriterLists(BaseModel):
+    field: Literal["Writer"] = "Writer"
+    first: str
+    second: str
+    combine: str
+
+
 class ComicInfoCopies(BaseModel):
     digest: str
-    nested_path: str
+    nested_path: str | None = None
     additions: list[str]
-    conflicts: list[ComicInfoDifference]
+    conflicts: list[ComicInfoDifference] | list[ComicInfoWriterLists]
 
 
 class FileMetadataPreview(BaseModel):
