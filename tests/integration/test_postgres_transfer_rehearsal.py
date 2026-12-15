@@ -285,7 +285,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "b17089ad0123"
+        assert report["upgrade"]["revision"] == "c28190be1234"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

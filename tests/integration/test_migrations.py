@@ -1249,6 +1249,54 @@ def test_issue_contents_additive_and_downgrade_guard(alembic_cfg):
         engine.dispose()
 
 
+def test_series_volume_columns_backfill_without_changing_snapshots(alembic_cfg):
+    cfg, url = alembic_cfg
+    previous = "b17089ad0123"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    payload = json.dumps(
+        {
+            "values": {"volume": "02", "volume_count": 7, "language": "fr"},
+            "origins": [{"field": "volume", "user_override": True}],
+        }
+    )
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="volumes")
+            parent = db.scalar(text("SELECT series_id FROM issues WHERE id=:id"), {"id": issue})
+            _seed_reader_state_owner(db, slug="unattributed")
+            db.execute(
+                text(
+                    "INSERT INTO series_metadata_baselines(series_id,revision,snapshot_json) "
+                    "VALUES(:parent,4,:payload)"
+                ),
+                {"parent": parent, "payload": payload},
+            )
+        command.upgrade(cfg, "head")
+        assert {"volume", "volume_count", "language"} <= {
+            column["name"] for column in inspect(engine).get_columns("series")
+        }
+        with engine.begin() as db:
+            assert db.execute(
+                text("SELECT volume,volume_count,language,issue_count FROM series ORDER BY id")
+            ).all() == [("02", 7, "fr", 1), (None, None, None, 1)]
+            assert db.execute(
+                text("SELECT revision,snapshot_json FROM series_metadata_baselines")
+            ).one() == (4, payload)
+            assert db.execute(text("PRAGMA foreign_key_check")).all() == []
+            db.execute(text("UPDATE series SET language='de' WHERE id!=:id"), {"id": parent})
+        with pytest.raises(RuntimeError, match="series publication"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("UPDATE series SET language=NULL WHERE id!=:id"), {"id": parent})
+        command.downgrade(cfg, previous)
+        assert "volume" not in {c["name"] for c in inspect(engine).get_columns("series")}
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT snapshot_json FROM series_metadata_baselines")) == payload
+    finally:
+        engine.dispose()
+
+
 def test_series_labels_upgrade_does_not_infer_from_issue_or_unaccepted_facts(alembic_cfg):
     cfg, url = alembic_cfg
     previous = "u40f123c3456"
@@ -3742,7 +3790,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["b17089ad0123"]
+        assert script.get_heads() == ["c28190be1234"]
+        assert script.get_revision("c28190be1234").down_revision == "b17089ad0123"
         assert script.get_revision("b17089ad0123").down_revision == "a06f789c9012"
         assert script.get_revision("a06f789c9012").down_revision == "z95e678b8901"
         assert script.get_revision("z95e678b8901").down_revision == "y84d567a7890"

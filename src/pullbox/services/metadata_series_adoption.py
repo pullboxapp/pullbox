@@ -721,6 +721,9 @@ async def persist_adoption_series_baseline(
     session: AsyncSession, series: Series, snapshot: MetadataSnapshot
 ) -> MetadataSnapshot:
     """Record Add's inferred defaults, not invented provider data or user edits."""
+    series.volume = snapshot.values.volume
+    series.volume_count = snapshot.values.volume_count
+    series.language = snapshot.values.language
     values = snapshot.values.model_dump()
     origins = {origin.field: origin for origin in snapshot.origins}
     now = datetime.now(UTC)

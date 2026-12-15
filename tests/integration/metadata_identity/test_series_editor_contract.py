@@ -144,6 +144,7 @@ async def test_one_choice_per_series_file_for_each_editor_field(managed_series):
 
 
 async def test_series_labels_keep_gcd_provenance_only_for_the_selected_list(managed_series):
+    from pullbox.core.metadata_identity_state import IdentityVerificationState
     from pullbox.schemas.metadata_sources import ComparisonSource, SourceStatus
     from pullbox.services.metadata_editor_origins import sign_comparison
 
@@ -154,7 +155,14 @@ async def test_series_labels_keep_gcd_provenance_only_for_the_selected_list(mana
         status=SourceStatus.OK,
         values={"keywords": "New York, NY\nNoir"},
     )
-    sign_comparison(source, MetadataEntityKind.SERIES, series_id, "30")
+    async with factory() as session:
+        state = await read_series_refresh_state(session, series_id)
+    links = tuple(
+        (ref.namespace, ref.external_id, revision)
+        for ref, verification, revision in state.series.claims
+        if verification is IdentityVerificationState.VERIFIED
+    )
+    sign_comparison(source, MetadataEntityKind.SERIES, series_id, "30", series_links=links)
 
     def selection(value):
         return SeriesMetadataEditorReview.model_validate(
@@ -170,7 +178,7 @@ async def test_series_labels_keep_gcd_provenance_only_for_the_selected_list(mana
             }
         )
 
-    with pytest.raises(ValueError, match="no longer matches"):
+    with pytest.raises(ValueError, match="provider links or selected value changed"):
         await save(factory, series_id, selection("Noir"))
     await save(factory, series_id, selection(source.values["keywords"]))
     async with factory() as db:
@@ -468,6 +476,37 @@ async def test_publication_titles_can_be_restored_from_a_verified_sidecar(manage
     assert (comic.read_bytes(), comic.stat().st_mtime_ns) == original
 
 
+async def test_series_volume_and_language_columns_round_trip_and_clear(managed_series):
+    from sqlalchemy import select
+
+    factory, series_id, _, folder, comic = managed_series
+    original = comic.read_bytes(), comic.stat().st_mtime_ns
+    facts = {"volume": "02", "volume_count": 7, "language": "fr"}
+    for clear in (False, True):
+        edits = {
+            key: {"action": "clear"} if clear else {"action": "set", "value": value}
+            for key, value in facts.items()
+        }
+        await save(
+            factory,
+            series_id,
+            SeriesMetadataEditorReview.model_validate({"mode": "library_only", "edits": edits}),
+        )
+        async with factory() as session:
+            expected = (None, None, None) if clear else ("02", 7, "fr")
+            row = await session.execute(
+                select(Series.volume, Series.volume_count, Series.language).where(
+                    Series.id == series_id
+                )
+            )
+            assert tuple(row.one()) == expected
+            state = (await read_series_refresh_state(session, series_id)).series
+            assert tuple(getattr(state.values, field) for field in facts) == expected
+            assert {o.field for o in state.baseline.origins if o.user_override} >= facts.keys()
+    assert not (folder / "series.json").exists()
+    assert (comic.read_bytes(), comic.stat().st_mtime_ns) == original
+
+
 async def test_total_volumes_is_a_series_correction_not_an_issue_count(managed_series):
     factory, series_id, _, folder, comic = managed_series
     sidecar = folder / "series.json"
@@ -493,6 +532,7 @@ async def test_total_volumes_is_a_series_correction_not_an_issue_count(managed_s
             reopened = await prepare_series_editor(session, series_id, SeriesMetadataEditorReview())
             current = next(f for f in reopened.preview.editor_fields if f.key == field.key)
             assert current.current == ("" if expected is None else str(expected))
+            assert (await session.get(Series, series_id)).volume_count == expected
             assert current.overridden
         data = json.loads(sidecar.read_bytes())
         assert data["VolumeCount"] == data["volume_count"] == expected

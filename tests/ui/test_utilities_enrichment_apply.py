@@ -41,6 +41,29 @@ async def submit(client, form):
     return await client.post(APPLY, data=form, headers={"X-CSRF-Token": csrf})
 
 
+async def test_enrichment_persists_series_volume_and_language_columns(
+    authenticated_client, sec_db, monkeypatch
+):
+    sid = await seed(sec_db)
+    original = ComicVineLocalSource.series
+
+    async def publication(self, identifier, **kwargs):
+        result = await original(self, identifier, **kwargs)
+        result.data.volume = "IV"
+        result.data.language = "fr"
+        return result
+
+    monkeypatch.setattr(ComicVineLocalSource, "series", publication)
+    data = await preview(authenticated_client, sid, groups="publication")
+    response = await submit(authenticated_client, data)
+    assert "Filled 2 missing values" in response.text
+    async with sec_db() as db:
+        series = await db.get(Series, sid)
+        assert (series.volume, series.language, series.volume_count) == ("IV", "fr", None)
+        baseline = await load_metadata_baseline(db, MetadataEntityKind.SERIES, sid)
+        assert (baseline.snapshot.values.volume, baseline.snapshot.values.language) == ("IV", "fr")
+
+
 @pytest.mark.parametrize("change", [None, "pages,credits", "all", "omit"])
 async def test_field_groups_page_confirmation_cannot_expand_even_to_an_empty_group(
     authenticated_client, sec_db, change

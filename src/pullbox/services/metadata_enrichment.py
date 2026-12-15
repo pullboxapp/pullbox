@@ -791,7 +791,10 @@ async def _fill_series(
         series.year_start = values.year_start
     if "year_end" in fields:
         series.year_end = values.year_end
-    # Volume and language live in the canonical metadata baseline.
+    if "volume" in fields:
+        series.volume = values.volume
+    if "language" in fields:
+        series.language = values.language
     series.updated_at = datetime.now(UTC)
 
 

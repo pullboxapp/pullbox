@@ -326,6 +326,15 @@ previously accepted MetronInfo corrections. Exact Metron issue details can offer
 legacy numbering, use this value for matching or sorting, or copy the ComicInfo
 crossover position. The existing issue number and file paths remain unchanged.
 
+### Series volume, total volumes and language
+
+The library stores the accepted volume label, total volumes and language on
+`series`. Upgrade copies the exact values from existing Series snapshots,
+without reading issue files, inferring a total from the issue count, or
+assigning a source. Missing fields stay null. Locks and provenance remain in
+the snapshot. Enrichment can still fill only missing volume and language
+values, not total volumes. This does not change file synchronization rules.
+
 ### M2 collection title and manga volume
 
 Migration `a4c56789ef01` projects accepted MetronInfo labels into nullable

@@ -156,8 +156,8 @@ fresh preview with remaining changes enables **Write series.json** again.
 | Genres | One per line, without commas. Manual or verified `series.json` values. |
 | Keywords | One per line, including any commas. Also offers complete lists from linked GCD series details. |
 | Archive format | Publication format, distinct from Pullbox's internal series type |
-| Volume and language | Canonical baseline and sidecar; no member comic propagation |
-| Total volumes | Positive number of volumes, not the volume number or catalog issue count. Saving updates only the chosen library/sidecar destinations. |
+| Volume and language | Stored in `series.volume` and `series.language` as text. The baseline retains provenance and protection, including locked blanks. |
+| Total volumes | Positive integer in `series.volume_count`, independent of the volume label and catalog issue count. Saving updates only the chosen library/sidecar destinations. |
 | Alternate publication titles | Ordered title/language pairs (for example, `Le Port` / `fr`). Save to the library only or also to the verified Pullbox snapshot in `series.json`. Reordering, clearing or restoring these titles does not change matching aliases, provider identities or comic files. |
 | Issue count | Protected catalog value; editing metadata cannot create catalog rows |
 | Provider IDs and cover artwork | Protected; use validated provider linking or artwork workflow |

@@ -111,7 +111,7 @@ async def test_refresh_fills_confirmed_series_gaps_and_records_passive_origin(id
             == "Release publisher"
         )
         baseline = await load_metadata_baseline(session, MetadataEntityKind.SERIES, series_id)
-        assert baseline.snapshot.values.volume == "2"
+        assert result.volume == baseline.snapshot.values.volume == "2"
         for field in ("publisher", "year_start", "volume"):
             origin = next(item for item in baseline.snapshot.origins if item.field == field)
             assert origin.source is None and not origin.user_override

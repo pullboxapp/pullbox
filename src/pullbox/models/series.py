@@ -124,6 +124,9 @@ class Series(Base, IdentityMixin, TimestampMixin):
     year_end: Mapped[int | None] = mapped_column(Integer)
     year_start_uncertain: Mapped[bool | None] = mapped_column(Boolean)
     year_end_uncertain: Mapped[bool | None] = mapped_column(Boolean)
+    volume: Mapped[str | None] = mapped_column(String(100))
+    volume_count: Mapped[int | None] = mapped_column(Integer)
+    language: Mapped[str | None] = mapped_column(String(100))
     imprint_id: Mapped[int | None] = mapped_column(
         ForeignKey("imprints.id", ondelete="SET NULL"), index=True
     )

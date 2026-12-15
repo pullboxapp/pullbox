@@ -36,6 +36,9 @@ async def apply_series_metadata_values(
         series.imprint_id = None
     series.year_start_uncertain = values.year_start_uncertain
     series.year_end_uncertain = values.year_end_uncertain
+    series.volume = values.volume
+    series.volume_count = values.volume_count
+    series.language = values.language
     series.country = values.country
     series.publication_frequency = values.publication_frequency
     series.color = values.color

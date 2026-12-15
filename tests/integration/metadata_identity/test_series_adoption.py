@@ -98,12 +98,17 @@ async def test_new_add_returns_canonical_snapshots_matching_persisted_metadata(i
     _, factory, _ = identity_probe_db
     data = bundle()
     data.series.description = "Canonical description"
+    data.series.volume = "02"
+    data.series.language = "fr"
     data.issues[0].cover_date = date(2026, 9, 28)
     async with factory.begin() as session:
         result = await adopt_source_series_bundle(session, data)
         snapshot = getattr(result, "snapshot", None)
         assert isinstance(snapshot, MetadataSnapshot)
         assert snapshot.values.title == result.series.title
+        assert result.series.volume == snapshot.values.volume == "02"
+        assert result.series.language == snapshot.values.language == "fr"
+        assert result.series.volume_count is None
         assert snapshot.values.description == result.series.description
         assert snapshot.identities == (ExternalIdentityRef(Namespace.METRON, Kind.SERIES, "42"),)
         snapshots = result.issue_snapshots
