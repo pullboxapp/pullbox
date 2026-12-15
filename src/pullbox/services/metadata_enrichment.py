@@ -17,7 +17,12 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot
-from pullbox.schemas.metadata_sources import ProviderIssueRead, ProviderSeriesRead, SourceStatus
+from pullbox.schemas.metadata_sources import (
+    ProviderIssueRead,
+    ProviderSeriesRead,
+    SourceCapability,
+    SourceStatus,
+)
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
@@ -66,12 +71,20 @@ class Proposal:
 
 
 @dataclass(frozen=True)
+class LinkOption:
+    source: MetadataSource
+    label: str
+    issue_id: int | None
+
+
+@dataclass(frozen=True)
 class RecordPreview:
     label: str
     proposals: tuple[Proposal, ...] = ()
     notice: str = ""
     write: MetadataBaselineWrite | None = None
     unnumbered: bool = False
+    link_options: tuple[LinkOption, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -199,6 +212,35 @@ def _proposals(
     return changes
 
 
+def _link_options(
+    reader: MetadataSourceRegistry,
+    record: RefreshEntityState,
+    parent: RefreshEntityState | None,
+    remaining: frozenset[str],
+) -> tuple[LinkOption, ...]:
+    """Offer the existing picker, never guess a match or replace an existing claim."""
+    if not remaining:
+        return ()
+    claimed = {ref.namespace for ref, _, _ in record.claims}
+    capabilities: tuple[SourceCapability, ...]
+    if parent:
+        eligible = {ref.namespace for ref in parent.identities}
+        capabilities = (SourceCapability.ISSUE_LIST, SourceCapability.ISSUE_DETAILS)
+    else:
+        eligible = {source.identity_namespace for source in _LOCAL}
+        if any(ref.namespace in eligible for ref in record.identities):
+            return ()
+        capabilities = (SourceCapability.SERIES_SEARCH,)
+    return tuple(
+        LinkOption(source, SOURCE_LABELS[source], record.local_id if parent else None)
+        for source in reader.ordered_sources(sources=tuple(_LOCAL))
+        if source.identity_namespace in eligible
+        and source.identity_namespace not in claimed
+        and (source is MetadataSource.GCD_LOCAL or remaining != {"content_rating"})
+        and all(reader.source_availability(source, cap) is None for cap in capabilities)
+    )
+
+
 async def _preview_record(
     reader: MetadataSourceRegistry,
     record: RefreshEntityState,
@@ -215,16 +257,15 @@ async def _preview_record(
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
-    if not links:
-        return RecordPreview(
-            label,
-            notice="No verified provider link."
-            if not parent
-            else "No verified issue and series link from the same provider.",
-        )
     if not any(source.identity_namespace in links for source in _LOCAL):
+        if links:
+            notice = "No local catalog link. Online providers were not queried."
+        elif parent:
+            notice = "No verified issue and series link from the same provider."
+        else:
+            notice = "No verified provider link."
         return RecordPreview(
-            label, notice="No local catalog link. Online providers were not queried."
+            label, notice=notice, link_options=_link_options(reader, record, parent, missing)
         )
     try:
         fetched = await fetch_metadata_snapshot(
@@ -267,6 +308,7 @@ async def _preview_record(
         " ".join(notices),
         _fill_snapshot(record, fetched.snapshot, changes) if changes else None,
         any(isinstance(c, ProviderIssueRead) and is_gcd_unnumbered(c) for c in fetched.candidates),
+        _link_options(reader, record, parent, missing.difference(p.key for p in changes)),
     )
 
 

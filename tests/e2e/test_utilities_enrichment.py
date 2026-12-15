@@ -13,12 +13,13 @@ from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.sources import ComicVineLocalSource
 from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
+from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.pages.utilities import UtilitiesPage
 
 pytestmark = pytest.mark.e2e
 
 
-async def _seed(browser: str) -> str:
+async def _seed(browser: str, *, linked: bool = True) -> tuple[str, int, int]:
     async with get_session_factory().begin() as session:
         series = Series(title=f"Example & Friends {browser}", sort_title="Example", year_start=2009)
         session.add(series)
@@ -31,22 +32,96 @@ async def _seed(browser: str) -> str:
             verification_state=IdentityVerificationState.VERIFIED,
             evidence_kind=IdentityEvidenceKind.PROVIDER_RESULT,
         )
-        session.add_all(
-            [
-                SeriesExternalIdentity(
-                    series_id=series.id, external_id=str(4000 + series.id), **verified
-                ),
+        session.add(
+            SeriesExternalIdentity(
+                series_id=series.id, external_id=str(4000 + series.id), **verified
+            )
+        )
+        if linked:
+            session.add(
                 IssueExternalIdentity(
                     issue_id=issue.id, external_id=str(5000 + issue.id), **verified
-                ),
-            ]
-        )
+                )
+            )
+        return str(4000 + series.id), series.id, issue.id
 
-        return str(4000 + series.id)
+
+def test_review_link_opens_local_picker_without_starting_a_search(
+    authed_page, seeded_server, monkeypatch
+):
+    async def no_series(self, identifier, *, validator=None):
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
+
+    monkeypatch.setattr(ComicVineLocalSource, "series", no_series)
+    _, sid, iid = seeded_server.run_on_server(_seed("Link review", linked=False))
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}")
+    action = page.get_by_role("link", name="Review ComicVine Local for #1")
+    expect(action).to_be_visible()
+    for link in (action, page.get_by_role("link", name="Preview again")):
+        assert link.evaluate("el => el.getBoundingClientRect().height") >= 32
+    assert_no_axe_violations(page, name="enrichment-link-review", include=["#enrichment"])
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    requests = []
+
+    def record_post(request):
+        if request.method == "POST":
+            requests.append(request.url)
+
+    page.context.on("request", record_post)
+    with page.expect_popup() as opened:
+        action.click()
+    detail = opened.value
+    try:
+        dialog = detail.get_by_role("dialog", name="Link issue metadata provider")
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_label("Provider", exact=True)).to_contain_text("ComicVine Local")
+        expect(dialog.get_by_role("button", name="Browse provider issues")).to_be_enabled()
+        expect(detail).to_have_url(f"{seeded_server}/issues/{iid}")
+        assert not any("/metadata-links/" in url for url in requests)
+        detail.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+        detail.reload()
+        expect(detail.get_by_role("button", name="Link provider", exact=True)).to_be_enabled()
+        expect(dialog).to_be_hidden()
+    finally:
+        page.context.remove_listener("request", record_post)
+        detail.close()
+    expect(action).to_be_visible()
+
+
+def test_review_series_link_and_stale_issue_link(authed_page, seeded_server, browser_name):
+    async def unlinked_series():
+        async with get_session_factory().begin() as db:
+            series = Series(title="Review parent", sort_title="Review parent")
+            db.add(series)
+            await db.flush()
+            return series.id
+
+    page = authed_page
+    sid = seeded_server.run_on_server(unlinked_series())
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}")
+    with page.expect_popup() as opened:
+        page.get_by_role("link", name="Review ComicVine Local for Series").click()
+    detail = opened.value
+    try:
+        dialog = detail.get_by_role("dialog", name="Link metadata provider", exact=True)
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_label("Series title", exact=True)).to_have_value("Review parent")
+        expect(dialog.get_by_label("Provider", exact=True)).to_contain_text("ComicVine Local")
+    finally:
+        detail.close()
+
+    _, _, issue_id = seeded_server.run_on_server(_seed("Stale link " + browser_name))
+    page.goto(f"{seeded_server}/issues/{issue_id}#link-provider=comicvine_local")
+    card = page.get_by_test_id("issue-metadata-links")
+    expect(card.get_by_role("alert")).to_contain_text("already linked or no longer available")
+    expect(page.get_by_role("dialog", name="Link issue metadata provider")).to_be_hidden()
 
 
 def test_preview_selected_series(authed_page, seeded_server, browser_name, monkeypatch):
-    parent = seeded_server.run_on_server(_seed(browser_name))
+    parent, _, _ = seeded_server.run_on_server(_seed(browser_name))
     release = threading.Event()
 
     async def fetch_series(self, identifier, *, validator=None):
@@ -103,7 +178,7 @@ def test_preview_selected_series(authed_page, seeded_server, browser_name, monke
 
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):
     name = f"Whole {browser_name}"
-    parent = seeded_server.run_on_server(_seed(name))
+    parent, _, _ = seeded_server.run_on_server(_seed(name))
     release = threading.Event()
 
     async def fetch_series(self, identifier, *, validator=None):

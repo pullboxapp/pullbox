@@ -33,6 +33,30 @@
   </div>
 </div>
 {% endif %}
+{% set reviews = records|selectattr("link_options", "defined")|selectattr("link_options")|list %}
+{% if reviews and not applied %}
+  <details class="text-sm" {% if not has_proposals %}open{% endif %}>
+    <summary class="cursor-pointer font-medium">Review provider links ({{ reviews|length }})</summary>
+    <p class="mt-2 text-pb-text-sec">These records have missing values. Review a provider in a new tab to look for a match. Apply does not create links. After linking, preview again.</p>
+    <ul class="mt-2 divide-y divide-pb-border">
+      {% for record in reviews %}
+        <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+          <span class="font-medium">{{ record.label }}</span>
+          <div class="flex flex-wrap gap-2">
+            {% for option in record.link_options %}
+              <a class="btn-ghost btn-sm" target="_blank" rel="noopener" hx-boost="false"
+                 href="{{ '/issues/' ~ option.issue_id if option.issue_id else '/series/' ~ series_id }}#link-provider={{ option.source }}"
+                 aria-label="Review {{ option.label }} for {{ record.label }} (opens in a new tab)">Review {{ option.label }}</a>
+            {% endfor %}
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+    {% if preview is defined and preview %}
+      <a class="btn-ghost btn-sm mt-2" href="{{ selected }}&amp;page={{ page }}">Preview again</a>
+    {% endif %}
+  </details>
+{% endif %}
 {% set notes = records|selectattr("notice")|list %}
 {% if notes %}
   <details class="text-sm" {% if not has_proposals %}open{% endif %}>

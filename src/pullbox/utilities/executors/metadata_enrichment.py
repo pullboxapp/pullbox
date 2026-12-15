@@ -92,6 +92,8 @@ class EnrichmentExecutor(JobExecutor):
             notice=record.notice,
             fingerprint=fingerprint,
         )
+        if not applying and record.link_options:
+            result["link_options"] = [asdict(option) for option in record.link_options]
         return _VerifiedItem(
             item_id,
             ItemResult.COMPLETED if record.proposals else ItemResult.SKIPPED,

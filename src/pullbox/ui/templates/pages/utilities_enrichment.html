@@ -31,7 +31,7 @@
     {% if error %}
       {% call inline_alert(tone="warning", icon="warning") %}
         <p role="alert">{{ error }}</p>
-        {% if series_id %}<a class="btn-secondary btn-sm mt-2" href="{{ selected }}&amp;page={{ page }}">Preview again</a>{% endif %}
+        {% if series_id %}<a class="btn-ghost btn-sm mt-2" href="{{ selected }}&amp;page={{ page }}">Preview again</a>{% endif %}
       {% endcall %}
     {% endif %}
     {% if matches %}
@@ -44,7 +44,7 @@
               <p class="text-sm text-pb-text-dim">{{ match.publisher or "Unknown publisher" }} &middot; Series #{{ match.id }} &middot; {{ match.issue_total }} issue{{ '' if match.issue_total == 1 else 's' }}</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <a class="btn-secondary btn-sm" href="{{ search }}&amp;series_id={{ match.id }}"
+              <a class="btn-ghost btn-sm" href="{{ search }}&amp;series_id={{ match.id }}"
                  aria-label="Preview {{ match.title }} ({{ match.year_start or 'unknown year' }}), series {{ match.id }} by page">Preview by page</a>
               <form method="post" action="{{ url }}/whole" hx-post="{{ url }}/whole"
                     hx-disabled-elt="find button" hx-boost="false">
@@ -78,7 +78,7 @@
     {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="section-title-plain">{{ preview.title }}{% if preview.year %} ({{ preview.year }}){% endif %}</h2>
-        {% if query %}<a href="{{ search }}" class="btn-secondary btn-sm">Change series</a>{% endif %}
+        {% if query %}<a href="{{ search }}" class="btn-ghost btn-sm">Change series</a>{% endif %}
       </div>
       {% if applied %}
       <p role="status" class="text-sm text-pb-success">
@@ -112,9 +112,9 @@
   {% if not error and (page > 1 or has_next) %}
     <nav aria-label="Pages" class="flex items-center justify-end gap-3"
          {% if preview %}hx-boost="true" hx-target="#enrichment" hx-select="#enrichment" hx-swap="outerHTML show:top" hx-indicator="#enrich-loading" hx-sync="#enrichment:drop"{% endif %}>
-      {% if page > 1 %}<a class="btn-secondary btn-sm" href="{{ selected }}&amp;page={{ page - 1 }}">Previous</a>{% endif %}
+      {% if page > 1 %}<a class="btn-ghost btn-sm" href="{{ selected }}&amp;page={{ page - 1 }}">Previous</a>{% endif %}
       <span class="text-sm text-pb-text-dim">Page {{ page }}</span>
-      {% if has_next %}<a class="btn-secondary btn-sm" href="{{ selected }}&amp;page={{ page + 1 }}">Next</a>{% endif %}
+      {% if has_next %}<a class="btn-ghost btn-sm" href="{{ selected }}&amp;page={{ page + 1 }}">Next</a>{% endif %}
     </nav>
   {% endif %}
   <div class="fixed inset-0 z-50 pointer-events-none">

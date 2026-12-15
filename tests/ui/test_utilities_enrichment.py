@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from pullbox.core.metadata_identity import (
     IdentityEvidenceKind,
@@ -148,6 +148,90 @@ async def test_search_only_reads_the_library_and_requires_a_selection(
     assert f"series_id={sid}" in results.text
     assert "No series found" in (await authenticated_client.get(URL, params={"q": "%"})).text
     assert catalog == []
+
+
+async def test_review_links_for_missing_issue_only_under_verified_local_parent(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db, 2)
+    async with sec_db.begin() as db:
+        missing = Issue(series_id=sid, issue_number=3, issue_number_text="3")
+        db.add(missing)
+        await db.flush()
+        db.add(
+            IssueExternalIdentity(
+                issue_id=missing.id,
+                external_id="903",
+                **{**LINK, "identity_namespace": IdentityNamespace.METRON},
+            )
+        )
+    page = await authenticated_client.get(URL, params={"series_id": sid})
+    assert page.status_code == 200
+    assert "Review provider links" in page.text
+    assert f'href="/issues/{missing.id}#link-provider=comicvine_local"' in page.text
+    # #1 is verified, #2 has a stale claim, and no remote lookup is needed for #3.
+    assert page.text.count("#link-provider=") == 1
+    assert catalog == [("series", "42"), ("issue", "101")]
+    async with sec_db.begin() as db:
+        assert len((await db.scalars(select(IssueExternalIdentity))).all()) == 3
+        db.add(MetadataSourceConfig(source="comicvine_local", enabled=False, priority=1))
+    disabled = await authenticated_client.get(URL, params={"series_id": sid})
+    assert "Review provider links" not in disabled.text
+
+
+async def test_unlinked_series_offers_one_series_review_not_guesses_for_issues(
+    authenticated_client, sec_db, catalog
+):
+    async with sec_db.begin() as db:
+        series = Series(title="No parent", sort_title="No parent")
+        db.add(series)
+        await db.flush()
+        db.add_all([Issue(series_id=series.id, issue_number=n) for n in (1, 2)])
+    page = await authenticated_client.get(URL, params={"series_id": series.id})
+    assert f'href="/series/{series.id}#link-provider=comicvine_local"' in page.text
+    assert page.text.count("#link-provider=") == 1
+    assert 'name="preview_token"' not in page.text
+    assert catalog == []
+
+
+async def test_missing_gcd_link_alongside_eligible_cv_values_preserves_proposals_and_locks(
+    authenticated_client, sec_db, catalog, monkeypatch
+):
+    sid = await seed(sec_db, 5)
+    path = "/catalog/gcd.db"
+    monkeypatch.setattr(
+        "pullbox.services.gcd_local_activation.active_snapshot",
+        AsyncMock(return_value=SimpleNamespace(path=path)),
+    )
+    monkeypatch.setattr(
+        GcdLocalSource,
+        "series",
+        AsyncMock(return_value=MetadataFetch(status=SourceStatus.NOT_FOUND)),
+    )
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("An absent link cannot trigger a catalog match")
+
+    monkeypatch.setattr(GcdLocalSource, "issue", forbidden)
+    monkeypatch.setattr(GcdLocalSource, "issues", forbidden)
+    async with sec_db.begin() as db:
+        db.add(
+            SeriesExternalIdentity(
+                series_id=sid,
+                external_id="500",
+                **{**LINK, "identity_namespace": IdentityNamespace.GCD},
+            )
+        )
+        db.add(
+            MetadataSourceConfig(
+                source="gcd_local", enabled=True, priority=1, settings={"database_path": path}
+            )
+        )
+        ids = list(await db.scalars(select(Issue.id).order_by(Issue.issue_number)))
+    page = await authenticated_client.get(URL, params={"series_id": sid})
+    assert "Catalog summary" in page.text and 'name="preview_token"' in page.text
+    assert f'href="/issues/{ids[0]}#link-provider=gcd_local"' in page.text
+    assert f'href="/issues/{ids[4]}#link-provider=' not in page.text
 
 
 async def test_preview_only_proposes_verified_missing_fields_and_does_not_write(

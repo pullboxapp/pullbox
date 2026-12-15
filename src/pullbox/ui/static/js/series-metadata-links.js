@@ -116,7 +116,21 @@ function metadataEntityLinks(kind, localId) {
     results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
     origins: [], canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
-    init: function () { this.load(); },
+    init: async function () {
+      await this.load();
+      if (this.disposed || this.linksUnavailable || this.loading || this.open ||
+          location.pathname !== "/" + kind + "/" + localId) return;
+      const review = /^#link-provider=(comicvine_local|gcd_local)$/.exec(location.hash);
+      if (!review) return;
+      history.replaceState(history.state, "", location.pathname + location.search);
+      if (!this.sources.some(item => item.source === review[1])) {
+        this.error = "This provider is already linked or no longer available. Preview again to check the remaining links.";
+        this.$refs.linkProvider.focus();
+        return;
+      }
+      this.source = review[1];
+      this.openLink();
+    },
     destroy: function () { this.disposed = true; this.generation += 1; },
     request: async function (url, body) {
       var response = await fetch(url, body === undefined ? { cache: "no-store" } : {

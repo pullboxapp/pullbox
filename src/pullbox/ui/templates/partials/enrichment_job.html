@@ -5,7 +5,7 @@
   <form method="post" action="{{ path }}/{{ action }}" hx-post="{{ path }}/{{ action }}"
         hx-sync="#enrichment-job:replace" hx-target="#enrich-message" hx-disabled-elt="find button">
     {% if action == "apply" %}<input type="hidden" name="preview_token" value="{{ preview_token }}">{% endif %}
-    <button class="{{ 'btn-primary' if primary else 'btn-secondary' }} btn-sm" type="submit">{{ label }}</button>
+    <button class="{{ 'btn-primary' if primary else 'btn-ghost' }} btn-sm" type="submit">{{ label }}</button>
   </form>
 {% endmacro %}
 <div id="enrichment-job" class="space-y-4"
@@ -52,9 +52,9 @@
       {% endwith %}
       {% if page > 1 or has_next %}
         <nav class="flex flex-wrap items-center justify-end gap-2" aria-label="Review pages">
-          {% if page > 1 %}<a class="btn-secondary btn-sm" href="{{ path }}?page={{ page-1 }}">Previous</a>{% endif %}
+          {% if page > 1 %}<a class="btn-ghost btn-sm" href="{{ path }}?page={{ page-1 }}">Previous</a>{% endif %}
           <span class="text-sm">Page {{ page }}</span>
-          {% if has_next %}<a class="btn-secondary btn-sm" href="{{ path }}?page={{ page+1 }}">Next</a>{% endif %}
+          {% if has_next %}<a class="btn-ghost btn-sm" href="{{ path }}?page={{ page+1 }}">Next</a>{% endif %}
         </nav>
       {% endif %}
       {% if preview_token %}
@@ -63,7 +63,7 @@
       <div class="flex flex-wrap justify-end gap-2">
         <form method="post" action="{{ base }}/whole" hx-post="{{ base }}/whole" hx-disabled-elt="find button" hx-target="#enrich-message">
           <input type="hidden" name="series_id" value="{{ series_id }}">
-          <button class="btn-secondary btn-sm" type="submit">Preview again</button>
+          <button class="btn-ghost btn-sm" type="submit">Preview again</button>
         </form>
         {% if applied_id %}
           <a class="btn-primary btn-sm" href="{{ base }}/jobs/{{ applied_id }}">View Apply run</a>

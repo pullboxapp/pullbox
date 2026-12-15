@@ -61,6 +61,28 @@ async def test_whole_offer_is_separate_from_page_apply(authenticated_client, sec
         assert await session.scalar(select(UtilityJob)) is None
 
 
+async def test_whole_preview_keeps_link_review_separate_from_apply(
+    authenticated_client, sec_db, manager
+):
+    sid = await seed(sec_db)
+    async with sec_db.begin() as db:
+        missing = Issue(series_id=sid, issue_number=2)
+        db.add(missing)
+    client = authenticated_client
+    path = await whole(client, sid)
+    await manager.dispatch_next()
+    preview = await client.get(path)
+    assert f'href="/issues/{missing.id}#link-provider=comicvine_local"' in preview.text
+    assert "Review provider links" in preview.text
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    result = await client.get(applied)
+    assert "Review provider links" not in result.text
+    async with sec_db() as db:
+        assert (await db.get(UtilityJob, applied.split("/")[-1])).total_items == 2
+        assert (await db.get(Issue, missing.id)).page_count is None
+
+
 async def test_whole_preview_then_apply_skips_only_changed_records(
     authenticated_client, sec_db, manager
 ):

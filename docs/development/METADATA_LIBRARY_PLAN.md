@@ -627,6 +627,14 @@ membership. Existing values, locks and intentional clears are not suggestions.
 It never fetches remote data or promotes editor-only comparisons. No job or
 write is created by previewing.
 
+**Review provider links** is separate from the suggested values in both
+preview modes. If gaps remain and an issue has no claim for an available
+local catalog linked to the series, offer that issue's provider picker. For
+a series without a verified local link, offer the series picker instead.
+Do not propose a match or expand catalog reads. Open the picker in a new tab
+with the requested local source only if it is still available. Linking is
+explicit and requires a fresh preview to incorporate its results.
+
 **Apply missing values** fills only the reviewed page, in one library transaction.
 The signed confirmation expires after 15 minutes and is specific to the operator,
 series, page, library state and proposed values and sources. Apply reads the local
