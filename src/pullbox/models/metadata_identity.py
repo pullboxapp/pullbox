@@ -112,7 +112,7 @@ class SeriesProviderObservation(Base, IdentityMixin, TimestampMixin):
         ForeignKey("series_external_identities.id", ondelete="CASCADE"), nullable=False
     )
     external_id: Mapped[str] = mapped_column(String(255))
-    values_json: Mapped[dict[str, str]] = mapped_column(JSON)
+    values_json: Mapped[dict[str, object]] = mapped_column(JSON)
     checked_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 

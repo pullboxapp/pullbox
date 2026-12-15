@@ -126,6 +126,122 @@ async def test_comparison_retains_last_success_but_never_fetches_api_on_open(
     assert field["current_source_label"] == "ComicVine API" and field["overridden"]
 
 
+@pytest.mark.parametrize("change", ["revision", "conflict", "compatible", "legacy"])
+async def test_series_comparison_rechecks_link_evidence(
+    authenticated_client, sidecar_target, monkeypatch, sec_db, metadata_queue, change
+):
+    from pullbox.core.metadata_identity import (
+        ExternalIdentityRef,
+        IdentityNamespace,
+        MetadataEntityKind,
+        MetadataSource,
+    )
+    from pullbox.models.metadata_identity import SeriesExternalIdentity, SeriesProviderObservation
+    from pullbox.schemas.metadata_sources import MetadataFetch, ProviderSeriesRead, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+
+    sid, folder, _ = sidecar_target
+    client = authenticated_client
+    url = endpoint(sid)
+    calls = []
+
+    def link(namespace, external_id):
+        return SeriesExternalIdentity(
+            series_id=sid,
+            identity_namespace=namespace,
+            external_id=external_id,
+            verification_state="verified",
+            evidence_kind="provider_result",
+        )
+
+    async with sec_db.begin() as session:
+        session.add(link("metron", "101"))
+
+    profile = ProviderSeriesRead(
+        source=MetadataSource.METRON_API,
+        external_id="101",
+        identity_namespace=IdentityNamespace.METRON,
+        title="Metron title",
+        cross_identities=[
+            ExternalIdentityRef(IdentityNamespace.GCD, MetadataEntityKind.SERIES, "123")
+        ],
+        image_url="https://example.invalid/do-not-store",
+    )
+
+    async def lookup(self, source, external_id):
+        if source != MetadataSource.METRON_API:
+            return MetadataFetch(status=SourceStatus.UNAVAILABLE)
+        calls.append(external_id)
+        return MetadataFetch(status=SourceStatus.OK, data=profile)
+
+    def metron(response):
+        assert response.status_code == 200, response.text
+        return next(row for row in response.json()["sources"] if row["source"] == "metron_api")
+
+    monkeypatch.setattr(MetadataSourceRegistry, "series", lookup)
+    monkeypatch.setattr(MetadataSourceRegistry, "_unavailable", lambda *args, **kw: None)
+    headers = csrf(client)
+    initial = metron(await client.post(url + "/sources", json={}, headers=headers))
+    assert initial["values"] == {"title": "Metron title"}
+    body = {
+        "mode": "library_only",
+        "edits": {
+            "title": {
+                "action": "set",
+                "value": "Metron title",
+                "selection": {"source": initial["source"], "proof": initial["proofs"]["title"]},
+            }
+        },
+    }
+    preview = await client.post(url + "/preview", json=body, headers=headers)
+    assert preview.status_code == 200 and preview.json()["ready"]
+    async with sec_db.begin() as session:
+        saved = (await session.scalars(select(SeriesProviderObservation))).one()
+        assert "do-not-store" not in json.dumps(saved.values_json)
+        if change == "revision":
+            (await session.get(SeriesExternalIdentity, saved.identity_id)).revision += 1
+        elif change == "legacy":
+            saved.values_json = {"title": "Old unbound title"}
+        else:
+            session.add(link("gcd", "123" if change == "compatible" else "456"))
+
+    if change in {"revision", "conflict"}:
+        # Neither the original preview nor a new preview with the old tab's selection is valid.
+        stale = await client.post(
+            url + "/write",
+            json={**body, "review_key": preview.json()["review_key"]},
+            headers=headers,
+        )
+        assert stale.status_code == 409, stale.text
+        stale = await client.post(url + "/preview", json=body, headers=headers)
+        assert stale.status_code == 409, stale.text[:160]
+    reopened = metron(await client.get(url + "/sources"))
+    assert calls == ["101"]
+    if change == "compatible":
+        assert reopened["values"] == initial["values"]
+        return
+    assert not reopened["values"] and not reopened.get("proofs")
+
+    async def warm(self, source, revision, external_id):
+        if source == MetadataSource.METRON_API:
+            return datetime.now(UTC), profile.model_copy(update={"cross_identities": []})
+        return None
+
+    monkeypatch.setattr(MetadataReadCache, "peek_series", warm)
+    assert not metron(await client.get(url + "/sources"))["values"]
+    assert calls == ["101"]
+    checked = metron(await client.post(url + "/sources", json={}, headers=headers))
+    assert calls == ["101", "101"]
+    if change == "conflict":
+        assert not checked["values"] and checked["status"] == "incompatible_response"
+    else:
+        assert checked["values"] == initial["values"]
+    async with sec_db() as session:
+        assert (await session.get(Series, sid)).title == "Test series"
+    assert not (folder / "series.json").exists()
+
+
 async def test_comparison_rejects_wrong_identity_and_ignores_unverified_link(
     authenticated_client, sidecar_target, monkeypatch, sec_db
 ):

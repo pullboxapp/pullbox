@@ -5,7 +5,12 @@ import json
 
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.featured_names import FeaturedNames, ResourceIds
-from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+    MetadataSource,
+)
 from pullbox.schemas.metadata_snapshot import FieldOrigin
 from pullbox.schemas.metadata_sources import (
     ComparisonSource,
@@ -16,6 +21,8 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services.metadata_assembly import missing_metadata_value
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 from pullbox.services.series_metadata_links import SOURCE_LABELS
+
+type SeriesLinks = tuple[tuple[IdentityNamespace, str, int], ...]
 
 
 def choice_proof(
@@ -29,6 +36,7 @@ def choice_proof(
     resource_ids: ResourceIds = (),
     *,
     rating_count: int | None = None,
+    series_links: SeriesLinks = (),
 ) -> str:
     """Attest only to the displayed value. This never authorizes an edit or a write."""
     if kind == MetadataEntityKind.STORY_ARC:
@@ -40,6 +48,12 @@ def choice_proof(
         or source != "MetronInfo.xml"
     ):
         raise ValueError("Only a MetronInfo community rating can include a vote count.")
+    if (
+        kind == MetadataEntityKind.SERIES
+        and isinstance(source, MetadataSource)
+        and not series_links
+    ):
+        raise ValueError("Reopen the series editor and choose a verified source again.")
     data = json.dumps(
         [
             "editor-choice-v1",
@@ -52,6 +66,7 @@ def choice_proof(
             value,
             *resource_ids,
             *([rating_count] if rating_count is not None else []),
+            *([sorted(series_links)] if series_links else []),
         ]
     ).encode()
     return hmac.digest(get_application_secret().encode(), data, "sha256").hex()
@@ -91,6 +106,8 @@ def sign_comparison(
     local_id: int,
     external_id: str,
     parent_id: str = "",
+    *,
+    series_links: SeriesLinks = (),
 ) -> None:
     row.proofs = {
         field: choice_proof(
@@ -102,6 +119,7 @@ def sign_comparison(
             external_id,
             parent_id,
             row.resource_ids.get(field, ()),
+            series_links=series_links,
         )
         for field, value in row.values.items()
         if value
@@ -116,6 +134,8 @@ def verified_selection(
     value: str,
     identities: tuple[ExternalIdentityRef, ...],
     parents: tuple[ExternalIdentityRef, ...] = (),
+    *,
+    series_links: SeriesLinks = (),
 ) -> EditorSource:
     source = selection.source
     external_id = parent_id = ""
@@ -140,8 +160,14 @@ def verified_selection(
         parent_id,
         selection.resource_ids,
         rating_count=selection.rating_count,
+        series_links=series_links if isinstance(source, MetadataSource) else (),
     )
     if not value or not hmac.compare_digest(expected, selection.proof):
+        if kind == MetadataEntityKind.SERIES and isinstance(source, MetadataSource):
+            raise ValueError(
+                "The provider links or selected value changed. Reopen the editor and "
+                "choose a source again, or enter the value manually."
+            )
         raise ValueError(
             "This value no longer matches the selected source. Choose it again or edit it manually."
         )

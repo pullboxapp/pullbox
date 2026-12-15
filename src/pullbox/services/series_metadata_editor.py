@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_plain_text import plain_description
 from pullbox.core.naming_type_detection import detect_issue_type_from_metadata_title
 from pullbox.core.series_sidecar import read_series_sidecar, render_series_sidecar
@@ -408,6 +409,11 @@ async def prepare_series_editor(
     values = {key: getattr(snapshot.values, key) for key in MetadataValues.model_fields}
     origins = {origin.field: origin for origin in snapshot.origins}
     field_sources = saved_field_sources(state.series)
+    series_links = tuple(
+        (ref.namespace, ref.external_id, revision)
+        for ref, verification, revision in state.series.claims
+        if verification is IdentityVerificationState.VERIFIED
+    )
     fields = []
     for field, (label, input_type) in FIELDS.items():
         current = getattr(state.series.values, field)
@@ -460,6 +466,7 @@ async def prepare_series_editor(
                     field,
                     _display(values[field]),
                     state.series.identities,
+                    series_links=series_links,
                 )
             elif edit.action in {"library", "reset"}:
                 copied_from = retained_source(previous)

@@ -4,13 +4,19 @@ import asyncio
 from datetime import UTC, datetime
 from html import unescape
 
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+    MetadataSource,
+)
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
@@ -33,6 +39,42 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 LOCAL = {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}
 type Links = dict[IdentityNamespace, tuple[int, str, int]]
+
+
+class _SeriesComparison(BaseModel):
+    """Only the displayed facts and the evidence needed to use them again."""
+
+    series_id: int
+    source: MetadataSource
+    revision: int
+    cross_identities: list[ExternalIdentityRef]
+    values: dict[str, str]
+
+
+def _cross_ids_match(refs: list[ExternalIdentityRef], links: Links) -> bool:
+    return all(
+        ref.entity_kind == MetadataEntityKind.SERIES
+        and (ref.namespace not in links or links[ref.namespace][1] == ref.external_id)
+        for ref in refs
+    )
+
+
+def _retained_values(
+    saved: dict[str, object], series_id: int, source: MetadataSource, links: Links
+) -> dict[str, str] | None:
+    try:
+        observation = _SeriesComparison.model_validate(saved)
+    except ValidationError:
+        # Legacy flat values cannot establish which revision was checked.
+        return None
+    if (
+        observation.series_id != series_id
+        or observation.source != source
+        or observation.revision != links[source.identity_namespace][2]
+        or not _cross_ids_match(observation.cross_identities, links)
+    ):
+        return None
+    return observation.values
 
 
 def _values(profile: ProviderSeriesRead) -> dict[str, str]:
@@ -65,11 +107,7 @@ def _matches(
         profile.source == source
         and profile.external_id == external_id
         and profile.identity_namespace == source.identity_namespace
-        and all(
-            ref.entity_kind == MetadataEntityKind.SERIES
-            and (ref.namespace not in links or links[ref.namespace][1] == ref.external_id)
-            for ref in profile.cross_identities
-        )
+        and _cross_ids_match(profile.cross_identities, links)
     )
 
 
@@ -120,16 +158,20 @@ async def compare_series_sources(
             source=source, label=SOURCE_LABELS[source], status=access or SourceStatus.NOT_QUERIED
         )
         old = retained.get(pk)
+        if source not in LOCAL and old and access is not SourceStatus.FEATURE_DISABLED:
+            saved = _retained_values(old[1], series_id, source, links)
+            if old[0] == external_id and saved is not None:
+                row.values, row.checked_at = saved, old[2]
+                if not access:
+                    row.status = SourceStatus.OK
+        # The transport cache is not bound to a link revision. It cannot
+        # restore a rejected observation, even for the same external ID.
         if (
             source not in LOCAL
-            and old
-            and old[0] == external_id
-            and access is not SourceStatus.FEATURE_DISABLED
+            and access is None
+            and reader.read_cache
+            and (old is None or row.checked_at is not None)
         ):
-            row.values, row.checked_at = old[1], old[2]
-            if not access:
-                row.status = SourceStatus.OK
-        if source not in LOCAL and access is None and reader.read_cache:
             cached = await reader.read_cache.peek_series(source, item.policy.revision, external_id)
             if (
                 cached
@@ -159,6 +201,7 @@ async def compare_series_sources(
         if row.status is SourceStatus.OK:
             if profile is None or not _matches(profile, row.source, external_id, links):
                 row.status = SourceStatus.INCOMPATIBLE_RESPONSE
+                row.values, row.checked_at = {}, None
             else:
                 row.values, row.checked_at = _values(profile), started
                 if remote:
@@ -167,10 +210,17 @@ async def compare_series_sources(
                         if session.get_bind().dialect.name == "postgresql"
                         else sqlite_insert
                     )
+                    evidence = _SeriesComparison(
+                        series_id=series_id,
+                        source=row.source,
+                        revision=links[row.source.identity_namespace][2],
+                        cross_identities=profile.cross_identities,
+                        values=row.values,
+                    ).model_dump(mode="json")
                     stmt = insert(Observation).values(
                         identity_id=pk,
                         external_id=external_id,
-                        values_json=row.values,
+                        values_json=evidence,
                         checked_at=started,
                     )
                     await session.execute(
@@ -178,7 +228,7 @@ async def compare_series_sources(
                             index_elements=[Observation.identity_id],
                             set_={
                                 "external_id": external_id,
-                                "values_json": row.values,
+                                "values_json": evidence,
                                 "checked_at": started,
                                 "updated_at": func.now(),
                             },
@@ -198,8 +248,13 @@ async def compare_series_sources(
             )
     if remote:
         await session.commit()
+    series_links = tuple((ns, key, rev) for ns, (_, key, rev) in links.items())
     for row in rows:
         sign_comparison(
-            row, MetadataEntityKind.SERIES, series_id, links[row.source.identity_namespace][1]
+            row,
+            MetadataEntityKind.SERIES,
+            series_id,
+            links[row.source.identity_namespace][1],
+            series_links=series_links,
         )
     return Comparison(sources=rows, can_fetch=can_fetch)
