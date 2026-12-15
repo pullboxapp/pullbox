@@ -51,7 +51,7 @@
      }'>
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
-    "Fill missing fields from verified Comic Vine Local and GCD Local links. No online requests or file changes.",
+    "Fill missing fields from verified provider links. No online requests or file changes.",
     "Library only", "db-check", accent="LIBRARY METADATA"
   ) }}
 
@@ -75,6 +75,10 @@
           local_model="catalog"
       ) }}
       <p class="text-sm text-pb-text-sec" x-cloak x-show="catalog === 'all'">Uses the provider priority for each field in Metadata settings.</p>
+      <p class="text-sm text-pb-text-sec" x-cloak x-show="catalog === 'local_cached'">
+        Includes unexpired Comic Vine, Metron and GCD API results in your configured priority.
+        Missing or expired results are not fetched. Content rating still requires GCD Local.
+      </p>
       <p class="text-sm text-pb-text-sec" role="status" x-cloak x-show="catalog === 'comicvine_local' && chosen.includes('ratings')">
         Content rating requires GCD Local. <span x-text="ready ? 'Only the other selected fields will be checked.' : 'Choose a different catalog or add another field group.'"></span>
       </p>
@@ -146,7 +150,9 @@
     {% if matches %}
       <div class="space-y-1">
         <h2 class="utility-tool-section-label">Work estimate</h2>
-        <p class="text-sm text-pb-text-sec">Counts cover the full preview, not changes to save. Linked issues have verified series and issue IDs in the same enabled catalog.</p>
+        <p class="text-sm text-pb-text-sec">Counts cover the full preview, not changes to save. Linked issues have verified series and issue IDs with the same enabled provider.
+          <span x-cloak x-show="catalog === 'local_cached'">A link does not guarantee a cached result.</span>
+        </p>
       </div>
       <ul class="divide-y divide-pb-border" x-effect="syncLinks($el)" :inert="!ready">
         {% for match in matches %}

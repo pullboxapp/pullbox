@@ -2,17 +2,33 @@
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
 
+from pullbox.config import get_settings
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
+from pullbox.models.config import SystemConfig
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.models.publisher import Publisher
 from pullbox.providers.metadata.sources import ComicVineLocalSource
-from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
+from pullbox.schemas.metadata_sources import (
+    MetadataFetch,
+    ProviderIssueRead,
+    ProviderSeriesRead,
+    SourceCapability,
+    SourceStatus,
+)
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from pullbox.services.metadata_baselines import load_metadata_baseline
+from pullbox.services.metadata_read_cache import MetadataReadCache
 from pullbox.utilities import router
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, UtilityJob, UtilityJobItem
@@ -100,6 +116,194 @@ async def publisher_library(sec_db, monkeypatch, catalog):  # noqa: F811
 
 
 LIBRARY_FORM = {"scope": "library", "owned_only": "false", "groups": "all", "catalog": "all"}
+
+
+async def seed_cached_details(factory, source, *, number="1", parent="42", priority=1):
+    sid = await seed(factory)
+    async with factory.begin() as db:
+        issue = await db.scalar(select(Issue))
+        for cls in (SeriesExternalIdentity, IssueExternalIdentity):
+            (await db.scalar(select(cls))).identity_namespace = source.identity_namespace
+        db.add(
+            MetadataSourceConfig(
+                source=source.value,
+                priority=priority,
+                revision=3,
+                enabled=True,
+                credential_secret="unused" if source == MetadataSource.METRON_API else None,
+            )
+        )
+        if source != MetadataSource.METRON_API:
+            key = (
+                "comicvine_api_key"
+                if source == MetadataSource.COMICVINE_API
+                else "gcd_www_comics_org_api_token"
+            )
+            db.add(SystemConfig(key=key, value="unused", value_type="secret"))
+    cache = MetadataReadCache(factory)
+    series = ProviderSeriesRead(
+        source=source,
+        identity_namespace=source.identity_namespace,
+        external_id="42",
+        title="From cache",
+        description="Saved series summary",
+    )
+    detail = ProviderIssueRead(
+        source=source,
+        identity_namespace=source.identity_namespace,
+        external_id="101",
+        series_external_id=parent,
+        issue_number_text=number,
+        title="Saved title",
+        description="Saved issue summary",
+        page_count=48,
+        content_rating="Mature",
+    )
+    for capability, row in [
+        (SourceCapability.SERIES_DETAILS, series),
+        (SourceCapability.ISSUE_DETAILS, detail),
+    ]:
+        await cache.get(
+            source,
+            3,
+            capability,
+            row.external_id,
+            1,
+            MetadataFetch[type(row)],
+            AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=row)),
+            lambda _: None,
+            conditional=False,
+        )
+    return sid, issue.id
+
+
+def forbid_online(monkeypatch, *, gcd_enabled=True):
+    settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": gcd_enabled})
+    monkeypatch.setattr(
+        "pullbox.services.metadata_enrichment.get_settings", lambda: settings, raising=False
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Offline enrichment must never decrypt credentials or call an API")
+
+    monkeypatch.setattr("pullbox.services.metadata_sources.get_comicvine_api_key", forbidden)
+    monkeypatch.setattr("pullbox.services.metadata_sources.decrypt_secret", forbidden)
+    monkeypatch.setattr(MetadataReadCache, "get", forbidden)
+    for name in ("_api", "_metron", "_gcd_api"):
+        monkeypatch.setattr("pullbox.providers.metadata.sources." + name, forbidden)
+
+
+@pytest.mark.parametrize(
+    "source,label",
+    [
+        (MetadataSource.METRON_API, "Metron"),
+        (MetadataSource.COMICVINE_API, "ComicVine API"),
+        (MetadataSource.GCD_API_V2, "GCD API"),
+    ],
+)
+async def test_cached_details_are_opt_in_verified_and_rechecked_across_library(
+    authenticated_client, sec_db, manager, monkeypatch, source, label
+):
+    sid, iid = await seed_cached_details(sec_db, source)
+    forbid_online(monkeypatch)
+    client = authenticated_client
+    ordinary = await client.get(URL, params={"series_id": sid})
+    assert (
+        "Saved issue summary" not in ordinary.text and "Saved series summary" not in ordinary.text
+    )
+    estimate = await client.get(URL, params={"by": "library", "catalog": "local_cached"})
+    assert estimate.status_code == 200
+    assert "Linked issues: 1 of 1" in " ".join(re.sub(r"<[^>]*>", "", estimate.text).split())
+    path = await post(client, URL + "/library", **{**LIBRARY_FORM, "catalog": "local_cached"})
+    await manager.dispatch_next()
+    result = await client.get(path)
+    assert "Saved issue summary" in result.text and "Saved series summary" in result.text
+    assert label + " (cached)" in result.text and "Saved title" not in result.text
+    assert "3 suggested values" in result.text
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    receipt = await client.get(applied)
+    assert "Filled 3 missing values" in receipt.text
+    assert 'name="catalog" value="local_cached"' in receipt.text
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).description == "Saved series summary"
+        issue = await db.get(Issue, iid)
+        assert issue.title == "Already set" and issue.description == "Saved issue summary"
+        assert issue.page_count == 48 and issue.content_rating is None
+        saved = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, iid)
+        assert {o.source for o in saved.snapshot.origins} == {source}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "expired",
+        "revision",
+        "disabled",
+        "flag",
+        "parent",
+        "number",
+        "stale",
+        "removed",
+        "unnumbered",
+    ],
+)
+async def test_cached_details_reject_untrusted_issue_evidence(
+    authenticated_client, sec_db, monkeypatch, case
+):
+    sid, _ = await seed_cached_details(
+        sec_db,
+        MetadataSource.GCD_API_V2,
+        number="2" if case == "number" else "[nn]" if case == "unnumbered" else "1",
+        parent="999" if case == "parent" else "42",
+    )
+    forbid_online(monkeypatch, gcd_enabled=case != "flag")
+    async with sec_db.begin() as db:
+        cfg = await db.scalar(select(MetadataSourceConfig))
+        if case == "expired":
+            for cached in await db.scalars(select(MetadataProviderCacheEntry)):
+                cached.expires_at = datetime.now(UTC) - timedelta(seconds=2)
+        elif case == "revision":
+            cfg.revision += 1
+        elif case == "disabled":
+            cfg.enabled = False
+        elif case == "stale":
+            (
+                await db.scalar(select(SeriesExternalIdentity))
+            ).verification_state = IdentityVerificationState.STALE
+        elif case == "removed":
+            await db.delete(await db.get(SystemConfig, "gcd_www_comics_org_api_token"))
+    response = await authenticated_client.get(
+        URL, params={"series_id": sid, "groups": "pages", "catalog": "local_cached"}
+    )
+    assert response.status_code == 200
+    assert "0 suggested values" in response.text and 'name="preview_token"' not in response.text
+
+
+async def test_cached_details_priority_and_expiration_between_preview_and_apply(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    sid, iid = await seed_cached_details(sec_db, MetadataSource.COMICVINE_API, priority=100)
+    forbid_online(monkeypatch)
+    client = authenticated_client
+    scope = {"series_id": sid, "groups": "pages", "catalog": "local_cached"}
+    page = await client.get(URL, params=scope)
+    assert page.status_code == 200 and "ComicVine Local" in page.text
+    assert "ComicVine API (cached)" not in page.text
+    async with sec_db.begin() as db:
+        db.add(MetadataSourceConfig(source="comicvine_local", enabled=False, priority=1))
+    path = await post(client, URL + "/whole", **scope)
+    await manager.dispatch_next()
+    assert "ComicVine API (cached)" in (await client.get(path)).text
+    applied = await apply(client, path)
+    async with sec_db.begin() as db:
+        for cached in await db.scalars(select(MetadataProviderCacheEntry)):
+            cached.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await manager.dispatch_next()
+    receipt = await client.get(applied)
+    assert "Changed since preview" in receipt.text and "Filled 0 missing values" in receipt.text
+    async with sec_db() as db:
+        assert (await db.get(Issue, iid)).page_count is None
 
 
 def result_counts(response):

@@ -658,6 +658,19 @@ Comic Vine Local skips content ratings; a ratings-only run requires GCD Local.
 Changing catalogs requires a new preview. Preserve the catalog selection on
 Apply, pause, resume and Preview again. Older jobs use both local catalogs.
 
+**Local catalogs + cached API results** is an explicit offline option. Include
+unexpired Comic Vine, Metron and GCD API detail responses for the current
+configuration revision of enabled, configured providers. Respect the GCD API
+feature flag. Require verified native and parent links, matching designations
+and configured field priority. Never treat a cached unnumbered GCD issue as
+standalone proof. Automatic content ratings still require GCD Local.
+
+Mark cached sources in the preview and receipt, but save ordinary provider
+provenance. Estimates count distinct eligible links, not cache hits. Recheck
+on Apply: changed proposals require a fresh page preview or a skipped job
+record. Do not fetch misses, refresh the cache, read editor comparisons or
+expand provider-link actions to online sources.
+
 **Review provider links** is separate from the suggested values in both
 preview modes. If gaps remain and an issue has no claim for an available
 local catalog linked to the series, offer that issue's provider picker. For
@@ -730,8 +743,8 @@ Progress counts records, not fields. Apply commits each library change with
 its queue checkpoint. Pause and cancellation take effect between records.
 Resume continues unfinished work, including after restart; cancellation keeps
 finished changes and requires a fresh preview for further work. Recent runs
-are available from the utility and background activity. Online or cached
-provider selection remains a separate checkpoint.
+are available from the utility and background activity. Live provider
+requests remain a separate checkpoint.
 
 **Run results** summarize saved records across the full background run. Filter
 before paginating: Suggestions (Updated after Apply), Review links, Needs

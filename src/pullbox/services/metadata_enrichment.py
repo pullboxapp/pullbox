@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -12,6 +13,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.config import get_settings
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
@@ -24,6 +26,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderSeriesRead,
     SourceCapability,
     SourceOutcome,
+    SourcePolicyRead,
     SourceStatus,
 )
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
@@ -31,6 +34,7 @@ from pullbox.services.metadata_assembly import assemble_metadata, missing_metada
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_refresh_state import (
     RefreshEntityState,
@@ -39,14 +43,18 @@ from pullbox.services.metadata_series_refresh_state import (
 )
 from pullbox.services.metadata_service import MetadataService
 from pullbox.services.metadata_source_notices import source_access_detail
-from pullbox.services.metadata_sources import load_source_runtime
+from pullbox.services.metadata_sources import SourceRuntime, load_source_runtime
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 PAGE_SIZE = 25
 NO_ELIGIBLE_GAPS = "No eligible gaps."
 NO_LOCAL_VALUES = "No additional values found in local catalogs."
+NO_OFFLINE_VALUES = "No additional values found in local catalogs or cached API results."
 _LOCAL = frozenset({MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL})
+_API = frozenset(
+    {MetadataSource.COMICVINE_API, MetadataSource.METRON_API, MetadataSource.GCD_API_V2}
+)
 _SERIES = {
     "sort_title": "Sort title",
     "description": "Description",
@@ -71,10 +79,14 @@ class EnrichmentCatalog(StrEnum):
     ALL = "all"
     COMICVINE = MetadataSource.COMICVINE_LOCAL.value
     GCD = MetadataSource.GCD_LOCAL.value
+    LOCAL_CACHED = "local_cached"
 
     @property
     def sources(self) -> frozenset[MetadataSource]:
-        return _LOCAL if self is EnrichmentCatalog.ALL else frozenset({MetadataSource(self.value)})
+        # Only these sources may be opened. Cached responses are input, not live adapters.
+        if self in (EnrichmentCatalog.ALL, EnrichmentCatalog.LOCAL_CACHED):
+            return _LOCAL
+        return frozenset({MetadataSource(self.value)})
 
     @property
     def label(self) -> str:
@@ -82,7 +94,22 @@ class EnrichmentCatalog(StrEnum):
             EnrichmentCatalog.ALL: "Both local catalogs",
             EnrichmentCatalog.COMICVINE: "Comic Vine Local only",
             EnrichmentCatalog.GCD: "GCD Local only",
+            EnrichmentCatalog.LOCAL_CACHED: "Local catalogs + cached API results",
         }[self]
+
+
+def cached_policies(policies: Sequence[SourcePolicyRead]) -> list[SourcePolicyRead]:
+    gcd_enabled = get_settings().metadata_gcd_api_v2_enabled
+    return [
+        p
+        for p in policies
+        if p.source in _API
+        and p.enabled
+        and p.credential_configured
+        and p.configuration_status is None
+        and p.revision > 0
+        and (p.source != MetadataSource.GCD_API_V2 or gcd_enabled)
+    ]
 
 
 @dataclass(frozen=True)
@@ -300,7 +327,11 @@ def _missing_fields(
 
 
 def _proposals(
-    snapshot: MetadataSnapshot, missing: frozenset[str], allowed: frozenset[MetadataSource]
+    snapshot: MetadataSnapshot,
+    missing: frozenset[str],
+    allowed: frozenset[MetadataSource],
+    *,
+    cached: bool = False,
 ) -> list[Proposal]:
     sources = {origin.field: origin.source for origin in snapshot.origins}
     changes = []
@@ -312,7 +343,8 @@ def _proposals(
             continue
         if key == "content_rating" and source != MetadataSource.GCD_LOCAL:
             continue
-        changes.append(Proposal(key, name, _display(value), SOURCE_LABELS[source]))
+        label = SOURCE_LABELS[source] + (" (cached)" if cached and source in _API else "")
+        changes.append(Proposal(key, name, _display(value), label))
     return changes
 
 
@@ -331,18 +363,47 @@ def _link_options(
         eligible = {ref.namespace for ref in parent.identities}
         capabilities = (SourceCapability.ISSUE_LIST, SourceCapability.ISSUE_DETAILS)
     else:
-        eligible = {source.identity_namespace for source in reader.runtime}
+        eligible = {source.identity_namespace for source in reader.runtime if source in _LOCAL}
         if any(ref.namespace in eligible for ref in record.identities):
             return ()
         capabilities = (SourceCapability.SERIES_SEARCH,)
     return tuple(
         LinkOption(source, SOURCE_LABELS[source], record.local_id if parent else None)
         for source in reader.ordered_sources()
-        if source.identity_namespace in eligible
+        if source in _LOCAL
+        and source.identity_namespace in eligible
         and source.identity_namespace not in claimed
         and (source is MetadataSource.GCD_LOCAL or remaining != {"content_rating"})
         and all(reader.source_availability(source, cap) is None for cap in capabilities)
     )
+
+
+async def _cached_details(
+    reader: MetadataSourceRegistry, record: RefreshEntityState, parent: RefreshEntityState | None
+) -> list[ProviderSeriesRead | ProviderIssueRead]:
+    cache = reader.read_cache
+    candidates: list[ProviderSeriesRead | ProviderIssueRead] = []
+    if cache is None:
+        return candidates
+    ids = {ref.namespace: ref.external_id for ref in record.identities}
+    parents = {ref.namespace for ref in parent.identities} if parent else set()
+    for source, runtime in reader.runtime.items():
+        if source not in _API:
+            continue
+        namespace = source.identity_namespace
+        if namespace not in ids or (parent and namespace not in parents):
+            continue
+        revision = runtime.policy.revision
+        if parent:
+            issue = await cache.peek_issue(source, revision, ids[namespace])
+            # Only the local GCD path may prove an unnumbered match or fill a rating.
+            if issue and not is_gcd_unnumbered(issue[1]):
+                candidates.append(issue[1].model_copy(update={"content_rating": None}))
+        else:
+            series = await cache.peek_series(source, revision, ids[namespace])
+            if series:
+                candidates.append(series[1])
+    return candidates
 
 
 async def _preview_record(
@@ -364,7 +425,10 @@ async def _preview_record(
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
-    if not any(source.identity_namespace in links for source in reader.runtime):
+    cached = await _cached_details(reader, record, parent) if missing != {"content_rating"} else []
+    if not cached and not any(
+        source in _LOCAL and source.identity_namespace in links for source in reader.runtime
+    ):
         if len(reader.runtime) == 1:
             source = next(iter(reader.runtime))
             source_label = SOURCE_LABELS[source]
@@ -381,6 +445,10 @@ async def _preview_record(
                 notice = f"No verified {source_label} issue link."
             else:
                 notice = f"No verified {source_label} series link. Link the series first."
+        elif links and reader.read_cache is not None:
+            notice = (
+                "No linked local catalog or usable cached API result. No online request was made."
+            )
         elif links:
             notice = "No local catalog link. Online providers were not queried."
         elif parent:
@@ -397,6 +465,7 @@ async def _preview_record(
             record.identities,
             now=datetime.now(UTC),
             requested_fields=missing,
+            initial_candidates=cached,
             current=record.values,
             previous=record.baseline,
             overrides=record.overrides,
@@ -417,14 +486,14 @@ async def _preview_record(
     except ValueError:
         return RecordPreview(label, notice="Review the provider match and saved metadata.")
 
-    changes = _proposals(fetched.snapshot, missing, frozenset(reader.runtime))
+    changes = _proposals(fetched.snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
     notices = []
     for outcome in fetched.outcomes:
         if outcome.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
             reason = source_access_detail(outcome) or "no matching record"
             notices.append(f"{SOURCE_LABELS[outcome.source]}: {reason}.")
     if not changes and not notices:
-        notices.append(NO_LOCAL_VALUES)
+        notices.append(NO_OFFLINE_VALUES if reader.read_cache is not None else NO_LOCAL_VALUES)
     return RecordPreview(
         label,
         tuple(changes),
@@ -501,8 +570,18 @@ async def preview_series_enrichment(
     if not include_parent and not selected.issue_ids:
         await session.rollback()
         return EnrichmentPreview(selected, (), fields, catalog)
+    runtime = await load_source_runtime(session, gcd_api_enabled=False, sources=catalog.sources)
+    use_cache = catalog == EnrichmentCatalog.LOCAL_CACHED
+    if use_cache:
+        # The assembler needs field priorities, never credentials or a network fallback.
+        runtime.extend(
+            SourceRuntime(policy, unavailable=SourceStatus.NOT_QUERIED)
+            for policy in cached_policies(selected.state.policies)
+        )
     reader = MetadataSourceRegistry(
-        await load_source_runtime(session, gcd_api_enabled=False, sources=catalog.sources)
+        runtime,
+        read_cache=source_read_cache(session) if use_cache else None,
+        gcd_api_enabled=any(r.policy.source == MetadataSource.GCD_API_V2 for r in runtime),
     )
     await session.rollback()
     parent = selected.state.series

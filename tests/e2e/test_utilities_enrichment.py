@@ -184,6 +184,77 @@ def test_field_groups_replace_stale_preview_before_apply(
     expect(page.get_by_role("checkbox", name="Creator credits")).not_to_be_checked()
 
 
+def test_cached_details_require_explicit_preview_and_keep_scope(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    from pullbox.config import get_settings
+    from pullbox.schemas.metadata_sources import SourceCapability
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+    from pullbox.services.metadata_sources import read_source_policies
+
+    name = f"Cached details {browser_name}"
+    parent, sid, iid = seeded_server.run_on_server(_seed(name))
+    settings = get_settings().model_copy(update={"comicvine_api_key": "unused"})
+    monkeypatch.setattr("pullbox.services.metadata_sources.get_settings", lambda: settings)
+
+    async def populate():
+        factory = get_session_factory()
+        source = MetadataSource.COMICVINE_API
+        async with factory() as db:
+            policy = next(p for p in await read_source_policies(db) if p.source == source)
+            assert policy.enabled and policy.credential_configured
+
+        async def load(validator):
+            return MetadataFetch(
+                status=SourceStatus.OK,
+                data=ProviderIssueRead(
+                    source=source,
+                    identity_namespace=source.identity_namespace,
+                    external_id=str(5000 + iid),
+                    series_external_id=parent,
+                    issue_number_text="1",
+                    page_count=48,
+                ),
+            )
+
+        await MetadataReadCache(factory).get(
+            source,
+            policy.revision,
+            SourceCapability.ISSUE_DETAILS,
+            str(5000 + iid),
+            1,
+            MetadataFetch[ProviderIssueRead],
+            load,
+            lambda _: None,
+            conditional=False,
+        )
+
+    async def missing(self, identifier, *, validator=None):
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
+
+    seeded_server.run_on_server(populate())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", missing)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}&groups=pages")
+    expect(page.locator("#enrichment")).to_contain_text("0 suggested values")
+    picker = page.get_by_label("Local catalog", exact=True)
+    picker.click()
+    option = page.get_by_role("option", name="Local catalogs + cached API results")
+    expect(option).to_be_visible()
+    option.click()
+    expect(page.get_by_role("button", name="Update preview")).to_be_visible()
+    page.get_by_role("button", name="Update preview").click()
+    expect(page.get_by_role("table", name="Metadata preview")).to_contain_text(
+        "ComicVine API (cached)"
+    )
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-cached", include=["#enrichment"])
+    page.get_by_role("button", name="Apply 1 missing value", exact=True).click()
+    expect(page.locator("#enrichment")).to_contain_text("Filled 1 missing value")
+    expect(picker).to_contain_text("Local catalogs + cached API results")
+
+
 def test_catalog_filter_changes_require_a_new_preview(authed_page, seeded_server, monkeypatch):
     parent, sid, _ = seeded_server.run_on_server(_seed("Catalog choice"))
 

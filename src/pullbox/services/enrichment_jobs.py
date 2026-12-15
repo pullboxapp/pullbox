@@ -22,9 +22,11 @@ from pullbox.services.metadata_enrichment import (
     ALL_FIELDS,
     NO_ELIGIBLE_GAPS,
     NO_LOCAL_VALUES,
+    NO_OFFLINE_VALUES,
     PAGE_SIZE,
     EnrichmentCatalog,
     EnrichmentFields,
+    cached_policies,
 )
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.utilities.job_queue import JobQueueManager
@@ -43,12 +45,14 @@ async def linked_issue_counts(
     """Count verified issue/parent pairs for the visible search page, without opening catalogs."""
     if not scope_ids:
         return {}
+    policies = await read_source_policies(db)
     enabled = {
         policy.identity_namespace
-        for policy in await read_source_policies(db)
+        for policy in policies
         if policy.source in EnrichmentCatalog.ALL.sources and policy.enabled
     }
-    if not enabled:
+    offline = enabled | {p.identity_namespace for p in cached_policies(policies)}
+    if not offline:
         return {}
 
     namespace = IssueExternalIdentity.identity_namespace
@@ -58,6 +62,7 @@ async def linked_issue_counts(
         select(
             literal(0) if by == "library" else scope,
             func.count(Issue.id.distinct()),
+            func.count(Issue.id.distinct()).filter(namespace.in_(enabled)),
             func.count().filter(namespace == IdentityNamespace.COMICVINE),
             func.count().filter(namespace == IdentityNamespace.GCD),
         )
@@ -71,7 +76,7 @@ async def linked_issue_counts(
             ),
         )
         .where(
-            namespace.in_(enabled),
+            namespace.in_(offline),
             IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
             SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
         )
@@ -83,8 +88,13 @@ async def linked_issue_counts(
     if owned_only:
         query = query.where(Issue.status == IssueStatus.OWNED)
     return {
-        key: {"all": combined, "comicvine_local": cv, "gcd_local": gcd}
-        for key, combined, cv, gcd in await db.execute(query)
+        key: {
+            "all": combined,
+            "local_cached": linked,
+            "comicvine_local": cv if IdentityNamespace.COMICVINE in enabled else 0,
+            "gcd_local": gcd if IdentityNamespace.GCD in enabled else 0,
+        }
+        for key, linked, combined, cv, gcd in await db.execute(query)
         if key is not None
     }
 
@@ -294,7 +304,7 @@ def _categories(state: str, record: dict[str, Any], applying: bool) -> list[str]
         categories.append("updated" if applying else "suggestions")
     if not applying and record.get("link_options"):
         categories.append("links")
-    elif record.get("notice") in (NO_ELIGIBLE_GAPS, NO_LOCAL_VALUES):
+    elif record.get("notice") in (NO_ELIGIBLE_GAPS, NO_LOCAL_VALUES, NO_OFFLINE_VALUES):
         categories.append("unchanged")
     elif record.get("notice") or not categories:
         categories.append("attention")
