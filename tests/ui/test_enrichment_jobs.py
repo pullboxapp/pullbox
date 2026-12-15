@@ -74,6 +74,7 @@ async def test_field_groups_survive_review_apply_and_preview_again(
     await manager.dispatch_next()
     page = await client.get(path)
     assert "7 of 7 records processed" in page.text
+    assert "Apply will recheck 2 of 7 records" in page.text
     assert 'name="groups" value="pages"' in page.text
     assert "Catalog summary" not in page.text and "Catalog overview" not in page.text
     assert ("series", "42") not in catalog

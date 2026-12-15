@@ -306,7 +306,7 @@ def test_owned_only_review_by_page_and_background_job(
     page.get_by_label("Series title", exact=True).fill(name)
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.get_by_text("1 of 2 owned", exact=False)).to_be_visible()
-    page.get_by_role("link", name=f"Preview Example & Friends {name}").click()
+    page.get_by_role("link", name=f"Preview by page: Example & Friends {name}").click()
     expect(page.get_by_role("table", name="Metadata preview")).to_contain_text("Only this issue")
     expect(page.get_by_text("Review provider links", exact=False)).to_have_count(0)
     page.set_viewport_size({"width": 390, "height": 844})
@@ -360,7 +360,7 @@ def test_preview_selected_series(authed_page, seeded_server, browser_name, monke
     page.get_by_label("Series title", exact=True).fill("Example &")
     page.get_by_role("button", name="Search", exact=True).click()
     try:
-        page.get_by_role("link", name=f"Preview Example & Friends {browser_name}").focus()
+        page.get_by_role("link", name=f"Preview by page: Example & Friends {browser_name}").focus()
         page.keyboard.press("Enter")
         expect(page.get_by_test_id("enrich-loading")).to_be_visible()
     finally:
@@ -384,6 +384,56 @@ def test_preview_selected_series(authed_page, seeded_server, browser_name, monke
     page.get_by_role("link", name="Change series").click()
     expect(page.get_by_label("Series title", exact=True)).to_have_value("Example &")
     expect(table).to_have_count(0)
+
+
+def test_work_estimate_updates_before_queuing(authed_page, seeded_server, browser_name):
+    name = f"Estimate {browser_name}"
+    _, sid, iid = seeded_server.run_on_server(_seed(name))
+
+    async def populate():
+        async with get_session_factory().begin() as db:
+            (await db.get(Issue, iid)).status = IssueStatus.OWNED
+            db.add_all(Issue(series_id=sid, issue_number=i) for i in range(2, 26))
+
+    seeded_server.run_on_server(populate())
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    requests = []
+
+    def record_request(request):
+        if request.method == "POST" and "/enrich-metadata" in request.url:
+            requests.append(request.url)
+
+    page.on("request", record_request)
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    page.get_by_label("Series title", exact=True).fill(name)
+    page.get_by_role("button", name="Search", exact=True).click()
+    estimate = page.get_by_test_id("enrichment-work-estimate")
+    expect(estimate).to_contain_text("Records to check: 26")
+    expect(estimate).to_contain_text("Review pages: 2")
+    expect(estimate).to_contain_text("Linked issues: 1 of 25")
+    page.locator("#enrichment summary", has_text="Field groups").click()
+    page.get_by_role("button", name="Clear all", exact=True).click()
+    expect(estimate).to_be_hidden()
+    page.get_by_role("checkbox", name="Creator credits").check()
+    expect(estimate).to_contain_text("Records to check: 25")
+    expect(estimate).to_contain_text("Review pages: 1")
+    catalog = page.get_by_label("Local catalog", exact=True)
+    catalog.click()
+    page.get_by_role("option", name="GCD Local only").click()
+    expect(estimate).to_contain_text("Linked issues: 0 of 25")
+    catalog.click()
+    page.get_by_role("option", name="Both local catalogs").click()
+    page.get_by_role("checkbox", name="Titles and summaries").check()
+    expect(estimate).to_contain_text("Records to check: 26")
+    page.get_by_role("link", name="Owned issues only", exact=True).click()
+    expect(estimate).to_contain_text("Records to check: 1")
+    expect(estimate).to_contain_text("Linked issues: 1 of 1")
+    estimate.scroll_into_view_if_needed()
+    expect(estimate).to_be_in_viewport()
+    assert not requests
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-work-estimate", include=["#enrichment"])
 
 
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):
@@ -423,6 +473,7 @@ def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, m
     finally:
         release.set()
     expect(page.get_by_role("table", name="Metadata preview")).to_contain_text("Whole series title")
+    expect(page.locator("#enrichment-job")).to_contain_text("Apply will recheck 1 of 2 records")
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.get_by_role("button", name="Apply 2 missing values across series").click()

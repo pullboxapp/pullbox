@@ -675,6 +675,14 @@ credits and ratings, including a classification without a rating label. Save
 field provenance without adopting new provider links. Comic files and
 `series.json` stay untouched.
 
+**Work estimate** appears in search before starting a whole preview. Count
+the records in scope (including the series only when applicable), review
+pages of 25 records and distinct issues with verified issue and series links
+in the same selected, enabled local catalog. For ratings alone, count only
+GCD links. Use library data only, not catalog reads or a queued job. These
+counts do not predict which fields will change. After preview, report the
+actual number of records with suggestions that Apply will recheck.
+
 **Preview whole series** queues a read-only comparison of a fixed set of issues
 and the series. It does not modify library metadata. Review results in pages of
 25 records; the whole-series Apply action explicitly covers every page. The

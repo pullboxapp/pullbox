@@ -1,6 +1,7 @@
 """Read-only, exact-link previews on the Utilities page."""
 
 import asyncio
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -149,6 +150,118 @@ async def test_search_only_reads_the_library_and_requires_a_selection(
     assert f"series_id={sid}" in results.text
     assert "No series found" in (await authenticated_client.get(URL, params={"q": "%"})).text
     assert catalog == []
+
+
+@pytest.mark.parametrize(
+    "filters,records,pages,linked,issues",
+    [
+        ({}, 26, 2, 25, 25),
+        ({"groups": "pages"}, 25, 1, 25, 25),
+        ({"catalog": "comicvine_local"}, 26, 2, 24, 25),
+        ({"catalog": "gcd_local"}, 26, 2, 2, 25),
+        ({"groups": "ratings"}, 25, 1, 2, 25),
+        ({"owned_only": True}, 2, 1, 2, 2),
+        ({"owned_only": True, "catalog": "comicvine_local"}, 2, 1, 1, 2),
+    ],
+)
+async def test_work_estimate_counts_unique_verified_links_without_catalog_reads(
+    authenticated_client, sec_db, catalog, monkeypatch, filters, records, pages, linked, issues
+):
+    sid = await seed(sec_db, 25)
+    gcd = {**LINK, "identity_namespace": IdentityNamespace.GCD}
+    async with sec_db.begin() as db:
+        db.add(
+            MetadataSourceConfig(
+                source="gcd_local",
+                enabled=True,
+                priority=1,
+                settings={"database_path": "/catalog/gcd.db"},
+            )
+        )
+        db.add(SeriesExternalIdentity(series_id=sid, external_id="500", **gcd))
+        first, second = list(await db.scalars(select(Issue).order_by(Issue.id).limit(2)))
+        # Both catalogs verify #1. Comic Vine's stale #2 link must not count.
+        first.status = second.status = IssueStatus.OWNED
+        db.add(IssueExternalIdentity(issue_id=first.id, external_id="501", **gcd))
+        db.add(IssueExternalIdentity(issue_id=second.id, external_id="502", **gcd))
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Estimates must not open or validate a catalog")
+
+    monkeypatch.setattr("pullbox.services.gcd_local_activation.active_snapshot", forbidden)
+    monkeypatch.setattr(GcdLocalSource, "series", forbidden)
+    monkeypatch.setattr(GcdLocalSource, "issue", forbidden)
+    statements = []
+    event.listen(
+        sec_db.kw["bind"].sync_engine,
+        "before_cursor_execute",
+        lambda conn, cursor, sql, *args: statements.append(sql),
+    )
+    response = await authenticated_client.get(URL, params={"q": "Gap Finder", **filters})
+    assert response.status_code == 200
+    rendered = " ".join(re.sub(r"<[^>]*>", "", response.text).split())
+    assert f"Records to check: {records}" in rendered
+    assert f"Review pages: {pages}" in rendered
+    assert f"Linked issues: {linked} of {issues}" in rendered
+    assert not catalog
+    assert not any(
+        sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for sql in statements
+    )
+
+
+async def test_work_estimate_requires_matching_verified_parent_and_enabled_catalog(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db)
+    async with sec_db.begin() as db:
+        issue = await db.scalar(select(Issue))
+        db.add(
+            IssueExternalIdentity(
+                issue_id=issue.id,
+                external_id="501",
+                **{**LINK, "identity_namespace": IdentityNamespace.GCD},
+            )
+        )
+        db.add(
+            MetadataSourceConfig(
+                source="gcd_local",
+                enabled=True,
+                priority=1,
+                settings={"database_path": "/catalog/gcd.db"},
+            )
+        )
+        parent = await db.scalar(
+            select(SeriesExternalIdentity).where(SeriesExternalIdentity.series_id == sid)
+        )
+        parent.verification_state = IdentityVerificationState.STALE
+    page = await authenticated_client.get(URL, params={"q": "Gap Finder"})
+    assert "Linked issues: 0 of 1" in " ".join(re.sub(r"<[^>]*>", "", page.text).split())
+    async with sec_db.begin() as db:
+        parent = await db.scalar(select(SeriesExternalIdentity))
+        parent.verification_state = IdentityVerificationState.VERIFIED
+        db.add(MetadataSourceConfig(source="comicvine_local", enabled=False, priority=1))
+    page = await authenticated_client.get(URL, params={"q": "Gap Finder"})
+    assert "Linked issues: 0 of 1" in " ".join(re.sub(r"<[^>]*>", "", page.text).split())
+    assert not catalog
+
+
+async def test_work_estimate_batches_the_visible_search_results(
+    authenticated_client, sec_db, catalog
+):
+    async with sec_db.begin() as db:
+        db.add_all(Series(title=f"Batch {n}", sort_title=f"Batch {n}") for n in range(30))
+    statements = []
+    event.listen(
+        sec_db.kw["bind"].sync_engine,
+        "before_cursor_execute",
+        lambda conn, cursor, sql, *args: statements.append(sql),
+    )
+    for page, results in ((1, 25), (2, 5)):
+        statements.clear()
+        response = await authenticated_client.get(URL, params={"q": "Batch", "page": page})
+        assert response.text.count('data-testid="enrichment-work-estimate"') == results
+        assert sum("issue_external_identities" in sql for sql in statements) == 1
+        assert not catalog
 
 
 @pytest.mark.parametrize(

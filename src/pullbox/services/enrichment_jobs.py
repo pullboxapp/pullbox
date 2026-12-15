@@ -5,20 +5,72 @@ import json
 from typing import Any
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.config_resolver import get_application_secret
+from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.services.metadata_enrichment import (
     ALL_FIELDS,
     PAGE_SIZE,
     EnrichmentCatalog,
     EnrichmentFields,
 )
+from pullbox.services.metadata_sources import read_source_policies
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
+
+
+async def linked_issue_counts(
+    db: AsyncSession, series_ids: list[int], *, owned_only: bool
+) -> dict[int, dict[str, int]]:
+    """Count verified issue/parent pairs for the visible search page, without opening catalogs."""
+    if not series_ids:
+        return {}
+    enabled = {
+        policy.identity_namespace
+        for policy in await read_source_policies(db)
+        if policy.source in EnrichmentCatalog.ALL.sources and policy.enabled
+    }
+    if not enabled:
+        return {}
+
+    namespace = IssueExternalIdentity.identity_namespace
+    # A dual-linked issue counts once in the combined estimate, not once per catalog.
+    query = (
+        select(
+            Issue.series_id,
+            func.count(Issue.id.distinct()),
+            func.count().filter(namespace == IdentityNamespace.COMICVINE),
+            func.count().filter(namespace == IdentityNamespace.GCD),
+        )
+        .select_from(Issue)
+        .join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
+        .join(
+            SeriesExternalIdentity,
+            and_(
+                SeriesExternalIdentity.series_id == Issue.series_id,
+                SeriesExternalIdentity.identity_namespace == namespace,
+            ),
+        )
+        .where(
+            Issue.series_id.in_(series_ids),
+            namespace.in_(enabled),
+            IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+            SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+        )
+        .group_by(Issue.series_id)
+    )
+    if owned_only:
+        query = query.where(Issue.status == IssueStatus.OWNED)
+    return {
+        sid: {"all": combined, "comicvine_local": cv, "gcd_local": gcd}
+        for sid, combined, cv, gcd in await db.execute(query)
+    }
 
 
 async def queue_preview(
@@ -144,6 +196,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
     done = (job.completed_items or 0) + (job.skipped_items or 0) + (job.failed_items or 0)
     token = None
     applied_id = None
+    apply_records = 0
     count = 0
     records = []
     if job.is_terminal:
@@ -152,6 +205,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
             if await db.get(UtilityJob, _apply_id(job)):
                 applied_id = _apply_id(job)
             else:
+                apply_records = len(targets)
                 token = _signer().dumps([job.id, config["owner"], digest])
         items = await db.scalars(
             select(UtilityJobItem)
@@ -181,6 +235,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
         "catalog": EnrichmentCatalog(config.get("catalog", "all")),
         "series_id": config["series_id"],
         "total": total,
+        "apply_records": apply_records,
         "done": done,
         "count": count,
         "page": page,

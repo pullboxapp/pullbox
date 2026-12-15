@@ -29,6 +29,10 @@
        },
        get changed() { return this.groups !== {{ fields.value|tojson }} || this.catalog !== {{ catalog.value|tojson }}; },
        get ready() { return this.chosen.length > 0 && !(this.catalog === "comicvine_local" && this.groups === "ratings"); },
+       {% if matches %}
+       get includeSeries() { return !{{ owned_only|tojson }} && this.chosen.some(k => {{ series_groups|tojson }}.includes(k)); },
+       get linkCatalog() { return this.groups === "ratings" ? "gcd_local" : this.catalog; },
+       {% endif %}
        syncLinks(container) {
          const groups = this.groups;
          const catalog = this.catalog;
@@ -126,19 +130,36 @@
       {% endcall %}
     {% endif %}
     {% if matches %}
+      <div class="space-y-1">
+        <h2 class="utility-tool-section-label">Work estimate</h2>
+        <p class="text-sm text-pb-text-sec">Counts cover the full preview, not changes to save. Linked issues have verified series and issue IDs in the same enabled catalog.</p>
+      </div>
       <ul class="divide-y divide-pb-border" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
           x-effect="syncLinks($el)" :inert="!ready"
           hx-swap="outerHTML show:top" hx-indicator="#enrich-loading" hx-sync="#enrichment:drop">
         {% for match in matches %}
+          {% set issues = match.owned_total if owned_only else match.issue_total %}
+          {% set records = issues + (1 if not owned_only and fields.includes_series else 0) %}
+          {% set linked = linked_counts.get(match.id, {}) %}
+          {% set link_catalog = "gcd_local" if fields.value == "ratings" else catalog.value %}
           <li class="flex flex-wrap items-center justify-between gap-3 py-3">
             <div class="min-w-0">
               <p class="font-medium break-words">{{ match.title }}{% if match.year_start %} ({{ match.year_start }}){% endif %}</p>
               <p class="text-sm text-pb-text-dim">{{ match.publisher or "Unknown publisher" }} &middot; Series #{{ match.id }} &middot; {{ match.owned_total }} of {{ match.issue_total }} owned</p>
+              <div data-testid="enrichment-work-estimate" x-show="ready"
+                   x-data='{ links: {{ linked|tojson }}, get total() { return {{ issues }} + Number(this.includeSeries); } }'
+                   class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-pb-text-sec">
+                <span>Records to check: <strong x-text="total">{{ records }}</strong></span>
+                <span>Review pages: <strong x-text="Math.ceil(total / {{ page_size }})">{{ (records + page_size - 1) // page_size }}</strong></span>
+                {% if issues %}
+                  <span>Linked issues: <strong x-text="links[linkCatalog] || 0">{{ linked.get(link_catalog, 0) }}</strong> of {{ issues }}</span>
+                {% endif %}
+              </div>
             </div>
             {% if not owned_only or match.owned_total %}
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2" {% if not issues %}x-show="includeSeries"{% endif %}>
               <a class="btn-ghost btn-sm" href="{{ search }}&amp;series_id={{ match.id }}"
-                 aria-label="Preview {{ match.title }} ({{ match.year_start or 'unknown year' }}), series {{ match.id }} by page">Preview by page</a>
+                 aria-label="Preview by page: {{ match.title }} ({{ match.year_start or 'unknown year' }}), series {{ match.id }}">Preview by page</a>
               <form method="post" action="{{ url }}/whole" hx-post="{{ url }}/whole"
                     hx-disabled-elt="find button" hx-boost="false">
                 <input type="hidden" name="series_id" value="{{ match.id }}">

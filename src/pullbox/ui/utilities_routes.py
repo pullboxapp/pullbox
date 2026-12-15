@@ -845,6 +845,10 @@ async def utilities_enrichment(
             catalog=catalog,
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             matches=matches[:PAGE_SIZE],
+            linked_counts=await enrichment_jobs.linked_issue_counts(
+                session, [row.id for row in matches[:PAGE_SIZE]], owned_only=owned_only
+            ),
+            series_groups=[key for key in FIELD_GROUPS if EnrichmentFields((key,)).includes_series],
             recent=recent,
             preview=preview,
             preview_token=preview.confirmation(user.id)

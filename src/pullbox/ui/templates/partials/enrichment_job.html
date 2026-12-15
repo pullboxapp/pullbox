@@ -61,7 +61,10 @@
         </nav>
       {% endif %}
       {% if preview_token %}
-        <p class="text-sm text-pb-text-sec">Apply includes all pages. Records that changed since preview will be skipped.</p>
+        <p class="text-sm text-pb-text-sec">
+          Apply will recheck {% if total == 1 %}the selected record{% else %}{{ apply_records }} of {{ total }} records{% endif %}{% if page > 1 or has_next %} across all pages{% endif %}.
+          Records that changed since preview will be skipped.
+        </p>
       {% endif %}
       <div class="flex flex-wrap justify-end gap-2">
         <form method="post" action="{{ base }}/whole" hx-post="{{ base }}/whole" hx-disabled-elt="find button" hx-target="#enrich-message">
