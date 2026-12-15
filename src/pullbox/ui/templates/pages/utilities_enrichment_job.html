@@ -8,6 +8,7 @@
 {% block content %}
 {% set back = "/utilities/enrich-metadata" ~ ("?owned_only=true" if owned_only else "") %}
 {% if fields.value != "all" %}{% set back = back ~ ("&" if owned_only else "?") ~ "groups=" ~ fields.value %}{% endif %}
+{% if catalog.value != "all" %}{% set back = back ~ ("&" if "?" in back else "?") ~ "catalog=" ~ catalog.value %}{% endif %}
 <div class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",

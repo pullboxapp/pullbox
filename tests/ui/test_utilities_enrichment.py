@@ -197,6 +197,50 @@ async def test_field_groups_page_links_keep_selection(authenticated_client, sec_
     assert "Catalog summary" not in response.text
 
 
+@pytest.mark.parametrize(
+    "selection", ["", "metron_api", "comicvine_api", "gcd_api_v2", ["all", "gcd_local"]]
+)
+async def test_catalog_filter_rejects_invalid_or_online_sources(
+    authenticated_client, sec_db, catalog, selection
+):
+    sid = await seed(sec_db)
+    response = await authenticated_client.get(URL, params={"series_id": sid, "catalog": selection})
+    assert response.status_code == 422
+    assert not catalog
+
+
+async def test_catalog_filter_only_offers_links_for_selected_catalog(
+    authenticated_client, sec_db, catalog, monkeypatch
+):
+    sid = await seed(sec_db)
+    path = "/catalog/gcd.db"
+    monkeypatch.setattr(
+        "pullbox.services.gcd_local_activation.active_snapshot",
+        AsyncMock(return_value=SimpleNamespace(path=path)),
+    )
+    async with sec_db.begin() as session:
+        session.add(
+            MetadataSourceConfig(
+                source="gcd_local", enabled=True, priority=1, settings={"database_path": path}
+            )
+        )
+    params = {"series_id": sid, "catalog": "gcd_local"}
+    page = await authenticated_client.get(URL, params=params)
+    assert f'href="/series/{sid}#link-provider=gcd_local"' in page.text
+    assert "No verified GCD Local series link" in page.text
+    assert "#link-provider=comicvine_local" not in page.text
+    assert "0 suggested values" in page.text and not catalog
+    async with sec_db.begin() as session:
+        config = await session.scalar(
+            select(MetadataSourceConfig).where(MetadataSourceConfig.source == "gcd_local")
+        )
+        config.enabled = False
+    disabled = await authenticated_client.get(URL, params=params)
+    assert "GCD Local: disabled in Metadata settings" in disabled.text
+    assert "Link the series first" not in disabled.text
+    assert "#link-provider=" not in disabled.text and not catalog
+
+
 async def test_owned_only_empty_selection_never_reads_the_series_or_suggests_links(
     authenticated_client, sec_db, catalog
 ):
@@ -333,6 +377,11 @@ async def test_missing_gcd_link_alongside_eligible_cv_values_preserves_proposals
     assert "Catalog summary" in page.text and 'name="preview_token"' in page.text
     assert f'href="/issues/{ids[0]}#link-provider=gcd_local"' in page.text
     assert f'href="/issues/{ids[4]}#link-provider=' not in page.text
+    cv_only = await authenticated_client.get(
+        URL, params={"series_id": sid, "catalog": "comicvine_local"}
+    )
+    assert "Catalog summary" in cv_only.text
+    assert "#link-provider=gcd_local" not in cv_only.text
 
 
 async def test_preview_only_proposes_verified_missing_fields_and_does_not_write(
@@ -414,15 +463,18 @@ async def test_preview_leaves_a_catalog_slot_free_for_browsing(
 
 
 @pytest.mark.parametrize(
-    "enabled,priority,winner",
+    "enabled,priority,winner,selection",
     [
-        (True, 1, "GCD description"),
-        (True, 100, "Catalog overview"),
-        (False, 1, "Catalog overview"),
+        (True, 1, "GCD description", None),
+        (True, 100, "Catalog overview", None),
+        (False, 1, "Catalog overview", None),
+        (True, 100, "GCD description", "gcd_local"),
+        (True, 1, "Catalog overview", "comicvine_local"),
+        (False, 1, None, "gcd_local"),
     ],
 )
 async def test_series_without_issues_uses_enabled_core_priority_only(
-    authenticated_client, sec_db, catalog, monkeypatch, enabled, priority, winner
+    authenticated_client, sec_db, catalog, monkeypatch, enabled, priority, winner, selection
 ):
     async def forbidden(*args, **kwargs):
         pytest.fail("Preview must not load API credentials")
@@ -464,12 +516,21 @@ async def test_series_without_issues_uses_enabled_core_priority_only(
                 settings={"database_path": path},
             )
         )
-    response = await authenticated_client.get(URL, params={"series_id": sid})
+    params = {"series_id": sid}
+    if selection:
+        params["catalog"] = selection
+    response = await authenticated_client.get(URL, params=params)
     assert response.status_code == 200
+    assert read.await_count == int(enabled and selection != "comicvine_local")
+    if selection == "gcd_local":
+        assert not catalog
+    if winner is None:
+        assert "disabled in Metadata settings" in response.text
+        assert "0 suggested values" in response.text
+        return
     assert "no library issues" in response.text and "1 suggested value" in response.text
     assert winner in response.text
     assert ("GCD description" in response.text) != ("Catalog overview" in response.text)
-    assert read.await_count == int(enabled)
 
 
 async def test_suggestions_precede_skipped_records_and_empty_results_explain_why(

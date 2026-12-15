@@ -105,6 +105,39 @@ async def test_field_groups_invalid_job_is_rejected(authenticated_client, sec_db
         assert await db.scalar(select(UtilityJob)) is None
 
 
+async def test_catalog_filter_never_widens_for_whole_series(
+    authenticated_client,
+    sec_db,
+    catalog,  # noqa: F811
+    manager,
+):
+    sid = await seed(sec_db, 26)
+    path = await post(authenticated_client, URL + "/whole", series_id=sid, catalog="gcd_local")
+    await manager.dispatch_next()
+    page = await authenticated_client.get(path)
+    assert "27 of 27 records processed" in page.text
+    assert 'name="catalog" value="gcd_local"' in page.text
+    assert "0 suggested values" in page.text
+    assert 'name="preview_token"' not in page.text and not catalog
+
+
+@pytest.mark.parametrize(
+    "choice", ["gcd_api_v2", "", ["comicvine_local", "all"], "comicvine_local"]
+)
+async def test_catalog_filter_invalid_job_cannot_run(authenticated_client, sec_db, manager, choice):
+    sid = await seed(sec_db)
+    client = authenticated_client
+    response = await client.post(
+        URL + "/whole",
+        data={"series_id": sid, "catalog": choice, "groups": "ratings"},
+        headers=headers(client),
+        follow_redirects=False,
+    )
+    assert response.status_code == 422
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
 async def test_owned_only_empty_run_does_not_queue_anything(authenticated_client, sec_db, manager):
     sid = await seed(sec_db)
     client = authenticated_client
@@ -244,7 +277,9 @@ async def test_apply_stops_at_record_boundary_and_resumes_without_replaying(
 ):
     client = authenticated_client
     sid = await seed(sec_db, 8)
-    path = await post(client, URL + "/whole", series_id=sid, groups=groups)
+    path = await post(
+        client, URL + "/whole", series_id=sid, groups=groups, catalog="comicvine_local"
+    )
     await manager.dispatch_next()
     path = await apply(client, path)
     seen = []
@@ -265,6 +300,7 @@ async def test_apply_stops_at_record_boundary_and_resumes_without_replaying(
         assert (await session.get(Series, sid)).description is None
     if action == "pause":
         assert "Resume" in page.text
+        assert "Comic Vine Local only" in page.text
         await post(client, path + "/resume")
         await manager.dispatch_next()
         assert seen == ["101", "107", "108"]

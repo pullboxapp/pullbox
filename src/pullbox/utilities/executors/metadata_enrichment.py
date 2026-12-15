@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from pullbox.core.exceptions import NotFoundError
 from pullbox.services.metadata_enrichment import (
+    EnrichmentCatalog,
     EnrichmentFields,
     EnrichmentPreview,
     IssueNoLongerOwnedError,
@@ -83,6 +84,7 @@ class EnrichmentExecutor(JobExecutor):
                     target=target["id"],
                     owned_only=job_config.get("owned_only", False),
                     fields=EnrichmentFields.parse(job_config.get("groups", "all")),
+                    catalog=EnrichmentCatalog(job_config.get("catalog", "all")),
                 )
         except IssueNoLongerOwnedError:
             result["notice"] = (

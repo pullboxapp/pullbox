@@ -18,7 +18,7 @@
       <span class="text-sm font-medium">{{ "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
     </div>
     <div class="space-y-2" role="status">
-      <p class="text-sm text-pb-text-sec">Field groups: {{ fields.label }}</p>
+      <p class="text-sm text-pb-text-sec">{{ catalog.label }} &middot; Field groups: {{ fields.label }}</p>
       <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
         {% if owned_only %} &middot; Owned issues only
         {% elif not fields.includes_series %} &middot; Issues only
@@ -67,6 +67,7 @@
         <form method="post" action="{{ base }}/whole" hx-post="{{ base }}/whole" hx-disabled-elt="find button" hx-target="#enrich-message">
           <input type="hidden" name="series_id" value="{{ series_id }}">
           <input type="hidden" name="groups" value="{{ fields.value }}">
+          <input type="hidden" name="catalog" value="{{ catalog.value }}">
           {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
           <button class="btn-ghost btn-sm" type="submit">Preview again</button>
         </form>

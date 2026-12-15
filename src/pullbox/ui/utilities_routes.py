@@ -23,6 +23,7 @@ from pullbox.services import enrichment_jobs
 from pullbox.services.metadata_enrichment import (
     FIELD_GROUPS,
     PAGE_SIZE,
+    EnrichmentCatalog,
     EnrichmentFields,
     apply_series_enrichment,
     preview_series_enrichment,
@@ -736,18 +737,28 @@ async def utilities_export(
     )
 
 
-async def _enrichment_fields(request: Request) -> EnrichmentFields:
-    # Only omitted groups mean all fields. A submitted blank must not widen a preview.
+async def _enrichment_filters(request: Request) -> tuple[EnrichmentFields, EnrichmentCatalog]:
+    # Only omitted filters mean all. Blank or repeated values must not widen a preview.
     data = request.query_params if request.method == "GET" else await request.form()
-    values = data.getlist("groups")
-    if not values:
-        return EnrichmentFields()
-    if len(values) == 1 and isinstance(values[0], str) and len(values[0]) <= 90:
-        try:
-            return EnrichmentFields.parse(values[0])
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-    raise HTTPException(422, "Invalid field group selection.")
+
+    def selection(key: str) -> str:
+        values = data.getlist(key)
+        if not values:
+            return "all"
+        if len(values) != 1 or not isinstance(values[0], str) or len(values[0]) > 90:
+            raise HTTPException(422, "Invalid enrichment selection.")
+        return values[0]
+
+    try:
+        fields = EnrichmentFields.parse(selection("groups"))
+        catalog = EnrichmentCatalog(selection("catalog"))
+    except ValueError as exc:
+        raise HTTPException(
+            422, "Choose a local catalog and at least one valid field group."
+        ) from exc
+    if catalog == EnrichmentCatalog.COMICVINE and fields.keys == ("ratings",):
+        raise HTTPException(422, "Content rating requires GCD Local.")
+    return fields, catalog
 
 
 @page_router.get("/utilities/enrich-metadata", response_class=HTMLResponse, include_in_schema=False)
@@ -761,7 +772,7 @@ async def utilities_enrichment(
     owned_only: bool = Query(False),
 ) -> Response:
     """Search library titles first; only an explicit series selection reads catalogs."""
-    fields = await _enrichment_fields(request)
+    fields, catalog = await _enrichment_filters(request)
     query = q.strip()
     matches = []
     recent: Sequence[UtilityJob] = ()
@@ -775,7 +786,7 @@ async def utilities_enrichment(
         try:
             async with asyncio.timeout(15):
                 preview = await preview_series_enrichment(
-                    session, series_id, page, owned_only=owned_only, fields=fields
+                    session, series_id, page, owned_only=owned_only, fields=fields, catalog=catalog
                 )
         except NotFoundError:
             status = 404
@@ -831,6 +842,8 @@ async def utilities_enrichment(
             owned_only=owned_only,
             fields=fields,
             field_groups=FIELD_GROUPS,
+            catalog=catalog,
+            catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             matches=matches[:PAGE_SIZE],
             recent=recent,
             preview=preview,
@@ -875,7 +888,7 @@ async def preview_whole_series(
 ) -> Response:
     from pullbox.utilities.router import _get_manager
 
-    fields = await _enrichment_fields(request)
+    fields, catalog = await _enrichment_filters(request)
     try:
         job = await enrichment_jobs.queue_preview(
             session,
@@ -885,6 +898,7 @@ async def preview_whole_series(
             user.username,
             owned_only=owned_only,
             fields=fields,
+            catalog=catalog,
         )
     except ValueError as exc:
         raise HTTPException(404, "Series no longer available.") from exc
@@ -894,6 +908,8 @@ async def preview_whole_series(
             url += "&owned_only=true"
         if fields.value != "all":
             url += f"&groups={fields.value}"
+        if catalog != EnrichmentCatalog.ALL:
+            url += f"&catalog={catalog.value}"
         if request.headers.get("HX-Request"):
             return Response(headers={"HX-Redirect": url})
         return RedirectResponse(url, status_code=303)
@@ -977,7 +993,7 @@ async def apply_utilities_enrichment(
     owned_only: Annotated[bool, Form()] = False,
 ) -> Response:
     """Apply only the missing values reviewed on this page."""
-    fields = await _enrichment_fields(request)
+    fields, catalog = await _enrichment_filters(request)
     if user in session:
         session.expunge(user)
     error = None
@@ -992,6 +1008,7 @@ async def apply_utilities_enrichment(
                 preview_token,
                 owned_only=owned_only,
                 fields=fields,
+                catalog=catalog,
             )
         await session.commit()
         applied = result
@@ -1012,6 +1029,8 @@ async def apply_utilities_enrichment(
             owned_only=owned_only,
             fields=fields,
             field_groups=FIELD_GROUPS,
+            catalog=catalog,
+            catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             matches=[],
             error=error,
             preview=applied,

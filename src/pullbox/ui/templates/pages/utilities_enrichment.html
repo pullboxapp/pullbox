@@ -3,6 +3,7 @@
 {% from "components/settings_shell.html" import inline_alert, section_card %}
 {% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
 {% from "components/chip_bars.html" import workspace_tabs %}
+{% from "components/dropdown_select.html" import dropdown_select %}
 
 {% block title %}Enrich library metadata | {{ instance_name() }}{% endblock %}
 {% block page_title %}Utilities{% endblock %}
@@ -11,6 +12,7 @@
 {% block content %}
 {% set url = "/utilities/enrich-metadata" %}
 {% set unfiltered = url ~ "?q=" ~ (query|urlencode) ~ ("&groups=" ~ fields.value if fields.value != "all" else "") %}
+{% if catalog.value != "all" %}{% set unfiltered = unfiltered ~ "&catalog=" ~ catalog.value %}{% endif %}
 {% set scope_url = unfiltered ~ "&series_id=" ~ series_id if series_id else unfiltered %}
 {% set search = unfiltered ~ "&owned_only=true" if owned_only else unfiltered %}
 {% set selected = search ~ "&series_id=" ~ series_id if series_id else search %}
@@ -21,16 +23,21 @@
      x-data='{
        keys: {{ field_groups|list|tojson }},
        chosen: {{ fields.keys|tojson }},
+       catalog: {{ catalog.value|tojson }},
        get groups() {
          return this.chosen.length === this.keys.length ? "all" : this.keys.filter(k => this.chosen.includes(k)).join(",");
        },
-       get changed() { return this.groups !== {{ fields.value|tojson }}; },
+       get changed() { return this.groups !== {{ fields.value|tojson }} || this.catalog !== {{ catalog.value|tojson }}; },
+       get ready() { return this.chosen.length > 0 && !(this.catalog === "comicvine_local" && this.groups === "ratings"); },
        syncLinks(container) {
          const groups = this.groups;
+         const catalog = this.catalog;
          for (const link of container.querySelectorAll("a")) {
            const url = new URL(link.href);
            if (groups === "all") url.searchParams.delete("groups");
            else url.searchParams.set("groups", groups);
+           if (catalog === "all") url.searchParams.delete("catalog");
+           else url.searchParams.set("catalog", catalog);
            link.setAttribute("href", url.pathname + url.search);
          }
        }
@@ -43,7 +50,7 @@
 
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     <nav aria-label="Enrichment scope" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
-         x-effect="syncLinks($el)" :inert="!chosen.length"
+         x-effect="syncLinks($el)" :inert="!ready"
          hx-swap="outerHTML" hx-sync="#enrichment:drop" {% if preview %}hx-indicator="#enrich-loading"{% endif %}>
       {{ workspace_tabs("enrichment-scope", [
         {"label": "Series and all issues", "href": scope_url, "active": not owned_only, "base_class": "chip-btn chip-btn-sm"},
@@ -53,10 +60,22 @@
     {% if owned_only %}
       <p class="text-sm text-pb-text-sec">Only issues marked Owned are included. The series record stays unchanged.</p>
     {% endif %}
+    <div class="space-y-2">
+      <label class="utility-tool-section-label block" for="enrichment-catalog">Local catalog</label>
+      {{ dropdown_select(
+          name="local_catalog", trigger_id="enrichment-catalog", value=catalog.value,
+          options=catalog_options, class_name="w-full max-w-sm utility-tool-select",
+          local_model="catalog"
+      ) }}
+      <p class="text-sm text-pb-text-sec" x-cloak x-show="catalog === 'all'">Uses the provider priority for each field in Metadata settings.</p>
+      <p class="text-sm text-pb-text-sec" role="status" x-cloak x-show="catalog === 'comicvine_local' && chosen.includes('ratings')">
+        Content rating requires GCD Local. <span x-text="ready ? 'Only the other selected fields will be checked.' : 'Choose a different catalog or add another field group.'"></span>
+      </p>
+    </div>
     <details class="text-sm">
       <summary class="cursor-pointer font-medium">
         Field groups:
-        <span class="text-pb-text-sec" x-text="changed ? chosen.length + ' of ' + keys.length + ' selected' : $el.dataset.label"
+        <span class="text-pb-text-sec" x-text="groups !== '{{ fields.value }}' ? chosen.length + ' of ' + keys.length + ' selected' : $el.dataset.label"
               data-label="{{ fields.label }}">{{ fields.label }}</span>
       </summary>
       <fieldset class="mt-3 space-y-3">
@@ -81,21 +100,23 @@
             hx-get="{{ url }}" hx-target="#enrichment" hx-select="#enrichment" hx-swap="outerHTML"
             hx-push-url="true" hx-sync="#enrichment:drop" hx-indicator="#enrich-loading">
         <input type="hidden" name="groups" :value="groups">
+        <input type="hidden" name="catalog" :value="catalog">
         <input type="hidden" name="q" value="{{ query }}">
         <input type="hidden" name="series_id" value="{{ series_id }}">
         <input type="hidden" name="page" value="{{ page }}">
         {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
-        <button type="submit" class="btn-primary btn-sm" :disabled="!chosen.length">Update preview</button>
+        <button type="submit" class="btn-primary btn-sm" :disabled="!ready">Update preview</button>
       </form>
     {% endif %}
     <form action="{{ url }}" method="get" role="search">
       <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
+      <input type="hidden" name="catalog" value="{{ catalog.value }}" :value="catalog">
       {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
       <label class="utility-tool-section-label block" for="enrich-title">Series title</label>
       <div class="flex gap-2">
         <input id="enrich-title" name="q" class="input-pb min-w-0 flex-1" type="search" required
                placeholder="Search your library" maxlength="500" value="{{ query }}">
-        <button class="btn-primary shrink-0" type="submit" :disabled="!chosen.length">Search</button>
+        <button class="btn-primary shrink-0" type="submit" :disabled="!ready">Search</button>
       </div>
     </form>
     {% if error %}
@@ -106,7 +127,7 @@
     {% endif %}
     {% if matches %}
       <ul class="divide-y divide-pb-border" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
-          x-effect="syncLinks($el)" :inert="!chosen.length"
+          x-effect="syncLinks($el)" :inert="!ready"
           hx-swap="outerHTML show:top" hx-indicator="#enrich-loading" hx-sync="#enrichment:drop">
         {% for match in matches %}
           <li class="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -122,6 +143,7 @@
                     hx-disabled-elt="find button" hx-boost="false">
                 <input type="hidden" name="series_id" value="{{ match.id }}">
                 <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
+                <input type="hidden" name="catalog" value="{{ catalog.value }}" :value="catalog">
                 {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
                 <button class="btn-primary btn-sm" type="submit">{{ "Preview all owned issues" if owned_only else "Preview whole series" }}</button>
               </form>
@@ -188,6 +210,7 @@
               class="flex flex-wrap items-center justify-between gap-3">
           <input type="hidden" name="preview_token" value="{{ preview_token }}">
           <input type="hidden" name="groups" value="{{ fields.value }}">
+          <input type="hidden" name="catalog" value="{{ catalog.value }}">
           {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
           <input type="hidden" name="series_id" value="{{ series_id }}">
           <input type="hidden" name="page" value="{{ page }}">
@@ -201,7 +224,7 @@
   {% endif %}
   {% if not error and (page > 1 or has_next) %}
     <nav aria-label="Pages" class="flex items-center justify-end gap-3"
-         {% if preview %}x-show="!changed"{% else %}x-effect="syncLinks($el)" :inert="!chosen.length"{% endif %}
+         {% if preview %}x-show="!changed"{% else %}x-effect="syncLinks($el)" :inert="!ready"{% endif %}
          {% if preview %}hx-boost="true" hx-target="#enrichment" hx-select="#enrichment" hx-swap="outerHTML show:top" hx-indicator="#enrich-loading" hx-sync="#enrichment:drop"{% endif %}>
       {% if page > 1 %}<a class="btn-ghost btn-sm" href="{{ selected }}&amp;page={{ page - 1 }}">Previous</a>{% endif %}
       <span class="text-sm text-pb-text-dim">Page {{ page }}</span>

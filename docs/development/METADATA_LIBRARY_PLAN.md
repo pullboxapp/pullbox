@@ -650,6 +650,14 @@ selection through paging, whole-series jobs, pause, resume and Preview again.
 Confirmations cover the selected groups even if two selections would suggest
 identical values. Older jobs without a group selection still check all fields.
 
+**Local catalog** defaults to both local catalogs in the configured priority
+for each field. Choosing Comic Vine Local or GCD Local alone restricts both
+lookups and provider-link suggestions to that catalog. Do not fall back to
+another catalog if the selected one is disabled, unlinked or unavailable.
+Comic Vine Local skips content ratings; a ratings-only run requires GCD Local.
+Changing catalogs requires a new preview. Preserve the catalog selection on
+Apply, pause, resume and Preview again. Older jobs use both local catalogs.
+
 **Review provider links** is separate from the suggested values in both
 preview modes. If gaps remain and an issue has no claim for an available
 local catalog linked to the series, offer that issue's provider picker. For
@@ -680,8 +688,8 @@ Progress counts records, not fields. Apply commits each library change with
 its queue checkpoint. Pause and cancellation take effect between records.
 Resume continues unfinished work, including after restart; cancellation keeps
 finished changes and requires a fresh preview for further work. Recent runs
-are available from the utility and background activity. Other scopes, filters
-and provider selection remain separate checkpoints.
+are available from the utility and background activity. Other scopes and
+online or cached provider selection remain separate checkpoints.
 
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly

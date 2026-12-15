@@ -65,6 +65,27 @@ async def test_field_groups_page_confirmation_cannot_expand_even_to_an_empty_gro
             assert baseline is None
 
 
+@pytest.mark.parametrize("change", ["omit", "all", "gcd_local"])
+async def test_catalog_filter_confirmation_cannot_change_even_for_identical_proposals(
+    authenticated_client,
+    sec_db,
+    change,
+    catalog,  # noqa: F811
+):
+    sid = await seed(sec_db)
+    data = await preview(authenticated_client, sid, catalog="comicvine_local")
+    catalog.clear()
+    if change == "omit":
+        data.pop("catalog")
+    else:
+        data["catalog"] = change
+    response = await submit(authenticated_client, data)
+    assert "Nothing was saved" in response.text and not catalog
+    async with sec_db() as db:
+        assert (await db.scalar(select(Issue))).page_count is None
+        assert (await db.get(Series, sid)).description is None
+
+
 @pytest.mark.parametrize("change", ["none", "widen", "during_read"])
 async def test_owned_only_apply_rechecks_scope_and_never_updates_parent(
     authenticated_client, sec_db, monkeypatch, change
@@ -200,9 +221,18 @@ async def test_recheck_under_lock_catches_an_edit_during_catalog_io(
         assert await session.scalar(select(IssueMetadataBaseline)) is None
 
 
-@pytest.mark.parametrize(("failure", "classified"), [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize(
+    ("failure", "classified", "gcd_only"),
+    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+)
 async def test_gcd_credit_and_rating_fill_is_atomic(
-    authenticated_client, sec_db, monkeypatch, failure, classified
+    authenticated_client,
+    sec_db,
+    monkeypatch,
+    failure,
+    classified,
+    gcd_only,
+    catalog,  # noqa: F811
 ):
     sid = await seed(sec_db)
     path = "/catalog/gcd.db"
@@ -251,7 +281,9 @@ async def test_gcd_credit_and_rating_fill_is_atomic(
             )
         ),
     )
-    data = await preview(authenticated_client, sid)
+    data = await preview(
+        authenticated_client, sid, **({"catalog": "gcd_local"} if gcd_only else {})
+    )
     if failure:
         from pullbox.services import metadata_enrichment
 
@@ -263,13 +295,20 @@ async def test_gcd_credit_and_rating_fill_is_atomic(
 
         monkeypatch.setattr(metadata_enrichment, "save_metadata_baselines", fail_after_write)
     result = await submit(authenticated_client, data)
-    expected = 4 if classified else 5
+    expected = 2 if gcd_only else 4 if classified else 5
     assert ("Nothing was saved" if failure else f"Filled {expected} missing values") in result.text
     async with sec_db() as session:
         series = await session.get(Series, sid)
         issue = await session.get(Issue, issue_id)
         credits = await read_issue_credits(session, [issue_id])
         assert not series.monitored and issue.manual_skip
+        if gcd_only:
+            assert not catalog
+            assert (
+                series.description is None
+                and issue.page_count is None
+                and issue.description is None
+            )
         assert await session.scalar(select(func.count()).select_from(IssueExternalIdentity)) == 2
         snapshot = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, issue_id)
         if failure:

@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
-from pullbox.services.metadata_enrichment import ALL_FIELDS, PAGE_SIZE, EnrichmentFields
+from pullbox.services.metadata_enrichment import (
+    ALL_FIELDS,
+    PAGE_SIZE,
+    EnrichmentCatalog,
+    EnrichmentFields,
+)
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
@@ -25,6 +30,7 @@ async def queue_preview(
     *,
     owned_only: bool = False,
     fields: EnrichmentFields = ALL_FIELDS,
+    catalog: EnrichmentCatalog = EnrichmentCatalog.ALL,
 ) -> UtilityJob | None:
     series = await db.get(Series, series_id)
     if not series:
@@ -55,6 +61,7 @@ async def queue_preview(
             "title": series.title,
             "owned_only": owned_only,
             "groups": fields.value,
+            "catalog": catalog.value,
             "targets": targets,
         },
         name,
@@ -171,6 +178,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
         "title": config["title"],
         "owned_only": config.get("owned_only", False),
         "fields": EnrichmentFields.parse(config.get("groups", "all")),
+        "catalog": EnrichmentCatalog(config.get("catalog", "all")),
         "series_id": config["series_id"],
         "total": total,
         "done": done,

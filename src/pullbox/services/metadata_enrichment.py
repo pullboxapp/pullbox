@@ -4,6 +4,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from itertools import batched
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -22,6 +23,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     ProviderSeriesRead,
     SourceCapability,
+    SourceOutcome,
     SourceStatus,
 )
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
@@ -61,6 +63,24 @@ _ISSUE = {
     "credits": "Creator credits",
     "content_rating": "Content rating",
 }
+
+
+class EnrichmentCatalog(StrEnum):
+    ALL = "all"
+    COMICVINE = MetadataSource.COMICVINE_LOCAL.value
+    GCD = MetadataSource.GCD_LOCAL.value
+
+    @property
+    def sources(self) -> frozenset[MetadataSource]:
+        return _LOCAL if self is EnrichmentCatalog.ALL else frozenset({MetadataSource(self.value)})
+
+    @property
+    def label(self) -> str:
+        return {
+            EnrichmentCatalog.ALL: "Both local catalogs",
+            EnrichmentCatalog.COMICVINE: "Comic Vine Local only",
+            EnrichmentCatalog.GCD: "GCD Local only",
+        }[self]
 
 
 @dataclass(frozen=True)
@@ -165,10 +185,14 @@ class _Selection:
 _SELECTION = TypeAdapter(_Selection)
 
 
-def _signer(owned_only: bool, fields: EnrichmentFields) -> URLSafeTimedSerializer:
+def _signer(
+    owned_only: bool, fields: EnrichmentFields, catalog: EnrichmentCatalog
+) -> URLSafeTimedSerializer:
     salt = "metadata-enrichment-owned-page-v1" if owned_only else "metadata-enrichment-page-v1"
     if fields.value != "all":
         salt += "-" + fields.value
+    if catalog != EnrichmentCatalog.ALL:
+        salt += "-catalog-" + catalog.value
     return URLSafeTimedSerializer(get_application_secret(), salt=salt)
 
 
@@ -177,6 +201,7 @@ class EnrichmentPreview:
     selection: _Selection
     records: tuple[RecordPreview, ...]
     fields: EnrichmentFields = ALL_FIELDS
+    catalog: EnrichmentCatalog = EnrichmentCatalog.ALL
 
     @property
     def title(self) -> str:
@@ -202,6 +227,8 @@ class EnrichmentPreview:
         state = _SELECTION.dump_python(self.selection, mode="json")
         if self.fields.value != "all":
             state["groups"] = self.fields.value
+        if self.catalog != EnrichmentCatalog.ALL:
+            state["catalog"] = self.catalog.value
         if not self.selection.owned_only:
             # Keep existing page confirmations and resumable job fingerprints valid.
             state.pop("owned_count")
@@ -218,7 +245,7 @@ class EnrichmentPreview:
         return evidence.hexdigest()
 
     def confirmation(self, user_id: int) -> str:
-        return _signer(self.selection.owned_only, self.fields).dumps(
+        return _signer(self.selection.owned_only, self.fields, self.catalog).dumps(
             [user_id, self.selection.state.series.local_id, self.selection.page, self.fingerprint()]
         )
 
@@ -302,13 +329,13 @@ def _link_options(
         eligible = {ref.namespace for ref in parent.identities}
         capabilities = (SourceCapability.ISSUE_LIST, SourceCapability.ISSUE_DETAILS)
     else:
-        eligible = {source.identity_namespace for source in _LOCAL}
+        eligible = {source.identity_namespace for source in reader.runtime}
         if any(ref.namespace in eligible for ref in record.identities):
             return ()
         capabilities = (SourceCapability.SERIES_SEARCH,)
     return tuple(
         LinkOption(source, SOURCE_LABELS[source], record.local_id if parent else None)
-        for source in reader.ordered_sources(sources=tuple(_LOCAL))
+        for source in reader.ordered_sources()
         if source.identity_namespace in eligible
         and source.identity_namespace not in claimed
         and (source is MetadataSource.GCD_LOCAL or remaining != {"content_rating"})
@@ -335,8 +362,24 @@ async def _preview_record(
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
-    if not any(source.identity_namespace in links for source in _LOCAL):
-        if links:
+    if not any(source.identity_namespace in links for source in reader.runtime):
+        if len(reader.runtime) == 1:
+            source = next(iter(reader.runtime))
+            source_label = SOURCE_LABELS[source]
+            capability = (
+                SourceCapability.ISSUE_DETAILS if parent else SourceCapability.SERIES_DETAILS
+            )
+            status = reader.source_availability(source, capability)
+            if status is not None:
+                reason = source_access_detail(SourceOutcome(source=source, status=status))
+                return RecordPreview(label, notice=f"{source_label}: {reason or 'unavailable'}.")
+            if parent and any(
+                ref.namespace == source.identity_namespace for ref in parent.identities
+            ):
+                notice = f"No verified {source_label} issue link."
+            else:
+                notice = f"No verified {source_label} series link. Link the series first."
+        elif links:
             notice = "No local catalog link. Online providers were not queried."
         elif parent:
             notice = "No verified issue and series link from the same provider."
@@ -372,7 +415,7 @@ async def _preview_record(
     except ValueError:
         return RecordPreview(label, notice="Review the provider match and saved metadata.")
 
-    changes = _proposals(fetched.snapshot, missing, _LOCAL)
+    changes = _proposals(fetched.snapshot, missing, frozenset(reader.runtime))
     notices = []
     for outcome in fetched.outcomes:
         if outcome.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
@@ -444,6 +487,7 @@ async def preview_series_enrichment(
     target: int | None = None,
     owned_only: bool = False,
     fields: EnrichmentFields = ALL_FIELDS,
+    catalog: EnrichmentCatalog = EnrichmentCatalog.ALL,
 ) -> EnrichmentPreview:
     """Inspect one bounded page; never invoke API, catalog discovery or write paths."""
     if page < 1 or session.new or session.dirty or session.deleted:
@@ -454,14 +498,16 @@ async def preview_series_enrichment(
     selected = await _selection(session, series_id, page, target, owned_only=owned_only)
     if not include_parent and not selected.issue_ids:
         await session.rollback()
-        return EnrichmentPreview(selected, (), fields)
+        return EnrichmentPreview(selected, (), fields, catalog)
     reader = MetadataSourceRegistry(
-        await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
+        await load_source_runtime(session, gcd_api_enabled=False, sources=catalog.sources)
     )
     await session.rollback()
     parent = selected.state.series
     members = {issue.local_id: issue for issue in selected.state.issues}
     allowed = fields.allowed
+    if catalog == EnrichmentCatalog.COMICVINE:
+        allowed = allowed - {"content_rating"}
     records = []
     if include_parent and not target:
         records.append(
@@ -479,7 +525,7 @@ async def preview_series_enrichment(
                 classified=pk in selected.classified_ids,
             )
         )
-    return EnrichmentPreview(selected, tuple(records), fields)
+    return EnrichmentPreview(selected, tuple(records), fields, catalog)
 
 
 async def _fill_series(
@@ -533,16 +579,17 @@ async def apply_series_enrichment(
     *,
     owned_only: bool = False,
     fields: EnrichmentFields = ALL_FIELDS,
+    catalog: EnrichmentCatalog = EnrichmentCatalog.ALL,
 ) -> EnrichmentPreview:
     """Rebuild a confirmed page, then fill it atomically in the caller's transaction."""
     try:
-        proof = _signer(owned_only, fields).loads(token, max_age=900)
+        proof = _signer(owned_only, fields, catalog).loads(token, max_age=900)
     except BadSignature as exc:
         raise ValueError("Preview has expired or is invalid.") from exc
     if proof[:3] != [user_id, series_id, page]:
         raise ValueError("Preview belongs to a different selection.")
     preview = await preview_series_enrichment(
-        session, series_id, page, owned_only=owned_only, fields=fields
+        session, series_id, page, owned_only=owned_only, fields=fields, catalog=catalog
     )
     if not preview.proposal_count or preview.fingerprint() != proof[3]:
         raise ValueError("The reviewed suggestions changed.")
@@ -606,7 +653,9 @@ async def _save_records(
         else:
             if record.unnumbered:
                 reader = MetadataSourceRegistry(
-                    await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
+                    await load_source_runtime(
+                        session, gcd_api_enabled=False, sources=EnrichmentCatalog.GCD.sources
+                    )
                 )
                 await recheck_standalone_issue(session, reader, series.id, write.local_id)
             _fill_issue(issues[write.local_id], write.snapshot, fields)

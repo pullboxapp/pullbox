@@ -182,6 +182,55 @@ def test_field_groups_replace_stale_preview_before_apply(
     expect(page.get_by_role("checkbox", name="Creator credits")).not_to_be_checked()
 
 
+def test_catalog_filter_changes_require_a_new_preview(authed_page, seeded_server, monkeypatch):
+    parent, sid, _ = seeded_server.run_on_server(_seed("Catalog choice"))
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                page_count=34,
+            ),
+        )
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}&groups=pages")
+    apply = page.get_by_role("button", name="Apply 1 missing value", exact=True)
+    expect(apply).to_be_visible()
+    catalog = page.get_by_label("Local catalog", exact=True)
+    expect(catalog).to_contain_text("Both local catalogs")
+    catalog.click()
+    page.get_by_role("option", name="GCD Local only").click()
+    expect(apply).to_be_hidden()
+    update = page.get_by_role("button", name="Update preview")
+    update.click()
+    expect(page.locator("#enrichment")).to_contain_text("0 suggested values")
+    expect(catalog).to_contain_text("GCD Local only")
+    catalog.click()
+    page.get_by_role("option", name="Comic Vine Local only").click()
+    page.locator("#enrichment summary", has_text="Field groups").click()
+    page.get_by_role("checkbox", name="Content rating").check()
+    page.get_by_role("checkbox", name="Catalog page count").uncheck()
+    expect(update).to_be_disabled()
+    expect(page.get_by_text("Content rating requires GCD Local.", exact=False)).to_be_visible()
+    page.get_by_role("checkbox", name="Catalog page count").check()
+    expect(update).to_be_enabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-catalog-choice", include=["#enrichment"])
+    update.click()
+    expect(apply).to_be_visible()
+    apply.click()
+    expect(page.locator("#enrichment")).to_contain_text("Filled 1 missing value")
+    expect(catalog).to_contain_text("Comic Vine Local only")
+
+
 def test_field_groups_follow_scope_search_and_whole_series(
     authed_page, seeded_server, browser_name, monkeypatch
 ):
@@ -194,12 +243,17 @@ def test_field_groups_follow_scope_search_and_whole_series(
     monkeypatch.setattr(ComicVineLocalSource, "issue", missing)
     page = authed_page
     page.goto(f"{seeded_server}/utilities/enrich-metadata?owned_only=true")
+    catalog = page.get_by_label("Local catalog", exact=True)
+    expect(catalog).to_be_visible()
+    catalog.click()
+    page.get_by_role("option", name="Comic Vine Local only").click()
     picker = page.locator("#enrichment summary", has_text="Field groups")
     picker.click()
     page.get_by_role("button", name="Clear all", exact=True).click()
     page.get_by_role("checkbox", name="Creator credits").check()
     page.get_by_role("link", name="Series and all issues", exact=True).click()
     expect(picker).to_contain_text("Creator credits")
+    expect(catalog).to_contain_text("Comic Vine Local only")
     page.get_by_label("Series title", exact=True).fill(name)
     page.get_by_role("button", name="Search", exact=True).click()
     expect(picker).to_contain_text("Creator credits")
@@ -209,7 +263,11 @@ def test_field_groups_follow_scope_search_and_whole_series(
     job = page.locator("#enrichment-job")
     expect(job).to_contain_text("1 of 1 records processed")
     expect(job).to_contain_text("Field groups: Catalog page count, Creator credits")
+    expect(job).to_contain_text("Comic Vine Local only")
+    first = page.url
     page.get_by_role("button", name="Preview again", exact=True).click()
+    expect(page).not_to_have_url(first)
+    expect(job).to_contain_text("Comic Vine Local only")
     expect(job).to_contain_text("Field groups: Catalog page count, Creator credits")
 
 
