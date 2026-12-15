@@ -6,12 +6,14 @@
 {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
 
 {% block content %}
+{% set back = "/utilities/enrich-metadata" ~ ("?owned_only=true" if owned_only else "") %}
+{% if fields.value != "all" %}{% set back = back ~ ("&" if owned_only else "?") ~ "groups=" ~ fields.value %}{% endif %}
 <div class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
     "Only missing library values from verified local catalogs. Comic files and series.json stay unchanged.",
     "Owned issues only" if owned_only else "Whole series", "db-check", accent="LIBRARY METADATA",
-    back_href="/utilities/enrich-metadata?owned_only=true" if owned_only else "/utilities/enrich-metadata", back_label="Enrich library metadata"
+    back_href=back, back_label="Enrich library metadata"
   ) }}
   {% include "partials/enrichment_job.html" %}
 </div>

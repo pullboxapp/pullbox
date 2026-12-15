@@ -21,7 +21,9 @@ from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.services import enrichment_jobs
 from pullbox.services.metadata_enrichment import (
+    FIELD_GROUPS,
     PAGE_SIZE,
+    EnrichmentFields,
     apply_series_enrichment,
     preview_series_enrichment,
 )
@@ -734,6 +736,20 @@ async def utilities_export(
     )
 
 
+async def _enrichment_fields(request: Request) -> EnrichmentFields:
+    # Only omitted groups mean all fields. A submitted blank must not widen a preview.
+    data = request.query_params if request.method == "GET" else await request.form()
+    values = data.getlist("groups")
+    if not values:
+        return EnrichmentFields()
+    if len(values) == 1 and isinstance(values[0], str) and len(values[0]) <= 90:
+        try:
+            return EnrichmentFields.parse(values[0])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    raise HTTPException(422, "Invalid field group selection.")
+
+
 @page_router.get("/utilities/enrich-metadata", response_class=HTMLResponse, include_in_schema=False)
 async def utilities_enrichment(
     request: Request,
@@ -745,6 +761,7 @@ async def utilities_enrichment(
     owned_only: bool = Query(False),
 ) -> Response:
     """Search library titles first; only an explicit series selection reads catalogs."""
+    fields = await _enrichment_fields(request)
     query = q.strip()
     matches = []
     recent: Sequence[UtilityJob] = ()
@@ -758,7 +775,7 @@ async def utilities_enrichment(
         try:
             async with asyncio.timeout(15):
                 preview = await preview_series_enrichment(
-                    session, series_id, page, owned_only=owned_only
+                    session, series_id, page, owned_only=owned_only, fields=fields
                 )
         except NotFoundError:
             status = 404
@@ -812,6 +829,8 @@ async def utilities_enrichment(
             query=query,
             series_id=series_id,
             owned_only=owned_only,
+            fields=fields,
+            field_groups=FIELD_GROUPS,
             matches=matches[:PAGE_SIZE],
             recent=recent,
             preview=preview,
@@ -856,14 +875,25 @@ async def preview_whole_series(
 ) -> Response:
     from pullbox.utilities.router import _get_manager
 
+    fields = await _enrichment_fields(request)
     try:
         job = await enrichment_jobs.queue_preview(
-            session, _get_manager(), series_id, user.id, user.username, owned_only=owned_only
+            session,
+            _get_manager(),
+            series_id,
+            user.id,
+            user.username,
+            owned_only=owned_only,
+            fields=fields,
         )
     except ValueError as exc:
         raise HTTPException(404, "Series no longer available.") from exc
     if job is None:
-        url = f"{_ENRICHMENT}?series_id={series_id}&owned_only=true"
+        url = f"{_ENRICHMENT}?series_id={series_id}"
+        if owned_only:
+            url += "&owned_only=true"
+        if fields.value != "all":
+            url += f"&groups={fields.value}"
         if request.headers.get("HX-Request"):
             return Response(headers={"HX-Redirect": url})
         return RedirectResponse(url, status_code=303)
@@ -947,6 +977,7 @@ async def apply_utilities_enrichment(
     owned_only: Annotated[bool, Form()] = False,
 ) -> Response:
     """Apply only the missing values reviewed on this page."""
+    fields = await _enrichment_fields(request)
     if user in session:
         session.expunge(user)
     error = None
@@ -954,7 +985,13 @@ async def apply_utilities_enrichment(
     try:
         async with asyncio.timeout(15):
             result = await apply_series_enrichment(
-                session, series_id, page, user.id, preview_token, owned_only=owned_only
+                session,
+                series_id,
+                page,
+                user.id,
+                preview_token,
+                owned_only=owned_only,
+                fields=fields,
             )
         await session.commit()
         applied = result
@@ -973,6 +1010,8 @@ async def apply_utilities_enrichment(
             query=q,
             series_id=series_id,
             owned_only=owned_only,
+            fields=fields,
+            field_groups=FIELD_GROUPS,
             matches=[],
             error=error,
             preview=applied,

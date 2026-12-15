@@ -638,6 +638,18 @@ a changed page requires a new preview; a background run skips a lost target
 without adding newly owned issues. Preserve scope on resume and Preview again.
 Older jobs with no ownership filter retain their original scope.
 
+**Field groups** defaults to all eligible fields. Choose any combination of
+Titles and summaries (including series sort title and description), Publication
+details (publisher, years, volume, language, cover and store dates), Catalog
+page count, Creator credits and Content rating (GCD Local only). Filter before
+catalog lookups or provider-link suggestions. The last three groups apply
+only to issues; selecting just these never includes the series record.
+
+Changing the selection requires an updated preview before Apply. Keep the
+selection through paging, whole-series jobs, pause, resume and Preview again.
+Confirmations cover the selected groups even if two selections would suggest
+identical values. Older jobs without a group selection still check all fields.
+
 **Review provider links** is separate from the suggested values in both
 preview modes. If gaps remain and an issue has no claim for an available
 local catalog linked to the series, offer that issue's provider picker. For

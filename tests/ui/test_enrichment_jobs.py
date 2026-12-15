@@ -62,6 +62,49 @@ async def test_whole_offer_is_separate_from_page_apply(authenticated_client, sec
         assert await session.scalar(select(UtilityJob)) is None
 
 
+async def test_field_groups_survive_review_apply_and_preview_again(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    sid = await seed(sec_db, 7)
+    client = authenticated_client
+    path = await post(client, URL + "/whole", series_id=sid, groups="pages")
+    await manager.dispatch_next()
+    page = await client.get(path)
+    assert "7 of 7 records processed" in page.text
+    assert 'name="groups" value="pages"' in page.text
+    assert "Catalog summary" not in page.text and "Catalog overview" not in page.text
+    assert ("series", "42") not in catalog
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    result = await client.get(applied)
+    assert "Filled 2 missing values" in result.text
+    assert 'name="groups" value="pages"' in result.text
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).description is None
+        issues = list(await db.scalars(select(Issue).order_by(Issue.issue_number)))
+        assert issues[0].page_count == issues[-1].page_count == 37
+        assert all(issue.description is None for issue in issues)
+        assert issues[-1].title is None
+
+
+@pytest.mark.parametrize("groups", ["bad", "", "pages,pages", ["pages", "all"]])
+async def test_field_groups_invalid_job_is_rejected(authenticated_client, sec_db, manager, groups):
+    sid = await seed(sec_db)
+    client = authenticated_client
+    response = await client.post(
+        URL + "/whole",
+        data={"series_id": sid, "groups": groups},
+        headers=headers(client),
+        follow_redirects=False,
+    )
+    assert response.status_code == 422
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
 async def test_owned_only_empty_run_does_not_queue_anything(authenticated_client, sec_db, manager):
     sid = await seed(sec_db)
     client = authenticated_client
@@ -195,13 +238,13 @@ async def test_edit_during_apply_is_preserved_with_a_skipped_receipt(
         assert (job.completed_items, job.skipped_items, job.failed_items) == (1, 1, 0)
 
 
-@pytest.mark.parametrize("action", ["pause", "cancel"])
+@pytest.mark.parametrize("action,groups", [("pause", "all"), ("cancel", "all"), ("pause", "pages")])
 async def test_apply_stops_at_record_boundary_and_resumes_without_replaying(
-    authenticated_client, sec_db, manager, monkeypatch, action
+    authenticated_client, sec_db, manager, monkeypatch, action, groups
 ):
     client = authenticated_client
     sid = await seed(sec_db, 8)
-    path = await whole(client, sid)
+    path = await post(client, URL + "/whole", series_id=sid, groups=groups)
     await manager.dispatch_next()
     path = await apply(client, path)
     seen = []
@@ -226,7 +269,15 @@ async def test_apply_stops_at_record_boundary_and_resumes_without_replaying(
         await manager.dispatch_next()
         assert seen == ["101", "107", "108"]
         async with sec_db() as session:
-            assert (await session.get(Series, sid)).description == "Catalog overview"
+            series = await session.get(Series, sid)
+            last = await session.scalar(select(Issue).where(Issue.issue_number == 8))
+            assert last.page_count == 37
+            if groups == "pages":
+                assert (
+                    series.description is None and last.title is None and last.description is None
+                )
+            else:
+                assert series.description == "Catalog overview"
     else:
         assert "Cancelled" in page.text
         await manager.dispatch_next()

@@ -64,6 +64,60 @@ _ISSUE = {
 
 
 @dataclass(frozen=True)
+class FieldGroup:
+    label: str
+    fields: tuple[str, ...]
+
+
+FIELD_GROUPS = {
+    "titles": FieldGroup("Titles and summaries", ("sort_title", "description", "title")),
+    "publication": FieldGroup(
+        "Publication details",
+        ("publisher", "year_start", "year_end", "volume", "language", "cover_date", "store_date"),
+    ),
+    "pages": FieldGroup("Catalog page count", ("page_count",)),
+    "credits": FieldGroup("Creator credits", ("credits",)),
+    "ratings": FieldGroup("Content rating", ("content_rating",)),
+}
+
+
+@dataclass(frozen=True)
+class EnrichmentFields:
+    keys: tuple[str, ...] = tuple(FIELD_GROUPS)
+
+    @classmethod
+    def parse(cls, value: str) -> "EnrichmentFields":
+        if value == "all":
+            return cls()
+        selected = value.split(",")
+        keys = tuple(k for k in FIELD_GROUPS if k in selected)
+        if len(keys) != len(selected):
+            raise ValueError("Choose at least one valid field group.")
+        return cls(keys)
+
+    @property
+    def value(self) -> str:
+        return "all" if self.keys == tuple(FIELD_GROUPS) else ",".join(self.keys)
+
+    @property
+    def label(self) -> str:
+        if self.value == "all":
+            return "All fields"
+        return ", ".join(FIELD_GROUPS[key].label for key in self.keys)
+
+    @property
+    def allowed(self) -> frozenset[str]:
+        return frozenset(field for key in self.keys for field in FIELD_GROUPS[key].fields)
+
+    @property
+    def includes_series(self) -> bool:
+        return not self.allowed.isdisjoint(_SERIES)
+
+
+ALL_FIELDS = EnrichmentFields()
+
+
+@dataclass(frozen=True)
 class Proposal:
     key: str
     field: str
@@ -111,8 +165,10 @@ class _Selection:
 _SELECTION = TypeAdapter(_Selection)
 
 
-def _signer(owned_only: bool) -> URLSafeTimedSerializer:
+def _signer(owned_only: bool, fields: EnrichmentFields) -> URLSafeTimedSerializer:
     salt = "metadata-enrichment-owned-page-v1" if owned_only else "metadata-enrichment-page-v1"
+    if fields.value != "all":
+        salt += "-" + fields.value
     return URLSafeTimedSerializer(get_application_secret(), salt=salt)
 
 
@@ -120,6 +176,7 @@ def _signer(owned_only: bool) -> URLSafeTimedSerializer:
 class EnrichmentPreview:
     selection: _Selection
     records: tuple[RecordPreview, ...]
+    fields: EnrichmentFields = ALL_FIELDS
 
     @property
     def title(self) -> str:
@@ -143,6 +200,8 @@ class EnrichmentPreview:
         # Bind the native values (not truncated display strings) and their sources.
         # Fresh observation times change on every read and are not part of consent.
         state = _SELECTION.dump_python(self.selection, mode="json")
+        if self.fields.value != "all":
+            state["groups"] = self.fields.value
         if not self.selection.owned_only:
             # Keep existing page confirmations and resumable job fingerprints valid.
             state.pop("owned_count")
@@ -159,7 +218,7 @@ class EnrichmentPreview:
         return evidence.hexdigest()
 
     def confirmation(self, user_id: int) -> str:
-        return _signer(self.selection.owned_only).dumps(
+        return _signer(self.selection.owned_only, self.fields).dumps(
             [user_id, self.selection.state.series.local_id, self.selection.page, self.fingerprint()]
         )
 
@@ -262,12 +321,15 @@ async def _preview_record(
     record: RefreshEntityState,
     parent: RefreshEntityState | None,
     *,
+    allowed: frozenset[str],
     only_issue: bool,
     classified: bool = False,
 ) -> RecordPreview:
     number = record.values.issue_number_text
     label = f"#{number}" if parent else "Series"
-    missing = _missing_fields(record, _ISSUE if parent else _SERIES, classified=classified)
+    missing = (
+        _missing_fields(record, _ISSUE if parent else _SERIES, classified=classified) & allowed
+    )
     if not missing:
         return RecordPreview(label, notice="No eligible gaps.")
     links = {ref.namespace for ref in record.identities}
@@ -381,25 +443,30 @@ async def preview_series_enrichment(
     *,
     target: int | None = None,
     owned_only: bool = False,
+    fields: EnrichmentFields = ALL_FIELDS,
 ) -> EnrichmentPreview:
     """Inspect one bounded page; never invoke API, catalog discovery or write paths."""
     if page < 1 or session.new or session.dirty or session.deleted:
         raise ValueError("Preview requires a valid page and no pending changes.")
+    include_parent = not owned_only and fields.includes_series
+    if target == 0 and not include_parent:
+        raise ValueError("The series record is outside this selection.")
     selected = await _selection(session, series_id, page, target, owned_only=owned_only)
-    if owned_only and not selected.issue_ids:
+    if not include_parent and not selected.issue_ids:
         await session.rollback()
-        return EnrichmentPreview(selected, ())
+        return EnrichmentPreview(selected, (), fields)
     reader = MetadataSourceRegistry(
         await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
     )
     await session.rollback()
     parent = selected.state.series
     members = {issue.local_id: issue for issue in selected.state.issues}
-    records = (
-        []
-        if target or owned_only
-        else [await _preview_record(reader, parent, None, only_issue=False)]
-    )
+    allowed = fields.allowed
+    records = []
+    if include_parent and not target:
+        records.append(
+            await _preview_record(reader, parent, None, allowed=allowed, only_issue=False)
+        )
     # Comic Vine Local admits only two reads. Leave a slot for normal browsing.
     for pk in selected.issue_ids:
         records.append(
@@ -407,11 +474,12 @@ async def preview_series_enrichment(
                 reader,
                 members[pk],
                 parent,
+                allowed=allowed,
                 only_issue=selected.total == 1,
                 classified=pk in selected.classified_ids,
             )
         )
-    return EnrichmentPreview(selected, tuple(records))
+    return EnrichmentPreview(selected, tuple(records), fields)
 
 
 async def _fill_series(
@@ -464,15 +532,18 @@ async def apply_series_enrichment(
     token: str,
     *,
     owned_only: bool = False,
+    fields: EnrichmentFields = ALL_FIELDS,
 ) -> EnrichmentPreview:
     """Rebuild a confirmed page, then fill it atomically in the caller's transaction."""
     try:
-        proof = _signer(owned_only).loads(token, max_age=900)
+        proof = _signer(owned_only, fields).loads(token, max_age=900)
     except BadSignature as exc:
         raise ValueError("Preview has expired or is invalid.") from exc
     if proof[:3] != [user_id, series_id, page]:
         raise ValueError("Preview belongs to a different selection.")
-    preview = await preview_series_enrichment(session, series_id, page, owned_only=owned_only)
+    preview = await preview_series_enrichment(
+        session, series_id, page, owned_only=owned_only, fields=fields
+    )
     if not preview.proposal_count or preview.fingerprint() != proof[3]:
         raise ValueError("The reviewed suggestions changed.")
     await save_reviewed_enrichment(session, preview)

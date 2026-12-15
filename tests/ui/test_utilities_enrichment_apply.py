@@ -41,6 +41,30 @@ async def submit(client, form):
     return await client.post(APPLY, data=form, headers={"X-CSRF-Token": csrf})
 
 
+@pytest.mark.parametrize("change", [None, "pages,credits", "all", "omit"])
+async def test_field_groups_page_confirmation_cannot_expand_even_to_an_empty_group(
+    authenticated_client, sec_db, change
+):
+    sid = await seed(sec_db)
+    data = await preview(authenticated_client, sid, groups="pages")
+    if change == "omit":
+        data.pop("groups")
+    elif change:
+        data["groups"] = change
+    response = await submit(authenticated_client, data)
+    assert ("Nothing was saved" if change else "Filled 1 missing value") in response.text
+    async with sec_db() as db:
+        issue = await db.scalar(select(Issue))
+        assert issue.page_count == (None if change else 37)
+        assert issue.description is None and (await db.get(Series, sid)).description is None
+        baseline = await db.scalar(select(IssueMetadataBaseline))
+        if not change:
+            snapshot = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, issue.id)
+            assert {o.field for o in snapshot.snapshot.origins} == {"page_count"}
+        else:
+            assert baseline is None
+
+
 @pytest.mark.parametrize("change", ["none", "widen", "during_read"])
 async def test_owned_only_apply_rechecks_scope_and_never_updates_parent(
     authenticated_client, sec_db, monkeypatch, change

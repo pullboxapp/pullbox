@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
-from pullbox.services.metadata_enrichment import PAGE_SIZE
+from pullbox.services.metadata_enrichment import ALL_FIELDS, PAGE_SIZE, EnrichmentFields
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
@@ -24,6 +24,7 @@ async def queue_preview(
     name: str,
     *,
     owned_only: bool = False,
+    fields: EnrichmentFields = ALL_FIELDS,
 ) -> UtilityJob | None:
     series = await db.get(Series, series_id)
     if not series:
@@ -37,7 +38,7 @@ async def queue_preview(
         query = query.where(Issue.status == IssueStatus.OWNED)
     issues = await db.execute(query)
     targets = [{"id": pk, "label": f"#{number or numeric}"} for pk, number, numeric in issues]
-    if not owned_only:
+    if not owned_only and fields.includes_series:
         # Series changes must not invalidate the parent evidence for the remaining issues.
         targets.append({"id": 0, "label": "Series"})
     elif not targets:
@@ -53,6 +54,7 @@ async def queue_preview(
             "series_id": series_id,
             "title": series.title,
             "owned_only": owned_only,
+            "groups": fields.value,
             "targets": targets,
         },
         name,
@@ -168,6 +170,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
         "applying": applying,
         "title": config["title"],
         "owned_only": config.get("owned_only", False),
+        "fields": EnrichmentFields.parse(config.get("groups", "all")),
         "series_id": config["series_id"],
         "total": total,
         "done": done,

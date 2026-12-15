@@ -121,6 +121,98 @@ def test_review_series_link_and_stale_issue_link(authed_page, seeded_server, bro
     expect(page.get_by_role("dialog", name="Link issue metadata provider")).to_be_hidden()
 
 
+def test_field_groups_replace_stale_preview_before_apply(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    parent, sid, iid = seeded_server.run_on_server(_seed(f"Field groups {browser_name}"))
+
+    async def mark_owned():
+        async with get_session_factory().begin() as db:
+            (await db.get(Issue, iid)).status = IssueStatus.OWNED
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                title="Not selected",
+                page_count=32,
+            ),
+        )
+
+    seeded_server.run_on_server(mark_owned())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}&owned_only=true")
+    original = page.get_by_role("button", name="Apply 2 missing values")
+    expect(original).to_be_visible()
+    picker = page.locator("#enrichment summary", has_text="Field groups")
+    expect(picker).to_be_visible()
+    picker.click()
+    page.get_by_role("button", name="Clear all", exact=True).click()
+    expect(original).to_be_hidden()
+    update = page.get_by_role("button", name="Update preview")
+    expect(update).to_be_disabled()
+    pages = page.get_by_role("checkbox", name="Catalog page count", exact=True)
+    pages.check()
+    expect(update).to_be_enabled()
+    assert_no_axe_violations(page, name="enrichment-field-groups", include=["#enrichment"])
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    update.click()
+    table = page.get_by_role("table", name="Metadata preview")
+    expect(table).to_contain_text("32")
+    expect(table).not_to_contain_text("Not selected")
+    expect(picker).to_contain_text("Catalog page count")
+    page.get_by_role("button", name="Apply 1 missing value", exact=True).click()
+    expect(page.locator("#enrichment")).to_contain_text("Filled 1 missing value")
+
+    async def check_issue():
+        async with get_session_factory()() as db:
+            issue = await db.get(Issue, iid)
+            assert issue.page_count == 32 and issue.title is None
+
+    seeded_server.run_on_server(check_issue())
+    picker.click()
+    expect(pages).to_be_checked()
+    expect(page.get_by_role("checkbox", name="Creator credits")).not_to_be_checked()
+
+
+def test_field_groups_follow_scope_search_and_whole_series(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    name = f"Filtered job {browser_name}"
+    seeded_server.run_on_server(_seed(name))
+
+    async def missing(self, identifier, *, validator=None):
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", missing)
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?owned_only=true")
+    picker = page.locator("#enrichment summary", has_text="Field groups")
+    picker.click()
+    page.get_by_role("button", name="Clear all", exact=True).click()
+    page.get_by_role("checkbox", name="Creator credits").check()
+    page.get_by_role("link", name="Series and all issues", exact=True).click()
+    expect(picker).to_contain_text("Creator credits")
+    page.get_by_label("Series title", exact=True).fill(name)
+    page.get_by_role("button", name="Search", exact=True).click()
+    expect(picker).to_contain_text("Creator credits")
+    picker.click()
+    page.get_by_role("checkbox", name="Catalog page count").check()
+    page.get_by_role("button", name="Preview whole series", exact=True).click()
+    job = page.locator("#enrichment-job")
+    expect(job).to_contain_text("1 of 1 records processed")
+    expect(job).to_contain_text("Field groups: Catalog page count, Creator credits")
+    page.get_by_role("button", name="Preview again", exact=True).click()
+    expect(job).to_contain_text("Field groups: Catalog page count, Creator credits")
+
+
 @pytest.mark.parametrize("mode", ["page", "job"])
 def test_owned_only_review_by_page_and_background_job(
     authed_page, seeded_server, browser_name, monkeypatch, mode

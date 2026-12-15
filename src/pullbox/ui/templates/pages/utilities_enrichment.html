@@ -10,12 +10,31 @@
 
 {% block content %}
 {% set url = "/utilities/enrich-metadata" %}
-{% set unfiltered = url ~ "?q=" ~ (query|urlencode) %}
+{% set unfiltered = url ~ "?q=" ~ (query|urlencode) ~ ("&groups=" ~ fields.value if fields.value != "all" else "") %}
 {% set scope_url = unfiltered ~ "&series_id=" ~ series_id if series_id else unfiltered %}
 {% set search = unfiltered ~ "&owned_only=true" if owned_only else unfiltered %}
 {% set selected = search ~ "&series_id=" ~ series_id if series_id else search %}
+{# Boosted links cache their initial URL. Use the same updated href as opening a new tab. #}
 <div id="enrichment" data-testid="utilities-enrichment-page" class="utilities-tool-page space-y-6"
-     hx-boost="false">
+     hx-boost="false"
+     @htmx:config-request="if (changed && $event.target.matches('a')) $event.detail.path = $event.target.getAttribute('href')"
+     x-data='{
+       keys: {{ field_groups|list|tojson }},
+       chosen: {{ fields.keys|tojson }},
+       get groups() {
+         return this.chosen.length === this.keys.length ? "all" : this.keys.filter(k => this.chosen.includes(k)).join(",");
+       },
+       get changed() { return this.groups !== {{ fields.value|tojson }}; },
+       syncLinks(container) {
+         const groups = this.groups;
+         for (const link of container.querySelectorAll("a")) {
+           const url = new URL(link.href);
+           if (groups === "all") url.searchParams.delete("groups");
+           else url.searchParams.set("groups", groups);
+           link.setAttribute("href", url.pathname + url.search);
+         }
+       }
+     }'>
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
     "Fill missing fields from verified Comic Vine Local and GCD Local links. No online requests or file changes.",
@@ -24,6 +43,7 @@
 
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     <nav aria-label="Enrichment scope" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
+         x-effect="syncLinks($el)" :inert="!chosen.length"
          hx-swap="outerHTML" hx-sync="#enrichment:drop" {% if preview %}hx-indicator="#enrich-loading"{% endif %}>
       {{ workspace_tabs("enrichment-scope", [
         {"label": "Series and all issues", "href": scope_url, "active": not owned_only, "base_class": "chip-btn chip-btn-sm"},
@@ -33,23 +53,60 @@
     {% if owned_only %}
       <p class="text-sm text-pb-text-sec">Only issues marked Owned are included. The series record stays unchanged.</p>
     {% endif %}
+    <details class="text-sm">
+      <summary class="cursor-pointer font-medium">
+        Field groups:
+        <span class="text-pb-text-sec" x-text="changed ? chosen.length + ' of ' + keys.length + ' selected' : $el.dataset.label"
+              data-label="{{ fields.label }}">{{ fields.label }}</span>
+      </summary>
+      <fieldset class="mt-3 space-y-3">
+        <legend class="sr-only">Fields to check for missing values</legend>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn-ghost btn-sm" @click="chosen = [...keys]" :disabled="chosen.length === keys.length">Select all</button>
+          <button type="button" class="btn-ghost btn-sm" @click="chosen = []" :disabled="!chosen.length">Clear all</button>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {% for key, group in field_groups.items() %}
+            <label class="flex cursor-pointer items-center gap-2">
+              <input type="checkbox" class="checkbox-pb" x-model="chosen" value="{{ key }}" {% if key in fields.keys %}checked{% endif %}>
+              {{ group.label }}
+            </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+    </details>
+    <p class="text-sm text-pb-warning" role="status" x-show="!chosen.length" x-cloak>Choose at least one field group.</p>
+    {% if series_id %}
+      <form action="{{ url }}" method="get" x-show="changed" x-cloak
+            hx-get="{{ url }}" hx-target="#enrichment" hx-select="#enrichment" hx-swap="outerHTML"
+            hx-push-url="true" hx-sync="#enrichment:drop" hx-indicator="#enrich-loading">
+        <input type="hidden" name="groups" :value="groups">
+        <input type="hidden" name="q" value="{{ query }}">
+        <input type="hidden" name="series_id" value="{{ series_id }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
+        <button type="submit" class="btn-primary btn-sm" :disabled="!chosen.length">Update preview</button>
+      </form>
+    {% endif %}
     <form action="{{ url }}" method="get" role="search">
+      <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
       {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
       <label class="utility-tool-section-label block" for="enrich-title">Series title</label>
       <div class="flex gap-2">
         <input id="enrich-title" name="q" class="input-pb min-w-0 flex-1" type="search" required
                placeholder="Search your library" maxlength="500" value="{{ query }}">
-        <button class="btn-primary shrink-0" type="submit">Search</button>
+        <button class="btn-primary shrink-0" type="submit" :disabled="!chosen.length">Search</button>
       </div>
     </form>
     {% if error %}
       {% call inline_alert(tone="warning", icon="warning") %}
         <p role="alert">{{ error }}</p>
-        {% if series_id %}<a class="btn-ghost btn-sm mt-2" href="{{ selected }}&amp;page={{ page }}">Preview again</a>{% endif %}
+        {% if series_id %}<a class="btn-ghost btn-sm mt-2" x-show="!changed" href="{{ selected }}&amp;page={{ page }}">Preview again</a>{% endif %}
       {% endcall %}
     {% endif %}
     {% if matches %}
       <ul class="divide-y divide-pb-border" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
+          x-effect="syncLinks($el)" :inert="!chosen.length"
           hx-swap="outerHTML show:top" hx-indicator="#enrich-loading" hx-sync="#enrichment:drop">
         {% for match in matches %}
           <li class="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -64,6 +121,7 @@
               <form method="post" action="{{ url }}/whole" hx-post="{{ url }}/whole"
                     hx-disabled-elt="find button" hx-boost="false">
                 <input type="hidden" name="series_id" value="{{ match.id }}">
+                <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
                 {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
                 <button class="btn-primary btn-sm" type="submit">{{ "Preview all owned issues" if owned_only else "Preview whole series" }}</button>
               </form>
@@ -92,6 +150,7 @@
   {% endif %}
 
   {% if preview %}
+    <div x-show="!changed">
     {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="section-title-plain">{{ preview.title }}{% if preview.year %} ({{ preview.year }}){% endif %}</h2>
@@ -99,6 +158,8 @@
       </div>
       {% if owned_only and not preview.issue_count %}
         <p class="text-sm text-pb-text-sec" role="status">No owned issues in this series. Select Series and all issues to preview the full catalog.</p>
+      {% elif not fields.includes_series and not preview.issue_count %}
+        <p class="text-sm text-pb-text-sec" role="status">No library issues in this series. The selected fields apply only to issues.</p>
       {% elif applied %}
       <p role="status" class="text-sm text-pb-success">
         Filled {{ preview.proposal_count }} missing value{{ '' if preview.proposal_count == 1 else 's' }} in the library. Comic files and series.json were not changed.
@@ -111,7 +172,7 @@
         {% if not preview.issue_count %}
           for the series (no library issues).
         {% else %}
-          {{ "for" if owned_only else "for the series and" }}
+          {{ "for the series and" if not owned_only and fields.includes_series else "for" }}
           {% if preview.issue_count > page_size %}{{ first }}{% if last != first %}&ndash;{{ last }}{% endif %} of {% endif %}{{ preview.issue_count }} {{ "owned " if owned_only else "" }}issue{{ "" if preview.issue_count == 1 else "s" }}.
         {% endif %}
         <span class="text-pb-text-dim">Existing values, locks and intentional clears are excluded.</span>
@@ -126,6 +187,7 @@
               hx-sync="#enrichment:drop" hx-indicator="#enrich-saving" hx-disabled-elt="find button"
               class="flex flex-wrap items-center justify-between gap-3">
           <input type="hidden" name="preview_token" value="{{ preview_token }}">
+          <input type="hidden" name="groups" value="{{ fields.value }}">
           {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
           <input type="hidden" name="series_id" value="{{ series_id }}">
           <input type="hidden" name="page" value="{{ page }}">
@@ -135,9 +197,11 @@
         </form>
       {% endif %}
     {% endcall %}
+    </div>
   {% endif %}
   {% if not error and (page > 1 or has_next) %}
     <nav aria-label="Pages" class="flex items-center justify-end gap-3"
+         {% if preview %}x-show="!changed"{% else %}x-effect="syncLinks($el)" :inert="!chosen.length"{% endif %}
          {% if preview %}hx-boost="true" hx-target="#enrichment" hx-select="#enrichment" hx-swap="outerHTML show:top" hx-indicator="#enrich-loading" hx-sync="#enrichment:drop"{% endif %}>
       {% if page > 1 %}<a class="btn-ghost btn-sm" href="{{ selected }}&amp;page={{ page - 1 }}">Previous</a>{% endif %}
       <span class="text-sm text-pb-text-dim">Page {{ page }}</span>

@@ -151,6 +151,52 @@ async def test_search_only_reads_the_library_and_requires_a_selection(
     assert catalog == []
 
 
+@pytest.mark.parametrize(
+    "groups,expected,calls",
+    [
+        ("pages", 1, [("issue", "101")]),
+        ("titles", 2, [("series", "42"), ("issue", "101")]),
+        ("titles,pages", 3, [("series", "42"), ("issue", "101")]),
+        ("ratings", 0, []),
+        ("credits", 0, [("issue", "101")]),
+        ("publication", 0, [("series", "42"), ("issue", "101")]),
+    ],
+)
+async def test_field_groups_limit_proposals_and_local_catalog_reads(
+    authenticated_client, sec_db, catalog, groups, expected, calls
+):
+    sid = await seed(sec_db)
+    response = await authenticated_client.get(URL, params={"series_id": sid, "groups": groups})
+    assert response.status_code == 200
+    assert f"{expected} suggested value" in response.text
+    assert catalog == calls
+    assert ("Catalog overview" in response.text) == ("titles" in groups)
+    assert ("Catalog summary" in response.text) == ("titles" in groups)
+    assert (">37<" in response.text) == ("pages" in groups)
+    assert ('name="preview_token"' in response.text) == bool(expected)
+
+
+@pytest.mark.parametrize("groups", ["", "pages,unknown", "none", "all,pages"])
+async def test_bad_field_groups_never_fall_back_to_all(
+    authenticated_client, sec_db, catalog, groups
+):
+    sid = await seed(sec_db)
+    response = await authenticated_client.get(URL, params={"series_id": sid, "groups": groups})
+    assert response.status_code == 422
+    assert not catalog
+
+
+async def test_field_groups_page_links_keep_selection(authenticated_client, sec_db, catalog):
+    sid = await seed(sec_db, 26)
+    response = await authenticated_client.get(
+        URL, params={"series_id": sid, "groups": "pages", "q": "Gap"}
+    )
+    assert "groups=pages" in response.text and "page=2" in response.text
+    assert ("series", "42") not in catalog
+    assert "Catalog title 107" not in response.text
+    assert "Catalog summary" not in response.text
+
+
 async def test_owned_only_empty_selection_never_reads_the_series_or_suggests_links(
     authenticated_client, sec_db, catalog
 ):
@@ -327,7 +373,11 @@ async def test_preview_does_not_infer_ownership_from_a_number_or_legacy_id(
         session.add(IssueExternalIdentity(issue_id=issue.id, external_id="101", **LINK))
     response = await authenticated_client.get(URL, params={"series_id": series.id})
     assert response.status_code == 200 and "No verified" in response.text
-    assert "Catalog" not in response.text and catalog == []
+    assert (
+        "0 suggested values" in response.text
+        and 'aria-label="Metadata preview"' not in response.text
+    )
+    assert catalog == []
 
 
 async def test_preview_bounds_work_and_handles_missing_series(
