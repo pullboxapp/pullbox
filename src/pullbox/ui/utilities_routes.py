@@ -1181,6 +1181,9 @@ async def control_enrichment_job(
     job_id: str,
     action: str,
     preview_token: Annotated[str, Form(max_length=512)] = "",
+    source_item: Annotated[str, Form(max_length=64)] = "",
+    result: enrichment_jobs.ResultFilter = "all",
+    page: int = Query(1, ge=1, le=2**31 - 1),
 ) -> Response:
     from pullbox.utilities.router import _get_manager
 
@@ -1200,6 +1203,10 @@ async def control_enrichment_job(
             )
         elif action == "retry-deferred":
             job = await enrichment_jobs.queue_deferred_preview(session, manager, job, user.username)
+        elif action == "recheck":
+            job = await enrichment_jobs.queue_record_recheck(
+                session, manager, job, user.username, source_item, result, page
+            )
         elif action in controls:
             await controls[action](session, job_id)
         else:
@@ -1207,9 +1214,11 @@ async def control_enrichment_job(
         return await _open_enrichment_job(request, session, job)
     except (ValueError, IntegrityError) as exc:
         await session.rollback()
-        if action == "retry-deferred":
+        if action in ("retry-deferred", "recheck"):
             message = (
-                "Could not retry these lookups. Reopen Deferred to check availability. "
+                "Could not recheck this record. Reopen the original preview and try again."
+                if action == "recheck"
+                else "Could not retry these lookups. Reopen Deferred to check availability. "
                 "If the selection changed, choose issues again."
             )
             if request.headers.get("HX-Request"):

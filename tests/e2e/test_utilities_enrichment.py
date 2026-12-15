@@ -921,7 +921,7 @@ def test_match_filters_open_the_affected_record_without_rechecking_the_catalog(
 
     calls = []
 
-    async def wrong_number(self, identifier, *, validator=None):
+    async def corrected_after_review(self, identifier, *, validator=None):
         calls.append(identifier)
         return MetadataFetch(
             status=SourceStatus.OK,
@@ -930,13 +930,13 @@ def test_match_filters_open_the_affected_record_without_rechecking_the_catalog(
                 identity_namespace=IdentityNamespace.COMICVINE,
                 external_id=identifier,
                 series_external_id=parent,
-                issue_number_text="99",
+                issue_number_text="99" if len(calls) == 1 else "1",
                 page_count=42,
             ),
         )
 
     seeded_server.run_on_server(add_missing())
-    monkeypatch.setattr(ComicVineLocalSource, "issue", wrong_number)
+    monkeypatch.setattr(ComicVineLocalSource, "issue", corrected_after_review)
     page = authed_page
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{seeded_server}/utilities/enrich-metadata?q={name}&groups=pages")
@@ -964,6 +964,28 @@ def test_match_filters_open_the_affected_record_without_rechecking_the_catalog(
         detail.close()
     expect(action).to_be_visible()
     assert len(calls) == 1
+    original = page.url
+    recheck = job.get_by_role("button", name="Recheck #1", exact=True)
+    expect(recheck).to_be_visible()
+    recheck.focus()
+    recheck.press("Enter")
+    expect(job).to_contain_text("1 of 1 records processed")
+    expect(job.get_by_role("table", name="Metadata preview")).to_contain_text("42")
+    expect(job).not_to_contain_text("across the whole series")
+    expect(job.get_by_role("button", name="Apply 1 missing value to this issue")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-recheck", include=["#enrichment-job"])
+    recheck_url = page.url
+    job.get_by_role("button", name="Preview again", exact=True).click()
+    expect(page).not_to_have_url(recheck_url)
+    expect(job).to_contain_text("1 of 1 records processed")
+    job.get_by_role("button", name="Apply 1 missing value to this issue").click()
+    expect(job).to_contain_text("Filled 1 missing value")
+    page.get_by_role("link", name="Back to results").click()
+    expect(page).to_have_url(original)
+    expect(action).to_be_visible()
+    expect(job).to_contain_text("ComicVine Local lists #99. Your library has #1.")
+    assert calls == [str(5000 + iid)] * 4
 
 
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):

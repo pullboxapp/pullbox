@@ -385,7 +385,12 @@ async def _review(
     review = _Review()
     evidence = hashlib.sha256(job.config.encode())
     query = (
-        select(UtilityJobItem.item_index, UtilityJobItem.state, UtilityJobItem.after_state)
+        select(
+            UtilityJobItem.id,
+            UtilityJobItem.item_index,
+            UtilityJobItem.state,
+            UtilityJobItem.after_state,
+        )
         .where(UtilityJobItem.job_id == job.id)
         .order_by(UtilityJobItem.item_index)
         .execution_options(yield_per=250)
@@ -393,7 +398,7 @@ async def _review(
     if page is None:
         query = query.where(UtilityJobItem.state == ItemState.COMPLETED)
     rows = await db.stream(query)
-    async for index, state, raw in rows:
+    async for item_id, index, state, raw in rows:
         target = config["targets"][index]
         record = (
             json.loads(raw) if raw and state in (ItemState.COMPLETED, ItemState.SKIPPED) else {}
@@ -406,6 +411,8 @@ async def _review(
                 review.targets.append({**target, "fingerprint": record["fingerprint"]})
         if page is None:
             continue
+        if record and job.state == JobState.COMPLETED and not config.get("recheck"):
+            record["source_item"] = item_id
         review.include(config, target, state, record, page, result)
     # Cancelling before dispatch leaves the frozen targets but no queue items.
     if page is not None and not review.counts:
@@ -413,6 +420,63 @@ async def _review(
             review.include(config, target, ItemState.PENDING, {}, page, result)
     review.digest = evidence.hexdigest()
     return review
+
+
+async def queue_record_recheck(
+    db: AsyncSession,
+    manager: JobQueueManager,
+    job: UtilityJob,
+    name: str,
+    source_item: str,
+    result: ResultFilter,
+    page: int,
+) -> UtilityJob:
+    """Revisit one reviewed row without inheriting live access or a broader selection."""
+    config = json.loads(job.config)
+    if (
+        job.state != JobState.COMPLETED
+        or config["mode"] != "preview"
+        or config.get("recheck")
+        or not source_item
+    ):
+        raise ValueError("Select a record from a completed preview.")
+    item = await db.get(UtilityJobItem, source_item)
+    if (
+        item is None
+        or item.job_id != job.id
+        or item.state not in (ItemState.COMPLETED, ItemState.SKIPPED)
+        or not item.after_state
+        or not 0 <= item.item_index < len(config["targets"])
+    ):
+        raise ValueError("The original record is unavailable.")
+    record = json.loads(item.after_state)
+    target = config["targets"][item.item_index]
+    allowed = set(_categories(item.state, record, False)) & {"links", "unmatched", "check_match"}
+    if result not in allowed and not (result == "all" and "links" in allowed):
+        raise ValueError("Select a provider link or match to review.")
+    if record.get("target") != target["id"]:
+        raise ValueError("The saved target changed.")
+    sid = target.get("series_id", config.get("series_id"))
+    series_title = config.get("series_titles", {}).get(str(sid), config["title"])
+    title = f"{series_title} {record['label']}" if target["id"] else series_title
+    return await manager.create_job(
+        db,
+        JobType.METADATA_ENRICHMENT,
+        f"Recheck metadata: {title}",
+        {
+            "mode": "preview",
+            "owner": config["owner"],
+            "series_id": sid,
+            "publisher_id": config.get("publisher_id"),
+            "title": title,
+            "owned_only": config.get("owned_only", False),
+            "groups": config.get("groups", "all"),
+            "catalog": config.get("catalog", "all"),
+            "targets": [target],
+            "recheck": {"job_id": job.id, "item": source_item, "result": result, "page": page},
+        },
+        name,
+    )
 
 
 async def queue_apply(
@@ -433,7 +497,9 @@ async def queue_apply(
     if existing:
         return existing
     label = "Enrich owned issues" if config.get("owned_only") else "Enrich metadata"
-    if config.get("publisher_id"):
+    if config.get("recheck"):
+        label = "Enrich record"
+    elif config.get("publisher_id"):
         label = "Enrich publisher"
     elif config.get("selected_ids"):
         label = "Enrich selected issues"
@@ -539,6 +605,8 @@ async def job_view(
                 token = _signer().dumps([job.id, config["owner"], review.digest])
     return {
         "job": job,
+        "recheck": config.get("recheck"),
+        "single_issue": bool(config.get("recheck") and config["targets"][0]["id"]),
         "applying": applying,
         "title": config["title"],
         "owned_only": config.get("owned_only", False),

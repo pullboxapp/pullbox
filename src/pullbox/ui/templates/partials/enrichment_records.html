@@ -48,12 +48,15 @@
 {% if reviews and not applied and result|default("all") in ("all", "links") %}
   <details class="text-sm" {% if not has_proposals %}open{% endif %}>
     <summary class="cursor-pointer font-medium">Review provider links ({{ reviews|length }}{{ page_suffix }})</summary>
-    <p class="mt-2 text-pb-text-sec">These records have missing values. Review a provider in a new tab to look for a match. Apply does not create links. After linking, preview again.</p>
+    <p class="mt-2 text-pb-text-sec">These records have missing values. Review a provider in a new tab to look for a match. Apply does not create links. {% if reviews[0].source_item %}After linking, recheck just that record offline.{% else %}After linking, preview again.{% endif %}</p>
     <ul class="mt-2 divide-y divide-pb-border">
       {% for record in reviews %}
         <li class="flex flex-wrap items-center justify-between gap-2 py-2">
           <span class="font-medium break-words">{{ record_name(record) }}</span>
-          <div class="flex flex-wrap gap-2">{{ provider_links(record) }}</div>
+          <div class="flex flex-wrap gap-2">
+            {{ provider_links(record) }}
+            {% if record.source_item %}{{ recheck_button(record.source_item, record_name(record)) }}{% endif %}
+          </div>
         </li>
       {% endfor %}
     </ul>
@@ -67,7 +70,7 @@
   <p class="text-sm text-pb-text-sec">
     {% if result == "unmatched" %}No verified link or matching provider record was available.
     {% else %}Pullbox could not confirm the saved match.{% endif %}
-    Check Metadata Sources in a new tab, then preview again.
+    Check Metadata Sources in a new tab, then {% if records[0].source_item %}recheck just that record offline.{% else %}preview again.{% endif %}
   </p>
   <ul class="text-sm divide-y divide-pb-border">
     {% for record in records %}
@@ -76,14 +79,17 @@
           <p class="font-medium">{{ record_name(record) }}</p>
           <p class="text-pb-text-sec">{{ record.match_review.detail or record.notice }}</p>
         </div>
-        {% if result == "unmatched" and record.link_options and not online_label %}
-          <div class="flex flex-wrap gap-2">{{ provider_links(record) }}</div>
-        {% else %}
-          {% set action = "Open issue" if record.review_issue_id else "Open series" %}
-          <a class="btn-ghost btn-sm" target="_blank" rel="noopener" hx-boost="false"
-             href="{{ '/issues/' ~ record.review_issue_id if record.review_issue_id else '/series/' ~ (record.series_id|default(series_id)) }}"
-             aria-label="{{ action }} {{ record_name(record) }} (opens in a new tab)">{{ action }}</a>
-        {% endif %}
+        <div class="flex flex-wrap gap-2">
+          {% if result == "unmatched" and record.link_options and not online_label %}
+            {{ provider_links(record) }}
+          {% else %}
+            {% set action = "Open issue" if record.review_issue_id else "Open series" %}
+            <a class="btn-ghost btn-sm" target="_blank" rel="noopener" hx-boost="false"
+               href="{{ '/issues/' ~ record.review_issue_id if record.review_issue_id else '/series/' ~ (record.series_id|default(series_id)) }}"
+               aria-label="{{ action }} {{ record_name(record) }} (opens in a new tab)">{{ action }}</a>
+          {% endif %}
+          {% if record.source_item %}{{ recheck_button(record.source_item, record_name(record)) }}{% endif %}
+        </div>
       </li>
     {% endfor %}
   </ul>

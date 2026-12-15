@@ -808,6 +808,178 @@ async def test_match_filters_use_the_actual_online_outcome(
     assert adapter.issue.await_count == int(case != "offline")
 
 
+def recheck_item(page):
+    match = re.search(r'name="source_item" value="([^"]+)"', page.text)
+    assert match, "A completed match review needs a one-record recheck."
+    return match[1]
+
+
+@pytest.mark.parametrize("result", ["links", "unmatched"])
+async def test_record_recheck_after_link_on_second_page_stays_offline_and_narrow(
+    authenticated_client,
+    sec_db,
+    manager,
+    result,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    async with sec_db.begin() as db:
+        first = await db.scalar(select(Issue))
+        extras = [Issue(series_id=sid, issue_number=i) for i in range(2, 28)]
+        db.add_all(extras)
+        await db.flush()
+        iid = extras[-1].id
+    scope = {"series_id": sid, "groups": "pages", "catalog": "comicvine_local"}
+    path = await post(client, URL + "/whole", **scope)
+    await manager.dispatch_next()
+    origin = f"{path}?result={result}&page=2"
+    original = await client.get(origin)
+    item = recheck_item(original)
+    assert "Recheck #27" in original.text and "Recheck #26" not in original.text
+    assert f'action="{path}/recheck?result={result}&amp;page=2"' in original.text
+    assert f'action="{URL}/whole"' in original.text
+    async with sec_db.begin() as db:
+        db.add(IssueExternalIdentity(issue_id=iid, external_id="127", **LINK))
+    catalog.clear()
+    action = f"{path}/recheck?result={result}&page=2"
+    child = await post(
+        client,
+        action,
+        source_item=item,
+        issue_ids=[first.id],
+        groups="all",
+        online_source="metron_api",
+    )
+    await manager.dispatch_next()
+    assert catalog == [("issue", "127")]
+    page = await client.get(child)
+    assert "1 of 1 records processed" in page.text and "1 suggested value" in page.text
+    assert "Apply 1 missing value to this issue" in page.text
+    assert "Comic Vine Local only" in page.text and "Field groups: Catalog page count" in page.text
+    assert "Online lookup:" not in page.text and "Back to results" in page.text
+    assert f'href="{path}?result={result}&amp;page=2"' in page.text
+    assert f'action="{URL}/whole"' not in page.text
+    assert recheck_item(page) == item
+    async with sec_db() as db:
+        assert (await db.get(Issue, iid)).page_count is None
+    receipt = await apply(client, child)
+    await manager.dispatch_next()
+    assert catalog == [("issue", "127")] * 2
+    saved = await client.get(receipt)
+    assert "Filled 1 missing value" in saved.text and recheck_item(saved) == item
+    assert f'action="{URL}/whole"' not in saved.text
+    async with sec_db() as db:
+        assert (await db.get(Issue, iid)).page_count == 37
+        assert (await db.get(Issue, first.id)).page_count is None
+    again = await post(client, action, source_item=item)
+    await manager.dispatch_next()
+    assert "No eligible gaps" in (await client.get(again)).text
+    assert result_counts(await client.get(origin)) == result_counts(original)
+
+
+@pytest.mark.parametrize("by", ["library", "publisher"])
+async def test_record_recheck_series_never_includes_issues_or_other_series(
+    authenticated_client,
+    sec_db,
+    manager,
+    publisher_library,
+    by,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    pid, other, first, _, empty = publisher_library
+    data = LIBRARY_FORM if by == "library" else {"publisher_id": pid}
+    path = await post(client, URL + "/" + by, **data)
+    await manager.dispatch_next()
+    links = await client.get(path + "?result=links")
+    item = recheck_item(links)
+    async with sec_db.begin() as db:
+        db.add(SeriesExternalIdentity(series_id=empty, external_id="44", **LINK))
+        db.add(Issue(series_id=empty, issue_number=1))
+    catalog.clear()
+    child = await post(client, path + "/recheck?result=links", source_item=item)
+    await manager.dispatch_next()
+    page = await client.get(child)
+    assert "Missing link" in page.text and "1 of 1 records processed" in page.text
+    assert "Apply 1 missing value to this series record" in page.text
+    assert f'action="{URL}/{by}"' not in page.text
+    assert catalog == [("series", "44")]
+    if by == "publisher":
+        async with sec_db.begin() as db:
+            (await db.get(Series, empty)).publisher_id = other
+    receipt = await apply(client, child)
+    await manager.dispatch_next()
+    saved = await client.get(receipt)
+    assert ("no longer belongs" in saved.text) == (by == "publisher")
+    async with sec_db() as db:
+        assert (await db.get(Series, first)).description is None
+        expected = "Catalog overview" if by == "library" else None
+        assert (await db.get(Series, empty)).description == expected
+
+
+async def test_record_recheck_no_live_api_or_ownership_expansion(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    client = authenticated_client
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    async with sec_db.begin() as db:
+        (await db.scalar(select(Issue))).status = IssueStatus.OWNED
+    adapter.issue.return_value = MetadataFetch(status=SourceStatus.NOT_FOUND)
+    path = await post(client, URL + "/selected", **form, owned_only="true")
+    await manager.dispatch_next()
+    item = recheck_item(await client.get(path + "?result=unmatched"))
+    child = await post(client, path + "/recheck?result=unmatched", source_item=item)
+    await manager.dispatch_next()
+    response = await client.get(child)
+    assert "Online lookup:" not in response.text and "Local catalogs + cached API" in response.text
+    assert "0 suggested values" in response.text
+    async with sec_db.begin() as db:
+        (await db.scalar(select(Issue))).status = IssueStatus.WANTED
+    child = await post(client, path + "/recheck?result=unmatched", source_item=item)
+    await manager.dispatch_next()
+    assert "no longer owned" in (await client.get(child)).text
+    adapter.issue.assert_awaited_once()
+
+
+async def test_record_recheck_refuses_unrelated_or_ineligible_receipts(
+    authenticated_client, sec_db, manager
+):
+    client = authenticated_client
+    sid = await seed(sec_db, 2)
+    path = await whole(client, sid)
+    await manager.dispatch_next()
+    good = recheck_item(await client.get(path + "?result=check_match"))
+    async with sec_db() as db:
+        suggestion = await db.scalar(
+            select(UtilityJobItem.id).where(UtilityJobItem.item_index == 0)
+        )
+    other = await whole(client, sid)
+    await manager.dispatch_next()
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    action = path + "/recheck?result=check_match"
+    assert (await client.post(action, data={"source_item": good})).status_code == 403
+    for url, item in [
+        (action, suggestion),
+        (action, "missing"),
+        (action, ""),
+        (path + "/recheck?result=unmatched", good),
+        (other + "/recheck?result=check_match", good),
+        (applied + "/recheck?result=check_match", good),
+    ]:
+        denied = await client.post(url, data={"source_item": item}, headers=headers(client))
+        assert denied.status_code == 409
+    async with sec_db.begin() as db:
+        (await db.get(UtilityJob, path.rsplit("/", 1)[1])).state = JobState.CANCELLED
+    assert "Recheck #2" not in (await client.get(path + "?result=check_match")).text
+    assert (
+        await client.post(action, data={"source_item": good}, headers=headers(client))
+    ).status_code == 409
+    async with sec_db() as db:
+        assert len((await db.scalars(select(UtilityJob))).all()) == 3
+
+
 async def test_result_filters_page_before_display_but_never_narrow_apply(
     authenticated_client,
     sec_db,

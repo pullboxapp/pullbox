@@ -792,6 +792,15 @@ do not search or change links automatically. A cache miss, credential failure
 or timeout alone is not a missing match. These filters use saved preview
 outcomes, never the wording of notices from older runs.
 
+**Recheck** opens a separate one-record preview after the operator reviews a
+provider link or match. Use only a completed preview's saved item and its
+original series, publisher, ownership, catalog and field restrictions. Check
+the selected issue or the series record itself, never its siblings. Do not
+inherit online lookup permission. Apply requires fresh confirmation and the
+same per-record checks; Preview again on this run or its receipt stays on
+that record. Back to results returns to the original filter and page. The
+original preview remains a snapshot, not a live list of unresolved matches.
+
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly
 local/cached data. Estimate work from local information before starting. Reuse
