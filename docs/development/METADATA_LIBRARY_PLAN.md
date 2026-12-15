@@ -816,6 +816,12 @@ Recheck offline, retaining each record's parent and the original restrictions.
 Apply covers only the new suggestions. Preview again from that run or its
 receipt rechecks the same page selection, even if only one record was updated.
 
+On return, show **Last recheck** and **View recheck** beside each affected
+review row. Use the operator's most recently completed single or page recheck
+for that exact original item, not an Apply receipt or an unfinished attempt.
+Keep the original reason, counts and Apply selection intact. Reading a saved
+outcome makes no provider requests and does not imply the match was resolved.
+
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly
 local/cached data. Estimate work from local information before starting. Reuse

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import JSON, Text, and_, case, cast, func, literal, select, type_coerce
+from sqlalchemy import JSON, Text, and_, case, cast, func, literal, select, tuple_, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.config_resolver import get_application_secret
@@ -39,6 +39,7 @@ from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, U
 MAX_SELECTED_ISSUES = 100
 _RUN_PAGE_SIZE = 8
 _MATCH_FILTERS = {"links", "unmatched", "check_match"}
+_JOB_CONFIG = type_coerce(cast(UtilityJob.config, JSON().with_variant(Text(), "sqlite")), JSON)
 EnrichmentScope = Literal["series", "publisher", "library"]
 RunFilter = Literal["all", "preview", "recheck", "apply"]
 ResultFilter = Literal[
@@ -287,17 +288,15 @@ async def queue_preview(
 
 async def run_history(db: AsyncSession, owner: int, runs: RunFilter, page: int) -> dict[str, Any]:
     """Page saved jobs without loading target lists or reading catalog results."""
-    document = JSON().with_variant(Text(), "sqlite")
-    config = type_coerce(cast(UtilityJob.config, document), JSON)
     # Apply receipts keep the recheck origin for navigation, but are not previews.
     kind = case(
-        (config["mode"].as_string() == "apply", "apply"),
-        (config[("recheck", "job_id")].as_string().is_not(None), "recheck"),
+        (_JOB_CONFIG["mode"].as_string() == "apply", "apply"),
+        (_JOB_CONFIG[("recheck", "job_id")].as_string().is_not(None), "recheck"),
         else_="preview",
     )
     filters = (
         UtilityJob.job_type == JobType.METADATA_ENRICHMENT,
-        config["owner"].as_integer() == owner,
+        _JOB_CONFIG["owner"].as_integer() == owner,
     )
     totals = await db.execute(select(kind, func.count()).where(*filters).group_by(kind))
     counts = {key: count for key, count in totals}
@@ -687,6 +686,80 @@ async def queue_deferred_preview(
     return queued
 
 
+def _recheck_summary(record: dict[str, Any]) -> str:
+    count = len(record.get("proposals", []))
+    parts = [f"{count} suggestion{'s' if count != 1 else ''}."] if count else []
+    if match := record.get("match_review"):
+        parts.append("Unmatched." if match["kind"] == "unmatched" else "Check match.")
+    elif record.get("link_options"):
+        parts.append("Review links.")
+    elif notice := record.get("notice"):
+        parts.append(notice)
+    return " ".join(parts) or "Needs attention."
+
+
+async def _show_last_rechecks(
+    db: AsyncSession, job_id: str, owner: int, records: list[dict[str, Any]], result: ResultFilter
+) -> None:
+    pending = {
+        r["source_item"]: r
+        for r in records
+        if r.get("source_item") and (r.get("link_options") or result in _MATCH_FILTERS)
+    }
+    if not pending:
+        return
+
+    # Page and single rechecks overlap. Match original queue items, not labels or issue
+    # numbers (even the series targets all use ID 0), newest completed preview first.
+    query = (
+        select(UtilityJob.id, UtilityJob.completed_at, _JOB_CONFIG["recheck"])
+        .where(
+            UtilityJob.job_type == JobType.METADATA_ENRICHMENT,
+            UtilityJob.state == JobState.COMPLETED,
+            _JOB_CONFIG["owner"].as_integer() == owner,
+            _JOB_CONFIG["mode"].as_string() == "preview",
+            _JOB_CONFIG[("recheck", "job_id")].as_string() == job_id,
+        )
+        .order_by(
+            UtilityJob.completed_at.desc().nulls_last(),
+            UtilityJob.created_at.desc(),
+            UtilityJob.id.desc(),
+        )
+        .execution_options(yield_per=PAGE_SIZE)
+    )
+    latest = {}
+    rows = await db.stream(query)
+    try:
+        async for child, completed, source in rows:
+            for index, key in enumerate(source.get("items", [source.get("item")])):
+                if original := pending.pop(key, None):
+                    latest[child, index] = original, completed
+            if not pending:
+                break
+    finally:
+        await rows.close()
+    if not latest:
+        return
+
+    # Read only the selected receipts, never the proposals from every historical run.
+    item = UtilityJobItem
+    receipts = await db.execute(
+        select(item.job_id, item.item_index, item.after_state).where(
+            tuple_(item.job_id, item.item_index).in_(list(latest)),
+            item.state.in_((ItemState.COMPLETED, ItemState.SKIPPED)),
+        )
+    )
+    for child, index, raw in receipts:
+        original, completed = latest[child, index]
+        record = json.loads(raw or "{}")
+        if record.get("target") == original["target"]:
+            original["last_recheck"] = {
+                "job_id": child,
+                "completed": completed,
+                "summary": _recheck_summary(record),
+            }
+
+
 async def job_view(
     db: AsyncSession, job: UtilityJob, page: int, result: ResultFilter = "all"
 ) -> dict[str, Any]:
@@ -699,6 +772,8 @@ async def job_view(
     review = _Review()
     if job.is_terminal:
         review = await _review(db, job, config, page=page, result=result)
+        if not applying and (result == "all" or result in _MATCH_FILTERS):
+            await _show_last_rechecks(db, job.id, config["owner"], review.records, result)
         if not applying and review.values and job.state == JobState.COMPLETED:
             if await db.get(UtilityJob, _apply_id(job)):
                 applied_id = _apply_id(job)

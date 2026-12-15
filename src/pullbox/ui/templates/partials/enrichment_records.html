@@ -8,6 +8,19 @@
        aria-label="Review {{ option.label }} for {{ record_name(record) }} (opens in a new tab)">Review {{ option.label }}</a>
   {% endfor %}
 {% endmacro %}
+{% macro last_recheck(record) %}
+  {% if record.last_recheck %}
+    {% set saved = record.last_recheck %}
+    <p class="text-pb-text-sec">Last recheck: {{ saved.summary }}{% if saved.completed %} &middot; <time datetime="{{ saved.completed }}">{{ run_timestamp(saved.completed) }}</time>{% endif %}</p>
+  {% endif %}
+{% endmacro %}
+{% macro recheck_actions(record) %}
+  {% if record.last_recheck %}
+    <a class="btn-ghost btn-sm" href="{{ base }}/jobs/{{ record.last_recheck.job_id }}"
+       aria-label="View recheck for {{ record_name(record) }}">View recheck</a>
+  {% endif %}
+  {% if record.source_item %}{{ recheck_button(record.source_item, record_name(record)) }}{% endif %}
+{% endmacro %}
 {% set page_suffix = " on this page" if result is defined and total_pages > 1 else "" %}
 {% if has_proposals %}
 <div class="table-shell">
@@ -55,10 +68,13 @@
     <ul class="mt-2 divide-y divide-pb-border">
       {% for record in reviews %}
         <li class="flex flex-wrap items-center justify-between gap-2 py-2">
-          <span class="font-medium break-words">{{ record_name(record) }}</span>
+          <div class="min-w-0 break-words">
+            <p class="font-medium">{{ record_name(record) }}</p>
+            {{ last_recheck(record) }}
+          </div>
           <div class="flex flex-wrap gap-2">
             {{ provider_links(record) }}
-            {% if record.source_item %}{{ recheck_button(record.source_item, record_name(record)) }}{% endif %}
+            {{ recheck_actions(record) }}
           </div>
         </li>
       {% endfor %}
@@ -80,7 +96,8 @@
       <li class="flex flex-wrap items-center justify-between gap-2 py-2">
         <div class="min-w-0 break-words">
           <p class="font-medium">{{ record_name(record) }}</p>
-          <p class="text-pb-text-sec">{{ record.match_review.detail or record.notice }}</p>
+          <p class="text-pb-text-sec">{% if record.last_recheck %}At preview: {% endif %}{{ record.match_review.detail or record.notice }}</p>
+          {{ last_recheck(record) }}
         </div>
         <div class="flex flex-wrap gap-2">
           {% if result == "unmatched" and record.link_options and not online_label %}
@@ -91,7 +108,7 @@
                href="{{ '/issues/' ~ record.review_issue_id if record.review_issue_id else '/series/' ~ (record.series_id|default(series_id)) }}"
                aria-label="{{ action }} {{ record_name(record) }} (opens in a new tab)">{{ action }}</a>
           {% endif %}
-          {% if record.source_item %}{{ recheck_button(record.source_item, record_name(record)) }}{% endif %}
+          {{ recheck_actions(record) }}
         </div>
       </li>
     {% endfor %}
@@ -103,7 +120,7 @@
       {% for record in notes %}
         <div class="{{ 'space-y-1 break-words' if record.series_title is defined else 'flex gap-3' }}">
           <dt class="{{ 'w-16 shrink-0 ' if record.series_title is not defined else '' }}font-medium">{{ record_name(record) }}</dt>
-          <dd class="text-pb-text-sec">{% if record.deferred_until %}At preview: {% endif %}{{ record.notice }}</dd>
+          <dd class="text-pb-text-sec">{% if record.deferred_until or record.last_recheck %}At preview: {% endif %}{{ record.notice }}</dd>
         </div>
       {% endfor %}
     </dl>

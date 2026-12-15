@@ -916,6 +916,67 @@ def recheck_page(page):
     return match[1]
 
 
+async def test_latest_recheck_per_original_record_across_filters(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    async with sec_db.begin() as db:
+        seventh = Issue(series_id=sid, issue_number=7)
+        eighth = Issue(series_id=sid, issue_number=8)
+        db.add_all([seventh, eighth])
+    path = await post(client, URL + "/whole", series_id=sid, groups="pages")
+    await manager.dispatch_next()
+    origin = path + "?result=unmatched"
+    original = await client.get(origin)
+    assert "View recheck" not in original.text
+    async with sec_db.begin() as db:
+        db.add(IssueExternalIdentity(issue_id=eighth.id, external_id="108", **LINK))
+    batch = await post(
+        client, path + "/recheck?result=unmatched", source_page=recheck_page(original)
+    )
+    await manager.dispatch_next()
+    after = await client.get(origin)
+    assert after.text.count(f'href="{batch}"') == 2
+    assert "At preview: No verified issue link" in after.text
+    assert "Last recheck: Unmatched." in after.text
+    assert "Last recheck: 1 suggestion." in after.text
+    receipt = await apply(client, batch)
+    await manager.dispatch_next()
+    async with sec_db.begin() as db:
+        (await db.get(Issue, seventh.id)).page_count = 32
+    links = await client.get(path + "?result=links")
+    single = await post(client, path + "/recheck?result=links", source_item=recheck_item(links))
+    pending = await client.get(origin)
+    assert single not in pending.text and pending.text.count(f'href="{batch}"') == 2
+    await manager.dispatch_next()
+    catalog.clear()
+    for suffix in ("?result=unmatched", "?result=links", ""):
+        result = await client.get(path + suffix)
+        assert result_counts(result) == result_counts(original)
+        assert receipt not in result.text
+        assert f'href="{single}"' in result.text and f'href="{batch}"' in result.text
+        assert "Last recheck: No eligible gaps." in result.text
+        assert "Last recheck: 1 suggestion." in result.text
+        assert "Last recheck: Unmatched." not in result.text
+        assert result.text.index(single) < result.text.index(batch)
+    assert not catalog
+    assert "View recheck" not in (await client.get(path + "?result=suggestions")).text
+    assert "View recheck" not in (await client.get(batch)).text
+    async with sec_db.begin() as db:
+        job = await db.get(UtilityJob, single.rsplit("/", 1)[1])
+        config = json.loads(job.config)
+        config["owner"] += 1
+        job.config = json.dumps(config)
+    private = await client.get(origin)
+    assert single not in private.text and private.text.count(f'href="{batch}"') == 2
+    assert "Last recheck: No eligible gaps." not in private.text
+    assert not catalog
+
+
 @pytest.mark.parametrize("result", ["unmatched", "links"])
 async def test_page_recheck_keeps_the_filtered_page_through_apply_and_preview_again(
     authenticated_client,
@@ -975,6 +1036,8 @@ async def test_page_recheck_keeps_the_filtered_page_through_apply_and_preview_ag
     repeat = await client.get(again)
     assert "2 of 2 records processed" in repeat.text and "0 suggested values" in repeat.text
     assert result_counts(await client.get(origin)) == result_counts(original)
+    assert (await client.get(origin)).text.count(f'href="{again}"') == 2
+    assert "View recheck" not in (await client.get(f"{path}?result={result}")).text
     assert ("issue", "126") not in catalog
 
 
@@ -996,6 +1059,10 @@ async def test_page_recheck_keeps_each_library_parent_and_series_record(
     assert "Second (2024)" not in page.text and f'action="{URL}/library"' not in page.text
     assert "Apply 1 missing value to these records" in page.text
     assert "Unmatched 2" in result_counts(page)
+    returned = await client.get(path + "?result=unmatched")
+    assert returned.text.count("Last recheck: Unmatched.") == 2
+    assert returned.text.count("Last recheck: 1 suggestion.") == 1
+    assert returned.text.count(f'href="{child}"') == 3
 
 
 async def test_page_recheck_from_selected_issues_is_offline_and_revalidates_ownership(

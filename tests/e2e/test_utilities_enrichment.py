@@ -1028,9 +1028,20 @@ def test_page_recheck_returns_to_saved_match_results(authed_page, seeded_server,
     expect(job).to_contain_text("Rechecked records only")
     expect(job).not_to_contain_text("across the whole series")
     expect(job.get_by_role("button", name="Apply")).to_have_count(0)
+    recheck_url = page.url
     page.get_by_role("link", name="Back to results").click()
     expect(page).to_have_url(original)
     expect(action).to_be_visible()
+    expect(job.get_by_role("link", name="Unmatched 3", exact=True)).to_be_visible()
+    expect(job.get_by_text("Last recheck: Unmatched.", exact=False)).to_have_count(3)
+    last = job.get_by_role("link", name="View recheck for #2", exact=True)
+    expect(last).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-latest-recheck", include=["#enrichment-job"])
+    last.focus()
+    last.press("Enter")
+    expect(page).to_have_url(recheck_url)
+    expect(job).to_contain_text("Rechecked records only")
 
 
 def test_match_filters_open_the_affected_record_without_rechecking_the_catalog(
@@ -1103,12 +1114,17 @@ def test_match_filters_open_the_affected_record_without_rechecking_the_catalog(
     job.get_by_role("button", name="Preview again", exact=True).click()
     expect(page).not_to_have_url(recheck_url)
     expect(job).to_contain_text("1 of 1 records processed")
+    latest = page.url
     job.get_by_role("button", name="Apply 1 missing value to this issue").click()
     expect(job).to_contain_text("Filled 1 missing value")
     page.get_by_role("link", name="Back to results").click()
     expect(page).to_have_url(original)
     expect(action).to_be_visible()
     expect(job).to_contain_text("ComicVine Local lists #99. Your library has #1.")
+    expect(job).to_contain_text("Last recheck: 1 suggestion.")
+    job.get_by_role("link", name="View recheck for #1", exact=True).click()
+    expect(page).to_have_url(latest)
+    expect(job.get_by_role("link", name="View Apply run")).to_be_visible()
     assert calls == [str(5000 + iid)] * 4
 
 

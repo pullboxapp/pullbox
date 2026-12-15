@@ -1160,7 +1160,12 @@ async def enrichment_job(
         "partials/enrichment_job.html"
         if request.headers.get("HX-Target") == "enrichment-job"
         else "pages/utilities_enrichment_job.html",
-        _ctx(request, user, **await enrichment_jobs.job_view(session, job, page, result)),
+        _ctx(
+            request,
+            user,
+            run_timestamp=_utility_history_timestamp_label,
+            **await enrichment_jobs.job_view(session, job, page, result),
+        ),
         headers={"Cache-Control": "no-store", "Vary": "HX-Target"},
     )
 
