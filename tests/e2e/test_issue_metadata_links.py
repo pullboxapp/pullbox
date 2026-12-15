@@ -179,20 +179,24 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     def confirm(route):
         data["identities"].append({"namespace": "metron", "external_id": "1", "state": "verified"})
         data["sources"] = []
-        route.fulfill(json={"event_id": 2, "replayed": False})
+        route.fulfill(json={"event_id": 2, "replayed": False, "filled_fields": 1})
 
     page.route("**/api/v1/issues/1/metadata-links/confirm", confirm)
-    page.route(
-        "**/api/v1/issues/1/refresh-metadata",
-        lambda route: route.fulfill(json={"issue_id": 1, "outcomes": []}),
-    )
-    page.route(
-        "**/htmx/issues/1/metadata",
-        lambda route: route.fulfill(
+    refresh_requests = []
+
+    def refresh(route):
+        refresh_requests.append(route.request.method)
+        route.fulfill(json={"issue_id": 1, "outcomes": []})
+
+    def details(route):
+        text = "Updated issue metadata" if refresh_requests else "Values from linked provider"
+        route.fulfill(
             content_type="text/html",
-            body='<div id="issue-metadata-content"><p>Updated issue metadata</p></div>',
-        ),
-    )
+            body=f'<div id="issue-metadata-content"><p>{text}</p></div>',
+        )
+
+    page.route("**/api/v1/issues/1/refresh-metadata", refresh)
+    page.route("**/htmx/issues/1/metadata", details)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(f"{seeded_server}/issues/1")
@@ -250,9 +254,13 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     dialog.get_by_role("button", name="Link this issue").click()
     expect(dialog).to_be_hidden()
     expect(panel.get_by_text("Metron 1", exact=False)).to_be_visible()
+    expect(panel.get_by_role("status")).to_contain_text("Filled 1 missing library field.")
+    expect(page.get_by_text("Values from linked provider", exact=True)).to_be_visible()
+    assert not refresh_requests
     panel.evaluate("el => el.dataset.preserved = 'yes'")
     panel.get_by_role("button", name="Refresh metadata", exact=True).click()
     expect(page.get_by_text("Updated issue metadata", exact=True)).to_be_visible()
+    assert refresh_requests == ["POST"]
     expect(panel).to_have_attribute("data-preserved", "yes")
     expect(panel.get_by_role("button", name="Refresh metadata", exact=True)).to_be_enabled()
     panel.get_by_text("Field Sources", exact=True).click()

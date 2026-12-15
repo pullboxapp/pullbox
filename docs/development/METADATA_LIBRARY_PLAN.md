@@ -159,6 +159,17 @@ baseline fails validation, roll back all fills together but keep the confirmed
 links. Linking does not add issues, change monitoring, start downloads, write
 series.json or change comic files.
 
+### Linking an individual issue
+
+**Link this issue** uses the same missing-value rules for that issue alone.
+Read the exact local entry or reuse the unexpired issue detail cached during
+API preview. Do not make a second API request, follow cross-links for more
+values or start a refresh. Recheck the source revision, provider and parent IDs,
+issue designation and any GCD standalone proof. An unnumbered entry never
+changes the library number. A valid link can survive an unavailable or
+inconsistent detail; report the skipped fill and offer Refresh metadata.
+Replaying the confirmation must not fill additional fields.
+
 ### Refresh policy
 
 Follow configured domain priority for eligible sources. A choice of source

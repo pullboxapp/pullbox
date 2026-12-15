@@ -50,7 +50,7 @@
     </div>
   </details>
   {% call entity_link_dialog("issue-link-title", "Link issue metadata provider", "Link this issue") %}
-    <p class="text-sm text-pb-text-sec" x-show="!comparing">Choose the same issue from a provider already linked to this series. Linking does not change the issue number or any files. Refresh metadata afterward to fill gaps using your source priority.</p>
+    <p class="text-sm text-pb-text-sec" x-show="!comparing">Choose the same issue from a provider already linked to this series. Linking fills missing library fields without changing saved values, protected blanks, the issue number or any files.</p>
     <p class="text-sm text-pb-warning" x-show="comparing" x-text="comparing ? 'Comic: ' + label(comparing.namespace) + ' ' + comparing.embedded + '. Confirm the correct issue for this series. You will return to the editor before changing the file.' : ''"></p>
     <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
     <p class="text-sm text-pb-text-sec" role="status" x-show="busy">Loading provider metadata...</p>
@@ -84,6 +84,7 @@
       </div>
       {% include "partials/metadata_additional_links.html" %}
       <p class="text-sm text-pb-text-sec">Check the title, issue designation and publication date before linking. Editions and reprints may share a number.</p>
+      <p class="text-sm text-pb-text-sec" x-show="comparing">Linking can fill missing library fields. You will review the comic separately.</p>
       <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
       <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>
     </div>

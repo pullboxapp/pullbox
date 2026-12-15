@@ -12,6 +12,7 @@ from sqlalchemy import select
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.models.series import SeriesType
 from tests.api.test_gcd_local import activate, gcd_dump
 from tests.api.test_metadata_sources_api import csrf
@@ -101,6 +102,11 @@ async def test_unnumbered_omnibus_uses_exact_sale_date_through_refresh(
         base + "/metadata-links/confirm", json=confirmation(result.json()), headers=csrf(client)
     )
     assert receipt.status_code == 200, receipt.text
+    async with sec_db() as session:
+        issue = await session.get(Issue, omnibus)
+        assert issue.page_count == 992
+        assert issue.issue_number_text == "1" and issue.release_date == date(2024, 2, 1)
+    assert receipt.json()["filled_fields"] == 1
     compared = await client.get(base + "/metadata-editor/sources")
     assert compared.status_code == 200
     assert compared.json()["sources"][0]["values"]["store_date"] == "2024-02-20"
@@ -341,6 +347,39 @@ async def _stub_api(client, sec_app, monkeypatch, identifier, parent, sale=""):
         return httpx.Response(200, json=row)
 
     monkeypatch.setattr(sources, "GcdApiV2Source", lambda credential: source(handle))
+
+
+@pytest.mark.parametrize("changed_date", [False, True])
+async def test_unnumbered_api_enrichment_requires_the_same_standalone_proof(
+    authenticated_client, sec_app, sec_db, monkeypatch, omnibus, changed_date
+):
+    client = authenticated_client
+    await _stub_api(client, sec_app, monkeypatch, 2610396, 209077, "2024-02-20")
+    result = await _preview_omnibus(client, omnibus, "gcd_api_v2")
+    assert result.status_code == 200, result.text
+    if changed_date:
+        async with sec_db.begin() as session:
+            entry = await session.scalar(
+                select(MetadataProviderCacheEntry).where(
+                    MetadataProviderCacheEntry.provider_name == "gcd_api_v2"
+                )
+            )
+            entry.payload = {
+                **entry.payload,
+                "data": {**entry.payload["data"], "store_date": "2024-02-21"},
+            }
+    confirmed = await client.post(
+        f"/api/v1/issues/{omnibus}/metadata-links/confirm",
+        json=confirmation(result.json()),
+        headers=csrf(client),
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    async with sec_db() as session:
+        issue = await session.get(Issue, omnibus)
+        assert issue.issue_number_text == "1" and issue.store_date == date(2024, 2, 20)
+        assert issue.page_count == (None if changed_date else 36)
+        assert (await session.scalar(select(IssueExternalIdentity))).external_id == "2610396"
+    assert confirmed.json()["fill_skipped"] is changed_date
 
 
 @pytest.mark.parametrize(

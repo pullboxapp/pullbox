@@ -34,7 +34,7 @@ from pullbox.schemas.issue_metadata_links import (
     IssueLinkSource,
     IssueLinksRead,
 )
-from pullbox.schemas.metadata_identity_review import IdentityReviewRead, IdentityReviewReceiptRead
+from pullbox.schemas.metadata_identity_review import IdentityReviewRead
 from pullbox.schemas.metadata_sources import (
     MetadataFetch,
     MetadataPage,
@@ -42,7 +42,11 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
-from pullbox.schemas.series_metadata_links import SeriesLinkConfirm, SeriesLinkIdentity
+from pullbox.schemas.series_metadata_links import (
+    MetadataLinkReceipt,
+    SeriesLinkConfirm,
+    SeriesLinkIdentity,
+)
 from pullbox.services.gcd_unnumbered import (
     is_gcd_unnumbered,
     proof_token,
@@ -51,6 +55,7 @@ from pullbox.services.gcd_unnumbered import (
 )
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_discovery import MetadataSourceRegistry, describe_source_policies
+from pullbox.services.metadata_enrichment import fill_linked_metadata
 from pullbox.services.metadata_identity_review import (
     apply_identity_review,
     preview_identity_review,
@@ -349,6 +354,62 @@ async def preview_issue_link(
     )
 
 
+async def _retained_detail(
+    session: AsyncSession,
+    issue_id: int,
+    body: SeriesLinkConfirm,
+    context: IssueLinkContext,
+    *,
+    gcd_api_enabled: bool,
+) -> ProviderIssueRead | None:
+    """Read an exact local row or the preview's API cache, never call a remote provider."""
+    event = await session.get(IssueIdentityEvent, body.event_id)
+    if event is None or event.issue_id != issue_id:
+        raise ValueError("This saved match no longer exists. Preview it again.")
+    review = IdentityReviewRead.model_validate(
+        await preview_identity_review(session, MetadataEntityKind.ISSUE, issue_id, body.event_id)
+    )
+    if (
+        review.fingerprint != body.fingerprint
+        or review.review_revision != body.review_revision
+        or review.owner_local_id not in (None, issue_id)
+        or review.current_external_id is not None
+    ):
+        return None
+    try:
+        source = MetadataSource(json.loads(event.request_json)["origin"]["source_instance"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    reader = await _registry(session, gcd_api_enabled=gcd_api_enabled)
+    if reader.runtime[source].policy.revision != body.source_revision or reader._unavailable(
+        source, capability=SourceCapability.ISSUE_DETAILS
+    ):
+        return None
+    await session.rollback()
+    try:
+        if source in {MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL}:
+            result = await reader.issue(source, review.external_id)
+            detail = result.data if result.status is SourceStatus.OK else None
+        elif reader.read_cache:
+            cached = await reader.read_cache.peek_issue(
+                source, body.source_revision, review.external_id
+            )
+            detail = cached[1] if cached else None
+        else:
+            return None
+        if detail is not None and is_gcd_unnumbered(detail):
+            await verify_unnumbered_issue(
+                reader,
+                detail,
+                context.current.issue_number_text,
+                context.series_year,
+                store_date=context.store_date,
+            )
+        return detail
+    except ValueError:
+        return None
+
+
 async def confirm_issue_link(
     session: AsyncSession,
     issue_id: int,
@@ -356,9 +417,14 @@ async def confirm_issue_link(
     *,
     user_id: int,
     gcd_api_enabled: bool,
-) -> IdentityReviewReceiptRead:
+) -> MetadataLinkReceipt:
     state = await _state(session, issue_id)
     context = _context_from_state(state, MetadataSource.METRON_API)
+    detail = await _retained_detail(
+        session, issue_id, body, context, gcd_api_enabled=gcd_api_enabled
+    )
+    filled = 0
+    skipped = False
     async with metadata_write_scope(session):
         await _lock(session, context, issue_id)
         event = await session.get(IssueIdentityEvent, body.event_id)
@@ -375,6 +441,7 @@ async def confirm_issue_link(
         parent = _parent(current, source)
         additions = saved_links(source, evidence)
         digest_matches = digest == _revision(current, source, body.source_revision)
+        unnumbered = False
         if not digest_matches and source.identity_namespace is IdentityNamespace.GCD:
             proof = proof_token(registry)
             digest_matches = proof is not None and digest == _revision(
@@ -384,11 +451,11 @@ async def confirm_issue_link(
                 await recheck_standalone_issue(
                     session, registry, current.current.series_id, issue_id
                 )
+                unnumbered = True
         if (
             state.series.local_id != current.current.series_id
             or registry.runtime[source].policy.revision != body.source_revision
             or registry._unavailable(source, capability=SourceCapability.ISSUE_DETAILS)
-            or (not digest_matches and not additions)
         ):
             raise ValueError("The issue or source settings changed. Preview the match again.")
         receipt = await apply_identity_review(
@@ -413,4 +480,35 @@ async def confirm_issue_link(
                 issue_id=issue_id,
                 metron_issue_id=event.external_id,
             )
-    return IdentityReviewReceiptRead(event_id=receipt.event_id, replayed=receipt.replayed)
+        if not receipt.replayed:
+            try:
+                if (
+                    detail is None
+                    or detail.source is not source
+                    or detail.identity_namespace is not source.identity_namespace
+                    or detail.external_id != event.external_id
+                    or detail.series_external_id != parent.external_id
+                    or is_gcd_unnumbered(detail) != unnumbered
+                ):
+                    raise ValueError("No matching issue detail.")
+                if unnumbered:
+                    # Only the exact standalone proof above permits [nn] under library #1.
+                    detail = detail.model_copy(update={"issue_number_text": "1"})
+                if (
+                    normalize_issue_number_text(detail.issue_number_text)
+                    != current.current.issue_number_text
+                ):
+                    raise ValueError("The provider designation changed.")
+                async with metadata_write_scope(session):
+                    filled = await fill_linked_metadata(
+                        session, current.current.series_id, None, {issue_id: detail}
+                    )
+            except ValueError:
+                # Keep the reviewed identity, not a partial or unverified metadata update.
+                skipped = True
+    return MetadataLinkReceipt(
+        event_id=receipt.event_id,
+        replayed=receipt.replayed,
+        filled_fields=filled,
+        fill_skipped=skipped,
+    )

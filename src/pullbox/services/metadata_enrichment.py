@@ -496,10 +496,10 @@ def _linked_record(
 async def fill_linked_metadata(
     session: AsyncSession,
     series_id: int,
-    profile: ProviderSeriesRead,
+    profile: ProviderSeriesRead | None,
     matches: dict[int, ProviderIssueRead],
 ) -> int:
-    """Use only the confirmed catalog in the caller's locked series transaction."""
+    """Use only confirmed records in the caller's locked transaction; never fetch more."""
     series = await session.get(Series, series_id, populate_existing=True)
     if series is None:
         return 0
@@ -521,7 +521,11 @@ async def fill_linked_metadata(
             else {}
         )
         records = []
-        if index == 0 and (parent := _linked_record(state, state.series, profile)):
+        if (
+            index == 0
+            and profile is not None
+            and (parent := _linked_record(state, state.series, profile))
+        ):
             records.append(parent)
         for member in state.issues:
             result = _linked_record(

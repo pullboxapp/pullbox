@@ -319,10 +319,10 @@ function metadataEntityLinks(kind, localId) {
         }
       }
       if (result.fill_skipped) {
-        message.push("Links saved, but library metadata could not be verified. No fields or files changed. Use Refresh metadata to check again.");
+        message.push("Pullbox could not verify the metadata. No fields or files changed. Use Refresh metadata to check again.");
       } else if (result.filled_fields) {
         message.push("Filled " + result.filled_fields + " missing library " + (result.filled_fields === 1 ? "field." : "fields.") + " Files are unchanged.");
-      } else if (issues && !issues.unavailable) {
+      } else if ((issues && !issues.unavailable) || (issueMode && result.filled_fields === 0)) {
         message.push("No library fields or files changed.");
       } else {
         message.push("Use Refresh metadata to fill metadata gaps.");
@@ -348,14 +348,24 @@ function metadataEntityLinks(kind, localId) {
         this.results = [];
         this.searched = false;
         const reviewFile = issueMode && this.comparing && this.open;
-        this.message = reviewFile ? "Provider linked. The comic file is unchanged." : this.linkOutcome(result);
+        this.message = this.linkOutcome(result);
         this.closeLink();
         if (!issueMode && result.filled_fields) {
           window.dispatchEvent(new CustomEvent("series-link-enriched", { detail: localId }));
         }
         if (reviewFile) this.$nextTick(() => window.dispatchEvent(new CustomEvent("issue-editor-back", {detail: localId})));
+        if (issueMode && result.filled_fields) {
+          try { await this.reloadIssueDetails(); }
+          catch (_) {
+            if (!this.disposed) this.message += " Reload the page to see the saved values.";
+          }
+        }
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { this.busy = false; this.linking = false; }
+    },
+    reloadIssueDetails: async function () {
+      const target = document.getElementById("issue-metadata-content");
+      if (target) await htmx.ajax("GET", "/htmx/issues/" + localId + "/metadata", { target: target, swap: "morph:outerHTML" });
     },
     refreshIssueMetadata: async function () {
       if (this.refreshingIssue || this.loading || this.linksUnavailable || !this.canRefresh) return;
@@ -365,8 +375,7 @@ function metadataEntityLinks(kind, localId) {
       try {
         var result = await this.request("/api/v1/issues/" + localId + "/refresh-metadata", {});
         if (this.disposed) return;
-        var target = document.getElementById("issue-metadata-content");
-        if (target) await htmx.ajax("GET", "/htmx/issues/" + localId + "/metadata", { target: target, swap: "morph:outerHTML" });
+        await this.reloadIssueDetails();
         if (this.disposed) return;
         await this.load();
         this.message = result.outcomes.length

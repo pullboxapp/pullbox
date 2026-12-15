@@ -56,7 +56,10 @@ class IssueLinkSummary(BaseModel):
     unavailable: bool = False
 
 
-class SeriesLinkReceipt(IdentityReviewReceiptRead):
-    issue_links: IssueLinkSummary | None = None
+class MetadataLinkReceipt(IdentityReviewReceiptRead):
     filled_fields: int = 0
     fill_skipped: bool = False
+
+
+class SeriesLinkReceipt(MetadataLinkReceipt):
+    issue_links: IssueLinkSummary | None = None

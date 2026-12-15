@@ -29,14 +29,13 @@ from pullbox.schemas.issue_metadata_links import (
     IssueLinksRead,
     IssueRefreshRead,
 )
-from pullbox.schemas.metadata_identity_review import IdentityReviewReceiptRead
 from pullbox.schemas.metadata_sources import (
     Comparison,
     MetadataFetch,
     MetadataPage,
     ProviderIssueRead,
 )
-from pullbox.schemas.series_metadata_links import SeriesLinkConfirm
+from pullbox.schemas.series_metadata_links import MetadataLinkReceipt, SeriesLinkConfirm
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.issue_editor_sources import compare_issue_sources
 from pullbox.services.issue_file_metadata import file_metadata_error, prepare_file_metadata
@@ -108,22 +107,25 @@ async def preview(
         raise HTTPException(409, str(exc)) from exc
 
 
-@router.post("/{issue_id}/metadata-links/confirm", response_model=IdentityReviewReceiptRead)
+@router.post("/{issue_id}/metadata-links/confirm", response_model=MetadataLinkReceipt)
 async def confirm(
     issue_id: LocalId,
     body: SeriesLinkConfirm,
     session: DbSession,
     user: InteractiveOperatorUser,
     settings: Settings,
-) -> IdentityReviewReceiptRead:
+) -> MetadataLinkReceipt:
     try:
-        return await confirm_issue_link(
+        receipt = await confirm_issue_link(
             session,
             issue_id,
             body,
             user_id=user.id,
             gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         )
+        # The card and issue detail panel re-read the library as soon as we respond.
+        await session.commit()
+        return receipt
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
 

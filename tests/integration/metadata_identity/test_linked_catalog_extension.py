@@ -536,6 +536,64 @@ async def test_link_fills_credits_and_catalog_pages_without_refresh_or_file_writ
     assert artifact.read_bytes() == b"owned comic must remain untouched"
 
 
+async def test_individual_issue_link_fills_only_owned_target_and_replays(
+    linked_catalog, monkeypatch
+):
+    from pydantic import SecretStr
+
+    from pullbox.schemas.issue_metadata_links import IssueLinkQuery
+    from pullbox.schemas.series_metadata_links import SeriesLinkConfirm
+    from pullbox.services import issue_metadata_links as links
+    from pullbox.services.metadata_baselines import load_metadata_baseline
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+
+    factory, sid, original, artifact, adapters, registry = linked_catalog
+    target = original[0][0]
+    source = Source.METRON_API
+    adapter = adapters[source]
+    adapter.result = MetadataFetch(
+        status=SourceStatus.OK,
+        data=adapter.data.issues[0].model_copy(update={"page_count": 32}),
+    )
+    registry.read_cache = MetadataReadCache(factory)
+    registry.runtime[source] = replace(registry.runtime[source], credential=SecretStr("test"))
+
+    async def offline(*args, **kwargs):
+        return registry
+
+    monkeypatch.setattr(links, "_registry", offline)
+    async with factory() as session:
+        user = await session.scalar(select(User.id))
+        before = await load_metadata_baseline(session, Kind.ISSUE, target)
+        preview = await links.preview_issue_link(
+            session, target, IssueLinkQuery(source=source, external_id="200"), gcd_api_enabled=False
+        )
+        await session.commit()
+    body = SeriesLinkConfirm(
+        event_id=preview.review.event_id,
+        fingerprint=preview.review.fingerprint,
+        review_revision=preview.review.review_revision,
+        source_revision=preview.source_revision,
+    )
+    for replay in (False, True):
+        async with factory() as session:
+            receipt = await links.confirm_issue_link(
+                session, target, body, user_id=user, gcd_api_enabled=False
+            )
+            await session.commit()
+            assert receipt.replayed is replay and receipt.filled_fields == (0 if replay else 1)
+    assert [c[0] for c in adapter.calls].count("issue") == 1
+    async with factory() as session:
+        issues = list(await session.scalars(select(Issue).order_by(Issue.id)))
+        assert [(i.id, i.comicvine_id, i.status, i.manual_skip) for i in issues] == original
+        assert [i.page_count for i in issues] == [32, None, None, None, None]
+        assert (await session.get(Series, sid)).description == "Preferred description"
+        saved = await load_metadata_baseline(session, Kind.ISSUE, target)
+        assert saved.revision == before.revision + 1
+        assert {o.field for o in saved.snapshot.origins if o.source == source} == {"page_count"}
+    assert artifact.read_bytes() == b"owned comic must remain untouched"
+
+
 async def test_linked_catalog_cannot_reactivate_a_rejected_overlap(linked_catalog):
     factory, series_id, original, artifact, adapters, registry = linked_catalog
     data = adapters[Source.METRON_API].data
