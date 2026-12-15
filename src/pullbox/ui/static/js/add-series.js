@@ -38,9 +38,10 @@ function metadataSeriesCover(config = {}) {
       const timeout = setTimeout(() => controller.abort(), 15000);
       this.coverState = 'loading';
       try {
-        if (this.$el.dataset.coverSource === 'gcd_api_v2') {
+        const locg = this.$el.dataset.coverSource === 'locg';
+        if (locg || this.$el.dataset.coverSource === 'gcd_api_v2') {
           const { coverSeriesId: id, coverSourceRevision: revision } = this.$el.dataset;
-          if (!/^[1-9][0-9]{0,17}$/.test(id) || !/^[0-9]{1,18}$/.test(revision)) return;
+          if (!/^[1-9][0-9]{0,17}$/.test(id) || (!locg && !/^[0-9]{1,18}$/.test(revision))) return;
           const img = this.$el.querySelector('[data-metadata-series-cover]');
           if (!img) return;
           // Keep one visible-row lookup in flight. The image never receives the GCD ticket.
@@ -49,7 +50,8 @@ function metadataSeriesCover(config = {}) {
             signal.addEventListener('abort', () => resolve(false), { once: true });
             img.addEventListener('load', () => resolve(true), { once: true, signal });
             img.addEventListener('error', () => resolve(false), { once: true, signal });
-            this.coverUrl = `/api/v1/metadata/gcd/series/${id}/thumbnail?revision=${revision}`;
+            this.coverUrl = locg ? `/htmx/series/locg-cover/${id}`
+              : `/api/v1/metadata/gcd/series/${id}/thumbnail?revision=${revision}`;
           });
           controller.abort();
           if (!loaded) this.coverUrl = '';
@@ -162,6 +164,7 @@ function addSeries(config = {}) {
     selectedExternalId: '',
     sourceRevision: null,
     catalogReview: null,
+    locg: null,
     reviewPage: 0,
     selectedTitle: '',
     selectedPublisher: '',
@@ -181,8 +184,61 @@ function addSeries(config = {}) {
     existingReleaseSeriesId: null,
     linkingWatch() { return Boolean(this.existingReleaseSeriesId && this.releaseContext?.active_watch_id); },
 
+    previewLabel: 'Loading preview...',
+
+    async loadLocgCounts(marker) {
+      const ticket = marker.dataset.countTicket;
+      if (!/^[a-f0-9]{32}$/.test(ticket)) return;
+      try {
+        const response = await fetch('/htmx/series/locg-counts/' + ticket, {
+          cache: 'no-store', redirect: 'error', mode: 'same-origin',
+        });
+        if (!response.ok) return;
+        const counts = await response.json();
+        if (!marker.isConnected || marker.dataset.countTicket !== ticket || this.disposed) return;
+        for (const slot of marker.parentElement.querySelectorAll('[data-locg-count-for]')) {
+          const count = counts[slot.dataset.locgCountFor];
+          if (!Number.isSafeInteger(count) || count < 1) continue;
+          slot.textContent = count + (count === 1 ? ' issue' : ' issues');
+          slot.hidden = false;
+        }
+      } catch (_) {
+        // Search hints are optional. Add validates the complete catalog independently.
+      }
+    },
+
+    async loadLocgPreview(signal, sequence) {
+      const selection = this.locg;
+      const params = new URLSearchParams({ q: selection.q, series_id: selection.series_id });
+      if (selection.publication_id) params.set('publication_id', selection.publication_id);
+      // Each step is a bounded request. Closing the shared dialog stops pagination.
+      for (let page = 1; ; page++) {
+        params.set('page', page);
+        this.previewLabel = selection.publication_id
+          ? 'Checking edition...' : 'Loading issue catalog, page ' + page + '...';
+        const response = await fetch('/htmx/series/locg-issues?' + params, {
+          signal, cache: 'no-store', redirect: 'error', mode: 'same-origin',
+        });
+        const data = await response.json();
+        if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
+        if (!response.ok) throw new Error(data.notice || 'Could not verify LOCG results. Search again.');
+        if (data.has_next && data.page === page && !selection.publication_id) continue;
+        if (!data.add || data.title !== this.selectedTitle || data.add.root_id !== Number(this.libraryRootId)) {
+          throw new Error(data.notice || 'The result or library destination changed. Search again.');
+        }
+        this.locg = { ...selection, ...data.add, notice: data.notice };
+        this.selectedIssueCount = data.issue_count;
+        this.selectedFolderPreview = data.add.folder;
+        this.rootLabel = data.add.root_label;
+        this.updateFolderPreview();
+        this.previewReady = true;
+        return;
+      }
+    },
+
     sourceLabel() {
       return {
+        locg: 'LOCG (experimental)',
         comicvine_local: 'ComicVine Local Catalog', comicvine_api: 'ComicVine API',
         metron_api: 'Metron', gcd_local: 'GCD Local Database', gcd_api_v2: 'GCD API',
       }[this.selectedSource] || 'Metadata source';
@@ -218,6 +274,7 @@ function addSeries(config = {}) {
       if (!this.showModal || this.adding) return;
       const refreshAfterReview = !!this.sidecarReviewId;
       this.showModal = false;
+      this.locg = null;
       this.existingReleaseSeriesId = null;
       this.createSeriesJson = false;
       this.sidecarReviewId = null;
@@ -271,6 +328,7 @@ function addSeries(config = {}) {
       const sequence = ++this.previewSequence;
       const source = this.selectedSource, externalId = this.selectedExternalId;
       this.previewLoading = true;
+      this.previewLabel = 'Loading preview...';
       this.previewReady = false;
       this.previewFailed = false;
       this.sourceRevision = null;
@@ -296,6 +354,10 @@ function addSeries(config = {}) {
         const rootId = Number(this.libraryRootId);
         if (!Number.isSafeInteger(rootId) || rootId < 1) {
           throw new Error('Choose an enabled managed library root in Media Management, then retry.');
+        }
+        if (this.locg) {
+          await this.loadLocgPreview(controller.signal, sequence);
+          return;
         }
         const response = await fetch('/api/v1/metadata/series/preview', {
           method: 'POST', signal: controller.signal,
@@ -371,13 +433,17 @@ function addSeries(config = {}) {
         series_id: this.existingReleaseSeriesId, watch_id: this.releaseContext.active_watch_id ?? null,
       };
 
-      fetch('/api/v1/series', {
+      const selection = this.locg;
+      fetch(selection ? '/htmx/series/locg-add' : '/api/v1/series', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': readCsrfTokenFromBody(),
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(selection ? {
+          q: selection.q, series_id: selection.series_id, token: selection.token,
+          publication_id: selection.publication_id || undefined,
+        } : body),
       })
         .then(async res => {
           const data = await res.json();
@@ -537,6 +603,10 @@ function selectResult(payload, sourceEl = null, targetComponent = null) {
     ? {
         externalId: sourceEl?.dataset.seriesExternalId || String(payload),
         source: sourceEl?.dataset.seriesSource || 'comicvine_api',
+        locg: sourceEl?.dataset.seriesSource === 'locg' ? {
+          q: sourceEl.dataset.locgQuery, series_id: sourceEl.dataset.locgParent,
+          publication_id: sourceEl.dataset.locgPublication,
+        } : null,
         title: sourceEl?.dataset.seriesTitle || '',
         publisher: sourceEl?.dataset.seriesPublisher || '',
         year: sourceEl?.dataset.seriesYear ? Number(sourceEl.dataset.seriesYear) : null,
@@ -552,6 +622,7 @@ function selectResult(payload, sourceEl = null, targetComponent = null) {
   if (component.adding) return;
   component.trigger = sourceEl || document.activeElement;
   component.selectedSource = resolvedPayload.source || 'comicvine_api';
+  component.locg = resolvedPayload.locg || null;
   component.selectedExternalId = String(resolvedPayload.externalId || resolvedPayload.id || '');
   component.selectedTitle = resolvedPayload.title || '';
   component.selectedPublisher = resolvedPayload.publisher || '';
@@ -568,5 +639,6 @@ function selectResult(payload, sourceEl = null, targetComponent = null) {
       component.$refs.dialog.focus({ preventScroll: true });
     }
   }));
+  component.selectedVolume = null;
   component.loadPreview();
 }

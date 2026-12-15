@@ -10,10 +10,15 @@ from typing import TYPE_CHECKING
 from sqlalchemy import false, func, insert, or_, select, true, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
+from pullbox.core.metadata_identity import (
+    IdentityEvidenceKind,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
 from pullbox.core.metadata_identity_events import (
     IdentityEventActor,
     IdentityEventReplayConflictError,
+    IdentityEvidenceRecordKind,
     prepare_identity_event,
     validate_identity_event_replay,
 )
@@ -24,6 +29,7 @@ from pullbox.core.metadata_identity_state import (
 )
 from pullbox.models import Base, Issue, Series, StoryArc, StoryArcExternalIdentity
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.user import User
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -78,9 +84,6 @@ async def attach_verified_identities(
     Consumers that depend on present ownership must opt in to replay validation;
     an ordinary receipt proves only that the historical operation succeeded.
     """
-    if not requests:
-        return []
-    unique: dict[str, IdentityEventRequest] = {}
     for request in requests:
         identity = request.evidence.claim.identity
         if (
@@ -89,6 +92,57 @@ async def attach_verified_identities(
             or identity.entity_kind not in _TARGET_MODELS
         ):
             raise ValueError("This attachment path accepts validated automatic verification only")
+    return await _attach_validated(
+        session, requests, require_current_ownership=require_current_ownership
+    )
+
+
+async def confirm_locg_catalog(
+    session: AsyncSession, series: IdentityEventRequest, issues: Sequence[IdentityEventRequest]
+) -> None:
+    """Confirm a single reviewed catalog, never discovery releases or variant IDs."""
+    parent = series.evidence.claim.identity
+    if not issues or parent.entity_kind is not MetadataEntityKind.SERIES:
+        raise ValueError("An LOCG catalog requires a series and its issues")
+    for request in (series, *issues):
+        evidence = request.evidence
+        is_series = request is series
+        kind = MetadataEntityKind.SERIES if is_series else MetadataEntityKind.ISSUE
+        record = (
+            IdentityEvidenceRecordKind.SERIES if is_series else IdentityEvidenceRecordKind.ISSUE
+        )
+        if (
+            evidence.claim.identity.namespace is not IdentityNamespace.LOCG
+            or evidence.claim.identity.entity_kind is not kind
+            or evidence.parent_identity != (None if is_series else parent)
+            or evidence.revision != series.evidence.revision
+            or evidence.locator is None
+            or evidence.locator.record_kind is not record
+            or evidence.locator.record_id != request.local_id
+            or evidence.claim.evidence_kind is not IdentityEvidenceKind.USER_SELECTION
+            or request.action is not IdentityVerificationAction.CONFIRM
+            or request.actor is not IdentityEventActor.USER
+            or request.actor_user_id != series.actor_user_id
+        ):
+            raise ValueError("Invalid LOCG catalog confirmation")
+    if not await session.scalar(
+        select(User.id).where(User.id == series.actor_user_id, User.is_active.is_(True))
+    ):
+        raise IdentityReviewRequiredError("An active operator is required")
+    await _attach_validated(session, [series, *issues], require_current_ownership=True)
+
+
+async def _attach_validated(
+    session: AsyncSession,
+    requests: Sequence[IdentityEventRequest],
+    *,
+    require_current_ownership: bool,
+) -> list[IdentityAttachmentReceipt]:
+    if not requests:
+        return []
+    unique: dict[str, IdentityEventRequest] = {}
+    for request in requests:
+        identity = request.evidence.claim.identity
         if (
             identity.entity_kind is MetadataEntityKind.ISSUE
             and request.evidence.parent_identity is None

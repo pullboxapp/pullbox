@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 PROVIDER_URL = re.compile(
     r"^https?://(?:[^/@]*@)?(?:[\w-]+\.)*"
     r"(metron\.cloud|comicvine\.gamespot\.com|comicvine\.com|comics\.org|"
-    r"leagueofcomicgeeks\.(?:com|co\.uk))\.?(?::\d+)?(?:/|$)",
+    r"s3\.amazonaws\.com/comicgeeks|leagueofcomicgeeks\.(?:com|co\.uk))\.?(?::\d+)?(?:/|$)",
     re.IGNORECASE,
 )
 
@@ -65,6 +65,18 @@ def metadata_network_guard() -> Iterator[ProviderGuard]:
         return await send_async(transport, request)
 
     with pytest.MonkeyPatch.context() as patch:
+        try:
+            from curl_cffi.requests import AsyncSession
+        except ImportError:
+            pass
+        else:
+            original_request = AsyncSession.request
+
+            async def checked_curl(client, method, url, **kwargs):
+                guard.check(httpx.Request(method, url))
+                return await original_request(client, method, url, **kwargs)
+
+            patch.setattr(AsyncSession, "request", checked_curl)
         patch.setattr(httpx.HTTPTransport, "handle_request", checked)
         patch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", checked_async)
         yield guard

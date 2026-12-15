@@ -24,7 +24,7 @@
         <p class="add-series-preview-notice-title">Quick preview</p>
         <p class="add-series-preview-notice-copy">
           {% if search_shown_count %}
-            Showing {{ search_shown_count }} quick match{% if search_shown_count != 1 %}es{% endif %}.
+            <span>Showing {{ search_shown_count }} quick match{% if search_shown_count != 1 %}es{% endif %}.</span>
           {% elif not search_partial_empty %}
             No quick matches were found in the fast preview.
           {% endif %}
@@ -66,7 +66,13 @@
       {% for r in search_results %}
         {% include "partials/search_result_card.html" %}
       {% endfor %}
+      {% if locg_count_ticket %}
+        <div hidden id="locg-counts-{{ locg_count_ticket }}" data-count-ticket="{{ locg_count_ticket }}"
+          x-init="loadLocgCounts($el)"></div>
+      {% endif %}
     </div>
+  {% elif search_partial_empty %}
+    {# The source notice above explains why no complete result is available. #}
   {% elif search_performed %}
     <div data-testid="add-series-empty-state" class="add-series-empty-state">
       <svg class="mx-auto h-10 w-10 text-pb-text-dim" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">

@@ -18,6 +18,143 @@ from tests.e2e.test_source_series_add import preview
 pytestmark = pytest.mark.e2e
 
 
+def test_locg_discovery_reviews_all_pages_before_explicit_add(
+    authed_page, seeded_server, monkeypatch
+):
+    from pullbox.providers.metadata.locg import (
+        CatalogPage,
+        LocgDiscovery,
+        Publication,
+        PublicationPage,
+        SeriesHit,
+        SeriesPage,
+    )
+    from pullbox.ui import series_routes
+
+    reader = AsyncMock()
+    reader.series.return_value = SeriesPage(
+        items=(
+            SeriesHit(id=109250, title="Wolverine: Origins", year=2006, cover_id=123),
+            SeriesHit(id=109743, title="Wolverine", year=2003),
+        ),
+        total=2,
+    )
+    reader.standard_series.return_value = SeriesPage(
+        items=(SeriesHit(id=109250, title="Wolverine: Origins", year=2006, issue_count=2),),
+        total=1,
+    )
+    jpeg = io.BytesIO()
+    Image.new("RGB", (60, 90)).save(jpeg, "JPEG")
+    reader.thumbnail.return_value = jpeg.getvalue()
+    reader.publications.return_value = PublicationPage(
+        series_id=109250,
+        items=(
+            Publication(
+                id=7529580, title="Wolverine: Origins Annual #1", year=2007, cover_id=7529580
+            ),
+            Publication(id=3838358, title="Wolverine: Origins Annual #1", variant_of=7529580),
+            Publication(id=7626521, title="Wolverine: Origins Vol. 7: Romulus TP"),
+            Publication(id=6295718, title="Wolverine: Origins Romulus HC"),
+        ),
+        total=4,
+    )
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=109250,
+            offset=0,
+            total=3,
+            more=True,
+            items=(
+                Publication(id=123, title="Wolverine: Origins #2", year=2006),
+                Publication(id=789, title="Hidden variant", variant_of=456),
+            ),
+        ),
+        CatalogPage(
+            series_id=109250,
+            offset=2,
+            total=3,
+            items=(Publication(id=456, title="Wolverine: Origins #1", year=2006),),
+        ),
+        CatalogPage(
+            series_id=109743,
+            offset=0,
+            total=201,
+            items=tuple(Publication(id=i, title=f"Wolverine #{i}") for i in range(1, 202)),
+        ),
+    ]
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
+    page = authed_page
+    page.goto(f"{seeded_server}/series/add")
+    source = page.get_by_test_id("add-series-source-select")
+    source.get_by_role("button").click()
+    page.get_by_role("option", name="LOCG (experimental)", exact=True).click()
+    expect(source).to_have_attribute("data-dropdown-value", "locg")
+    search = page.get_by_test_id("add-series-search-input")
+    search.fill("Wolverine: Origins")
+    expect(page.get_by_test_id("add-series-preview-notice")).to_be_visible()
+    reader.series.assert_not_awaited()
+    reader.standard_series.assert_not_awaited()
+    search.press("Enter")
+    cards = page.get_by_test_id("add-series-result-card")
+    expect(cards).to_have_count(5)
+    parent = page.locator("#metadata-result-locg-series-109250")
+    expect(parent).to_contain_text("2 issues")
+    expect(parent.locator("img")).to_have_attribute("src", "/htmx/series/locg-cover/123")
+    expect(parent.locator("img")).to_have_js_property("naturalWidth", 60)
+    reader.standard_series.assert_awaited_once_with("Wolverine: Origins")
+    reader.catalog.assert_not_awaited()
+    reader.publications.assert_awaited_once_with("", 109250)
+    expect(page.locator("#add-series-count-total")).to_have_text("5")
+    expect(page.locator("#add-series-count-shown")).to_have_text("5")
+    expect(page.locator("[data-add-series-trigger]")).to_have_count(5)
+    expect(page.get_by_role("button", name="Preview issues")).to_have_count(0)
+    expect(page.get_by_role("button", name="Show editions")).to_have_count(0)
+    page.get_by_test_id("add-series-sort-select").get_by_role("button").click()
+    page.get_by_role("option", name="Title A-Z", exact=True).click()
+    expect(cards.first).to_contain_text("Wolverine (2003)")
+    annual = page.locator("#metadata-result-locg-publication-7529580")
+    expect(annual).to_contain_text("1 issue")
+    annual.scroll_into_view_if_needed()
+    expect(annual.locator("img")).to_have_attribute("src", "/htmx/series/locg-cover/7529580")
+    reader.standard_series.assert_awaited_once()
+    series = page.locator("#metadata-result-locg-series-109250")
+    dialog = page.get_by_test_id("add-series-dialog")
+    confirm = dialog.get_by_role("button", name="Add series", exact=True)
+    annual.get_by_role("button", name="Add", exact=True).click()
+    expect(dialog).to_contain_text("1 issue")
+    expect(confirm).to_be_enabled()
+    expect(dialog).not_to_contain_text("Annuals, collections and variants are excluded")
+    confirm.click()
+    expect(annual.get_by_test_id("add-series-existing-title-link")).to_be_visible()
+    reader.catalog.assert_not_awaited()
+    series.get_by_role("button", name="Add", exact=True).click()
+    expect(dialog).to_contain_text("2 issues")
+    expect(confirm).to_be_enabled()
+    assert [call.args for call in reader.catalog.await_args_list] == [(109250, 0), (109250, 2)]
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(series.get_by_role("button", name="Add", exact=True)).to_be_focused()
+    run = page.locator("#metadata-result-locg-series-109743")
+    run.get_by_role("button", name="Add", exact=True).click()
+    expect(dialog).to_contain_text("201 issues")
+    expect(dialog).to_contain_text("LOCG (experimental)")
+    expect(dialog).to_contain_text("Issue details")
+    with page.expect_response("**/htmx/series/locg-add") as added:
+        confirm.click()
+    assert added.value.status == 201
+    expect(run.get_by_test_id("add-series-existing-title-link")).to_be_visible()
+    expect(page.get_by_test_id("add-series-existing-title-link")).to_have_count(2)
+    run.get_by_test_id("add-series-existing-title-link").click()
+    expect(page).to_have_title(re.compile("^Wolverine"))
+    expect(page.get_by_test_id("series-metadata-links")).to_contain_text("LOCG 109743")
+    page.get_by_role("link", name="#201", exact=True).click()
+    expect(page.get_by_test_id("issue-metadata-links")).to_contain_text("LOCG 201")
+    assert reader.catalog.await_count == 3
+    reader.catalog.assert_awaited_with(109743, 0)
+    reader.series.assert_awaited_once()
+    reader.publications.assert_awaited_once_with("", 109250)
+
+
 @pytest.mark.parametrize("on_cache_hit", [False, True], ids=["search", "reload"])
 def test_add_preview_uses_api_match_when_preferred_offline_catalog_changes(
     authed_page, seeded_server, tmp_path, monkeypatch, on_cache_hit

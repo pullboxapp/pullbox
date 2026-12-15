@@ -18,7 +18,7 @@
 {% call(slot) comicvine_result_card(result_card_prefix|default("") ~ r.dom_id if result_card_is_add else "cv-result-" ~ result_id, card_testid, is_static=result_card_is_add and result_already_added) %}
 {% if slot == "cover" %}
   {{ comicvine_result_cover(r.cover_url, result_title, href=library_href, link_testid="add-series-existing-cover-link" if library_href else none,
-    series_id=result_id if result_card_is_add and r.source in ('metron_api', 'gcd_api_v2') and not r.cover_url else none,
+    series_id=r.locg_cover_id if result_card_is_add and r.source == 'locg' else result_id if result_card_is_add and r.source in ('metron_api', 'gcd_api_v2') and not r.cover_url else none,
     source=r.source if result_card_is_add else none,
     source_revision=(search_source_revisions|default({})).get(r.source) if result_card_is_add else none) }}
 {% elif slot == "details" %}
@@ -51,7 +51,11 @@
           {% if result_publisher %}<span>{{ result_publisher }}</span>{% endif %}
           {% if result_year %}<span>{{ result_year }}</span>{% endif %}
           {% if result_card_is_add and r.volume %}<span>Volume {{ r.volume }}</span>{% endif %}
-          {% if result_issue_count or (result_card_is_add and result_issue_count == 0) %}<span>{{ result_issue_count }} issue{% if result_issue_count != 1 %}s{% endif %}</span>{% endif %}
+          {% if result_issue_count or (result_card_is_add and result_issue_count == 0) %}
+            <span>{{ result_issue_count }} issue{% if result_issue_count != 1 %}s{% endif %}</span>
+          {% elif result_card_is_add and r.source == 'locg' and locg_count_ticket %}
+            <span hidden data-locg-count-for="{{ result_id }}"></span>
+          {% endif %}
           {% if result_card_is_add %}
             {{ result_sources(r.source_label, r.also_from_labels) }}
             {% if result_cv_url %}
@@ -111,6 +115,11 @@
             data-add-series-trigger="true"
             data-series-source="{{ r.source }}"
             data-series-external-id="{{ result_id }}"
+            {% if r.source == "locg" %}
+            data-locg-query="{{ r.locg_query }}"
+            data-locg-parent="{{ r.locg_parent }}"
+            data-locg-publication="{{ r.locg_publication }}"
+            {% endif %}
             data-series-title="{{ result_title }}"
             data-series-publisher="{{ result_publisher or '' }}"
             data-series-year="{{ result_year or '' }}"

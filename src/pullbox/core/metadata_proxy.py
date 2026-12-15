@@ -93,6 +93,13 @@ def warning() -> str:
     return " ".join(_failures.values())
 
 
+def require_shared_proxy() -> ProxySettings:
+    """For opt-in readers that must never fall back to a direct connection."""
+    if _active is None or not _active.enabled:
+        raise RuntimeError("An enabled metadata proxy is required.")
+    return _active
+
+
 def provider_for(host: str) -> str | None:
     host = host.lower().rstrip(".")
     if host in {"metron.cloud", "static.metron.cloud"}:

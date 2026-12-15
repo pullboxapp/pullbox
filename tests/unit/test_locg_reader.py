@@ -1,0 +1,735 @@
+"""The optional reader only gets synthetic provider responses."""
+
+import asyncio
+import io
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from PIL import Image
+from pydantic import SecretStr
+
+from pullbox.config import PullboxSettings
+from pullbox.core import metadata_proxy
+from pullbox.providers.metadata.locg import LocgDiscovery
+from pullbox.providers.metadata.locg_reader import LocgPreviewReader
+
+
+async def test_card_counts_require_grouped_standard_filter_and_use_each_row(transport, monkeypatch):
+    _, get = transport
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    reader = LocgPreviewReader()
+    body = titles()
+    body["list"] = body["list"].replace(
+        "<li>",
+        """<li>
+        <span class="count-issues">732</span>
+        <img data-src="https://s3.amazonaws.com/comicgeeks/comics/covers/medium-1436227.jpg?1790343083">""",
+    )
+    get.side_effect = response(body)
+    row = (await reader.series("Book")).items[0]
+    assert row.issue_count is None and row.cover_id == 1436227
+    assert "cover_id" not in row.model_dump()
+    body["configurator"]["format"] = ["1"]
+    body["list"] = body["list"].replace(">732<", ">265<")
+    page = await reader.standard_series("Book")
+    assert page.total == 1 and page.items[0].issue_count == 265
+    params = get.await_args.kwargs["params"]
+    assert dict(params)["list_option"] == "series"
+    assert [v for k, v in params if k == "format[]"] == ["1"]
+    body["list"] = body["list"].replace(">265<", ">265+<")
+    assert (await reader.standard_series("Book")).items[0].issue_count is None
+    body["list"] = body["list"].replace(">265+<", ">732<")
+    body["configurator"]["format"] = ["1", "3"]
+    assert (await reader.standard_series("Book")).items[0].issue_count is None
+
+
+async def test_card_covers_reject_foreign_paths_and_unrelated_editions(transport, monkeypatch):
+    _, get = transport
+    reader = LocgPreviewReader()
+    body = editions()
+    for key, url in (
+        (3, "https://s3.amazonaws.com/comicgeeks/comics/covers/medium-3.jpg"),
+        (4, "https://s3.amazonaws.com/comicgeeks/comics/covers/medium-3.jpg"),
+        (5, "https://elsewhere.test/comicgeeks/comics/covers/medium-5.jpg"),
+    ):
+        body["list"] = body["list"].replace(
+            f'data-comic="{key}">', f'data-comic="{key}"><img data-src="{url}">'
+        )
+    get.side_effect = response(body)
+    assert [item.cover_id for item in (await reader.publications("", 42)).items] == [3, None, None]
+
+
+async def test_locg_thumbnail_is_proxy_only_bounded_and_cached(proxy, monkeypatch):
+    buf = io.BytesIO()
+    Image.new("RGB", (170, 264)).save(buf, "JPEG")
+
+    def cdn(request):
+        assert (
+            str(request.url)
+            == "https://s3.amazonaws.com/comicgeeks/comics/covers/medium-1436227.jpg"
+        )
+        assert "cookie" not in request.headers and "authorization" not in request.headers
+        return httpx.Response(
+            200, stream=httpx.ByteStream(buf.getvalue()), headers={"content-type": "image/jpg"}
+        )
+
+    factory = Mock(side_effect=lambda **kw: httpx.MockTransport(cdn))
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", factory)
+    reader = LocgPreviewReader()
+    pixels = await reader.thumbnail(1436227)
+    assert await reader.thumbnail(1436227) == pixels
+    with Image.open(io.BytesIO(pixels)) as image:
+        assert image.width <= 160 and image.height <= 240 and image.format == "JPEG"
+    factory.assert_called_once()
+    assert factory.call_args.kwargs["proxy"].url == proxy.proxy().url
+    assert factory.call_args.kwargs["trust_env"] is False
+    monkeypatch.setattr(metadata_proxy, "_active", None)
+    assert await reader.thumbnail(123) is None
+    factory.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [302, 403, 429, 503, 200])
+async def test_bad_thumbnail_never_redirects_or_serves_unverified_bytes(proxy, monkeypatch, status):
+    def cdn(request):
+        return httpx.Response(
+            status,
+            stream=httpx.ByteStream(b"not jpeg"),
+            headers={"content-type": "image/jpeg", "location": "https://example.com"},
+        )
+
+    hit = Mock(side_effect=cdn)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(hit))
+    reader = LocgPreviewReader()
+    assert await reader.thumbnail(23) is None
+    if status in (403, 429, 503):
+        assert await reader.thumbnail(24) is None
+    hit.assert_called_once()
+
+
+def test_preview_requires_explicit_opt_in(monkeypatch):
+    monkeypatch.delenv("PULLBOX_METADATA_LOCG_EXPERIMENTAL_ENABLED", raising=False)
+    assert not PullboxSettings(_env_file=None).metadata_locg_experimental_enabled
+    monkeypatch.setenv("PULLBOX_METADATA_LOCG_EXPERIMENTAL_ENABLED", "true")
+    assert PullboxSettings(_env_file=None).metadata_locg_experimental_enabled
+
+
+def configure_experiment(monkeypatch):
+    from pullbox import app
+
+    settings = app.get_runtime_settings().model_copy(
+        update={
+            "metadata_locg_experimental_enabled": True,
+            "locg_browser_impersonation_enabled": True,
+        }
+    )
+    monkeypatch.setattr(app, "get_runtime_settings", lambda: settings)
+    return app.create_app()
+
+
+def test_missing_optional_packages_leave_the_app_available(monkeypatch):
+    from pullbox.providers.metadata import locg_reader
+
+    missing = Mock(side_effect=ModuleNotFoundError)
+    monkeypatch.setattr(locg_reader, "import_module", missing)
+    app = configure_experiment(monkeypatch)
+    missing.assert_called_once()
+    assert not getattr(app.state, "locg_discovery", None)
+
+
+async def test_startup_is_idle_until_explicit_search(transport, monkeypatch):
+    factory, get = transport
+    app = configure_experiment(monkeypatch)
+    source = app.state.locg_discovery
+    assert not (await source.search("Example", cached_only=True)).groups
+    factory.assert_not_called()
+    get.side_effect = response({}, 429)
+    assert (await source.search("Example")).notice
+    assert factory.call_args.kwargs["impersonate"] == "chrome"
+    get.assert_awaited_once()
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    route = metadata_proxy.ProxySettings(
+        enabled=True,
+        host="proxy.test",
+        port=1080,
+        scheme="socks5",
+        metron=True,
+        username=SecretStr("test-user"),
+        password=SecretStr("test-password"),
+    )
+    monkeypatch.setattr(metadata_proxy, "_active", route)
+    return route
+
+
+@pytest.fixture
+def transport(monkeypatch, proxy):
+    curl = pytest.importorskip("curl_cffi.requests")
+    pytest.importorskip("selectolax.parser")
+    factory = Mock()
+    client = AsyncMock()
+    factory.return_value = client
+    client.__aenter__.return_value = client
+    monkeypatch.setattr(curl, "AsyncSession", factory)
+    return factory, client.get
+
+
+def response(body, status=200, headers=None):
+    async def send(*args, content_callback, **kwargs):
+        content_callback(json.dumps(body).encode())
+        return SimpleNamespace(status_code=status, headers=headers or {})
+
+    return send
+
+
+def titles():
+    return {
+        "configurator": {
+            "list": "search",
+            "list_option": "series",
+            "extendable": 0,
+            "result_count": 1,
+        },
+        "list": """<ul id="comic-list-titles"><li>
+<div class="title"><a href="/comics/series/42/book">Book</a></div>
+<div class="copy-really-small"><span>Press</span><span>2026 - Present</span></div>
+</li></ul>""",
+        "count": 1,
+        "series_count": 1,
+    }
+
+
+def editions():
+    return {
+        "configurator": {
+            "list": "search",
+            "list_option": "",
+            "series_id": "42",
+            "extendable": 1,
+            "result_count": 50,
+        },
+        "list": """<ul id="comic-list-issues">
+<li data-comic="3"><div class="title"><a href="/comic/3/book">Book Annual #1</a></div></li>
+<li data-comic="4"><div class="title"><a href="/comic/4/book">Book Omnibus HC</a></div></li>
+<li data-comic="5" data-parent="3"><div class="title">
+<a href="/comic/3/book?variant=5">Book Annual #1</a></div></li>
+</ul>""",
+        "count": 3,
+    }
+
+
+async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, proxy, monkeypatch):
+    from curl_cffi import CurlOpt
+
+    factory, get = transport
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    reader = LocgPreviewReader()
+    discovery = LocgDiscovery(reader)
+    get.side_effect = response(titles())
+
+    async def switch(delay):
+        assert 7 < delay <= 7.5
+        get.side_effect = response(editions())
+
+    wait.side_effect = switch
+    assert not (await discovery.search("Book", cached_only=True)).groups
+    result = await discovery.search("Book")
+    assert result.groups[0].series.publisher == "Press"
+    assert result.groups[0].series.year == 2026
+    page = result.groups[0].publications
+    assert page.more and page.total == 50
+    assert [row.format_label for row in page.items] == ["Annual", "Omnibus", None]
+    assert await discovery.search("BOOK") == result
+    wait.assert_awaited_once()
+    assert get.await_count == 2
+    assert [dict(call.kwargs["params"])["series_id"] for call in get.await_args_list] == ["0", "42"]
+    params = get.await_args_list[1].kwargs["params"]
+    assert dict(params)["title"] == ""
+    assert [value for key, value in params if key == "format[]"] == ["3", "4", "6"]
+    for call in factory.call_args_list:
+        assert call.kwargs["proxy"] == "socks5h://proxy.test:1080"
+        assert call.kwargs["proxy_auth"] == proxy.auth
+        assert call.kwargs["curl_options"][CurlOpt.NOPROXY] == b""
+        assert not call.kwargs["allow_redirects"]
+        assert not call.kwargs["trust_env"]
+        assert not call.kwargs["retry"]
+
+
+@pytest.mark.parametrize("route", [None, metadata_proxy.ProxySettings()])
+async def test_missing_or_disabled_proxy_never_connects(monkeypatch, route):
+    monkeypatch.setattr(metadata_proxy, "_active", route)
+    with pytest.raises(RuntimeError, match="proxy"):
+        await LocgPreviewReader().series("Book")
+
+
+async def test_proxy_is_rechecked_after_wait(monkeypatch, transport):
+    _, get = transport
+    get.side_effect = response(titles())
+    reader = LocgPreviewReader()
+    await reader.series("Book")
+
+    async def disable(delay):
+        monkeypatch.setattr(metadata_proxy, "_active", None)
+
+    monkeypatch.setattr(asyncio, "sleep", disable)
+    with pytest.raises(RuntimeError, match="proxy"):
+        await reader.publications("Book", 42)
+    assert get.await_count == 1
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 429, 503])
+async def test_denial_stops_even_queued_searches(transport, status):
+    _, get = transport
+    get.side_effect = response({}, status)
+    discovery = LocgDiscovery(LocgPreviewReader())
+    results = await asyncio.gather(discovery.search("Book"), discovery.search("Other"))
+    assert all(r.notice and not r.groups for r in results)
+    assert get.await_count == 1
+
+
+@pytest.mark.parametrize("bad", ["parent", "variant", "count", "host", "size", "challenge"])
+async def test_unverified_response_stops_the_session(transport, bad):
+    _, get = transport
+    body = editions()
+    if bad == "parent":
+        body["configurator"]["series_id"] = 43
+    elif bad == "variant":
+        body["list"] = body["list"].replace("variant=5", "variant=9")
+    elif bad == "count":
+        body["count"] = 2
+    elif bad == "host":
+        body["list"] = body["list"].replace("/comic/4", "https://other.test/comic/4")
+    elif bad == "size":
+        body["extra"] = "a" * (2 * 1024 * 1024)
+    else:
+        body = "<html>Checking your browser</html>"
+    get.side_effect = response(body)
+    reader = LocgPreviewReader()
+    with pytest.raises(RuntimeError):
+        await reader.publications("Book", 42)
+    with pytest.raises(RuntimeError):
+        await reader.series("Book")
+    assert get.await_count == 1
+
+
+async def test_series_catalog_is_unfiltered_paced_and_not_a_search(monkeypatch, transport):
+    _, get = transport
+    body = editions()
+    body["configurator"] = {
+        "list": "series",
+        "series_id": "42",
+        "list_mode_offset": 75,
+        "extendable": 0,
+    }
+    body["result_count"] = "78"
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    reader = LocgPreviewReader(clock=lambda: 0)
+    get.side_effect = response(titles())
+    await reader.series("Book Annual")
+    get.side_effect = response(body)
+    page = await reader.catalog(42, 75)
+    wait.assert_awaited_once_with(7.5)
+    assert page.offset == 75 and not page.more and page.total == 78
+    assert page.items[-1].variant_of == 3
+    params = dict(get.await_args.kwargs["params"])
+    assert params["list"] == "series" and params["series_id"] == "42"
+    assert params["list_mode_offset"] == "75" and "title" not in params and "format[]" not in params
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"series_id": 99}, {"list": "search"}, {"list_mode_offset": "10"}, {"result_count": "4"}],
+)
+async def test_catalog_rejects_mismatched_envelope(transport, change):
+    _, get = transport
+    body = editions()
+    body["configurator"] = {
+        "list": "series",
+        "series_id": 42,
+        "extendable": "0",
+        "result_count": 3,
+        **change,
+    }
+    get.side_effect = response(body)
+    with pytest.raises(RuntimeError):
+        await LocgPreviewReader().catalog(42, 0)
+
+
+def large_publications(count):
+    body = editions()
+    body["count"] = count
+    body["configurator"].update(extendable=0, result_count=count)
+    rows = "".join(
+        f'<li data-comic="{i}"><div class="title">'
+        f'<a href="/comic/{i}/book">Book #{i}</a></div></li>'
+        for i in range(1, count + 1)
+    )
+    body["list"] = f'<ul id="comic-list-issues">{rows}</ul>'
+    return body
+
+
+def lazy_catalog(offset, size, variants, more):
+    body = editions()
+    body["count"] = size
+    body["configurator"].update(
+        list="series",
+        lazy=1,
+        list_mode_limit=300,
+        list_mode_offset=str(offset),
+        result_count=str(size),
+        extendable=int(more),
+    )
+    rows = []
+    for index in range(size):
+        key = offset + index + 1
+        base = offset + 1 if index >= size - variants else key
+        variant = f"?variant={key}" if key != base else ""
+        rows.append(
+            f'<li data-comic="{key}"><div class="title">'
+            f'<a href="/comic/{base}/book{variant}">Book #{base}</a></div></li>'
+        )
+    body["list"] = '<ul id="comic-list-issues">' + "".join(rows) + "</ul>"
+    return body
+
+
+async def catalog_preview(transport, monkeypatch):
+    from pullbox.providers.metadata.locg import SeriesHit, SeriesPage
+
+    _, get = transport
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    reader = LocgPreviewReader()
+    series = SeriesPage(
+        total=2, items=(SeriesHit(id=42, title="Book"), SeriesHit(id=43, title="Other"))
+    )
+    monkeypatch.setattr(reader, "series", AsyncMock(return_value=series))
+    from pullbox.providers.metadata.locg import PublicationPage
+
+    monkeypatch.setattr(
+        reader,
+        "publications",
+        AsyncMock(return_value=PublicationPage(series_id=42, items=(), total=0)),
+    )
+    discovery = LocgDiscovery(reader)
+    await discovery.search("Book")
+    return discovery, get
+
+
+async def test_lazy_catalog_advances_by_raw_rows_not_page_result_counts(transport, monkeypatch):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    discovery, get = await catalog_preview(transport, monkeypatch)
+    # Same raw/variant counts and terminal reset as The Spectacular Spider-Man.
+    get.side_effect = response(lazy_catalog(0, 141, 77, True))
+    first = await discovery.catalog("Book", 42, 1)
+    assert first.has_next and not first.complete and len(first.items) == 64
+    get.side_effect = response(lazy_catalog(141, 142, 93, True))
+    second = await discovery.catalog("Book", 42, 2)
+    assert second.has_next and not second.complete and len(second.items) == 49
+    assert second.issue_count == 113 and second.variant_count == 170
+    get.side_effect = response(lazy_catalog(283, 142, 89, True))
+    third = await discovery.catalog("Book", 42, 3)
+    get.side_effect = response(lazy_catalog(425, 142, 100, True))
+    fourth = await discovery.catalog("Book", 42, 4)
+    terminal = lazy_catalog(567, 170, 94, False)
+    terminal["configurator"]["list_mode_offset"] = 0
+    get.side_effect = response(terminal)
+    last = await discovery.catalog("Book", 42, 5)
+    assert not last.has_next and not last.complete
+    assert "All available pages" in last.notice
+    assert last.issue_count == 284 and last.variant_count == 453
+    for number, expected in enumerate([first, second, third, fourth, last], 1):
+        assert (await discovery.catalog("Book", 42, number)).items == expected.items
+    with pytest.raises(CatalogPreviewError, match="no more pages"):
+        await discovery.catalog("Book", 42, 6)
+    assert [dict(c.kwargs["params"])["list_mode_offset"] for c in get.await_args_list] == [
+        "0",
+        "141",
+        "283",
+        "425",
+        "567",
+    ]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "overlap",
+        "missing_offset",
+        "nonzero",
+        "more",
+        "empty",
+        "wrong_parent",
+        "not_lazy",
+        "missing_count",
+        "bad_count",
+        "wrong_total",
+    ],
+)
+async def test_lazy_catalog_rejects_unverified_terminal_reset(transport, monkeypatch, problem):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    discovery, get = await catalog_preview(transport, monkeypatch)
+    get.side_effect = response(lazy_catalog(0, 3, 1, True))
+    first = await discovery.catalog("Book", 42, 1)
+    last = lazy_catalog(
+        0 if problem == "overlap" else 3, 0 if problem == "empty" else 2, 0, problem == "more"
+    )
+    cfg = last["configurator"]
+    cfg["list_mode_offset"] = 0
+    if problem == "missing_offset":
+        del cfg["list_mode_offset"]
+    elif problem == "nonzero":
+        cfg["list_mode_offset"] = 1
+    elif problem == "wrong_parent":
+        cfg["series_id"] = 43
+    elif problem == "not_lazy":
+        cfg.update(lazy=0, result_count=5)
+    elif problem == "missing_count":
+        del cfg["result_count"]
+    elif problem == "bad_count":
+        cfg["result_count"] = 3
+    elif problem == "wrong_total":
+        last["result_count"] = 6
+    get.side_effect = response(last)
+    with pytest.raises(CatalogPreviewError):
+        await discovery.catalog("Book", 42, 2)
+    assert await discovery.catalog("Book", 42, 1) == first
+    assert get.await_count == 2
+
+
+@pytest.mark.parametrize("total", [3, 4, 5])
+async def test_lazy_catalog_keeps_independent_total_strict(transport, total):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    body = lazy_catalog(2, 2, 0, False)
+    body["result_count"] = total
+    get.side_effect = response(body)
+    reader = LocgPreviewReader()
+    if total == 4:
+        assert (await reader.catalog(42, 2)).total == total
+    else:
+        with pytest.raises(CatalogPreviewError):
+            await reader.catalog(42, 2)
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize("problem", ["offset", "count", "duplicate", "missing_offset", "empty"])
+async def test_lazy_catalog_keeps_rejecting_bad_rows_and_cursors(transport, problem):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    body = lazy_catalog(0, 3, 0, True)
+    if problem == "offset":
+        body["configurator"]["list_mode_offset"] = 1
+    elif problem == "count":
+        body["configurator"]["result_count"] = 2
+    elif problem == "duplicate":
+        body["list"] = body["list"].replace('data-comic="2"', 'data-comic="1"')
+        body["list"] = body["list"].replace("/comic/2/", "/comic/1/")
+    elif problem == "missing_offset":
+        del body["configurator"]["list_mode_offset"]
+    else:
+        body = lazy_catalog(0, 0, 0, True)
+    get.side_effect = response(body)
+    with pytest.raises(CatalogPreviewError):
+        await LocgPreviewReader().catalog(42, 0)
+    get.assert_awaited_once()
+
+
+async def test_catalog_can_verify_more_than_200_rows_but_search_stays_bounded(transport):
+    _, get = transport
+    body = large_publications(1000)
+    get.side_effect = response(body)
+    with pytest.raises(RuntimeError, match="200-row"):
+        await LocgPreviewReader().publications("Book", 42)
+
+    body["configurator"]["list"] = "series"
+    result = await LocgPreviewReader().catalog(42, 0)
+    assert len(result.items) == result.total == 1000
+    assert result.items[-1].id == 1000
+    assert get.await_count == 2
+
+
+async def test_catalog_rejects_a_bad_identity_beyond_the_first_display_page(transport):
+    _, get = transport
+    body = large_publications(201)
+    body["configurator"]["list"] = "series"
+    body["list"] = body["list"].replace("/comic/201/", "/comic/1/")
+    get.side_effect = response(body)
+    with pytest.raises(RuntimeError, match="identity"):
+        await LocgPreviewReader().catalog(42, 0)
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "total,more,duplicate,reason",
+    [
+        (3, 0, True, "3 rows but only 2 distinct publication IDs"),
+        (2, 0, False, "3 rows exceed the reported total of 2"),
+        (5, 0, False, "no next page after 3 of 5 rows"),
+        (3, 1, False, "another page after all 3 reported rows"),
+        (5, 0, True, "no next page after 3 of 5 rows"),
+    ],
+)
+async def test_catalog_validation_explains_bad_totals_and_duplicates(
+    transport, total, more, duplicate, reason
+):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    data = editions()
+    data["configurator"].update(list="series", result_count=total, extendable=more)
+    data["list"] = data["list"].replace("Book", "private-response")
+    if duplicate:
+        data["list"] = data["list"].replace('data-comic="4"', 'data-comic="3"')
+        data["list"] = data["list"].replace("/comic/4/", "/comic/3/")
+    get.side_effect = response(data)
+    reader = LocgPreviewReader()
+    with pytest.raises(CatalogPreviewError) as error:
+        await reader.catalog(42, 0)
+    message = str(error.value)
+    assert reason in message
+    assert ("distinct publication IDs" in message) == duplicate
+    assert "1 variant" in message
+    assert "private-response" not in message
+    with pytest.raises(CatalogPreviewError, match="stopped"):
+        await reader.catalog(42, 0)
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "failure,description",
+    [
+        ("denied", "HTTP 403"),
+        ("size", "1000-row"),
+        ("total", "total"),
+        ("identity", "identity"),
+        ("challenge", "expected response"),
+        ("offset", "page offset"),
+    ],
+)
+async def test_catalog_stops_with_safe_specific_reason(transport, failure, description):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    data = editions()
+    data["configurator"] = {"list": "series", "series_id": 42, "extendable": "0", "result_count": 3}
+    data["private"] = "private-response"
+    if failure == "size":
+        data["count"] = 1001
+    elif failure == "total":
+        data["result_count"] = 4
+    elif failure == "identity":
+        data["list"] = data["list"].replace("variant=5", "variant=9")
+    elif failure == "challenge":
+        data = "private-response"
+    elif failure == "offset":
+        data["configurator"]["list_mode_offset"] = 99
+    get.side_effect = response(data, 403 if failure == "denied" else 200)
+    reader = LocgPreviewReader()
+    with pytest.raises(CatalogPreviewError, match=description) as error:
+        await reader.catalog(42, 0)
+    assert "private-response" not in str(error.value)
+    with pytest.raises(RuntimeError):
+        await reader.catalog(43, 0)
+    get.assert_awaited_once()
+
+
+async def test_rolling_limit_is_shared_across_queries_and_recovers(monkeypatch, transport):
+    _, get = transport
+    get.side_effect = response(titles())
+    now = 0
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    reader = LocgPreviewReader(clock=lambda: now)
+    for i in range(60):
+        await reader.series(f"Book {i}")
+        now += 10
+    now = 3599
+    with pytest.raises(RuntimeError, match="hourly"):
+        await reader.series("More")
+    assert get.await_count == 60
+    now = 3600
+    await reader.series("More")
+    assert get.await_count == 61
+    with pytest.raises(RuntimeError, match="hourly"):
+        await reader.series("Another")
+    wait.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "status,header,delay", [(429, "2700", 2700), (429, "1", 900), (503, None, 300)]
+)
+async def test_cooldown_keeps_the_parent_and_allows_explicit_retry(
+    monkeypatch, transport, status, header, delay
+):
+    _, get = transport
+    now = 0
+    reader = LocgPreviewReader(clock=lambda: now)
+    source = LocgDiscovery(reader, clock=lambda: now)
+    get.side_effect = response(titles())
+
+    async def pause(seconds):
+        nonlocal now
+        now += seconds
+        get.side_effect = response({}, status, {"Retry-After": header})
+
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    initial = await source.search("Book")
+    assert initial.groups[0].series.id == 42 and "paused" in initial.notice
+    assert not initial.groups[0].failed
+    assert (await source.search("Book", cached_only=True)).groups
+    now += delay - 1
+    assert "paused" in (await source.search("Different")).notice
+    assert get.await_count == 2
+    now += 1
+    get.side_effect = response(editions())
+    if delay < 1800:
+        retry = await source.search("Book", selected=42)
+        assert retry.groups[0].publications.total == 50
+    else:
+        expired = await source.search("Book", selected=42)
+        assert "Search again" in expired.notice and get.await_count == 2
+        get.side_effect = response(titles())
+        await reader.series("Book")
+    assert get.await_count == 3
+
+
+async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypatch, proxy):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import Publication, PublicationPage, SeriesHit, SeriesPage
+
+    now = 0
+    reader = LocgPreviewReader(clock=lambda: now)
+    source = LocgDiscovery(reader, clock=lambda: now)
+    fetch = AsyncMock(return_value=b"ok")
+    monkeypatch.setattr(locg_reader, "_fetch", fetch)
+    series = SeriesPage(items=(SeriesHit(id=42, title="Book"),), total=1)
+    page = PublicationPage(
+        series_id=42, items=(Publication(id=52, title="Book Annual #1"),), total=1
+    )
+    monkeypatch.setattr(
+        locg_reader, "_parse", lambda _, key, offset, *, standard: series if key is None else page
+    )
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    cached = await source.search("Book")
+    for i in range(57):
+        now += 10
+        await reader.series(f"Book {i}")
+    fetch.side_effect = TimeoutError("private proxy failure")
+    now += 10
+    failure = await source.search("Unavailable")
+    assert "paused" in failure.notice and "private" not in failure.notice
+    now += 301
+    assert "hourly" in (await source.search("New")).notice
+    assert await source.search("Book") == cached
+    assert await source.search("BOOK", cached_only=True) == cached
+    assert cached.groups[0].editions[0][1] == "Annual"
+    assert fetch.await_count == 60

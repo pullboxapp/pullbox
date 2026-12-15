@@ -949,6 +949,15 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.db_session_factory = get_session_factory()
+    if settings.metadata_locg_experimental_enabled:
+        from pullbox.providers.metadata.locg_reader import build_preview
+
+        try:
+            app.state.locg_discovery = build_preview(
+                browser_profile=settings.locg_browser_impersonation_enabled
+            )
+        except (ImportError, OSError):
+            logger.warning("locg_preview_optional_packages_unavailable")
 
     # ── Middleware ──────────────────────────────────────────────────
     # Note: add_middleware wraps in reverse order — last added is outermost.

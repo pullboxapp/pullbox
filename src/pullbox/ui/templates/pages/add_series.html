@@ -97,7 +97,7 @@
                 hx_push_url="true",
                 hx_sync="#add-series-search-form:replace",
                 hx_include="#add-series-search-form",
-                extra_input_attrs='hx-indicator="#add-series-results-loading"',
+                extra_input_attrs='hx-indicator="#add-series-results-loading" hx-headers=\'{"X-Pullbox-Local-Results":"1"}\'' if locg_enabled else 'hx-indicator="#add-series-results-loading"',
                 class_name="series-registry-dropdown",
                 fit_width=true
               ) }}
@@ -116,7 +116,7 @@
                 hx_push_url="true",
                 hx_sync="#add-series-search-form:replace",
                 hx_include="#add-series-search-form",
-                extra_input_attrs='hx-indicator="#add-series-results-loading"',
+                extra_input_attrs='hx-indicator="#add-series-results-loading" hx-headers=\'{"X-Pullbox-Local-Results":"1"}\'' if locg_enabled else 'hx-indicator="#add-series-results-loading"',
                 class_name="series-registry-dropdown",
                 fit_width=true
               ) }}

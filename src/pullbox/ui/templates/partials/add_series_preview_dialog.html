@@ -65,7 +65,7 @@
             <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
           </svg>
-          <span>Loading preview...</span>
+          <span x-text="previewLabel">Loading preview...</span>
         </div>
         <section x-show="catalogReview" x-cloak class="space-y-3" aria-label="Catalog review">
           <p x-show="!existingReleaseSeriesId" class="text-sm font-medium" role="status" x-text="catalogReview ? catalogReview.supported_count + ' issues will be added; ' + catalogReview.excluded.length + ' left out.' : ''"></p>
@@ -121,7 +121,15 @@
             x-text="folderPreview || (libraryRootId ? 'Retry the preview to confirm the folder.' : 'Folder preview unavailable until a root is selected.')"
           ></div>
           {% if offer_initial_sidecar|default(false) %}
-          <label x-show="!sidecarReviewId" class="flex items-center gap-2 text-sm text-pb-text">
+          <template x-if="locg && previewReady">
+          <div class="space-y-2 text-sm text-pb-text-sec">
+            <p x-show="locg?.notice" x-text="locg?.notice"></p>
+            <p x-text="locg.publication_id ? 'This edition will be added separately from the main series.' : 'Only numbered issues will be added. Annuals, collections and variants are excluded.'"></p>
+            <p>Issue details are not fetched during Add.</p>
+            <p x-text="locg?.monitored ? 'Monitoring is on. Issues will be marked Wanted.' : 'Monitoring is off. Issues will be marked Skipped.'"></p>
+          </div>
+          </template>
+          <label x-show="!locg && !sidecarReviewId" class="flex items-center gap-2 text-sm text-pb-text">
             <input type="checkbox" class="checkbox-pb" x-model="createSeriesJson" :disabled="adding || !previewReady">
             <span>Create series.json in the new folder</span>
           </label>

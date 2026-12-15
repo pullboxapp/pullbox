@@ -6,8 +6,8 @@
     total_pages=search_total_pages,
     base_url=search_pagination_base_url,
     status_items=[
-      {"label": "quick matches" if is_preview_search else "results", "value": search_total_results|string},
-      {"label": "shown", "value": search_shown_count|string},
+      {"label": "quick matches" if is_preview_search else "results", "value": search_total_results|string, "value_id": "add-series-count-total"},
+      {"label": "shown", "value": search_shown_count|string, "value_id": "add-series-count-shown"},
       {"label": "in library", "value": search_in_library_count|string},
       {"label": "mode", "value": "Preview" if is_preview_search else "Full search"},
     ],

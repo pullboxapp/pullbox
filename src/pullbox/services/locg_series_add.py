@@ -1,0 +1,345 @@
+"""Explicit catalog-only adoption for the experimental LOCG reader."""
+
+import hashlib
+import hmac
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.events import SeriesAdded, get_event_bus
+from pullbox.core.exceptions import ValidationError
+from pullbox.core.library_naming import build_series_relative_path
+from pullbox.core.library_policy import (
+    load_effective_library_ingest_policy,
+    load_search_on_add_default,
+)
+from pullbox.core.metadata_identity import (
+    ExactIdentityEvidence,
+    ExternalIdentityRef,
+    IdentityEvidenceKind,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
+from pullbox.core.metadata_identity_events import (
+    IdentityEventActor,
+    IdentityEventEvidence,
+    IdentityEventRequest,
+    IdentityEvidenceLocator,
+    IdentityEvidenceRecordKind,
+    prepare_identity_event,
+)
+from pullbox.core.metadata_identity_state import (
+    IdentityReviewRequiredError,
+    IdentityVerificationAction,
+    IdentityVerificationState,
+)
+from pullbox.core.naming import classify_series_type
+from pullbox.models.issue import Issue, IssueStatus
+from pullbox.models.library import LibraryRoot
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    IssueIdentityEvent,
+    SeriesExternalIdentity,
+)
+from pullbox.models.publisher import Publisher
+from pullbox.models.series import IssueCatalogState, Series, SeriesStatus, SeriesType
+from pullbox.models.user import User
+from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelection
+from pullbox.services.library_root_management import available_add_series_roots
+from pullbox.services.metadata_identity_attachment import (
+    IdentityAttachmentConflictError,
+    confirm_locg_catalog,
+)
+from pullbox.services.metadata_service import MetadataService, classify_issue_metadata
+from pullbox.services.series_service import SeriesService, rollback_series_folder_creation
+
+_EDITION_TYPES = {
+    "Annual": SeriesType.ANNUAL,
+    "Trade paperback": SeriesType.TPB,
+    "Hardcover": SeriesType.HARDCOVER,
+    "Omnibus": SeriesType.OMNIBUS,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LocgAddPlan:
+    token: str
+    root_id: int
+    root_label: str
+    folder: str
+    monitored: bool
+
+
+def _series(selection: CatalogSelection) -> Series:
+    count = len(selection.issues)
+    if selection.publication is not None:
+        label = selection.publication.format_label
+        if (
+            not label
+            or label not in _EDITION_TYPES
+            or count != 1
+            or selection.issues[0].id != selection.publication.id
+        ):
+            raise CatalogPreviewError("This edition could not be verified. Search again.")
+        kind = _EDITION_TYPES[label]
+    else:
+        kind = SeriesType(
+            classify_series_type(selection.title, issue_count=count, year_start=selection.year)
+        )
+    return Series(
+        title=selection.title,
+        sort_title=selection.title,
+        year_start=selection.year,
+        series_type=kind,
+        issue_count=count,
+        status=SeriesStatus.UNKNOWN,
+        metadata_source="locg",
+    )
+
+
+async def plan_locg_add(
+    session: AsyncSession, selection: CatalogSelection, user_id: int
+) -> LocgAddPlan:
+    row = selection.series
+    if selection.publication is not None:
+        if await session.scalar(
+            select(IssueExternalIdentity.id).where(
+                IssueExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+                IssueExternalIdentity.external_id == str(selection.publication.id),
+            )
+        ):
+            raise CatalogPreviewError("This LOCG edition is already linked in your library.")
+    elif await session.scalar(
+        select(SeriesExternalIdentity.id).where(
+            SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+            SeriesExternalIdentity.external_id == str(row.id),
+        )
+    ):
+        raise CatalogPreviewError("This LOCG series is already linked in your library.")
+    if await session.scalar(
+        select(Series.id).where(
+            func.lower(Series.title) == func.lower(selection.title),
+            Series.year_start == selection.year,
+        )
+    ):
+        raise CatalogPreviewError(
+            "A series with this title and year is already in your library. "
+            "Review it before adding another copy."
+        )
+    roots = await available_add_series_roots(session)
+    root = await session.get(LibraryRoot, roots[0]["id"]) if roots else None
+    if root is None:
+        raise CatalogPreviewError(
+            "Choose a writable default library root in Media Management before adding this series."
+        )
+    policy = await load_effective_library_ingest_policy(session, root)
+    series = _series(selection)
+    if row.publisher:
+        series.publisher = Publisher(name=row.publisher)
+    folder = build_series_relative_path(series, policy).as_posix()
+    monitored = await load_search_on_add_default(session)
+    token = hashlib.sha256(
+        json.dumps([selection.revision, user_id, root.id, root.path, folder, monitored]).encode()
+    ).hexdigest()
+    return LocgAddPlan(token, root.id, f"{root.path} - {root.name}", folder, monitored)
+
+
+def _confirmation(
+    user_id: int,
+    revision: str,
+    local_id: int,
+    external_id: int,
+    parent: ExternalIdentityRef | None = None,
+) -> IdentityEventRequest:
+    kind = MetadataEntityKind.ISSUE if parent else MetadataEntityKind.SERIES
+    record = IdentityEvidenceRecordKind.ISSUE if parent else IdentityEvidenceRecordKind.SERIES
+    ref = ExternalIdentityRef(IdentityNamespace.LOCG, kind, str(external_id))
+    return IdentityEventRequest(
+        uuid4(),
+        local_id,
+        IdentityVerificationAction.CONFIRM,
+        IdentityEventEvidence(
+            ExactIdentityEvidence(ref, IdentityEvidenceKind.USER_SELECTION),
+            revision,
+            locator=IdentityEvidenceLocator(record, local_id),
+            parent_identity=parent,
+        ),
+        actor=IdentityEventActor.USER,
+        actor_user_id=user_id,
+        review_revision=1,
+    )
+
+
+async def _record_new_edition(
+    session: AsyncSession, series: Series, issue: Issue, selection: CatalogSelection, user_id: int
+) -> ExternalIdentityRef:
+    """Record only a new standalone issue. Its LOCG parent is evidence, not its owner."""
+    if not await session.scalar(
+        select(User.id).where(User.id == user_id, User.is_active.is_(True))
+    ):
+        raise IdentityReviewRequiredError("An active operator is required")
+    parent = ExternalIdentityRef(
+        IdentityNamespace.LOCG, MetadataEntityKind.SERIES, str(selection.series.id)
+    )
+    series.parent_series_id = await session.scalar(
+        select(SeriesExternalIdentity.series_id).where(
+            SeriesExternalIdentity.identity_namespace == parent.namespace,
+            SeriesExternalIdentity.external_id == parent.external_id,
+            SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+        )
+    )
+    # This path creates an issue and its unique claim together. It cannot attach
+    # new evidence to an existing library issue or replace an earlier decision.
+    session.add(issue)
+    await session.flush()
+    request = _confirmation(user_id, selection.revision, issue.id, selection.issues[0].id, parent)
+    payload = prepare_identity_event(request)
+    ref = request.evidence.claim.identity
+    now = datetime.now(UTC)
+    fields = dict(
+        issue_id=issue.id,
+        identity_namespace=ref.namespace,
+        external_id=ref.external_id,
+        verification_state=IdentityVerificationState.VERIFIED,
+        evidence_kind=IdentityEvidenceKind.USER_SELECTION,
+    )
+    session.add(
+        IssueExternalIdentity(
+            **fields, evidence_locator=payload.request_json, verified_at=now, last_seen_at=now
+        )
+    )
+    session.add(
+        IssueIdentityEvent(
+            **fields,
+            event_key=payload.event_key,
+            request_fingerprint=payload.request_fingerprint,
+            request_json=payload.request_json,
+        )
+    )
+    await session.flush()
+    return ref
+
+
+async def _associate_editions(
+    session: AsyncSession, series: Series, selection: CatalogSelection
+) -> None:
+    """For edition-first adds, require agreement with this run's full base catalog."""
+    if not selection.edition_ids:
+        return
+    rows = await session.execute(
+        select(Series, IssueExternalIdentity.evidence_locator)
+        .join(Issue, Issue.series_id == Series.id)
+        .join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
+        .where(
+            Series.parent_series_id.is_(None),
+            Series.issue_count == 1,
+            Series.series_type.in_(_EDITION_TYPES.values()),
+            Series.metadata_source == "locg",
+            IssueExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+            IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+            IssueExternalIdentity.external_id.in_([str(key) for key in selection.edition_ids]),
+        )
+        .with_for_update()
+    )
+    for child, evidence in rows:
+        try:
+            saved = json.loads(evidence or "{}")
+        except ValueError:
+            continue
+        if isinstance(saved, dict) and saved.get("parent_identity") == {
+            "namespace": "locg",
+            "entity_kind": "series",
+            "external_id": str(selection.series.id),
+        }:
+            child.parent_series_id = series.id
+
+
+async def _adopt(
+    session: AsyncSession,
+    selection: CatalogSelection,
+    user_id: int,
+    plan: LocgAddPlan,
+) -> tuple[Series, ExternalIdentityRef]:
+    series = _series(selection)
+    series.monitored = plan.monitored
+    if selection.series.publisher:
+        series.publisher_id = await MetadataService._ensure_publisher(
+            session, selection.series.publisher
+        )
+    now = datetime.now(UTC)
+    series.metadata_last_refreshed = now
+    series.issue_catalog_state = IssueCatalogState.COMPLETE
+    series.issue_catalog_last_checked_at = now
+    series.issue_catalog_last_synced_at = now
+    session.add(series)
+    await session.flush()
+    issue_type = classify_issue_metadata(series.series_type, None)[1]
+    issues = [
+        Issue(
+            series_id=series.id,
+            issue_number=item.number,
+            issue_number_text=item.text,
+            issue_type=issue_type,
+            metadata_source="locg",
+            status=IssueStatus.WANTED if plan.monitored else IssueStatus.SKIPPED,
+        )
+        for item in selection.issues
+    ]
+    if selection.publication is not None:
+        return series, await _record_new_edition(session, series, issues[0], selection, user_id)
+    confirmation = _confirmation(user_id, selection.revision, series.id, selection.series.id)
+    parent = confirmation.evidence.claim.identity
+    session.add_all(issues)
+    await session.flush()
+    await confirm_locg_catalog(
+        session,
+        confirmation,
+        [
+            _confirmation(user_id, selection.revision, issue.id, item.id, parent)
+            for issue, item in zip(issues, selection.issues, strict=True)
+        ],
+    )
+    await MetadataService.classify_and_link_series(session, series)
+    await _associate_editions(session, series, selection)
+    return series, parent
+
+
+async def add_locg_series(
+    session: AsyncSession,
+    selection: CatalogSelection,
+    user_id: int,
+    token: str,
+) -> int:
+    """Own the transaction and only clean up empty directories created by this add."""
+    folder = None
+    try:
+        async with session.begin():
+            plan = await plan_locg_add(session, selection, user_id)
+            if not hmac.compare_digest(plan.token, token):
+                raise CatalogPreviewError("The catalog or destination changed. Retry the preview.")
+            series, identity = await _adopt(session, selection, user_id, plan)
+            series_id = series.id
+            folder = await SeriesService._create_series_folder(
+                session, series, plan.root_id, None, source_identity=identity
+            )
+    except BaseException as exc:
+        if folder is not None:
+            rollback_series_folder_creation(folder)
+        if isinstance(
+            exc, (IntegrityError, IdentityReviewRequiredError, IdentityAttachmentConflictError)
+        ):
+            raise CatalogPreviewError(
+                "A series or issue link conflicts with your library. No issues were added."
+            ) from exc
+        if isinstance(exc, (ValidationError, OSError)):
+            raise CatalogPreviewError(
+                "Could not create the series folder. Check the default library root and retry."
+            ) from exc
+        raise
+    await get_event_bus().emit(SeriesAdded(series_id=series_id, comicvine_id=None))
+    return series_id

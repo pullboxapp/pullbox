@@ -3,6 +3,7 @@
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import asdict
 from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
@@ -11,12 +12,13 @@ import structlog
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ColumnElement, Float, String, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager
 from starlette.responses import Response
 
-from pullbox.api.deps import AuthenticatedUser, DbSession
+from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.config import get_settings
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.issue import Issue, IssueStatus
@@ -24,9 +26,21 @@ from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from pullbox.models.user import User
-from pullbox.schemas.metadata_sources import SeriesDiscoveryQuery, SourceCapability, SourceStatus
+from pullbox.providers.metadata.locg import (
+    CatalogPreviewError,
+    Discovery,
+    LocgDiscovery,
+    LocgPausedError,
+)
+from pullbox.schemas.metadata_sources import (
+    SeriesDiscoveryQuery,
+    SeriesDiscoveryRead,
+    SourceCapability,
+    SourceStatus,
+)
 from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.library_root_management import available_add_series_roots
+from pullbox.services.locg_series_add import add_locg_series, plan_locg_add
 from pullbox.services.metadata_discovery import describe_source_policies
 from pullbox.services.metadata_search_cache import MetadataSearchBusyError, MetadataSearchCache
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
@@ -38,6 +52,8 @@ from pullbox.ui.comicvine_series_search import (
     parse_comicvine_series_query,
     sort_comicvine_series_results,
 )
+from pullbox.ui.locg_search import LocgResult, locg_cards, locg_reader
+from pullbox.ui.locg_search import locg_results as flatten_locg_results
 from pullbox.ui.metadata_series_search import (
     SOURCE_LABELS,
     format_source_series_results,
@@ -534,7 +550,7 @@ async def add_series_page(
     sort: str | None = Query("relevance"),
     page: int = Query(1, ge=1),
     search_mode: str | None = Query(None),
-    source: Annotated[MetadataSource | Literal["all"], Query()] = "all",
+    source: Annotated[MetadataSource | Literal["all", "locg"], Query()] = "all",
     arc_id: Annotated[int | None, Query(gt=0, lt=2**63)] = None,
     chapter_id: Annotated[int | None, Query(gt=0, lt=2**63)] = None,
 ) -> Response:
@@ -549,6 +565,9 @@ async def add_series_page(
         page,
         search_mode=search_mode,
         source=source if isinstance(source, MetadataSource) else None,
+        locg=locg_reader(request, source),
+        locg_only=source == "locg",
+        cache_only=request.headers.get("X-Pullbox-Local-Results") == "1",
         cache=_request_search_cache(request),
     )
     if isinstance(user, User) and user in session:
@@ -624,6 +643,9 @@ async def load_add_series_search_context(
     cache: MetadataSearchCache | None = None,
     allowed_sources: tuple[MetadataSource, ...] | None = None,
     explicit_local_query: bool = False,
+    locg: LocgDiscovery | None = None,
+    locg_only: bool = False,
+    cache_only: bool = False,
 ) -> dict[str, object]:
     if source is not None and allowed_sources is not None and source not in allowed_sources:
         raise ValueError("The selected source is outside this search scope.")
@@ -652,18 +674,25 @@ async def load_add_series_search_context(
         and SourceCapability.SERIES_SEARCH in item.capabilities
     }
     base_context: dict[str, object] = {
-        "local_preview_available": bool(searchable.intersection(_LOCAL_SERIES_SOURCES))
+        "local_preview_available": not locg_only
+        and bool(searchable.intersection(_LOCAL_SERIES_SOURCES))
         and bool(searchable.difference(_LOCAL_SERIES_SOURCES)),
         "local_catalog": source is MetadataSource.COMICVINE_LOCAL,
-        "search_source": source.value if source else "all",
-        "search_source_label": SOURCE_LABELS[source] if source else "metadata sources",
+        "locg_enabled": locg is not None,
+        "search_source": "locg" if locg_only else source.value if source else "all",
+        "search_source_label": "LOCG (experimental)"
+        if locg_only
+        else SOURCE_LABELS[source]
+        if source
+        else "metadata sources",
         "search_source_options": [("all", "All enabled sources")]
         + [
             (item.source.value, SOURCE_LABELS[item.source])
             for item in descriptors
             if SourceCapability.SERIES_SEARCH in item.capabilities
             and (allowed_sources is None or item.source in allowed_sources)
-        ],
+        ]
+        + ([("locg", "LOCG (experimental)")] if locg is not None else []),
         "search_source_messages": [],
         "search_performed": False,
         "search_query": normalized_query,
@@ -694,14 +723,20 @@ async def load_add_series_search_context(
         return base_context
 
     search_params = {"q": normalized_query, "sort": normalized_sort}
-    if source is not None:
+    if locg_only:
+        search_params["source"] = "locg"
+    elif source is not None:
         search_params["source"] = source.value
     full_search_url = "/series/add?" + urlencode(search_params)
     base_context["add_series_full_search_url"] = full_search_url
 
     try:
-        runtime = await load_source_runtime(
-            session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+        runtime = (
+            []
+            if locg_only
+            else await load_source_runtime(
+                session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            )
         )
         base_context["search_source_revisions"] = {
             item.policy.source.value: item.policy.revision for item in runtime
@@ -718,49 +753,81 @@ async def load_add_series_search_context(
         replace_illegal = naming_config.get("replace_illegal_characters", "true") == "true"
         colon_replacement = naming_config.get("colon_replacement", "dash")
         await session.rollback()
-        snapshot = await search_snapshot(
-            SeriesDiscoveryQuery(
-                query=parsed_query.title_query,
+        locg_results = Discovery()
+        include_locg = locg is not None and source is None and allowed_sources is None
+        if include_locg and locg is not None:
+            locg_results = await locg.search(
+                parsed_query.title_query,
+                cached_only=preview_mode or cache_only or requested_page != 1,
                 year=parsed_query.year_hint,
-                sources=[source] if source else list(allowed_sources) if allowed_sources else None,
-                search_mode="preview" if preview_mode else "full",
-                limit_per_source=per_page if preview_mode else 100,
-            ),
-            runtime,
-            cache or MetadataSearchCache(),
-            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            )
+        snapshot = (
+            SeriesDiscoveryRead(results=[], sources=[])
+            if locg_only
+            else await search_snapshot(
+                SeriesDiscoveryQuery(
+                    query=parsed_query.title_query,
+                    year=parsed_query.year_hint,
+                    sources=[source]
+                    if source
+                    else list(allowed_sources)
+                    if allowed_sources
+                    else None,
+                    search_mode="preview" if preview_mode else "full",
+                    limit_per_source=per_page if preview_mode else 100,
+                ),
+                runtime,
+                cache or MetadataSearchCache(),
+                gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            )
         )
         base_context["search_performed"] = True
         base_context["is_preview_search"] = preview_mode
         if source is None and allowed_sources is None:
             disabled = {SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED}
             enabled_outcomes = [item for item in snapshot.sources if item.status not in disabled]
-            if not enabled_outcomes and not snapshot.results:
+            if not enabled_outcomes and not snapshot.results and not include_locg:
                 base_context["search_error"] = (
                     "No search sources are enabled. Enable a source in Metadata settings."
                 )
                 return base_context
             snapshot = snapshot.model_copy(update={"sources": enabled_outcomes})
-        base_context["search_source_messages"] = source_messages(snapshot)
-        if not snapshot.results and not any(
-            outcome.status in {SourceStatus.EMPTY, SourceStatus.OK} for outcome in snapshot.sources
+        messages = source_messages(snapshot) if snapshot.sources else []
+        if locg_results.notice:
+            messages.append(locg_results.notice)
+        base_context["search_source_messages"] = messages
+        if locg_results.notice and not locg_results.groups and not snapshot.results:
+            # A cache miss or failed lookup isn't a completed empty search.
+            base_context["search_partial_empty"] = True
+            return base_context
+        if (
+            not include_locg
+            and not snapshot.results
+            and not any(
+                outcome.status in {SourceStatus.EMPTY, SourceStatus.OK}
+                for outcome in snapshot.sources
+            )
         ):
             base_context["search_error"] = (
                 "No metadata source completed this search. "
                 "Choose another source or check Metadata settings."
             )
             return base_context
-        if not snapshot.results and any(
-            outcome.status
-            in {
-                SourceStatus.TIMEOUT,
-                SourceStatus.UNAVAILABLE,
-                SourceStatus.RATE_LIMITED,
-                SourceStatus.AUTHENTICATION_FAILED,
-                SourceStatus.INVALID_CONFIG,
-                SourceStatus.INCOMPATIBLE_RESPONSE,
-            }
-            for outcome in snapshot.sources
+        if (
+            not snapshot.results
+            and not locg_results.groups
+            and any(
+                outcome.status
+                in {
+                    SourceStatus.TIMEOUT,
+                    SourceStatus.UNAVAILABLE,
+                    SourceStatus.RATE_LIMITED,
+                    SourceStatus.AUTHENTICATION_FAILED,
+                    SourceStatus.INVALID_CONFIG,
+                    SourceStatus.INCOMPATIBLE_RESPONSE,
+                }
+                for outcome in snapshot.sources
+            )
         ):
             base_context["search_partial_empty"] = True
             base_context["search_error"] = (
@@ -768,25 +835,41 @@ async def load_add_series_search_context(
                 "Check the source messages before retrying."
             )
             return base_context
-        searchable_total = len(snapshot.results)
+        locg_hits = flatten_locg_results(locg_results.groups)
+        searchable_total = len(snapshot.results) + len(locg_hits)
         total_pages = max(1, (searchable_total + per_page - 1) // per_page)
         resolved_page = min(requested_page, total_pages)
 
         sorted_results = sort_add_series_results(
-            list(snapshot.results),
+            [*snapshot.results, *locg_hits],
             normalized_sort,
             query=parsed_query.title_query,
             year_hint=parsed_query.year_hint,
         )
         page_start = (resolved_page - 1) * per_page
         visible_results = sorted_results[page_start : page_start + per_page]
-        search_results = await format_source_series_results(
-            session,
-            visible_results,
-            folder_template=folder_template,
-            replace_illegal=replace_illegal,
-            colon_replacement=colon_replacement,
+        native = iter(
+            await format_source_series_results(
+                session,
+                [item for item in visible_results if not isinstance(item, LocgResult)],
+                folder_template=folder_template,
+                replace_illegal=replace_illegal,
+                colon_replacement=colon_replacement,
+            )
         )
+        locg_rows = iter(
+            await locg_cards(
+                session,
+                [item for item in visible_results if isinstance(item, LocgResult)],
+                parsed_query.title_query,
+            )
+        )
+        search_results = [
+            next(locg_rows) if isinstance(row, LocgResult) else next(native)
+            for row in visible_results
+        ]
+        if any(isinstance(item, LocgResult) and not item.publication for item in visible_results):
+            base_context["locg_count_ticket"] = locg_results.count_ticket
     except MetadataSearchBusyError as exc:
         base_context["search_error"] = str(exc)
         return base_context
@@ -844,7 +927,7 @@ async def htmx_search_series(
     sort: str | None = Query("relevance"),
     page: int = Query(1, ge=1),
     search_mode: str | None = Query(None),
-    source: Annotated[MetadataSource | Literal["all"], Query()] = "all",
+    source: Annotated[MetadataSource | Literal["all", "locg"], Query()] = "all",
 ) -> Response:
     """Search selected metadata sources and return an HTMX results bundle."""
     add_series_search_ctx = await load_add_series_search_context(
@@ -854,6 +937,9 @@ async def htmx_search_series(
         page,
         search_mode=search_mode,
         source=source if isinstance(source, MetadataSource) else None,
+        locg=locg_reader(request, source),
+        locg_only=source == "locg",
+        cache_only=request.headers.get("X-Pullbox-Local-Results") == "1",
         cache=_request_search_cache(request),
     )
     if isinstance(user, User) and user in session:
@@ -862,6 +948,135 @@ async def htmx_search_series(
         request,
         "partials/add_series_results_bundle.html",
         _ctx(request, user, **add_series_search_ctx),
+    )
+
+
+@htmx_router.get("/htmx/series/locg-counts/{ticket}", include_in_schema=False)
+async def locg_card_counts(
+    request: Request, user: AuthenticatedUser, session: DbSession, ticket: str
+) -> JSONResponse:
+    reader = locg_reader(request, "locg")
+    await session.rollback()
+    counts = await reader.series_counts(ticket) if reader else {}
+    return JSONResponse(counts, headers={"Cache-Control": "no-store"})
+
+
+@htmx_router.get("/htmx/series/locg-cover/{cover_id}", include_in_schema=False)
+async def locg_card_thumbnail(
+    request: Request, user: AuthenticatedUser, session: DbSession, cover_id: int
+) -> Response:
+    reader = locg_reader(request, "locg")
+    await session.rollback()
+    pixels = await reader.thumbnail(cover_id) if reader else None
+    if not pixels:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    return Response(
+        pixels,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, max-age=180",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@htmx_router.get("/htmx/series/locg-issues", include_in_schema=False)
+async def preview_locg_issues(
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    q: Annotated[str, Query(min_length=2, max_length=120)],
+    series_id: Annotated[int, Query(gt=0, lt=2**63)],
+    publication_id: Annotated[int | None, Query(gt=0, lt=2**63)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+) -> JSONResponse:
+    reader = locg_reader(request, "locg")
+    if reader is None:
+        return JSONResponse({}, status_code=404)
+    user_id = user.id
+    await session.rollback()
+    headers = {"Cache-Control": "no-store"}
+    try:
+        if publication_id is not None:
+            selection = reader.selection(q, series_id, publication_id)
+            plan = await plan_locg_add(session, selection, user_id)
+            return JSONResponse(
+                {
+                    "title": selection.title,
+                    "publisher": selection.series.publisher,
+                    "year": selection.year,
+                    "issue_count": 1,
+                    "has_next": False,
+                    "add": asdict(plan),
+                    "notice": "",
+                },
+                headers=headers,
+            )
+        preview = await reader.catalog(q, series_id, page)
+    except (CatalogPreviewError, LocgPausedError) as exc:
+        return JSONResponse(
+            {"notice": str(exc)},
+            headers=headers,
+            status_code=429 if isinstance(exc, LocgPausedError) else 409,
+        )
+    add = None
+    notice = preview.notice
+    if preview.ready_for_review:
+        try:
+            selection = reader.selection(q, series_id)
+            add = asdict(await plan_locg_add(session, selection, user_id))
+        except CatalogPreviewError as exc:
+            notice = str(exc)
+    return JSONResponse(
+        {
+            "title": preview.series.title,
+            "publisher": preview.series.publisher,
+            "add": add,
+            "year": preview.series.year,
+            "page": preview.page,
+            "has_next": preview.has_next,
+            "issue_count": preview.issue_count,
+            "edition_count": preview.edition_count,
+            "variant_count": preview.variant_count,
+            "complete": preview.complete,
+            "notice": notice,
+            "items": [
+                {"id": str(row.id), "title": row.title, "year": row.year, "kind": row.catalog_kind}
+                for row in preview.items
+            ],
+        },
+        headers=headers,
+    )
+
+
+class LocgSeriesChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    q: str = Field(min_length=2, max_length=120)
+    series_id: int = Field(gt=0, lt=2**63)
+    publication_id: int | None = Field(default=None, gt=0, lt=2**63)
+    token: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+@htmx_router.post("/htmx/series/locg-add", include_in_schema=False)
+async def confirm_locg_add(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    choice: LocgSeriesChoice,
+) -> JSONResponse:
+    reader = locg_reader(request, "locg")
+    if reader is None:
+        return JSONResponse({}, status_code=404)
+    user_id = user.id
+    await session.rollback()
+    headers = {"Cache-Control": "no-store"}
+    try:
+        selection = reader.selection(choice.q, choice.series_id, choice.publication_id)
+        series_id = await add_locg_series(session, selection, user_id, choice.token)
+    except CatalogPreviewError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=409, headers=headers)
+    return JSONResponse(
+        {"id": series_id, "title": selection.title}, status_code=201, headers=headers
     )
 
 
