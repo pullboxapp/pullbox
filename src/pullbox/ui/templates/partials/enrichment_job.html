@@ -5,14 +5,24 @@
 {% set path = base ~ "/jobs/" ~ job.id %}
 {% set preview_path = base ~ ("/library" if whole_library else "/publisher" if publisher_id else "/selected" if selected_ids else "/whole") %}
 {% set scope = "across the library" if whole_library else "for this publisher" if publisher_id else "across selected issues" if selected_ids else "across owned issues" if owned_only else "across series" %}
-{% if recheck %}{% set scope = "to this issue" if single_issue else "to this series record" %}{% endif %}
-{% macro recheck_button(item, record_name="") %}
+{% set preview_scope = scope if whole_library or publisher_id or selected_ids or owned_only else "across the whole series" %}
+{% if recheck %}
+  {% set scope = "to these records" if source_page else "to this issue" if single_issue else "to this series record" %}
+  {% set preview_scope = "for these records" if source_page else "for this record" %}
+{% endif %}
+{% macro recheck_button(item="", record_name="") %}
   {% set source = recheck or {"job_id": job.id, "result": result, "page": page} %}
   {% set action = base ~ "/jobs/" ~ source.job_id ~ "/recheck?result=" ~ source.result ~ "&page=" ~ source.page %}
   <form method="post" action="{{ action }}" hx-post="{{ action }}"
         hx-sync="#enrichment-job:replace" hx-target="#enrich-message" hx-disabled-elt="find button">
-    <input type="hidden" name="source_item" value="{{ item }}">
-    <button class="btn-ghost btn-sm" type="submit" {% if record_name %}aria-label="Recheck {{ record_name }}"{% endif %}>{{ "Recheck" if record_name else "Preview again" }}</button>
+    {% if item %}
+      <input type="hidden" name="source_item" value="{{ item }}">
+    {% else %}
+      <input type="hidden" name="source_page" value="{{ source_page }}">
+    {% endif %}
+    <button class="btn-ghost btn-sm" type="submit" {% if record_name %}aria-label="Recheck {{ record_name }}"{% endif %}>
+      {%- if recheck %}Preview again{% elif item %}Recheck{% else %}Recheck {{ records|length }} records on this page{% endif -%}
+    </button>
   </form>
 {% endmacro %}
 {% macro control(action, label, primary=false) %}
@@ -38,7 +48,7 @@
           Apply and Preview again use local and cached results only.</p>
       {% endif %}
       <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
-        {% if recheck %} &middot; {{ "This issue only" if single_issue else "This series record only" }}
+        {% if recheck %} &middot; {{ "Rechecked records only" if source_page else "This issue only" if single_issue else "This series record only" }}
         {% elif owned_only %} &middot; Owned issues only
         {% elif selected_ids %} &middot; Selected issues only
         {% elif not fields.includes_series %} &middot; Issues only
@@ -65,7 +75,7 @@
     {% else %}
       <p class="text-sm font-medium">
         {% if applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
-        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ "for this record" if recheck else scope if whole_library or publisher_id or selected_ids or owned_only else "across the whole series" }}.
+        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ preview_scope }}.
         {% else %}Preview incomplete. No library changes were made.{% endif %}
       </p>
       {% if job.state != "COMPLETED" %}
@@ -114,6 +124,12 @@
       {% elif result_counts["deferred"] and job.state == "COMPLETED" %}
         <p class="text-sm text-pb-text-sec">Open Deferred to retry temporary {{ online_label }} failures. No automatic retries.</p>
       {% endif %}
+      {% if source_page and not recheck %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <p class="text-sm text-pb-text-sec">Recheck one row or this page offline. The original results stay unchanged.</p>
+          {{ recheck_button() }}
+        </div>
+      {% endif %}
       {% if records %}
         {% with applied=applying, has_proposals=result in ("all", "suggestions", "updated") and records|selectattr("proposals")|list %}
           {% include "partials/enrichment_records.html" %}
@@ -136,7 +152,7 @@
       {% endif %}
       <div class="flex flex-wrap justify-end gap-2">
         {% if recheck %}
-          {{ recheck_button(recheck.item) }}
+          {{ recheck_button(recheck.item|default("")) }}
         {% else %}
         <form method="post" action="{{ preview_path }}" hx-post="{{ preview_path }}" hx-disabled-elt="find button" hx-target="#enrich-message">
           {% if whole_library %}<input type="hidden" name="scope" value="library">

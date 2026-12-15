@@ -20,7 +20,7 @@
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
     "Only missing library values from verified provider links. Comic files and series.json stay unchanged.",
-    "Single record" if recheck else "Entire library" if whole_library else "Publisher" if publisher_id else "Selected issues" if selected_ids else "Owned issues only" if owned_only else "Whole series", "db-check", accent="LIBRARY METADATA",
+    "Page recheck" if recheck and source_page else "Single record" if recheck else "Entire library" if whole_library else "Publisher" if publisher_id else "Selected issues" if selected_ids else "Owned issues only" if owned_only else "Whole series", "db-check", accent="LIBRARY METADATA",
     back_href=back, back_label="Back to results" if recheck else "Enrich library metadata"
   ) }}
   {% include "partials/enrichment_job.html" %}

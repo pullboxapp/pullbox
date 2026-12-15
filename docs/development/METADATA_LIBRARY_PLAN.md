@@ -801,6 +801,14 @@ same per-record checks; Preview again on this run or its receipt stays on
 that record. Back to results returns to the original filter and page. The
 original preview remains a snapshot, not a live list of unresolved matches.
 
+On **Review links**, **Unmatched** and **Check match**, operators can also
+recheck the 2 to 25 records on the current filtered page together. Bind the
+ordered saved items to the operator, job, filter and page. Reject a missing
+or ineligible item rather than silently widening or shrinking the page.
+Recheck offline, retaining each record's parent and the original restrictions.
+Apply covers only the new suggestions. Preview again from that run or its
+receipt rechecks the same page selection, even if only one record was updated.
+
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly
 local/cached data. Estimate work from local information before starting. Reuse

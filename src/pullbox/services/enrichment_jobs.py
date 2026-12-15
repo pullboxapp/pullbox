@@ -37,6 +37,7 @@ from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 MAX_SELECTED_ISSUES = 100
+_MATCH_FILTERS = {"links", "unmatched", "check_match"}
 EnrichmentScope = Literal["series", "publisher", "library"]
 ResultFilter = Literal[
     "all",
@@ -422,43 +423,104 @@ async def _review(
     return review
 
 
-async def queue_record_recheck(
+def _page_proof(
+    job: UtilityJob, config: dict[str, Any], review: _Review, result: ResultFilter, page: int
+) -> str | None:
+    # A receipt can contain fewer targets than the preview. Always repeat the original page.
+    source = config.get("recheck")
+    if source:
+        if "items" not in source:
+            return None
+    elif (
+        result in _MATCH_FILTERS
+        and job.state == JobState.COMPLETED
+        and config["mode"] == "preview"
+        and len(review.records) > 1
+    ):
+        source = {
+            "job_id": job.id,
+            "result": result,
+            "page": page,
+            "items": [record["source_item"] for record in review.records],
+        }
+    else:
+        return None
+    return _signer().dumps(["recheck-page", config["owner"], source])
+
+
+async def queue_recheck(
     db: AsyncSession,
     manager: JobQueueManager,
     job: UtilityJob,
     name: str,
     source_item: str,
+    source_page: str,
     result: ResultFilter,
     page: int,
 ) -> UtilityJob:
-    """Revisit one reviewed row without inheriting live access or a broader selection."""
+    """Revisit one row or a signed match page without inheriting live access."""
     config = json.loads(job.config)
     if (
         job.state != JobState.COMPLETED
         or config["mode"] != "preview"
         or config.get("recheck")
-        or not source_item
+        or bool(source_item) == bool(source_page)
     ):
-        raise ValueError("Select a record from a completed preview.")
-    item = await db.get(UtilityJobItem, source_item)
-    if (
-        item is None
-        or item.job_id != job.id
-        or item.state not in (ItemState.COMPLETED, ItemState.SKIPPED)
-        or not item.after_state
-        or not 0 <= item.item_index < len(config["targets"])
-    ):
-        raise ValueError("The original record is unavailable.")
-    record = json.loads(item.after_state)
-    target = config["targets"][item.item_index]
-    allowed = set(_categories(item.state, record, False)) & {"links", "unmatched", "check_match"}
-    if result not in allowed and not (result == "all" and "links" in allowed):
-        raise ValueError("Select a provider link or match to review.")
-    if record.get("target") != target["id"]:
-        raise ValueError("The saved target changed.")
-    sid = target.get("series_id", config.get("series_id"))
-    series_title = config.get("series_titles", {}).get(str(sid), config["title"])
-    title = f"{series_title} {record['label']}" if target["id"] else series_title
+        raise ValueError("Choose one record or one page of a completed preview.")
+    source: dict[str, Any] = {"job_id": job.id, "result": result, "page": page}
+    if source_page:
+        try:
+            kind, owner, saved = _signer().loads(source_page)
+        except BadSignature as exc:
+            raise ValueError("Invalid match page.") from exc
+        if kind != "recheck-page" or owner != config["owner"] or result not in _MATCH_FILTERS:
+            raise ValueError("Invalid match page.")
+        ids = saved["items"]
+        source["items"] = ids
+        if saved != source or not 2 <= len(ids) <= PAGE_SIZE:
+            raise ValueError("The match page changed.")
+    else:
+        ids = [source_item]
+        source["item"] = source_item
+
+    items = (
+        await db.scalars(
+            select(UtilityJobItem)
+            .where(UtilityJobItem.job_id == job.id, UtilityJobItem.id.in_(ids))
+            .order_by(UtilityJobItem.item_index)
+        )
+    ).all()
+    if [item.id for item in items] != ids:
+        raise ValueError("The original selection is unavailable.")
+    targets = []
+    titles = {}
+    sid = config.get("series_id")
+    title = config["title"]
+    for item in items:
+        if (
+            item.state not in (ItemState.COMPLETED, ItemState.SKIPPED)
+            or not item.after_state
+            or not 0 <= item.item_index < len(config["targets"])
+        ):
+            raise ValueError("The original record is unavailable.")
+        record = json.loads(item.after_state)
+        target = config["targets"][item.item_index]
+        allowed = set(_categories(item.state, record, False)) & _MATCH_FILTERS
+        if result not in allowed and not (result == "all" and "links" in allowed):
+            raise ValueError("Select a provider link or match to review.")
+        if record.get("target") != target["id"]:
+            raise ValueError("The saved target changed.")
+        targets.append(target)
+        if source_item:
+            sid = target.get("series_id", sid)
+            title = config.get("series_titles", {}).get(str(sid), title)
+            if target["id"]:
+                title = f"{title} {record['label']}"
+        elif "series_titles" in config:
+            key = str(target["series_id"])
+            titles[key] = config["series_titles"][key]
+    if source_page:
+        title = f"{title} ({len(targets)} records)"
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
@@ -467,13 +529,14 @@ async def queue_record_recheck(
             "mode": "preview",
             "owner": config["owner"],
             "series_id": sid,
+            **({"series_titles": titles} if titles else {}),
             "publisher_id": config.get("publisher_id"),
             "title": title,
             "owned_only": config.get("owned_only", False),
             "groups": config.get("groups", "all"),
             "catalog": config.get("catalog", "all"),
-            "targets": [target],
-            "recheck": {"job_id": job.id, "item": source_item, "result": result, "page": page},
+            "targets": targets,
+            "recheck": source,
         },
         name,
     )
@@ -498,7 +561,7 @@ async def queue_apply(
         return existing
     label = "Enrich owned issues" if config.get("owned_only") else "Enrich metadata"
     if config.get("recheck"):
-        label = "Enrich record"
+        label = "Enrich records" if "items" in config["recheck"] else "Enrich record"
     elif config.get("publisher_id"):
         label = "Enrich publisher"
     elif config.get("selected_ids"):
@@ -606,6 +669,7 @@ async def job_view(
     return {
         "job": job,
         "recheck": config.get("recheck"),
+        "source_page": _page_proof(job, config, review, result, page),
         "single_issue": bool(config.get("recheck") and config["targets"][0]["id"]),
         "applying": applying,
         "title": config["title"],

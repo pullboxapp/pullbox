@@ -909,6 +909,39 @@ def test_result_filters_review_saved_run_without_repeating_preview(
     expect(job.get_by_role("table", name="Saved metadata")).to_contain_text("32")
 
 
+def test_page_recheck_returns_to_saved_match_results(authed_page, seeded_server, browser_name):
+    name = f"Revisit page {browser_name}"
+    _, sid, _ = seeded_server.run_on_server(_seed(name, linked=False))
+
+    async def add_missing():
+        async with get_session_factory().begin() as db:
+            db.add_all(Issue(series_id=sid, issue_number=i) for i in (2, 3))
+
+    seeded_server.run_on_server(add_missing())
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?q={name}&groups=pages")
+    page.get_by_role("button", name="Preview whole series", exact=True).click()
+    job = page.locator("#enrichment-job")
+    job.get_by_role("link", name="Unmatched 3", exact=True).click()
+    action = job.get_by_role("button", name="Recheck 3 records on this page", exact=True)
+    expect(action).to_be_visible()
+    original = page.url
+    expect(job.get_by_role("button", name="Recheck #2", exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-recheck-page", include=["#enrichment-job"])
+    action.focus()
+    action.press("Enter")
+    expect(page).not_to_have_url(original)
+    expect(job).to_contain_text("3 of 3 records processed")
+    expect(job).to_contain_text("Rechecked records only")
+    expect(job).not_to_contain_text("across the whole series")
+    expect(job.get_by_role("button", name="Apply")).to_have_count(0)
+    page.get_by_role("link", name="Back to results").click()
+    expect(page).to_have_url(original)
+    expect(action).to_be_visible()
+
+
 def test_match_filters_open_the_affected_record_without_rechecking_the_catalog(
     authed_page, seeded_server, browser_name, monkeypatch
 ):

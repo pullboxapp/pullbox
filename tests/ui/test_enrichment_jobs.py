@@ -814,6 +814,162 @@ def recheck_item(page):
     return match[1]
 
 
+def recheck_page(page):
+    match = re.search(r'name="source_page" value="([^"]+)"', page.text)
+    assert match, "A filtered page with several matches needs a bounded offline recheck."
+    return match[1]
+
+
+@pytest.mark.parametrize("result", ["unmatched", "links"])
+async def test_page_recheck_keeps_the_filtered_page_through_apply_and_preview_again(
+    authenticated_client,
+    sec_db,
+    manager,
+    result,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    async with sec_db.begin() as db:
+        extras = [Issue(series_id=sid, issue_number=i) for i in range(2, 29)]
+        db.add_all(extras)
+    path = await post(
+        client, URL + "/whole", series_id=sid, groups="pages", catalog="comicvine_local"
+    )
+    await manager.dispatch_next()
+    origin = f"{path}?result={result}&page=2"
+    action = f"{path}/recheck?result={result}&page=2"
+    original = await client.get(origin)
+    proof = recheck_page(original)
+    assert "Recheck 2 records on this page" in original.text
+    assert 'name="source_page"' not in (await client.get(path)).text
+    first = await client.get(f"{path}?result={result}")
+    assert "Recheck 25 records on this page" in first.text
+    async with sec_db.begin() as db:
+        for number in (26, 27, 28):
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=extras[number - 2].id, external_id=str(100 + number), **LINK
+                )
+            )
+    catalog.clear()
+    child = await post(client, action, source_page=proof, groups="all", online_source="metron_api")
+    await manager.dispatch_next()
+    page = await client.get(child)
+    assert "2 of 2 records processed" in page.text
+    assert "Apply 2 missing values to these records" in page.text
+    assert "Comic Vine Local only" in page.text and "Field groups: Catalog page count" in page.text
+    assert "Online lookup:" not in page.text and f'action="{URL}/whole"' not in page.text
+    assert f'href="{path}?result={result}&amp;page=2"' in page.text
+    assert catalog == [("issue", "127"), ("issue", "128")]
+    async with sec_db.begin() as db:
+        assert (await db.get(Issue, extras[-1].id)).page_count is None
+        (await db.get(Issue, extras[-1].id)).page_count = 44
+    receipt = await apply(client, child)
+    await manager.dispatch_next()
+    saved = await client.get(receipt)
+    assert "Filled 1 missing value" in saved.text and "Changed since preview" in saved.text
+    assert f'action="{action.replace("&", "&amp;")}"' in saved.text
+    async with sec_db() as db:
+        assert (await db.get(Issue, extras[-3].id)).page_count is None
+        assert (await db.get(Issue, extras[-2].id)).page_count == 37
+        assert (await db.get(Issue, extras[-1].id)).page_count == 44
+    again = await post(client, action, source_page=recheck_page(saved))
+    await manager.dispatch_next()
+    repeat = await client.get(again)
+    assert "2 of 2 records processed" in repeat.text and "0 suggested values" in repeat.text
+    assert result_counts(await client.get(origin)) == result_counts(original)
+    assert ("issue", "126") not in catalog
+
+
+async def test_page_recheck_keeps_each_library_parent_and_series_record(
+    authenticated_client, sec_db, manager, publisher_library
+):
+    client = authenticated_client
+    _, _, _, _, empty = publisher_library
+    path = await post(client, URL + "/library", **LIBRARY_FORM)
+    await manager.dispatch_next()
+    proof = recheck_page(await client.get(path + "?result=unmatched"))
+    async with sec_db.begin() as db:
+        db.add(SeriesExternalIdentity(series_id=empty, external_id="44", **LINK))
+    child = await post(client, path + "/recheck?result=unmatched", source_page=proof)
+    await manager.dispatch_next()
+    page = await client.get(child)
+    assert "3 of 3 records processed" in page.text
+    assert "Missing link" in page.text and "Outside" in page.text
+    assert "Second (2024)" not in page.text and f'action="{URL}/library"' not in page.text
+    assert "Apply 1 missing value to these records" in page.text
+    assert "Unmatched 2" in result_counts(page)
+
+
+async def test_page_recheck_from_selected_issues_is_offline_and_revalidates_ownership(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    client = authenticated_client
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    async with sec_db.begin() as db:
+        (await db.scalar(select(Issue))).status = IssueStatus.OWNED
+        issue = Issue(series_id=form["series_id"], issue_number=2, status=IssueStatus.OWNED)
+        db.add(issue)
+        await db.flush()
+        db.add(
+            IssueExternalIdentity(
+                issue_id=issue.id,
+                external_id="102",
+                **{**LINK, "identity_namespace": MetadataSource.METRON_API.identity_namespace},
+            )
+        )
+        form["issue_ids"].append(issue.id)
+    adapter.issue.return_value = MetadataFetch(status=SourceStatus.NOT_FOUND)
+    path = await post(client, URL + "/selected", **form, owned_only="true")
+    await manager.dispatch_next()
+    assert adapter.issue.await_count == 2
+    proof = recheck_page(await client.get(path + "?result=unmatched"))
+    async with sec_db.begin() as db:
+        (await db.get(Issue, issue.id)).status = IssueStatus.WANTED
+    child = await post(client, path + "/recheck?result=unmatched", source_page=proof)
+    await manager.dispatch_next()
+    page = await client.get(child)
+    assert "no longer owned" in page.text and "2 of 2 records processed" in page.text
+    assert "Online lookup:" not in page.text and "Local catalogs + cached API" in page.text
+    assert adapter.issue.await_count == 2
+
+
+async def test_page_recheck_binds_check_match_to_the_original_page_and_job(
+    authenticated_client, sec_db, manager
+):
+    client = authenticated_client
+    sid = await seed(sec_db, 4)
+    path = await whole(client, sid)
+    await manager.dispatch_next()
+    other = await whole(client, sid)
+    await manager.dispatch_next()
+    check = await client.get(path + "?result=check_match")
+    proof = recheck_page(check)
+    assert "Recheck 3 records on this page" in check.text
+    action = path + "/recheck?result=check_match"
+    for url, form in [
+        (action + "&page=2", {"source_page": proof}),
+        (path + "/recheck?result=links", {"source_page": proof}),
+        (other + "/recheck?result=check_match", {"source_page": proof}),
+        (action, {"source_page": proof + "bad"}),
+        (action, {"source_page": proof, "source_item": recheck_item(check)}),
+    ]:
+        denied = await client.post(url, data=form, headers=headers(client))
+        assert denied.status_code == 409
+    child = await post(client, action, source_page=proof)
+    await manager.dispatch_next()
+    followup = await client.get(child + "?result=check_match")
+    assert "3 of 3 records processed" in followup.text
+    assert "Recheck 3 records on this page" not in followup.text
+    async with sec_db.begin() as db:
+        assert len((await db.scalars(select(UtilityJob))).all()) == 3
+        item = await db.get(UtilityJobItem, recheck_item(check))
+        item.state = ItemState.FAILED
+    denied = await client.post(action, data={"source_page": proof}, headers=headers(client))
+    assert denied.status_code == 409
+
+
 @pytest.mark.parametrize("result", ["links", "unmatched"])
 async def test_record_recheck_after_link_on_second_page_stays_offline_and_narrow(
     authenticated_client,

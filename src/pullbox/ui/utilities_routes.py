@@ -1182,6 +1182,7 @@ async def control_enrichment_job(
     action: str,
     preview_token: Annotated[str, Form(max_length=512)] = "",
     source_item: Annotated[str, Form(max_length=64)] = "",
+    source_page: Annotated[str, Form(max_length=2048)] = "",
     result: enrichment_jobs.ResultFilter = "all",
     page: int = Query(1, ge=1, le=2**31 - 1),
 ) -> Response:
@@ -1204,8 +1205,8 @@ async def control_enrichment_job(
         elif action == "retry-deferred":
             job = await enrichment_jobs.queue_deferred_preview(session, manager, job, user.username)
         elif action == "recheck":
-            job = await enrichment_jobs.queue_record_recheck(
-                session, manager, job, user.username, source_item, result, page
+            job = await enrichment_jobs.queue_recheck(
+                session, manager, job, user.username, source_item, source_page, result, page
             )
         elif action in controls:
             await controls[action](session, job_id)
@@ -1216,7 +1217,7 @@ async def control_enrichment_job(
         await session.rollback()
         if action in ("retry-deferred", "recheck"):
             message = (
-                "Could not recheck this record. Reopen the original preview and try again."
+                "Could not recheck this selection. Reopen the original preview and try again."
                 if action == "recheck"
                 else "Could not retry these lookups. Reopen Deferred to check availability. "
                 "If the selection changed, choose issues again."
