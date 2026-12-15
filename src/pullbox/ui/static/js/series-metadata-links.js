@@ -113,7 +113,8 @@ function metadataEntityLinks(kind, localId) {
     open: false, loading: true, linksUnavailable: false, readGeneration: 0,
     busy: false, error: "", message: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
-    results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
+    locgHints: {}, locgPending: false, locgVersion: 0,
+    locgPage: 0, results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
     origins: [], canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
     init: async function () {
@@ -170,7 +171,51 @@ function metadataEntityLinks(kind, localId) {
     },
     label: function (namespace) { return { comicvine: "ComicVine", metron: "Metron", gcd: "GCD", locg: "LOCG" }[namespace] || namespace; },
     sourceOptions: function () { return this.sources.map(item => ({ value: item.source, label: item.label })); },
+    clearLocgHints: function () {
+      this.locgVersion += 1;
+      this.locgHints = {};
+      this.locgPending = false;
+    },
+    loadLocgHints: async function (ticket) {
+      this.clearLocgHints();
+      if (!this.results.length || (!issueMode && !ticket)) return;
+      const version = this.locgVersion;
+      this.locgPending = true;
+      try {
+        const hints = {};
+        if (issueMode) {
+          const external_id = this.results[0].external_id;
+          hints[external_id] = await this.request(endpoint + "/locg/details", {
+            parent_id: this.locgParent(), external_id,
+          });
+        } else {
+          if (!/^[0-9a-f]{32}$/.test(ticket)) return;
+          const counts = await this.request("/htmx/series/locg-counts/" + ticket);
+          for (const [id, count] of Object.entries(counts)) {
+            if (Number.isSafeInteger(count) && count > 0) hints[id] = { issue_count: count };
+          }
+        }
+        if (!this.disposed && version === this.locgVersion) this.locgHints = hints;
+      } catch {
+        // Extra details are optional. The cached match remains reviewable.
+      } finally {
+        if (!this.disposed && version === this.locgVersion) this.locgPending = false;
+      }
+    },
     describe: function (series) {
+      if (series.source === "locg") {
+        const hints = this.locgHints[series.external_id] || {};
+        if (issueMode) {
+          const released = hints.release_date ? window._pb.formatCalendarDate(hints.release_date)
+            : series.year ? "Published " + series.year : "Publication year unknown";
+          const pages = hints.page_count ? hints.page_count + (hints.page_count === 1 ? " page" : " pages")
+            : this.locgPending ? "Loading details..." : "Page count unknown";
+          return [released, pages, hints.price].filter(Boolean).join(" · ");
+        }
+        const count = series.issue_count ?? hints.issue_count;
+        return [series.year_start || "Year unknown", series.publisher || "Publisher unknown",
+          count ? count + (count === 1 ? " issue" : " issues") : this.locgPending ? "Checking issue count..." : "Issue count unknown"].join(" · ");
+      }
       if (issueMode) return [series.cover_date || "Cover date unknown", series.page_count == null ? "Page count unknown" : series.page_count + " pages"].join(" · ");
       return [series.year_start || "Year unknown", series.publisher || "Publisher unknown", series.issue_count === null ? "Issue count unknown" : series.issue_count + " issues"].join(" · ");
     },
@@ -187,6 +232,8 @@ function metadataEntityLinks(kind, localId) {
     closeLink: function () {
       if (!this.open) return;
       this.open = false;
+      if (this.source === "locg") this.resetSearch();
+      this.locgPage = 0;
       if (issueMode && this.comparing) {
         this.comparing = null;
         this.resetSearch();
@@ -199,6 +246,7 @@ function metadataEntityLinks(kind, localId) {
       }));
     },
     resetSearch: function () {
+      this.clearLocgHints();
       this.generation += 1;
       this.busy = false;
       this.results = [];
@@ -215,6 +263,7 @@ function metadataEntityLinks(kind, localId) {
       this.error = "";
     },
     readSeriesPage: async function (source, query, offset) {
+      if (source === "locg") return this.request(endpoint + "/locg/search", { query, offset: offset || 0 });
       var data = await this.request("/api/v1/metadata/search", {
         query, sources: [source], limit_per_source: 10,
         offsets: { [source]: offset || 0 }, search_mode: "full",
@@ -246,8 +295,35 @@ function metadataEntityLinks(kind, localId) {
         this.nextOffset = page.outcome.next_offset;
         this.candidate = null;
         this.searched = true;
+        if (this.source === "locg") void this.loadLocgHints(page.count_ticket);
       } catch (error) { if (generation === this.generation) this.error = error.message; }
       finally { if (generation === this.generation) this.busy = false; }
+    },
+    locgParent: function () {
+      return this.sources.find(item => item.source === "locg").series_external_id;
+    },
+    browseLocg: async function (generation) {
+      const parent_id = this.locgParent();
+      this.searched = false;
+      this.results = [];
+      this.nextOffset = null;
+      this.offset = 0;
+      this.locgPage = 1;
+      try {
+        while (!this.disposed && generation === this.generation) {
+          const data = await this.request(endpoint + "/locg/candidates", { parent_id, page: this.locgPage });
+          if (this.disposed || generation !== this.generation) return;
+          if (!data.next_page) {
+            this.results = data.results;
+            this.searched = true;
+            void this.loadLocgHints();
+            return;
+          }
+          this.locgPage = data.next_page;
+        }
+      } finally {
+        if (generation === this.generation) this.locgPage = 0;
+      }
     },
     browseIssues: async function (offset) {
       if (this.busy || !this.source) return;
@@ -255,6 +331,7 @@ function metadataEntityLinks(kind, localId) {
       this.busy = true;
       this.error = "";
       try {
+        if (this.source === "locg") return await this.browseLocg(generation);
         var providerPage = this.providerPage || 1;
         var providerStart = this.providerStart;
         if (offset === 0) { providerPage = 1; providerStart = 0; }
@@ -303,7 +380,13 @@ function metadataEntityLinks(kind, localId) {
       this.busy = true;
       this.error = "";
       try {
-        var data = await this.request(endpoint + "/preview", { source: result.source, external_id: result.external_id });
+        const choice = result.source === "locg" ? {
+          external_id: result.external_id,
+          ...(issueMode ? { parent_id: this.locgParent() } : { query: this.query.trim() }),
+        } : null;
+        var data = choice ? await this.request(endpoint + "/locg/preview", choice)
+          : await this.request(endpoint + "/preview", { source: result.source, external_id: result.external_id });
+        if (choice) data.locgSelection = choice;
         if (this.disposed || generation !== this.generation) return;
         this.candidate = data;
         this.$nextTick(() => requestAnimationFrame(() => {
@@ -320,6 +403,9 @@ function metadataEntityLinks(kind, localId) {
       return "";
     },
     linkOutcome: function (result) {
+      if (result.source === "locg") return issueMode
+        ? "LOCG issue linked. No metadata or files changed."
+        : "LOCG series linked. Open an issue and choose Link provider to review its LOCG match.";
       const message = ["Provider linked."];
       const issues = result.issue_links;
       if (issues?.unavailable) {
@@ -351,7 +437,9 @@ function metadataEntityLinks(kind, localId) {
       var candidate = this.candidate;
       this.linking = true;
       try {
-        const result = await this.request(endpoint + "/confirm", {
+        const result = candidate.locgSelection
+          ? await this.request(endpoint + "/locg/confirm", { ...candidate.locgSelection, fingerprint: candidate.review.fingerprint })
+          : await this.request(endpoint + "/confirm", {
           event_id: candidate.review.event_id, fingerprint: candidate.review.fingerprint,
           review_revision: candidate.review.review_revision, source_revision: candidate.source_revision,
         });
@@ -363,6 +451,7 @@ function metadataEntityLinks(kind, localId) {
         this.searched = false;
         const reviewFile = issueMode && this.comparing && this.open;
         this.message = this.linkOutcome(result);
+        this.clearLocgHints();
         this.closeLink();
         if (!issueMode && result.filled_fields) {
           window.dispatchEvent(new CustomEvent("series-link-enriched", { detail: localId }));

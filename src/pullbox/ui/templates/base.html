@@ -855,6 +855,12 @@
       return isNaN(d.getTime()) ? null : d;
     };
 
+    /** Calendar dates have no time zone; never shift them to the previous day. */
+    _pb.formatCalendarDate = function(iso) {
+      var dateFn = _dateFormats[_pb.config.dateFormat] || _dateFormats['MMM DD, YYYY'];
+      return dateFn(new Date(iso + 'T12:00:00'), {});
+    };
+
     /** Format datetime using display settings. */
     _pb.format = function(iso, overrides) {
       var d = _pb.parseDate(iso);

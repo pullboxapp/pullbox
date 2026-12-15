@@ -1,5 +1,7 @@
 """Interactive series linking and the outcome for existing library issues."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace, MetadataSource
@@ -22,7 +24,7 @@ class SeriesLinkIdentity(BaseModel):
 
 
 class SeriesLinkSource(BaseModel):
-    source: MetadataSource
+    source: MetadataSource | Literal["locg"]
     label: str
 
 

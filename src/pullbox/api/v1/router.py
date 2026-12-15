@@ -26,6 +26,7 @@ from pullbox.api.v1.intervention_metadata import router as intervention_metadata
 from pullbox.api.v1.issue_metadata_links import router as issue_metadata_links_router
 from pullbox.api.v1.issues import router as issues_router
 from pullbox.api.v1.library import router as library_router
+from pullbox.api.v1.locg_links import router as locg_links_router
 from pullbox.api.v1.metadata_arc_catalog import router as metadata_arc_catalog_router
 from pullbox.api.v1.metadata_identities import router as metadata_identities_router
 from pullbox.api.v1.metadata_sources import router as metadata_sources_router
@@ -54,6 +55,7 @@ v1_router.include_router(story_arcs_router)
 v1_router.include_router(story_arc_placements_router)
 v1_router.include_router(issues_router)
 v1_router.include_router(issue_metadata_links_router)
+v1_router.include_router(locg_links_router)
 v1_router.include_router(intervention_metadata_router)
 v1_router.include_router(library_router)
 v1_router.include_router(metadata_identities_router)

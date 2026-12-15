@@ -1,0 +1,326 @@
+"""Interactive LOCG links require a reviewed cached selection, never a number alone."""
+
+import json
+import os
+import sys
+from unittest.mock import AsyncMock, call
+
+import pytest
+from sqlalchemy import select
+
+from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    IssueIdentityEvent,
+    SeriesExternalIdentity,
+)
+from pullbox.models.series import SeriesType
+from pullbox.providers.metadata.locg import (
+    CatalogPage,
+    LocgDiscovery,
+    LocgPausedError,
+    Publication,
+    SeriesHit,
+    SeriesPage,
+)
+from tests.api.test_metadata_sources_api import csrf
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+pytest_plugins = ["conftest_security"]
+
+
+@pytest.fixture
+async def target(authenticated_client, sec_db, sec_app):
+    async with sec_db.begin() as session:
+        series = Series(title="Existing", sort_title="existing", year_start=2010)
+        session.add(series)
+        await session.flush()
+        issue = Issue(
+            series_id=series.id,
+            issue_number=1,
+            issue_number_text="1A",
+            title="My title",
+            status=IssueStatus.OWNED,
+        )
+        session.add(issue)
+        await session.flush()
+        sid, iid = series.id, issue.id
+    reader = AsyncMock()
+    reader.series.return_value = SeriesPage(
+        items=(SeriesHit(id=42, title="Book", year=2010),), total=1
+    )
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            items=(
+                Publication(id=72, title="Book #1"),
+                Publication(id=73, title="Book #1A", variant_of=72),
+            ),
+            total=3,
+            more=True,
+        ),
+        CatalogPage(
+            series_id=42,
+            offset=2,
+            items=(Publication(id=74, title="Book #1A", year=2011, slug="book-1a"),),
+            total=3,
+        ),
+    ]
+    sec_app.state.locg_discovery = LocgDiscovery(reader)
+    return reader, f"/api/v1/series/{sid}/metadata-links", f"/api/v1/issues/{iid}/metadata-links"
+
+
+async def post(client, url, **body):
+    return await client.post(url + "/locg/" + body.pop("action"), json=body, headers=csrf(client))
+
+
+async def reviewed(client, url, **choice):
+    response = await post(client, url, action="preview", **choice)
+    assert response.status_code == 200, response.text
+    return dict(choice, fingerprint=response.json()["review"]["fingerprint"])
+
+
+async def search(client, series):
+    response = await post(client, series, action="search", query="Book")
+    assert response.status_code == 200, response.text
+    assert [r["external_id"] for r in response.json()["results"]] == ["42"]
+    return await reviewed(client, series, external_id="42", query="Book")
+
+
+async def available(client, url):
+    response = await client.get(url)
+    assert response.status_code == 200, response.text
+    return "locg" in {r["source"] for r in response.json()["sources"]}
+
+
+async def test_review_both_links_without_enrichment(target, authenticated_client, sec_db):
+    reader, series, issue = target
+    client = authenticated_client
+    assert await available(client, series)
+    assert not await available(client, issue)
+    assert (await post(client, issue, action="candidates", parent_id="42")).status_code == 409
+    reader.catalog.assert_not_awaited()
+    choice = await search(client, series)
+    assert not await available(client, issue)
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    assert not await available(client, series)
+    assert await available(client, issue)
+    assert (await post(client, issue, action="candidates", parent_id="43")).status_code == 409
+    first = await post(client, issue, action="candidates", parent_id="42", page=1)
+    assert first.json() == {"next_page": 2, "results": []}
+    assert (
+        await post(client, issue, action="preview", parent_id="42", external_id="72")
+    ).status_code == 409
+    last = await post(client, issue, action="candidates", parent_id="42", page=2)
+    assert [r["external_id"] for r in last.json()["results"]] == ["74"]
+    cached = await post(client, issue, action="candidates", parent_id="42")
+    assert cached.json() == last.json()
+    for wrong in ("72", "73", "777"):
+        assert (
+            await post(client, issue, action="preview", external_id=wrong, parent_id="42")
+        ).status_code == 409
+    checked = await reviewed(client, issue, parent_id="42", external_id="74")
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+    assert (await post(client, issue, action="confirm", **checked)).status_code == 200
+    assert not await available(client, issue)
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert (link.identity_namespace, link.external_id, link.verification_state) == (
+            "locg",
+            "74",
+            "verified",
+        )
+        event = (await session.scalars(select(IssueIdentityEvent))).one()
+        assert json.loads(event.request_json)["actor_user_id"]
+        local = await session.get(Issue, link.issue_id)
+        assert (local.title, local.status) == ("My title", IssueStatus.OWNED)
+        assert (await session.get(Series, local.series_id)).title == "Existing"
+    reader.series.assert_awaited_once_with("Book")
+    reader.publications.assert_not_awaited()
+    assert reader.catalog.await_args_list == [call(42, 0), call(42, 2)]
+
+
+async def test_stale_preview_disabled_and_csrf(target, authenticated_client, sec_app, sec_db):
+    reader, series, _issue = target
+    client = authenticated_client
+    assert (await client.post(series + "/locg/search", json={"query": "Book"})).status_code == 403
+    assert (
+        await post(client, series, action="preview", external_id="42", query="Book")
+    ).status_code == 409
+    choice = await search(client, series)
+    async with sec_db.begin() as session:
+        (await session.scalar(select(Series).where(Series.title == "Existing"))).title = "Changed"
+    assert (await post(client, series, action="confirm", **choice)).status_code == 409
+    refreshed = await reviewed(client, series, external_id="42", query="Book")
+    sec_app.state.locg_discovery = LocgDiscovery(reader)
+    assert (await post(client, series, action="confirm", **refreshed)).status_code == 409
+    sec_app.state.locg_discovery = None
+    assert not await available(client, series)
+    assert (await post(client, series, action="search", query="Book")).status_code == 404
+    async with sec_db() as session:
+        assert await session.scalar(select(SeriesExternalIdentity)) is None
+    reader.series.assert_awaited_once_with("Book")
+
+
+async def test_recheck_owner_and_parent_before_saving(target, authenticated_client, sec_db):
+    _reader, series, issue = target
+    client = authenticated_client
+    choice = await search(client, series)
+    async with sec_db.begin() as session:
+        other = Series(title="Other", sort_title="other")
+        session.add(other)
+        await session.flush()
+        session.add(
+            SeriesExternalIdentity(
+                series_id=other.id,
+                identity_namespace="locg",
+                external_id="42",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    assert (await post(client, series, action="confirm", **choice)).status_code == 409
+    async with sec_db.begin() as session:
+        owner = await session.scalar(select(SeriesExternalIdentity))
+        assert owner.series_id != int(series.split("/")[-2])
+        await session.delete(owner)
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    for page in (1, 2):
+        assert (
+            await post(client, issue, action="candidates", parent_id="42", page=page)
+        ).status_code == 200
+    checked = await reviewed(client, issue, external_id="74", parent_id="42")
+    async with sec_db.begin() as session:
+        link = await session.scalar(select(SeriesExternalIdentity))
+        link.revision += 1
+    assert (await post(client, issue, action="confirm", **checked)).status_code == 409
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+async def test_standalone_cannot_claim_parent_series(target, authenticated_client, sec_db):
+    reader, series, _issue = target
+    async with sec_db.begin() as session:
+        (
+            await session.scalar(select(Series).where(Series.title == "Existing"))
+        ).series_type = SeriesType.OMNIBUS
+    assert not await available(authenticated_client, series)
+    assert (
+        await post(authenticated_client, series, action="search", query="Book")
+    ).status_code == 409
+    reader.series.assert_not_awaited()
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+async def test_no_guess_on_ambiguous_or_absent_designation(
+    target, authenticated_client, sec_db, ambiguous
+):
+    reader, series, issue = target
+    client = authenticated_client
+    choice = await search(client, series)
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    titles = ("Book #1A", "Book #01A") if ambiguous else ("Book #1", "Book Annual #1")
+    reader.catalog.side_effect = [
+        LocgPausedError(5),
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            items=tuple(Publication(id=i, title=title) for i, title in enumerate(titles, 1)),
+            total=2,
+        ),
+    ]
+    paused = await post(client, issue, action="candidates", parent_id="42")
+    assert paused.status_code == 429
+    reader.catalog.assert_awaited_once()
+    response = await post(client, issue, action="candidates", parent_id="42")
+    if ambiguous:
+        assert response.status_code == 409
+        assert "more than one primary" in response.text
+    else:
+        assert response.json() == {"next_page": None, "results": []}
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+
+
+async def test_group_counts_are_optional_and_cannot_invalidate_a_review(
+    target, authenticated_client, sec_app
+):
+    reader, series, _ = target
+    client = authenticated_client
+    reader.standard_series.return_value = SeriesPage(
+        items=(SeriesHit(id=42, title="Book", year=2010, issue_count=265),), total=1
+    )
+    found = (await post(client, series, action="search", query="Book")).json()
+    reader.standard_series.assert_not_awaited()
+    choice = await reviewed(client, series, external_id="42", query="Book")
+    ticket = found["count_ticket"]
+    assert ticket
+    assert await sec_app.state.locg_discovery.series_counts(ticket) == {42: 265}
+    cached = (await post(client, series, action="search", query="Book")).json()
+    assert cached["results"][0]["issue_count"] == 265
+    assert not cached["count_ticket"]
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    reader.catalog.assert_not_awaited()
+    reader.standard_series.assert_awaited_once_with("Book")
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_detail_lookup_is_optional_exact_cached_and_does_not_change_the_link(
+    target, authenticated_client, unavailable
+):
+    from pullbox.providers.metadata.locg import IssueDetails
+
+    reader, series, issue = target
+    client = authenticated_client
+    if unavailable:
+        reader.issue_details.side_effect = LocgPausedError(120)
+    else:
+        reader.issue_details.return_value = IssueDetails(
+            page_count=28, release_date="2011-02-09", price="$4.99"
+        )
+    selection = dict(parent_id="42", external_id="74")
+    assert (await post(client, issue, action="details", **selection)).status_code == 409
+    choice = await search(client, series)
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    await post(client, issue, action="candidates", parent_id="42")
+    assert (await post(client, issue, action="details", **selection)).status_code == 409
+    await post(client, issue, action="candidates", parent_id="42", page=2)
+    for parent, key in [("43", "74"), ("42", "72"), ("42", "73")]:
+        assert (
+            await post(client, issue, action="details", parent_id=parent, external_id=key)
+        ).status_code == 409
+    checked = await reviewed(client, issue, **selection)
+    reader.issue_details.assert_not_awaited()
+    for _ in range(2):
+        response = await post(client, issue, action="details", **selection)
+        assert response.status_code == 200, response.text
+        assert response.json() == (
+            {}
+            if unavailable
+            else {"release_date": "2011-02-09", "page_count": 28, "price": "$4.99"}
+        )
+    reader.issue_details.assert_awaited_once()
+    assert reader.issue_details.await_args.args[0] == 42
+    assert reader.issue_details.await_args.args[1].id == 74
+    assert (await post(client, issue, action="confirm", **checked)).status_code == 200
+
+
+async def test_expired_catalog_cannot_fetch_details(target, authenticated_client, sec_app):
+    reader, series, issue = target
+    now = 0
+    sec_app.state.locg_discovery = LocgDiscovery(reader, clock=lambda: now)
+    client = authenticated_client
+    choice = await search(client, series)
+    assert (await post(client, series, action="confirm", **choice)).status_code == 200
+    for page in (1, 2):
+        assert (
+            await post(client, issue, action="candidates", parent_id="42", page=page)
+        ).status_code == 200
+    now = 1800
+    assert (
+        await post(client, issue, action="details", parent_id="42", external_id="74")
+    ).status_code == 409
+    reader.issue_details.assert_not_awaited()

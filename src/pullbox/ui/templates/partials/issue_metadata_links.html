@@ -50,17 +50,18 @@
     </div>
   </details>
   {% call entity_link_dialog("issue-link-title", "Link issue metadata provider", "Link this issue") %}
-    <p class="text-sm text-pb-text-sec" x-show="!comparing">Choose the same issue from a provider already linked to this series. Linking fills missing library fields without changing saved values, protected blanks, the issue number or any files.</p>
+    <p class="text-sm text-pb-text-sec" x-show="!comparing && source !== 'locg'">Choose the same issue from a provider already linked to this series. Linking fills missing library fields without changing saved values, protected blanks, the issue number or any files.</p>
+    <p class="text-sm text-pb-text-sec" x-show="source === 'locg'">Check the linked LOCG series for this exact issue number. Variants and collected editions are excluded. Linking will not change metadata or files.</p>
     <p class="text-sm text-pb-warning" x-show="comparing" x-text="comparing ? 'Comic: ' + label(comparing.namespace) + ' ' + comparing.embedded + '. Confirm the correct issue for this series. You will return to the editor before changing the file.' : ''"></p>
     <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
-    <p class="text-sm text-pb-text-sec" role="status" x-show="busy">Loading provider metadata...</p>
+    <p class="text-sm text-pb-text-sec" role="status" x-show="busy" x-text="locgPage ? 'Checking LOCG catalog, page ' + locgPage + '...' : 'Loading provider metadata...'"></p>
     <div x-show="!candidate" class="space-y-4">
       <p x-show="!sources.length" class="text-sm text-pb-text-sec">No additional linked series provider is available for this issue. <a class="text-pb-accent underline" href="/series/{{ issue.series_id }}">Link a provider on Series Details</a> first, or enable one in <a class="text-pb-accent underline" href="/settings?tab=metadata">Metadata settings</a>.</p>
       <form hx-boost="false" @submit.prevent="search(0)" class="space-y-4" x-show="sources.length">
         {{ provider_select("issue-link-source-trigger", {"name":"issue-link-source", "local_model":"source", "options_expression":"sourceOptions()", "local_on_change":"resetSearch()", "disabled_expression":"busy"}) }}
         <button type="submit" class="btn-primary btn-sm" :disabled="busy">Browse provider issues</button>
       </form>
-      <p class="text-sm text-pb-text-sec" x-show="searched" x-text="'Find issue #' + current.issue_number_text + ' in ' + current.series_title + '.'"></p>
+      <p class="text-sm text-pb-text-sec" x-show="searched && source !== 'locg'" x-text="'Find issue #' + current.issue_number_text + ' in ' + current.series_title + '.'"></p>
       <div class="space-y-2" data-testid="issue-link-results">
         <template x-for="result in results" :key="result.source + ':' + result.external_id">
           <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
@@ -68,7 +69,8 @@
             <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="'Review issue ' + result.issue_number_text">Review</button>
           </article>
         </template>
-        <p x-show="searched && !results.length" role="status" class="text-sm text-pb-text-sec">No issues found for this linked series. Try another provider.</p>
+        <p x-show="searched && !results.length && source === 'locg'" role="status" class="text-sm text-pb-text-sec" x-text="'No regular issue #' + current.issue_number_text + ' was found in the linked LOCG series. Check the series link or try another provider.'"></p>
+        <p x-show="searched && !results.length && source !== 'locg'" role="status" class="text-sm text-pb-text-sec">No issues found for this linked series. Try another provider.</p>
       </div>
       <div class="flex items-center justify-between gap-2" x-show="searched && (offset > 0 || nextOffset !== null)">
         <button type="button" class="btn-ghost btn-sm" @click="search(previousIssueOffset())" :disabled="busy || offset === 0">Previous</button>
@@ -84,7 +86,7 @@
       </div>
       {% include "partials/metadata_additional_links.html" %}
       <p class="text-sm text-pb-text-sec">Check the title, issue designation and publication date before linking. Editions and reprints may share a number.</p>
-      <p class="text-sm text-pb-text-sec" x-show="comparing">Linking can fill missing library fields. You will review the comic separately.</p>
+      <p class="text-sm text-pb-text-sec" x-show="comparing && source !== 'locg'">Linking can fill missing library fields. You will review the comic separately.</p>
       <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
       <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>
     </div>

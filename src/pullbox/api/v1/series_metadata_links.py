@@ -2,11 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
+from pullbox.api.v1 import locg_links
 from pullbox.core.exceptions import PullboxError, ValidationError
 from pullbox.models.user import User
 from pullbox.schemas.metadata_sources import Comparison, SeriesPreviewQuery
@@ -300,10 +301,17 @@ async def sidecar_write(
 
 @router.get("/{series_id}/metadata-links", response_model=SeriesLinksRead)
 async def links(
-    series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+    request: Request,
+    series_id: LocalId,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
 ) -> SeriesLinksRead:
     return await read_series_links(
-        session, series_id, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+        session,
+        series_id,
+        gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+        locg_enabled=locg_links.get_discovery(request) is not None,
     )
 
 

@@ -151,7 +151,7 @@ async def plan_locg_add(
     return LocgAddPlan(token, root.id, f"{root.path} - {root.name}", folder, monitored)
 
 
-def _confirmation(
+def locg_confirmation(
     user_id: int,
     revision: str,
     local_id: int,
@@ -199,7 +199,9 @@ async def _record_new_edition(
     # new evidence to an existing library issue or replace an earlier decision.
     session.add(issue)
     await session.flush()
-    request = _confirmation(user_id, selection.revision, issue.id, selection.issues[0].id, parent)
+    request = locg_confirmation(
+        user_id, selection.revision, issue.id, selection.issues[0].id, parent
+    )
     payload = prepare_identity_event(request)
     ref = request.evidence.claim.identity
     now = datetime.now(UTC)
@@ -294,7 +296,7 @@ async def _adopt(
     ]
     if selection.publication is not None:
         return series, await _record_new_edition(session, series, issues[0], selection, user_id)
-    confirmation = _confirmation(user_id, selection.revision, series.id, selection.series.id)
+    confirmation = locg_confirmation(user_id, selection.revision, series.id, selection.series.id)
     parent = confirmation.evidence.claim.identity
     session.add_all(issues)
     await session.flush()
@@ -302,7 +304,7 @@ async def _adopt(
         session,
         confirmation,
         [
-            _confirmation(user_id, selection.revision, issue.id, item.id, parent)
+            locg_confirmation(user_id, selection.revision, issue.id, item.id, parent)
             for issue, item in zip(issues, selection.issues, strict=True)
         ],
     )

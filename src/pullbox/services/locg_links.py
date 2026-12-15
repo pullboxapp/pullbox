@@ -1,0 +1,235 @@
+"""Explicit linking against the experimental discovery cache, without enrichment."""
+
+import hashlib
+import hmac
+import json
+from dataclasses import dataclass
+from typing import TypedDict
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models import Issue, Series
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    IssueIdentityEvent,
+    SeriesExternalIdentity,
+    SeriesIdentityEvent,
+)
+from pullbox.providers.metadata.locg import CatalogPreviewError, LocgDiscovery, SeriesHit
+from pullbox.schemas.issue_metadata_links import IssueLinkCurrent, IssueLinksRead
+from pullbox.schemas.series_metadata_links import SeriesLinksRead
+from pullbox.services.issue_metadata_links import read_issue_links
+from pullbox.services.locg_series_add import locg_confirmation
+from pullbox.services.metadata_identity_review import (
+    confirm_locg_issue_selection,
+    confirm_locg_series_selection,
+)
+from pullbox.services.metadata_writer_identity import metadata_write_scope
+from pullbox.services.series_metadata_links import read_series_links
+
+
+async def available_series(session: AsyncSession, local_id: int) -> SeriesLinksRead:
+    links = await read_series_links(session, local_id, gcd_api_enabled=False, locg_enabled=True)
+    if not any(source.source == "locg" for source in links.sources):
+        raise CatalogPreviewError("This series cannot take a new LOCG link. Reload the series.")
+    return links
+
+
+async def linked_parent(
+    session: AsyncSession, local_id: int, parent_id: str
+) -> tuple[IssueLinksRead, SeriesHit, int]:
+    links = await read_issue_links(session, local_id, gcd_api_enabled=False, locg_enabled=True)
+    if not any(
+        source.source == "locg" and source.series_external_id == parent_id
+        for source in links.sources
+    ):
+        raise CatalogPreviewError("Check the verified LOCG series link and reopen this issue.")
+    parent_revision = await session.scalar(
+        select(SeriesExternalIdentity.revision).where(
+            SeriesExternalIdentity.series_id == links.current.series_id,
+            SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+            SeriesExternalIdentity.external_id == parent_id,
+            SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+        )
+    )
+    if parent_revision is None:
+        raise CatalogPreviewError("Link the series to LOCG before browsing its issues.")
+    return links, SeriesHit(id=int(parent_id), title=links.current.series_title), parent_revision
+
+
+def series_result(hit: SeriesHit) -> dict[str, object]:
+    return dict(
+        source="locg",
+        identity_namespace="locg",
+        external_id=str(hit.id),
+        title=hit.title,
+        year_start=hit.year,
+        publisher=hit.publisher,
+        issue_count=hit.issue_count,
+    )
+
+
+def issue_designation(current: IssueLinkCurrent) -> str:
+    try:
+        return normalize_issue_number_text(current.issue_number_text)
+    except ValueError as exc:
+        raise CatalogPreviewError(
+            "This issue does not have a supported LOCG issue number."
+        ) from exc
+
+
+def issue_result(
+    reader: LocgDiscovery, parent: SeriesHit, current: IssueLinkCurrent
+) -> tuple[dict[str, object] | None, str]:
+    number = issue_designation(current)
+    hit, revision = reader.link_issue(parent, number)
+    if not hit:
+        return None, revision
+    return dict(
+        source="locg",
+        identity_namespace="locg",
+        external_id=str(hit.id),
+        title=hit.title,
+        year=hit.year,
+        issue_number_text=number,
+    ), revision
+
+
+class Decision(TypedDict):
+    owner_local_id: int | None
+    external_id: str
+    fingerprint: str
+
+
+class LinkPreview(TypedDict):
+    current: dict[str, object]
+    candidate: dict[str, object]
+    review: Decision
+
+
+@dataclass(frozen=True)
+class LinkChoice:
+    local_id: int
+    user_id: int
+    external_id: str
+    query: str | None = None
+    parent_id: str | None = None
+
+    async def review(self, session: AsyncSession, reader: LocgDiscovery) -> LinkPreview:
+        parent_revision = None
+        if self.parent_id:
+            issue, parent, parent_revision = await linked_parent(
+                session, self.local_id, self.parent_id
+            )
+            result, revision = issue_result(reader, parent, issue.current)
+            if not result or result["external_id"] != self.external_id:
+                raise CatalogPreviewError("Browse LOCG again to review the exact numbered issue.")
+            current = issue.current.model_dump(mode="json")
+            claims = issue.identities
+            owner_query = select(IssueExternalIdentity.issue_id).where(
+                IssueExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+                IssueExternalIdentity.external_id == self.external_id,
+            )
+            event_query = (
+                select(IssueIdentityEvent.verification_state)
+                .where(
+                    IssueIdentityEvent.issue_id == self.local_id,
+                    IssueIdentityEvent.identity_namespace == IdentityNamespace.LOCG,
+                    IssueIdentityEvent.external_id == self.external_id,
+                )
+                .order_by(IssueIdentityEvent.id.desc())
+            )
+        else:
+            series = await available_series(session, self.local_id)
+            hit, revision = reader.link_series(self.query or "", int(self.external_id))
+            result = series_result(hit)
+            current = series.current.model_dump(mode="json")
+            claims = series.identities
+            owner_query = select(SeriesExternalIdentity.series_id).where(
+                SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+                SeriesExternalIdentity.external_id == self.external_id,
+            )
+            event_query = (
+                select(SeriesIdentityEvent.verification_state)
+                .where(
+                    SeriesIdentityEvent.series_id == self.local_id,
+                    SeriesIdentityEvent.identity_namespace == IdentityNamespace.LOCG,
+                    SeriesIdentityEvent.external_id == self.external_id,
+                )
+                .order_by(SeriesIdentityEvent.id.desc())
+            )
+        owner = await session.scalar(owner_query)
+        last = await session.scalar(event_query.limit(1))
+        if last in {IdentityVerificationState.REJECTED, IdentityVerificationState.CONFLICTED}:
+            raise CatalogPreviewError(
+                "This LOCG match was rejected or disputed. Review its identity before linking."
+            )
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                [
+                    self.local_id,
+                    self.user_id,
+                    self.parent_id,
+                    parent_revision,
+                    revision,
+                    current,
+                    # Counts can arrive while the operator is comparing identities.
+                    {k: v for k, v in result.items() if k != "issue_count"},
+                    owner,
+                    [claim.model_dump(mode="json") for claim in claims],
+                    last,
+                ],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        return LinkPreview(
+            current=current,
+            candidate=result,
+            review=Decision(
+                owner_local_id=owner, external_id=self.external_id, fingerprint=fingerprint
+            ),
+        )
+
+    async def confirm(self, session: AsyncSession, reader: LocgDiscovery, fingerprint: str) -> None:
+        async with metadata_write_scope(session):
+            # Lock parent before child; no provider I/O inside this transaction.
+            parent = None
+            series_id = self.local_id
+            if self.parent_id:
+                found = await session.scalar(
+                    select(Issue.series_id).where(Issue.id == self.local_id)
+                )
+                if found is None:
+                    raise CatalogPreviewError("This issue is no longer available.")
+                series_id = found
+                parent = ExternalIdentityRef(
+                    IdentityNamespace.LOCG, MetadataEntityKind.SERIES, self.parent_id
+                )
+            await session.scalar(select(Series.id).where(Series.id == series_id).with_for_update())
+            if parent:
+                await session.scalar(
+                    select(Issue.id).where(Issue.id == self.local_id).with_for_update()
+                )
+            data = await self.review(session, reader)
+            review = data["review"]
+            if review["owner_local_id"] is not None or not hmac.compare_digest(
+                review["fingerprint"], fingerprint
+            ):
+                raise CatalogPreviewError(
+                    "The match changed or is already linked. Review the LOCG result again."
+                )
+            request = locg_confirmation(
+                self.user_id, fingerprint, self.local_id, int(self.external_id), parent
+            )
+            if parent:
+                await confirm_locg_issue_selection(session, request)
+            else:
+                await confirm_locg_series_selection(session, request)

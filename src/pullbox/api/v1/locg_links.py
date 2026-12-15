@@ -1,0 +1,171 @@
+"""Opt-in operator linking, separate from normal provider refresh and automation."""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Path, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from pullbox.api.deps import DbSession, InteractiveOperatorUser
+from pullbox.core.exceptions import ValidationError
+from pullbox.providers.metadata.locg import CatalogPreviewError, LocgDiscovery, LocgPausedError
+from pullbox.services.locg_links import (
+    LinkChoice,
+    available_series,
+    issue_designation,
+    issue_result,
+    linked_parent,
+    series_result,
+)
+
+router = APIRouter(tags=["metadata"])
+LocalId = Annotated[int, Path(gt=0, lt=2**63)]
+ProviderId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
+Title = Annotated[str, Field(min_length=2, max_length=120)]
+Kind = Literal["series", "issues"]
+
+
+class Search(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    query: Title
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class Browse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    parent_id: ProviderId
+    page: int = Field(default=1, ge=1, le=10000)
+
+
+class DetailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    parent_id: ProviderId
+    external_id: ProviderId
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    external_id: ProviderId
+    query: Title | None = None
+    parent_id: ProviderId | None = None
+
+    def choice(self, kind: Kind, local_id: int, user_id: int) -> LinkChoice:
+        if (kind == "issues") != bool(self.parent_id) or (kind == "series") != bool(self.query):
+            raise HTTPException(422, "Select a result for this library record.")
+        return LinkChoice(local_id, user_id, self.external_id, self.query, self.parent_id)
+
+
+class Confirmation(Selection):
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def get_discovery(request: Request) -> LocgDiscovery | None:
+    reader = getattr(request.app.state, "locg_discovery", None)
+    return reader if isinstance(reader, LocgDiscovery) else None
+
+
+def discovery(request: Request) -> LocgDiscovery:
+    reader = get_discovery(request)
+    if reader is None:
+        raise HTTPException(404, "LOCG discovery is not enabled.")
+    return reader
+
+
+@router.post("/series/{local_id}/metadata-links/locg/search")
+async def search(
+    request: Request,
+    local_id: LocalId,
+    body: Search,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+) -> dict[str, object]:
+    reader = discovery(request)
+    try:
+        await available_series(session, local_id)
+    except CatalogPreviewError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await session.rollback()
+    found = await reader.search(body.query, cached_only=bool(body.offset), series_only=True)
+    if not found.groups and found.notice:
+        raise HTTPException(409, found.notice)
+    end = body.offset + 10
+    return dict(
+        count_ticket=found.count_ticket,
+        results=[series_result(group.series) for group in found.groups[body.offset : end]],
+        outcome=dict(source="locg", next_offset=end if end < len(found.groups) else None),
+    )
+
+
+@router.post("/issues/{local_id}/metadata-links/locg/candidates")
+async def candidates(
+    request: Request,
+    local_id: LocalId,
+    body: Browse,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+) -> dict[str, object]:
+    reader = discovery(request)
+    try:
+        issue, parent, _ = await linked_parent(session, local_id, body.parent_id)
+        await session.rollback()
+        next_page = await reader.linked_catalog(parent, body.page)
+        if next_page is not None:
+            return dict(next_page=next_page, results=[])
+        candidate, _ = issue_result(reader, parent, issue.current)
+        return dict(next_page=None, results=[candidate] if candidate else [])
+    except LocgPausedError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except (CatalogPreviewError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/issues/{local_id}/metadata-links/locg/details")
+async def issue_details(
+    request: Request,
+    local_id: LocalId,
+    body: DetailRequest,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+) -> dict[str, object]:
+    reader = discovery(request)
+    try:
+        issue, parent, _ = await linked_parent(session, local_id, body.parent_id)
+        number = issue_designation(issue.current)
+        await session.rollback()
+        details = await reader.linked_details(parent, number, body.external_id)
+        return details.model_dump(exclude_none=True) if details else {}
+    except (CatalogPreviewError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/{kind}/{local_id}/metadata-links/locg/preview")
+async def preview(
+    request: Request,
+    kind: Kind,
+    local_id: LocalId,
+    body: Selection,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+) -> dict[str, object]:
+    reader = discovery(request)
+    try:
+        return dict(await body.choice(kind, local_id, user.id).review(session, reader))
+    except (CatalogPreviewError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/{kind}/{local_id}/metadata-links/locg/confirm")
+async def confirm(
+    request: Request,
+    kind: Kind,
+    local_id: LocalId,
+    body: Confirmation,
+    session: DbSession,
+    user: InteractiveOperatorUser,
+) -> dict[str, str]:
+    reader = discovery(request)
+    try:
+        await body.choice(kind, local_id, user.id).confirm(session, reader, body.fingerprint)
+        await session.commit()
+        return {"source": "locg", "external_id": body.external_id}
+    except (CatalogPreviewError, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from exc

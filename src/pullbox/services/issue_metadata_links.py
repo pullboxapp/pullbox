@@ -181,7 +181,7 @@ async def _registry(session: AsyncSession, *, gcd_api_enabled: bool) -> Metadata
 
 
 async def read_issue_links(
-    session: AsyncSession, issue_id: int, *, gcd_api_enabled: bool
+    session: AsyncSession, issue_id: int, *, gcd_api_enabled: bool, locg_enabled: bool = False
 ) -> IssueLinksRead:
     state = await _state(session, issue_id)
     issue = state.issues[0]
@@ -229,7 +229,21 @@ async def read_issue_links(
             if item.source.identity_namespace in parents
             and item.source.identity_namespace not in owned
             and SourceCapability.ISSUE_LIST in item.capabilities
-        ],
+        ]
+        + (
+            [
+                IssueLinkSource(
+                    source="locg",
+                    label="LOCG (experimental)",
+                    series_external_id=parents[IdentityNamespace.LOCG].external_id,
+                )
+            ]
+            if locg_enabled
+            and not syncing
+            and IdentityNamespace.LOCG in parents
+            and IdentityNamespace.LOCG not in owned
+            else []
+        ),
         origins=list(snapshot.origins),
         syncing=syncing,
         can_refresh=not syncing

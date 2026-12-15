@@ -102,8 +102,23 @@ async def _current(session: AsyncSession, series_id: int) -> SeriesLinkCurrent:
     )
 
 
+async def _supports_locg_series(session: AsyncSession, series_id: int) -> bool:
+    # Standalone editions own publication IDs, never the regular series' identity.
+    from pullbox.models.series import SeriesType
+
+    kind = await session.scalar(select(Series.series_type).where(Series.id == series_id))
+    return kind not in {
+        SeriesType.ANNUAL,
+        SeriesType.TPB,
+        SeriesType.HARDCOVER,
+        SeriesType.OMNIBUS,
+        SeriesType.COMPENDIUM,
+        SeriesType.DELUXE,
+    }
+
+
 async def read_series_links(
-    session: AsyncSession, series_id: int, *, gcd_api_enabled: bool
+    session: AsyncSession, series_id: int, *, gcd_api_enabled: bool, locg_enabled: bool = False
 ) -> SeriesLinksRead:
     current = await _current(session, series_id)
     identities = [
@@ -132,7 +147,14 @@ async def read_series_links(
             and item.availability is None
             and item.source.identity_namespace not in owned
             and SourceCapability.SERIES_SEARCH in item.capabilities
-        ],
+        ]
+        + (
+            [SeriesLinkSource(source="locg", label="LOCG (experimental)")]
+            if locg_enabled
+            and IdentityNamespace.LOCG not in owned
+            and await _supports_locg_series(session, series_id)
+            else []
+        ),
     )
 
 

@@ -1,6 +1,6 @@
 {% from "components/provider_link_dialog.html" import picker_fields %}
 <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
-<p class="text-sm text-pb-text-sec" role="status" x-show="busy" x-text="linking ? 'Linking the series and checking existing issues...' : 'Loading provider metadata...'"></p>
+<p class="text-sm text-pb-text-sec" role="status" x-show="busy" x-text="linking && source === 'locg' ? 'Linking the LOCG series...' : linking ? 'Linking the series and checking existing issues...' : 'Loading provider metadata...'"></p>
 <div x-show="!candidate" class="space-y-4">
   {% if series_link_offer %}
   <p x-show="!loading && !sources.length" role="status">No eligible provider is available to link. Cancel to return to this item.</p>
@@ -55,7 +55,7 @@
     <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.candidate.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
   </div>
   {% include "partials/metadata_additional_links.html" %}
-  <p class="text-sm text-pb-text-sec">Check the title, publisher and years. Linking does not combine their issue lists. Pullbox will check existing issues and link only verified matches. A matching number alone is not enough. Missing fields can be filled for the series and those matches without changing files.</p>
+  <p class="text-sm text-pb-text-sec" x-show="source !== 'locg'">Check the title, publisher and years. Linking does not combine their issue lists. Pullbox will check existing issues and link only verified matches. A matching number alone is not enough. Missing fields can be filled for the series and those matches without changing files.</p>
   <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
   <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>
 </div>

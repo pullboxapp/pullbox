@@ -4,11 +4,12 @@ import hashlib
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from sqlalchemy import JSON, Text, cast, select, type_coerce
 from sqlalchemy.exc import IntegrityError
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
+from pullbox.api.v1 import locg_links
 from pullbox.core.exceptions import ValidationError
 from pullbox.models.operation_progress import OperationProgress, OperationProgressType
 from pullbox.schemas.issue_file_metadata import (
@@ -62,11 +63,18 @@ LocalId = Annotated[int, Path(gt=0, lt=2**63)]
 
 @router.get("/{issue_id}/metadata-links", response_model=IssueLinksRead)
 async def links(
-    issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+    request: Request,
+    issue_id: LocalId,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
 ) -> IssueLinksRead:
     try:
         return await read_issue_links(
-            session, issue_id, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            issue_id,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            locg_enabled=locg_links.get_discovery(request) is not None,
         )
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc

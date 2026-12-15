@@ -733,3 +733,96 @@ async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypa
     assert await source.search("BOOK", cached_only=True) == cached
     assert cached.groups[0].editions[0][1] == "Annual"
     assert fetch.await_count == 60
+
+
+def detail_html():
+    return """
+    <link rel="canonical" href="https://leagueofcomicgeeks.com/comic/321/book-1">
+    <div class="series-meta"><a href="/comics/series/42/book">Book</a></div>
+    <h1>Book #1</h1><div class="release-date">Mar 11th, 2026</div>
+    <div class="font-italic">Comic &middot; 28 pages &middot; $4.99 &middot; Card Stock</div>"""
+
+
+async def test_detail_reuses_catalog_identity_and_pacing(transport, proxy, monkeypatch):
+    from selectolax.parser import HTMLParser
+
+    from pullbox.providers.metadata.locg_reader import _publication
+
+    factory, get = transport
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    reader = LocgPreviewReader()
+    get.side_effect = response(titles())
+    await reader.series("Book")
+    row = _publication(
+        HTMLParser(
+            '<li data-comic="321"><div class="title">'
+            '<a href="/comic/321/book-1">Book #1</a></div></li>'
+        ).css_first("li")
+    )
+
+    async def detail(url, content_callback, **kwargs):
+        assert url == "https://leagueofcomicgeeks.com/comic/321/book-1"
+        content_callback(detail_html().encode())
+        return SimpleNamespace(status_code=200, headers={"content-type": "text/html"})
+
+    get.side_effect = detail
+    info = await reader.issue_details(42, row)
+    assert (info.page_count, info.release_date, info.price) == (28, "2026-03-11", "$4.99")
+    assert get.await_count == 2
+    assert 7 < wait.await_args.args[0] <= 7.5
+    assert factory.call_args.kwargs["proxy_auth"] == proxy.auth
+    assert not factory.call_args.kwargs["allow_redirects"]
+    assert not factory.call_args.kwargs["retry"]
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("/comic/321/", "/comic/322/"),
+        ("/comic/321/book-1", "/comic/321/book-1?variant=322"),
+        ("/comics/series/42/", "/comics/series/77/"),
+        ("Book #1", "Book #1A"),
+        ("https://leagueofcomicgeeks.com", "https://elsewhere.test"),
+    ],
+)
+def test_detail_rejects_another_edition_or_parent(before, after):
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata.locg import Publication
+    from pullbox.providers.metadata.locg_reader import _parse_detail
+
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    assert _parse_detail(detail_html().replace(before, after).encode(), 42, row) is None
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+async def test_detail_denial_stops_the_shared_reader(transport, status):
+    from pullbox.providers.metadata.locg import CatalogPreviewError, LocgPausedError, Publication
+
+    _, get = transport
+    reader = LocgPreviewReader()
+    get.side_effect = response({}, status)
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    with pytest.raises((CatalogPreviewError, LocgPausedError)):
+        await reader.issue_details(42, row)
+    with pytest.raises((CatalogPreviewError, LocgPausedError)):
+        await reader.series("Another title")
+    get.assert_awaited_once()
+
+
+async def test_untrusted_or_variant_slug_never_fetched(transport):
+    from selectolax.parser import HTMLParser
+
+    from pullbox.providers.metadata.locg_reader import _publication
+
+    _, get = transport
+    reader = LocgPreviewReader()
+    for url in ("/comic/321/..", "/comic/321/b%2Fook", "/comic/321/book?variant=322"):
+        key = 322 if "variant" in url else 321
+        row = _publication(
+            HTMLParser(
+                f'<li data-comic="{key}"><div class="title"><a href="{url}">Book #1</a></div></li>'
+            ).css_first("li")
+        )
+        assert await reader.issue_details(42, row) is None
+    get.assert_not_awaited()

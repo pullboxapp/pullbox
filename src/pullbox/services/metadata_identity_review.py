@@ -535,6 +535,32 @@ async def confirm_locg_series_selection(
         or request.evidence.claim.evidence_kind is not IdentityEvidenceKind.USER_SELECTION
     ):
         raise ValueError("Discovery links require an explicit LOCG series selection")
+    return await _confirm_locg_selection(session, request)
+
+
+async def confirm_locg_issue_selection(
+    session: AsyncSession, request: IdentityEventRequest
+) -> IdentityAttachmentReceipt:
+    """Only an explicitly chosen issue under a verified LOCG parent may be linked."""
+    identity = request.evidence.claim.identity
+    parent = request.evidence.parent_identity
+    if (
+        identity.namespace is not IdentityNamespace.LOCG
+        or identity.entity_kind is not MetadataEntityKind.ISSUE
+        or parent is None
+        or parent.namespace is not IdentityNamespace.LOCG
+        or parent.entity_kind is not MetadataEntityKind.SERIES
+        or request.action is not Action.CONFIRM
+        or request.actor is not IdentityEventActor.USER
+        or request.evidence.claim.evidence_kind is not IdentityEvidenceKind.USER_SELECTION
+    ):
+        raise ValueError("Discovery links require an explicit LOCG issue selection")
+    return await _confirm_locg_selection(session, request)
+
+
+async def _confirm_locg_selection(
+    session: AsyncSession, request: IdentityEventRequest
+) -> IdentityAttachmentReceipt:
     await _begin_write(session)
     try:
         async with session.begin_nested():

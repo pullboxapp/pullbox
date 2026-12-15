@@ -1,11 +1,12 @@
-"""Opt-in, proxy-only LOCG Add Series preview. Never follow links from a result."""
+"""Opt-in, proxy-only LOCG discovery and exact issue details. Never follow arbitrary URLs."""
 
 import asyncio
 import json
 import re
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from importlib import import_module
 from typing import Any
@@ -20,6 +21,7 @@ from pullbox.providers.metadata.locg import (
     SEARCH_ROW_LIMIT,
     CatalogPage,
     CatalogPreviewError,
+    IssueDetails,
     LocgDiscovery,
     LocgPausedError,
     Publication,
@@ -45,7 +47,7 @@ def build_preview(*, browser_profile: bool) -> LocgDiscovery:
     return LocgDiscovery(LocgPreviewReader(browser_profile=browser_profile))
 
 
-def _title(node: Any, path: str) -> tuple[str, int, str]:
+def _title(node: Any, path: str) -> tuple[str, int, str, str | None]:
     anchor = node.css_first(".title a[href]")
     if anchor is None:
         raise ValueError
@@ -59,7 +61,9 @@ def _title(node: Any, path: str) -> tuple[str, int, str]:
     match = re.fullmatch(rf"/{path}/([1-9][0-9]*)(?:/[^/]*)?/?", url.path)
     if not match:
         raise ValueError
-    return " ".join(anchor.text().split()), int(match[1]), url.query
+    slug = url.path.removeprefix(f"/{path}/{match[1]}/").rstrip("/")
+    safe_slug = slug if re.fullmatch(r"[A-Za-z0-9_-]{1,200}", slug) else None
+    return " ".join(anchor.text().split()), int(match[1]), url.query, safe_slug
 
 
 def _cover_id(node: Any) -> int | None:
@@ -72,7 +76,7 @@ def _cover_id(node: Any) -> int | None:
 
 
 def _series(node: Any, *, standard: bool = False) -> SeriesHit:
-    title, key, _ = _title(node, "comics/series")
+    title, key, _, _ = _title(node, "comics/series")
     meta = [span.text().strip() for span in node.css(".copy-really-small span")]
     year = re.search(r"\b[0-9]{4}\b", " ".join(meta[1:]))
     counts = node.css(".count-issues") if standard else []
@@ -88,7 +92,7 @@ def _series(node: Any, *, standard: bool = False) -> SeriesHit:
 
 
 def _publication(node: Any) -> Publication:
-    title, base, query = _title(node, "comic")
+    title, base, query, slug = _title(node, "comic")
     variants = parse_qs(query, keep_blank_values=True, max_num_fields=8).get("variant")
     parent = node.attributes.get("data-parent")
     key = node.attributes["data-comic"]
@@ -113,6 +117,7 @@ def _publication(node: Any) -> Publication:
         id=int(key),
         title=title,
         variant_of=base if is_variant else None,
+        slug=slug if not is_variant and not variants else None,
         year=year,
         cover_id=cover if not is_variant and cover == base else None,
     )
@@ -219,6 +224,58 @@ def _parse(
     )
 
 
+def _detail_date(value: str) -> str | None:
+    value = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", value, flags=re.I)
+    for pattern in ("%b %d, %Y", "%B %d, %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value, pattern).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> IssueDetails | None:
+    tree = import_module("selectolax.parser").HTMLParser(bytes(raw))
+    headings = tree.css("h1")
+    if (
+        len(headings) != 1
+        or " ".join(headings[0].text().split()).casefold() != row.title.casefold()
+    ):
+        return None
+    # Check the selected publication and its series, not links to related comics.
+    for link in tree.css('link[rel="canonical"], meta[property="og:url"]'):
+        url = link.attributes.get("href") or link.attributes.get("content") or ""
+        if not re.fullmatch(
+            rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comic/{row.id}(?:/[\w-]+)?/?", url
+        ):
+            return None
+    parents = tree.css(
+        '.series-meta a[href*="/comics/series/"], .header-intro a[href*="/comics/series/"]'
+    )
+    if not parents or any(
+        not re.fullmatch(
+            rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comics/series/{parent_id}(?:/[\w-]+)?/?",
+            link.attributes["href"],
+        )
+        for link in parents
+    ):
+        return None
+
+    pages = None
+    price = None
+    line = tree.css_first(".font-italic")
+    if line:
+        for part in line.text().split("\N{MIDDLE DOT}"):
+            part = part.strip()
+            if count := re.fullmatch(r"([1-9][0-9]{0,4})\s+pages?", part, flags=re.I):
+                pages = int(count[1])
+            elif re.fullmatch(r"\$[0-9]{1,5}(?:\.[0-9]{2})?", part):
+                price = part
+    stamp = tree.css_first(".release-date")
+    released = _detail_date(" ".join(stamp.text().split())) if stamp else None
+    return IssueDetails(page_count=pages, release_date=released, price=price)
+
+
 async def _fetch(
     query: str,
     series_id: int | None,
@@ -228,10 +285,6 @@ async def _fetch(
     *,
     standard: bool = False,
 ) -> bytearray:
-    curl = import_module("curl_cffi")
-    requests = import_module("curl_cffi.requests")
-    scheme, host, port = proxy.endpoint
-    route = httpx.URL(scheme="socks5h" if scheme == "socks5" else scheme, host=host, port=port)
     formats = (1,) if standard else range(1, 7) if series_id is None else (3, 4, 6)
     params = (
         [
@@ -259,6 +312,20 @@ async def _fetch(
             *(("format[]", str(i)) for i in formats),
         ]
     )
+    return await _download(proxy, browser_profile, params=params)
+
+
+async def _download(
+    proxy: ProxySettings,
+    browser_profile: bool,
+    *,
+    params: list[tuple[str, str]] | None = None,
+    publication: Publication | None = None,
+) -> bytearray:
+    curl = import_module("curl_cffi")
+    requests = import_module("curl_cffi.requests")
+    scheme, host, port = proxy.endpoint
+    route = httpx.URL(scheme="socks5h" if scheme == "socks5" else scheme, host=host, port=port)
     buf = bytearray()
 
     def receive(chunk: bytes) -> int:
@@ -278,16 +345,25 @@ async def _fetch(
         timeout=20,
         impersonate="chrome" if browser_profile else None,
     ) as client:
-        response = await client.get(
-            _ORIGIN + "/comic/get_comics",
-            params=params,
-            content_callback=receive,
-            headers={
-                "Accept": "application/json, text/javascript, */*; q=0.01",
-                "X-Requested-With": "XMLHttpRequest",
-                "Referer": _ORIGIN + "/",
-            },
-        )
+        if publication is not None:
+            response = await client.get(
+                f"{_ORIGIN}/comic/{publication.id}/{publication.slug}",
+                content_callback=receive,
+                headers={"Accept": "text/html"},
+            )
+            if response.status_code in (404, 410):
+                return bytearray()
+        else:
+            response = await client.get(
+                _ORIGIN + "/comic/get_comics",
+                params=params,
+                content_callback=receive,
+                headers={
+                    "Accept": "application/json, text/javascript, */*; q=0.01",
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": _ORIGIN + "/",
+                },
+            )
         if response.status_code == 429 or 500 <= response.status_code < 600:
             minimum = _THROTTLE_SECONDS if response.status_code == 429 else _OUTAGE_SECONDS
             requested = retry_after_seconds(response.headers.get("Retry-After"), default=minimum)
@@ -370,6 +446,15 @@ class LocgPreviewReader:
         assert isinstance(page, CatalogPage)
         return page
 
+    async def issue_details(self, series_id: int, row: Publication) -> IssueDetails | None:
+        if not row.slug or row.variant_of or row.format_label:
+            return None
+        async with self._paced() as proxy:
+            raw = await _download(proxy, self._browser_profile, publication=row)
+            if not raw:
+                return None
+            return _parse_detail(raw, series_id, row)
+
     async def _read(
         self,
         query: str,
@@ -378,6 +463,14 @@ class LocgPreviewReader:
         *,
         standard: bool = False,
     ) -> SeriesPage | PublicationPage | CatalogPage:
+        async with self._paced() as proxy:
+            raw = await _fetch(
+                query, series_id, proxy, self._browser_profile, offset, standard=standard
+            )
+            return _parse(raw, series_id, offset, standard=standard)
+
+    @asynccontextmanager
+    async def _paced(self) -> AsyncIterator[ProxySettings]:
         async with self._lock:
             if self._stopped:
                 raise CatalogPreviewError("Live LOCG lookups stopped after an unverified response.")
@@ -394,10 +487,7 @@ class LocgPreviewReader:
             # Charge every attempt, including failed and cancelled network requests.
             self._attempts.append(self._clock())
             try:
-                raw = await _fetch(
-                    query, series_id, proxy, self._browser_profile, offset, standard=standard
-                )
-                return _parse(raw, series_id, offset, standard=standard)
+                yield proxy
             except LocgPausedError as exc:
                 self._paused_until = self._clock() + exc.seconds
                 raise

@@ -40,8 +40,18 @@ class SeriesHit(_Row):
     issue_count: int | None = Field(default=None, gt=0, le=10000, exclude=True)
 
 
+class IssueDetails(BaseModel):
+    """Optional publisher information for display, not evidence of a match."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    page_count: int | None = Field(default=None, gt=0, le=100000)
+    release_date: str | None = None
+    price: str | None = None
+
+
 class Publication(_Row):
     variant_of: _Id | None = None
+    slug: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,200}$", exclude=True)
 
     @property
     def catalog_kind(self) -> str:
@@ -187,6 +197,7 @@ class _Catalog:
     total: int | None = None
     failure: str = ""
     reviewed_count: int | None = None
+    details: dict[int, IssueDetails | None] = field(default_factory=dict)
 
     def append(self, page: CatalogPage, series_id: int) -> None:
         total = self.total if self.total is not None else page.total
@@ -297,6 +308,8 @@ class LocgReader(Protocol):
     async def series(self, query: str) -> SeriesPage: ...
 
     async def standard_series(self, query: str) -> SeriesPage: ...
+
+    async def issue_details(self, series_id: int, row: Publication) -> IssueDetails | None: ...
 
     async def thumbnail(self, cover_id: int) -> bytes | None: ...
 
@@ -550,39 +563,92 @@ class LocgDiscovery:
             )
             if series is None:
                 raise CatalogPreviewError("Search again before previewing this series.")
-            current = self._catalogs.get(series_id)
-            if current is None or self._clock() >= current.expires:
-                if page != 1:
-                    raise CatalogPreviewError("Reopen the preview to start with the first page.")
-                current = _Catalog(self._clock() + 1800)
-                self._catalogs[series_id] = current
-                if len(self._catalogs) > 8:
-                    self._catalogs.popitem(last=False)
-            self._catalogs.move_to_end(series_id)
-            if page < 1 or page > len(current.pages) + 1:
-                raise CatalogPreviewError("Select the next available page.")
-            if page > len(current.pages):
-                if not current.more:
-                    raise CatalogPreviewError("There are no more pages for this series.")
-                if not current.failure:
-                    try:
-                        chunk = await self._reader.catalog(series_id, len(current.ids))
-                        current.append(chunk, series_id)
-                    except LocgPausedError:
-                        raise
-                    except CatalogPreviewError as exc:
-                        current.failure = str(exc)
-                    except (ValueError, RuntimeError, OSError):
-                        current.failure = "LOCG could not verify this page. No issues were added."
-                if current.failure:
-                    raise CatalogPreviewError(current.failure)
-            return current.preview(series, page)
+            return await self._catalog_page(series, page)
+
+    async def linked_catalog(self, parent: SeriesHit, page: int) -> int | None:
+        """Check one page, skipping all cached display pages for this verified parent."""
+        async with self._lock:
+            await self._catalog_page(parent, page)
+            current = self._catalogs[parent.id]
+            return len(current.pages) + 1 if current.more else None
+
+    def link_series(self, query: str, series_id: int) -> tuple[SeriesHit, str]:
+        entry = self._current(" ".join(query.split()).casefold())
+        if entry:
+            for group in self._result(entry).groups:
+                if group.series.id == series_id:
+                    return group.series, entry.generation
+        raise CatalogPreviewError("Search LOCG again before reviewing this series.")
+
+    def link_issue(self, parent: SeriesHit, number: str) -> tuple[Publication | None, str]:
+        current = self._catalogs.get(parent.id)
+        if current is None or self._clock() >= current.expires:
+            raise CatalogPreviewError("Browse the linked LOCG series again.")
+        # Match only the complete catalog validated by Add Series, never a variant
+        # or an issue from a partial page with a possible duplicate still unseen.
+        selection = current.selection(parent)
+        match = next((issue for issue in selection.issues if issue.text == number), None)
+        if not match:
+            return None, selection.revision
+        return next(
+            row for page in current.pages for row in page if row.id == match.id
+        ), selection.revision
+
+    async def linked_details(
+        self, parent: SeriesHit, number: str, expected_id: str
+    ) -> IssueDetails | None:
+        """Only a unique match in the complete cached parent can spend a detail request."""
+        async with self._lock:
+            hit, _ = self.link_issue(parent, number)
+            if hit is None or str(hit.id) != expected_id:
+                raise CatalogPreviewError("Browse LOCG again to review the exact numbered issue.")
+            catalog = self._catalogs[parent.id]
+            if not hit.slug:
+                return None
+            if hit.id not in catalog.details:
+                try:
+                    catalog.details[hit.id] = await self._reader.issue_details(parent.id, hit)
+                except (OSError, ValueError, RuntimeError):
+                    # A missing detail is not a failed match. Don't retry on every click.
+                    catalog.details[hit.id] = None
+            return catalog.details[hit.id]
+
+    async def _catalog_page(self, series: SeriesHit, page: int) -> CatalogPreview:
+        series_id = series.id
+        current = self._catalogs.get(series_id)
+        if current is None or self._clock() >= current.expires:
+            if page != 1:
+                raise CatalogPreviewError("Reopen the preview to start with the first page.")
+            current = _Catalog(self._clock() + 1800)
+            self._catalogs[series_id] = current
+            if len(self._catalogs) > 8:
+                self._catalogs.popitem(last=False)
+        self._catalogs.move_to_end(series_id)
+        if page < 1 or page > len(current.pages) + 1:
+            raise CatalogPreviewError("Select the next available page.")
+        if page > len(current.pages):
+            if not current.more:
+                raise CatalogPreviewError("There are no more pages for this series.")
+            if not current.failure:
+                try:
+                    chunk = await self._reader.catalog(series_id, len(current.ids))
+                    current.append(chunk, series_id)
+                except LocgPausedError:
+                    raise
+                except CatalogPreviewError as exc:
+                    current.failure = str(exc)
+                except (ValueError, RuntimeError, OSError):
+                    current.failure = "LOCG could not verify this page. No issues were added."
+            if current.failure:
+                raise CatalogPreviewError(current.failure)
+        return current.preview(series, page)
 
     async def search(
         self,
         query: str,
         *,
         cached_only: bool = False,
+        series_only: bool = False,
         selected: int | None = None,
         year: int | None = None,
     ) -> Discovery:
@@ -594,7 +660,7 @@ class LocgDiscovery:
             entry = self._current(key)
             if entry is None:
                 return Discovery(notice="No cached LOCG results. Press Enter to search LOCG.")
-            return self._result(entry)
+            return self._result(entry, allow_counts=series_only)
 
         async with self._lock:
             entry = self._current(key)
@@ -615,6 +681,8 @@ class LocgDiscovery:
                 if len(self._cache) >= 32:
                     self._cache.popitem(last=False)
                 self._cache[key] = entry
+            if series_only:
+                return self._result(entry, allow_counts=True)
             target = selected if selected is not None else entry.target(year)
             if target is not None and target not in entry.editions and target not in entry.failed:
                 try:
