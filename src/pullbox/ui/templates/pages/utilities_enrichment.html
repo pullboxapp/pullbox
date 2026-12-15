@@ -11,9 +11,11 @@
 
 {% block content %}
 {% set url = "/utilities/enrich-metadata" %}
+{% set collection = by_publisher or whole_library %}
 {% set unfiltered = url ~ "?q=" ~ (query|urlencode) ~ ("&groups=" ~ fields.value if fields.value != "all" else "") %}
 {% if catalog.value != "all" %}{% set unfiltered = unfiltered ~ "&catalog=" ~ catalog.value %}{% endif %}
 {% if by_publisher %}{% set unfiltered = unfiltered ~ "&by=publisher" %}{% endif %}
+{% if whole_library %}{% set unfiltered = unfiltered ~ "&by=library" %}{% endif %}
 {% set scope_url = unfiltered ~ "&series_id=" ~ series_id if series_id else unfiltered %}
 {% set search = unfiltered ~ "&owned_only=true" if owned_only else unfiltered %}
 {% set selected = search ~ "&series_id=" ~ series_id if series_id else search %}
@@ -116,10 +118,12 @@
     <nav aria-label="Search by" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
          hx-swap="outerHTML" hx-sync="#enrichment:drop" x-effect="syncLinks($el)" :inert="!ready">
       {{ workspace_tabs("enrichment-search-by", [
-        {"label": "Series", "href": url ~ ("?owned_only=true" if owned_only else ""), "active": not by_publisher, "base_class": "chip-btn chip-btn-sm"},
-        {"label": "Publishers", "href": url ~ "?by=publisher" ~ ("&owned_only=true" if owned_only else ""), "active": by_publisher, "base_class": "chip-btn chip-btn-sm"}
+        {"label": "Series", "href": url ~ ("?owned_only=true" if owned_only else ""), "active": not collection, "base_class": "chip-btn chip-btn-sm"},
+        {"label": "Publishers", "href": url ~ "?by=publisher" ~ ("&owned_only=true" if owned_only else ""), "active": by_publisher, "base_class": "chip-btn chip-btn-sm"},
+        {"label": "Entire library", "href": url ~ "?by=library" ~ ("&owned_only=true" if owned_only else ""), "active": whole_library, "base_class": "chip-btn chip-btn-sm"}
       ], classes="flex flex-wrap items-center gap-2") }}
     </nav>
+    {% if not whole_library %}
     <form action="{{ url }}" method="get" role="search">
       {% if by_publisher %}<input type="hidden" name="by" value="publisher">{% endif %}
       <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
@@ -132,6 +136,7 @@
         <button class="btn-primary shrink-0" type="submit" :disabled="!ready">Search</button>
       </div>
     </form>
+    {% endif %}
     {% if error %}
       {% call inline_alert(tone="warning", icon="warning") %}
         <p role="alert">{{ error }}</p>
@@ -146,15 +151,16 @@
       <ul class="divide-y divide-pb-border" x-effect="syncLinks($el)" :inert="!ready">
         {% for match in matches %}
           {% set issues = match.owned_total if owned_only else match.issue_total %}
-          {% set series_total = match.series_total if by_publisher else 1 %}
+          {% set series_total = match.series_total if collection else 1 %}
           {% set records = issues + (series_total if not owned_only and fields.includes_series else 0) %}
           {% set linked = linked_counts.get(match.id, {}) %}
           {% set link_catalog = "gcd_local" if fields.value == "ratings" else catalog.value %}
           <li class="flex flex-wrap items-center justify-between gap-3 py-3" x-data="{ choosing: false, picked: [] }">
             <div class="min-w-0">
-              <p class="font-medium break-words">{{ match.title }}{% if not by_publisher and match.year_start %} ({{ match.year_start }}){% endif %}</p>
+              <p class="font-medium break-words">{{ match.title }}{% if not collection and match.year_start %} ({{ match.year_start }}){% endif %}</p>
               <p class="text-sm text-pb-text-dim">
-                {% if by_publisher %}Publisher #{{ match.id }} &middot; {{ series_total }} series
+                {% if whole_library %}{{ series_total }} series
+                {% elif by_publisher %}Publisher #{{ match.id }} &middot; {{ series_total }} series
                 {% else %}{{ match.publisher or "Unknown publisher" }} &middot; Series #{{ match.id }}{% endif %}
                 &middot; {{ match.owned_total }} of {{ match.issue_total }} owned
               </p>
@@ -170,7 +176,7 @@
             </div>
             {% if not owned_only or match.owned_total %}
             <div class="flex flex-wrap items-center gap-2" {% if not issues %}x-show="includeSeries"{% endif %}>
-              {% if not by_publisher %}
+              {% if not collection %}
               {% if issues %}
                 <button class="btn-ghost btn-sm" type="button" id="enrich-toggle-{{ match.id }}"
                         aria-controls="enrich-picker-{{ match.id }}" :aria-expanded="choosing"
@@ -181,23 +187,31 @@
                  hx-indicator="#enrich-loading" hx-sync="#enrichment:drop"
                  aria-label="Preview by page: {{ match.title }} ({{ match.year_start or 'unknown year' }}), series {{ match.id }}">Preview by page</a>
               {% endif %}
-              {% set preview_url = url ~ ("/publisher" if by_publisher else "/whole") %}
+              {% set preview_url = url ~ ("/library" if whole_library else "/publisher" if by_publisher else "/whole") %}
               <form method="post" action="{{ preview_url }}" hx-post="{{ preview_url }}"
                     hx-disabled-elt="find button" hx-sync="#enrichment:drop" x-show="!choosing"
-                    {% if by_publisher %}hx-target="#enrich-error-{{ match.id }}"{% endif %}>
+                    {% if collection %}hx-target="#enrich-error-{{ match.id }}"{% endif %}>
+                {% if whole_library %}
+                <input type="hidden" name="scope" value="library">
+                {% else %}
                 <input type="hidden" name="{{ 'publisher_id' if by_publisher else 'series_id' }}" value="{{ match.id }}">
+                {% endif %}
                 <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
                 <input type="hidden" name="catalog" value="{{ catalog.value }}" :value="catalog">
-                {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
-                <button class="btn-primary btn-sm" type="submit">{{ "Preview publisher" if by_publisher else "Preview all owned issues" if owned_only else "Preview whole series" }}</button>
-                {% if by_publisher %}<div id="enrich-error-{{ match.id }}"></div>{% endif %}
+                {% if owned_only or whole_library %}<input type="hidden" name="owned_only" value="{{ owned_only|lower }}">{% endif %}
+                <button class="btn-primary btn-sm" type="submit">{{ "Preview library" if whole_library else "Preview publisher" if by_publisher else "Preview all owned issues" if owned_only else "Preview whole series" }}</button>
+                {% if collection %}<div id="enrich-error-{{ match.id }}"></div>{% endif %}
               </form>
             </div>
-            {% if issues and not by_publisher %}{% include "partials/enrichment_issue_picker.html" %}{% endif %}
+            {% if issues and not collection %}{% include "partials/enrichment_issue_picker.html" %}{% endif %}
+            {% elif whole_library %}
+              <p class="text-sm text-pb-text-sec" role="status">No owned issues to preview.</p>
             {% endif %}
           </li>
         {% endfor %}
       </ul>
+    {% elif whole_library %}
+      <p class="text-sm text-pb-text-dim" role="status">Add a series to your library before previewing metadata.</p>
     {% elif by_publisher %}
       <p class="text-sm text-pb-text-dim" role="status">No publishers found in your library. Try a shorter name.</p>
     {% elif query and not series_id %}

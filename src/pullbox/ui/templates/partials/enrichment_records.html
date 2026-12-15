@@ -16,7 +16,7 @@
         {% for record in records %}
           {% for change in record.proposals %}
             <tr class="table-row">
-              <th scope="row" class="table-cell text-left {{ 'break-words' if publisher_id else 'table-cell-nowrap' }}">{{ record_name(record) }}</th>
+              <th scope="row" class="table-cell text-left {{ 'break-words' if record.series_title is defined else 'table-cell-nowrap' }}">{{ record_name(record) }}</th>
               <td class="table-cell">{{ change.field }}</td>
               <td class="table-cell whitespace-pre-wrap break-words">
                 {%- if change.field in ("Cover date", "Store date") -%}
@@ -66,8 +66,8 @@
     <summary class="cursor-pointer font-medium">Skipped records and catalog notices ({{ notes|length }})</summary>
     <dl class="mt-3 space-y-2">
       {% for record in notes %}
-        <div class="{{ 'space-y-1 break-words' if publisher_id else 'flex gap-3' }}">
-          <dt class="{{ 'w-16 shrink-0 ' if not publisher_id else '' }}font-medium">{{ record_name(record) }}</dt>
+        <div class="{{ 'space-y-1 break-words' if record.series_title is defined else 'flex gap-3' }}">
+          <dt class="{{ 'w-16 shrink-0 ' if record.series_title is not defined else '' }}font-medium">{{ record_name(record) }}</dt>
           <dd class="text-pb-text-sec">{{ record.notice }}</dd>
         </div>
       {% endfor %}

@@ -5,6 +5,7 @@ import threading
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import func, select
 
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
@@ -559,6 +560,73 @@ def test_publisher_enrichment_keeps_the_scope_and_filters(
     page.get_by_role("button", name="Preview again").click()
     expect(job).to_contain_text("0 suggested values")
     expect(job).to_contain_text("1 of 1 records processed")
+
+
+def test_entire_library_owned_preview_and_apply(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    name = f"No publisher {browser_name}"
+    parent, _, iid = seeded_server.run_on_server(_seed(name))
+
+    async def populate():
+        async with get_session_factory().begin() as db:
+            (await db.get(Issue, iid)).status = IssueStatus.OWNED
+            await db.flush()
+            return await db.scalar(
+                select(func.count(Issue.id)).where(Issue.status == IssueStatus.OWNED)
+            )
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        if identifier != str(5000 + iid):
+            return MetadataFetch(status=SourceStatus.NOT_FOUND)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                page_count=43,
+            ),
+        )
+
+    owned = seeded_server.run_on_server(populate())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(
+        f"{seeded_server}/utilities/enrich-metadata?by=publisher&q=Sample&groups=pages&catalog=comicvine_local"
+    )
+    library = page.get_by_role("link", name="Entire library", exact=True)
+    expect(library).to_be_visible()
+    library.click()
+    expect(page.get_by_role("searchbox", name="Publisher name")).to_have_count(0)
+    expect(page.get_by_role("searchbox", name="Series title")).to_have_count(0)
+    page.get_by_role("link", name="Owned issues only", exact=True).click()
+    expect(page.get_by_test_id("enrichment-work-estimate")).to_contain_text(
+        f"Records to check: {owned}"
+    )
+    expect(page.get_by_role("button", name="Preview publisher")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-entire-library", include=["#enrichment"])
+    page.get_by_role("button", name="Preview library", exact=True).click()
+    job = page.locator("#enrichment-job")
+    expect(job).to_contain_text(f"{owned} of {owned} records processed")
+    expect(job).to_contain_text("Owned issues only")
+    expect(job).to_contain_text("Comic Vine Local only")
+    expect(job).to_contain_text("Field groups: Catalog page count")
+    expect(job).to_contain_text("Example & Friends " + name)
+    page.get_by_role("button", name="Apply 1 missing value across the library").click()
+    expect(job).to_contain_text("Filled 1 missing value")
+    page.get_by_role("button", name="Preview again").click()
+    expect(job).to_contain_text("0 suggested values")
+    expect(job).to_contain_text(f"{owned} of {owned} records processed")
+    page.get_by_role("link", name="Enrich library metadata", exact=True).click()
+    expect(page.get_by_role("button", name="Preview library", exact=True)).to_be_visible()
+    expect(page.get_by_test_id("enrichment-work-estimate")).to_contain_text(
+        f"Records to check: {owned}"
+    )
 
 
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):

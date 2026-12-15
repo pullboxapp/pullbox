@@ -704,6 +704,19 @@ proposals across all pages. Pause and resume preserve the original targets.
 Preview again takes a fresh membership snapshot for the same publisher ID,
 ownership filter, field groups and catalog. No publisher record is edited.
 
+**Entire library** estimates all series and issues, including series without
+a publisher. Linked issues count distinct verified links eligible for the
+selected catalogs, not guaranteed changes. Opening the tab never queues work.
+Preview library requires an explicit library selection and the ownership,
+catalog and field filters. Never treat a missing series, publisher or issue
+selection as a request for the entire library.
+
+Use the same fixed series/issue pairs, review pages and per-record checks as
+publisher runs. Issue-only fields and Owned issues only exclude series records.
+Apply covers the reviewed suggestions across all pages, not new arrivals.
+Preview again takes a new snapshot with the same filters. No online lookups,
+file changes or automatic runs on upgrade.
+
 **Preview whole series** queues a read-only comparison of a fixed set of issues
 and the series. It does not modify library metadata. Review results in pages of
 25 records; the whole-series Apply action explicitly covers every page. The
@@ -717,8 +730,8 @@ Progress counts records, not fields. Apply commits each library change with
 its queue checkpoint. Pause and cancellation take effect between records.
 Resume continues unfinished work, including after restart; cancellation keeps
 finished changes and requires a fresh preview for further work. Recent runs
-are available from the utility and background activity. Other scopes and
-online or cached provider selection remain separate checkpoints.
+are available from the utility and background activity. Online or cached
+provider selection remains a separate checkpoint.
 
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly

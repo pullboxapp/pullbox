@@ -4,12 +4,12 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import Row, and_, case, func, not_, select
+from sqlalchemy import Row, and_, case, func, literal, not_, select
 from sqlalchemy.exc import IntegrityError
 from starlette.responses import Response
 
@@ -769,7 +769,7 @@ async def utilities_enrichment(
     user: AuthenticatedUser,
     session: DbSession,
     q: str = Query("", max_length=500),
-    by: Literal["series", "publisher"] = Query("series"),
+    by: enrichment_jobs.EnrichmentScope = "series",
     series_id: int | None = Query(None, gt=0, le=2**63 - 1),
     page: int = Query(1, ge=1, le=2**31 - 1),
     owned_only: bool = Query(False),
@@ -783,7 +783,34 @@ async def utilities_enrichment(
     preview = None
     error = None
     status = 200
-    if by_publisher:
+    if by == "library":
+        if (
+            query
+            or series_id is not None
+            or page != 1
+            or "publisher_id" in request.query_params
+            or "issue_ids" in request.query_params
+            or len(request.query_params.getlist("by")) != 1
+        ):
+            raise HTTPException(422, "Choose Entire library without a narrower search.")
+        # One estimate across all series, not the sum of the visible publisher page.
+        matches = list(
+            await session.execute(
+                select(
+                    literal(0).label("id"),
+                    literal("Entire library").label("title"),
+                    func.count(Series.id.distinct()).label("series_total"),
+                    func.count(Issue.id).label("issue_total"),
+                    func.count(Issue.id)
+                    .filter(Issue.status == IssueStatus.OWNED)
+                    .label("owned_total"),
+                )
+                .select_from(Series)
+                .outerjoin(Issue, Issue.series_id == Series.id)
+                .having(func.count(Series.id) > 0)
+            )
+        )
+    elif by_publisher:
         if series_id is not None:
             raise HTTPException(422, "Choose either a series or a publisher.")
         publishers = (
@@ -871,12 +898,13 @@ async def utilities_enrichment(
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             matches=matches[:PAGE_SIZE],
             by_publisher=by_publisher,
+            whole_library=by == "library",
             selection_limit=enrichment_jobs.MAX_SELECTED_ISSUES,
             linked_counts=await enrichment_jobs.linked_issue_counts(
                 session,
                 [row.id for row in matches[:PAGE_SIZE]],
                 owned_only=owned_only,
-                by_publisher=by_publisher,
+                by=by,
             ),
             series_groups=[key for key in FIELD_GROUPS if EnrichmentFields((key,)).includes_series],
             recent=recent,
@@ -1014,10 +1042,40 @@ async def preview_publisher(
     publisher_id: Annotated[int, Form(gt=0, le=2**63 - 1)],
     owned_only: Annotated[bool, Form()] = False,
 ) -> Response:
+    return await _preview_collection(request, user, session, publisher_id, owned_only)
+
+
+@page_router.post(_ENRICHMENT + "/library", include_in_schema=False)
+async def preview_library(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    owned_only: Annotated[bool, Form()],
+) -> Response:
+    # A missing publisher, issue list or filter must never expand a narrower request.
+    form = await request.form()
+    if (
+        form.getlist("scope") != ["library"]
+        or len(form.getlist("owned_only")) != 1
+        or "groups" not in form
+        or "catalog" not in form
+        or any(key in form for key in ("series_id", "publisher_id", "issue_ids", "q"))
+    ):
+        raise HTTPException(422, "Choose Entire library and confirm the filters before previewing.")
+    return await _preview_collection(request, user, session, None, owned_only)
+
+
+async def _preview_collection(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    publisher_id: int | None,
+    owned_only: bool,
+) -> Response:
     from pullbox.utilities.router import _get_manager
 
     fields, catalog = await _enrichment_filters(request)
-    job = await enrichment_jobs.queue_publisher_preview(
+    job = await enrichment_jobs.queue_collection_preview(
         session,
         _get_manager(),
         publisher_id,
@@ -1028,9 +1086,7 @@ async def preview_publisher(
         catalog=catalog,
     )
     if job is None:
-        message = (
-            "No records match this publisher and selection. Search again or change the filters."
-        )
+        message = "No library records match this selection. Check the filters and try again."
         if request.headers.get("HX-Request"):
             return HTMLResponse(f'<p class="text-sm text-pb-warning" role="alert">{message}</p>')
         raise HTTPException(409, message)

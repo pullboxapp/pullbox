@@ -1,8 +1,8 @@
 {% from "components/settings_shell.html" import section_card %}
 {% set base = "/utilities/enrich-metadata" %}
 {% set path = base ~ "/jobs/" ~ job.id %}
-{% set preview_path = base ~ ("/publisher" if publisher_id else "/selected" if selected_ids else "/whole") %}
-{% set scope = "for this publisher" if publisher_id else "across selected issues" if selected_ids else "across owned issues" if owned_only else "across series" %}
+{% set preview_path = base ~ ("/library" if whole_library else "/publisher" if publisher_id else "/selected" if selected_ids else "/whole") %}
+{% set scope = "across the library" if whole_library else "for this publisher" if publisher_id else "across selected issues" if selected_ids else "across owned issues" if owned_only else "across series" %}
 {% macro control(action, label, primary=false) %}
   <form method="post" action="{{ path }}/{{ action }}" hx-post="{{ path }}/{{ action }}"
         hx-sync="#enrichment-job:replace" hx-target="#enrich-message" hx-disabled-elt="find button">
@@ -25,7 +25,7 @@
         {% if owned_only %} &middot; Owned issues only
         {% elif selected_ids %} &middot; Selected issues only
         {% elif not fields.includes_series %} &middot; Issues only
-        {% elif publisher_id %} &middot; Series and issues
+        {% elif publisher_id or whole_library %} &middot; Series and issues
         {% elif not applying %} &middot; {{ total - 1 }} issue{{ "" if total == 2 else "s" }} and the series{% endif %}
         {% if job.skipped_items %} &middot; {{ job.skipped_items }} skipped{% endif %}
         {% if job.failed_items %} &middot; {{ job.failed_items }} failed{% endif %}
@@ -48,7 +48,7 @@
     {% else %}
       <p class="text-sm font-medium">
         {% if applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
-        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ scope if publisher_id or selected_ids or owned_only else "across the whole series" }}.
+        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ scope if whole_library or publisher_id or selected_ids or owned_only else "across the whole series" }}.
         {% else %}Preview incomplete. No library changes were made.{% endif %}
       </p>
       {% if job.state != "COMPLETED" %}
@@ -72,12 +72,13 @@
       {% endif %}
       <div class="flex flex-wrap justify-end gap-2">
         <form method="post" action="{{ preview_path }}" hx-post="{{ preview_path }}" hx-disabled-elt="find button" hx-target="#enrich-message">
-          {% if publisher_id %}<input type="hidden" name="publisher_id" value="{{ publisher_id }}">
+          {% if whole_library %}<input type="hidden" name="scope" value="library">
+          {% elif publisher_id %}<input type="hidden" name="publisher_id" value="{{ publisher_id }}">
           {% else %}<input type="hidden" name="series_id" value="{{ series_id }}">{% endif %}
           {% for pk in selected_ids %}<input type="hidden" name="issue_ids" value="{{ pk }}">{% endfor %}
           <input type="hidden" name="groups" value="{{ fields.value }}">
           <input type="hidden" name="catalog" value="{{ catalog.value }}">
-          {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
+          {% if owned_only or whole_library %}<input type="hidden" name="owned_only" value="{{ owned_only|lower }}">{% endif %}
           <button class="btn-ghost btn-sm" type="submit">Preview again</button>
         </form>
         {% if applied_id %}

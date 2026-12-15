@@ -98,6 +98,156 @@ async def publisher_library(sec_db, monkeypatch, catalog):  # noqa: F811
     return publisher.id, other.id, first, second.id, empty.id
 
 
+LIBRARY_FORM = {"scope": "library", "owned_only": "false", "groups": "all", "catalog": "all"}
+
+
+async def test_entire_library_estimate_counts_unassigned_and_empty_series_without_catalogs(
+    authenticated_client,
+    sec_db,
+    publisher_library,
+    catalog,  # noqa: F811
+):
+    _, _, first, _, _ = publisher_library
+    async with sec_db.begin() as db:
+        (await db.get(Series, first)).publisher_id = None
+    client = authenticated_client
+    for filters, total, linked, issues in [
+        ({}, 7, 2, 3),
+        ({"groups": "pages"}, 3, 2, 3),
+        ({"owned_only": True}, 1, 1, 1),
+        ({"catalog": "gcd_local"}, 7, 0, 3),
+    ]:
+        result = await client.get(URL, params={"by": "library", **filters})
+        assert result.status_code == 200
+        assert "Preview library" in result.text and "Preview publisher" not in result.text
+        assert 'name="scope" value="library"' in result.text
+        rendered = " ".join(re.sub(r"<[^>]*>", "", result.text).split())
+        assert "4 series" in rendered
+        assert f"Records to check: {total}" in rendered
+        assert f"Linked issues: {linked} of {issues}" in rendered
+    assert not catalog
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
+async def test_entire_library_preview_keeps_parents_and_only_applies_reviewed_proposals(
+    authenticated_client, sec_db, publisher_library, manager
+):
+    _, _, first, second, empty = publisher_library
+    async with sec_db.begin() as db:
+        (await db.get(Series, first)).publisher_id = None
+    client = authenticated_client
+    path = await post(client, URL + "/library", **LIBRARY_FORM)
+    async with sec_db.begin() as db:
+        db.add(Series(title="Late addition", sort_title="Late addition"))
+    await manager.dispatch_next()
+    preview = await client.get(path)
+    assert "7 of 7 records processed" in preview.text
+    assert "Apply will recheck 4 of 7 records" in preview.text
+    assert "Late addition" not in preview.text
+    assert "Gap Finder (2010)" in preview.text and "Second (2024)" in preview.text
+    assert f'href="/series/{empty}#link-provider=comicvine_local"' in preview.text
+    async with sec_db.begin() as db:
+        assert await db.scalar(select(Issue).where(Issue.page_count.is_not(None))) is None
+        (await db.scalar(select(Issue).where(Issue.series_id == second))).page_count = 100
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    saved = await client.get(applied)
+    assert "Changed since preview" in saved.text and "4 of 4 records processed" in saved.text
+    assert f'action="{URL}/library"' in saved.text
+    assert 'name="scope" value="library"' in saved.text
+    assert 'name="publisher_id"' not in saved.text and 'name="series_id"' not in saved.text
+    async with sec_db() as db:
+        assert await db.scalar(select(Issue.page_count).where(Issue.series_id == first)) == 37
+        other = await db.scalar(select(Issue).where(Issue.series_id == second))
+        assert other.page_count == 100 and other.title is None
+        assert (await db.get(Series, first)).description == "Catalog overview"
+        assert (await db.get(Series, second)).description == "Catalog overview"
+        assert (await db.get(Series, empty)).description is None
+
+
+async def test_entire_library_requires_explicit_scope_and_eligible_records(
+    authenticated_client, sec_db, manager
+):
+    client = authenticated_client
+    assert "Preview library" not in (await client.get(URL + "?by=library")).text
+    path = URL + "/library"
+    empty = await client.post(path, data=LIBRARY_FORM, headers=headers(client))
+    assert empty.status_code == 409
+    sid = await seed(sec_db)
+    for stale in ({"q": "Gap"}, {"series_id": sid}, {"publisher_id": 5}):
+        assert (await client.get(URL, params={"by": "library", **stale})).status_code == 422
+    assert (await client.post(path, data=LIBRARY_FORM)).status_code == 403
+    for invalid in (
+        {},
+        {"scope": "publisher"},
+        {"scope": ["library", "library"]},
+        {"publisher_id": 5},
+        {"series_id": sid},
+        {"issue_ids": [1]},
+        {"groups": "bad"},
+        {"catalog": "online"},
+        {"owned_only": ["true", "false"]},
+    ):
+        data = {**LIBRARY_FORM, **invalid} if invalid else {}
+        response = await client.post(
+            path, data=data, headers=headers(client), follow_redirects=False
+        )
+        assert response.status_code == 422
+    for endpoint in ("publisher", "whole", "selected"):
+        response = await client.post(
+            URL + "/" + endpoint, data=LIBRARY_FORM, headers=headers(client)
+        )
+        assert response.status_code == 422
+    unavailable = await client.post(
+        path, data={**LIBRARY_FORM, "owned_only": "true"}, headers=headers(client)
+    )
+    assert unavailable.status_code == 409
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
+@pytest.mark.parametrize("stop", ["pause", "cancel"])
+async def test_entire_library_apply_stops_between_series_and_resumes_only_when_paused(
+    authenticated_client, sec_db, publisher_library, manager, monkeypatch, stop
+):
+    _, _, first, second, _ = publisher_library
+    client = authenticated_client
+    path = await post(
+        client,
+        URL + "/library",
+        **{**LIBRARY_FORM, "groups": "pages", "catalog": "comicvine_local"},
+    )
+    await manager.dispatch_next()
+    preview = await client.get(path)
+    assert "3 of 3 records processed" in preview.text
+    assert "Apply 2 missing values across the library" in preview.text
+    applied = await apply(client, path)
+    original = ComicVineLocalSource.issue
+    seen = []
+
+    async def intercept(self, identifier, **kwargs):
+        seen.append(identifier)
+        if len(seen) == 1:
+            await post(client, applied + "/" + stop)
+        return await original(self, identifier, **kwargs)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", intercept)
+    await manager.dispatch_next()
+    assert seen == ["101"]
+    if stop == "pause":
+        await post(client, applied + "/resume")
+        await manager.dispatch_next()
+        assert seen == ["101", "201"]
+    else:
+        assert "Cancelled" in (await client.get(applied)).text
+    async with sec_db() as db:
+        assert await db.scalar(select(Issue.page_count).where(Issue.series_id == first)) == 37
+        remaining = await db.scalar(select(Issue).where(Issue.series_id == second))
+        assert remaining.page_count == (45 if stop == "pause" else None)
+        assert remaining.title is None and (await db.get(Series, first)).description is None
+
+
 async def test_publisher_search_counts_series_once_including_empty_series(
     authenticated_client,
     sec_db,

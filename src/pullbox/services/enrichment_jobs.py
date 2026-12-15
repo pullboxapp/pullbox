@@ -2,10 +2,10 @@
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, Literal
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.config_resolver import get_application_secret
@@ -27,10 +27,11 @@ from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 MAX_SELECTED_ISSUES = 100
+EnrichmentScope = Literal["series", "publisher", "library"]
 
 
 async def linked_issue_counts(
-    db: AsyncSession, scope_ids: list[int], *, owned_only: bool, by_publisher: bool = False
+    db: AsyncSession, scope_ids: list[int], *, owned_only: bool, by: EnrichmentScope
 ) -> dict[int, dict[str, int]]:
     """Count verified issue/parent pairs for the visible search page, without opening catalogs."""
     if not scope_ids:
@@ -44,11 +45,11 @@ async def linked_issue_counts(
         return {}
 
     namespace = IssueExternalIdentity.identity_namespace
-    scope = Series.publisher_id if by_publisher else Issue.series_id
+    scope = Series.publisher_id if by == "publisher" else Issue.series_id
     # A dual-linked issue counts once in the combined estimate, not once per catalog.
     query = (
         select(
-            scope,
+            literal(0) if by == "library" else scope,
             func.count(Issue.id.distinct()),
             func.count().filter(namespace == IdentityNamespace.COMICVINE),
             func.count().filter(namespace == IdentityNamespace.GCD),
@@ -63,14 +64,14 @@ async def linked_issue_counts(
             ),
         )
         .where(
-            scope.in_(scope_ids),
             namespace.in_(enabled),
             IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
             SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
         )
-        .group_by(scope)
     )
-    if by_publisher:
+    if by != "library":
+        query = query.where(scope.in_(scope_ids)).group_by(scope)
+    if by == "publisher":
         query = query.join(Series, Series.id == Issue.series_id)
     if owned_only:
         query = query.where(Issue.status == IssueStatus.OWNED)
@@ -81,10 +82,10 @@ async def linked_issue_counts(
     }
 
 
-async def queue_publisher_preview(
+async def queue_collection_preview(
     db: AsyncSession,
     manager: JobQueueManager,
-    publisher_id: int,
+    publisher_id: int | None,
     owner: int,
     name: str,
     *,
@@ -92,10 +93,11 @@ async def queue_publisher_preview(
     fields: EnrichmentFields,
     catalog: EnrichmentCatalog,
 ) -> UtilityJob | None:
-    """Freeze the publisher's series/issue pairs in one library read, not one job per series."""
+    """Freeze series/issue pairs in a single read, including unassigned series for the library."""
+    whole_library = publisher_id is None
     query = (
         select(
-            Publisher.name,
+            literal("Entire library") if whole_library else Publisher.name,
             Series.id,
             Series.title,
             Series.year_start,
@@ -103,25 +105,27 @@ async def queue_publisher_preview(
             Issue.issue_number_text,
             Issue.issue_number,
         )
-        .select_from(Publisher)
-        .join(Series, Series.publisher_id == Publisher.id)
+        .select_from(Series)
         .outerjoin(Issue, Issue.series_id == Series.id)
-        .where(Publisher.id == publisher_id)
         .order_by(
             Series.sort_title, Series.id, Issue.issue_number, Issue.issue_number_text, Issue.id
         )
         .execution_options(yield_per=250)
     )
+    if publisher_id is not None:
+        query = query.join(Publisher, Series.publisher_id == Publisher.id).where(
+            Publisher.id == publisher_id
+        )
     if owned_only:
         query = query.where(Issue.status == IssueStatus.OWNED)
     include_series = fields.includes_series and not owned_only
     targets: list[dict[str, Any]] = []
     titles: dict[str, str] = {}
-    publisher_name = ""
+    scope_title = ""
     rows = await db.stream(query)
-    async for publisher, sid, title, year, pk, number, numeric in rows:
+    async for collection, sid, title, year, pk, number, numeric in rows:
         if (pk is not None or include_series) and str(sid) not in titles:
-            publisher_name = publisher
+            scope_title = collection
             titles[str(sid)] = f"{title} ({year})" if year else title
         if pk is not None:
             targets.append(
@@ -137,12 +141,13 @@ async def queue_publisher_preview(
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        f"Preview publisher: {publisher_name}",
+        "Preview library metadata" if whole_library else f"Preview publisher: {scope_title}",
         {
             "mode": "preview",
             "owner": owner,
             "publisher_id": publisher_id,
-            "title": publisher_name,
+            "whole_library": whole_library,
+            "title": scope_title,
             "series_titles": titles,
             "owned_only": owned_only,
             "groups": fields.value,
@@ -282,7 +287,7 @@ async def queue_apply(
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        f"{label}: {config['title']}",
+        "Enrich library metadata" if config.get("whole_library") else f"{label}: {config['title']}",
         {**config, "mode": "apply", "targets": targets, "preview_id": job.id},
         name,
         job_id=key,
@@ -325,7 +330,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
                     if item.state == ItemState.FAILED
                     else "Not processed.",
                 }
-            if config.get("publisher_id"):
+            if "series_titles" in config:
                 record["series_id"] = target["series_id"]
                 record["series_title"] = config["series_titles"][str(target["series_id"])]
             records.append(record)
@@ -339,6 +344,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
         "catalog": EnrichmentCatalog(config.get("catalog", "all")),
         "series_id": config.get("series_id"),
         "publisher_id": config.get("publisher_id"),
+        "whole_library": config.get("whole_library", False),
         "total": total,
         "apply_records": apply_records,
         "done": done,

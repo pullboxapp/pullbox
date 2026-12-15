@@ -79,7 +79,7 @@ class EnrichmentExecutor(JobExecutor):
         applying = job_config["mode"] == "apply"
         result = {"target": target["id"], "label": target["label"]}
         publisher_id = job_config.get("publisher_id")
-        series_id = target["series_id"] if publisher_id is not None else job_config["series_id"]
+        series_id = target["series_id"] if "series_id" in target else job_config["series_id"]
         try:
             async with asyncio.timeout(15), job_context["factory"]() as db:
                 if (
