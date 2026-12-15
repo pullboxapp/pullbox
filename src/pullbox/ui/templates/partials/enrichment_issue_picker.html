@@ -14,6 +14,9 @@
     </div>
   </form>
   <form method="post" action="{{ url }}/selected" hx-post="{{ url }}/selected"
+        x-data='{ lookup: "", providers: {{ online_options|tojson }},
+                  get canFetch() { return choosing && ready && catalog === "local_cached" && groups !== "ratings"; } }'
+        x-effect="if (!canFetch || !picked.length) lookup = ''"
         hx-disabled-elt="find button[type=submit]" hx-sync="this:drop" hx-target="#enrich-error-{{ match.id }}">
     <input type="hidden" name="series_id" value="{{ match.id }}">
     <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
@@ -22,6 +25,23 @@
     <template x-for="id in picked" :key="id">
       <input type="hidden" name="issue_ids" :value="id">
     </template>
+    {% if online_options %}
+      <div class="mb-3 space-y-2" x-cloak x-show="canFetch && picked.length">
+        <label class="utility-tool-section-label block" for="enrich-online-{{ match.id }}">Online lookup</label>
+        {{ dropdown_select(
+            name="online_source", trigger_id="enrich-online-" ~ match.id,
+            options=[("", "Off")] + online_options.items()|list,
+            class_name="w-full max-w-sm utility-tool-select", local_model="lookup"
+        ) }}
+        <p class="text-sm text-pb-text-sec" role="status">
+          <span x-show="!lookup">Use local catalogs and cached results only.</span>
+          <span x-show="lookup">
+            Up to <span x-text="picked.length"></span> online <span x-text="picked.length === 1 ? 'lookup' : 'lookups'"></span>
+            for verified issues with remaining gaps. Uses provider quota. Apply stays offline.
+          </span>
+        </p>
+      </div>
+    {% endif %}
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="text-sm">
         <strong role="status" x-text="picked.length + ' selected'"></strong>
@@ -32,7 +52,8 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <button type="button" class="btn-ghost btn-sm" @click="picked = []" :disabled="!picked.length">Clear selection</button>
-        <button type="submit" class="btn-primary btn-sm" :disabled="!ready || !picked.length">Preview selected issues</button>
+        <button type="submit" class="btn-primary btn-sm" :disabled="!ready || !picked.length"
+                x-text="lookup ? 'Preview with ' + providers[lookup] : 'Preview selected issues'">Preview selected issues</button>
       </div>
     </div>
     <div id="enrich-error-{{ match.id }}"></div>

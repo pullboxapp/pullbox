@@ -23,6 +23,10 @@
     </div>
     <div class="space-y-2" role="status">
       <p class="text-sm text-pb-text-sec">{{ catalog.label }} &middot; Field groups: {{ fields.label }}</p>
+      {% if online_label %}
+        <p class="text-sm text-pb-text-sec">Online lookup: {{ online_label }} for remaining gaps.
+          Apply and Preview again use local and cached results only.</p>
+      {% endif %}
       <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
         {% if owned_only %} &middot; Owned issues only
         {% elif selected_ids %} &middot; Selected issues only

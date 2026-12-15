@@ -668,8 +668,22 @@ standalone proof. Automatic content ratings still require GCD Local.
 Mark cached sources in the preview and receipt, but save ordinary provider
 provenance. Estimates count distinct eligible links, not cache hits. Recheck
 on Apply: changed proposals require a fresh page preview or a skipped job
-record. Do not fetch misses, refresh the cache, read editor comparisons or
-expand provider-link actions to online sources.
+record. By itself, this mode never fetches misses, refreshes the cache, reads
+editor comparisons or expands provider-link actions to online sources.
+
+**Online lookup** is an additional opt-in for **Choose issues** with local
+catalogs and cached results. Default to Off. Choose one enabled, configured API
+for this preview only. Show the maximum number of issue lookups before queuing.
+Never opt in through navigation, page previews or whole-series, publisher or
+library jobs. Ratings alone are not eligible.
+
+Bind the API and configuration revision to the selected-issue job. Check offline
+first. Only look up missing detail responses for verified issue/series pairs
+with remaining eligible gaps. Use the normal account limits, cooldowns and
+credential checks. Do not search or switch APIs on failure. Read new results
+back through the same offline validation and field priorities. Pausing retains
+the selection; Apply and Preview again stay offline. Expired or changed
+evidence cannot be applied.
 
 **Review provider links** is separate from the suggested values in both
 preview modes. If gaps remain and an issue has no claim for an available
@@ -743,8 +757,8 @@ Progress counts records, not fields. Apply commits each library change with
 its queue checkpoint. Pause and cancellation take effect between records.
 Resume continues unfinished work, including after restart; cancellation keeps
 finished changes and requires a fresh preview for further work. Recent runs
-are available from the utility and background activity. Live provider
-requests remain a separate checkpoint.
+are available from the utility and background activity. Whole-series and
+larger previews remain offline.
 
 **Run results** summarize saved records across the full background run. Filter
 before paginating: Suggestions (Updated after Apply), Review links, Needs

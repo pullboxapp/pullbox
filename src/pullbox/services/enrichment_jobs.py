@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.issue_numbers import format_issue_number
-from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
@@ -29,6 +29,7 @@ from pullbox.services.metadata_enrichment import (
     cached_policies,
 )
 from pullbox.services.metadata_sources import read_source_policies
+from pullbox.services.series_metadata_links import SOURCE_LABELS
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
@@ -37,6 +38,17 @@ EnrichmentScope = Literal["series", "publisher", "library"]
 ResultFilter = Literal[
     "all", "suggestions", "updated", "links", "attention", "unchanged", "failed", "unfinished"
 ]
+
+
+async def online_options(db: AsyncSession) -> dict[str, str]:
+    return {
+        p.source.value: SOURCE_LABELS[p.source]
+        for p in cached_policies(await read_source_policies(db))
+    }
+
+
+class InvalidOnlineSelectionError(ValueError):
+    """Do not silently substitute another provider or broaden online access."""
 
 
 async def linked_issue_counts(
@@ -186,7 +198,20 @@ async def queue_preview(
     owned_only: bool = False,
     fields: EnrichmentFields = ALL_FIELDS,
     catalog: EnrichmentCatalog = EnrichmentCatalog.ALL,
+    online_source: str = "",
 ) -> UtilityJob | None:
+    online = {}
+    if online_source:
+        policies = cached_policies(await read_source_policies(db))
+        source = next((p for p in policies if p.source.value == online_source), None)
+        if (
+            issue_ids is None
+            or catalog != EnrichmentCatalog.LOCAL_CACHED
+            or fields.keys == ("ratings",)
+            or source is None
+        ):
+            raise InvalidOnlineSelectionError("Choose an available API for selected issues.")
+        online = {"online_source": online_source, "online_revision": source.revision}
     series = await db.get(Series, series_id)
     if not series:
         raise ValueError("This series is no longer in the library.")
@@ -226,6 +251,7 @@ async def queue_preview(
             "owner": owner,
             "series_id": series_id,
             "title": series.title,
+            **online,
             "owned_only": owned_only,
             "groups": fields.value,
             "catalog": catalog.value,
@@ -374,6 +400,8 @@ async def queue_apply(
         label = "Enrich publisher"
     elif config.get("selected_ids"):
         label = "Enrich selected issues"
+    config.pop("online_source", None)
+    config.pop("online_revision", None)
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
@@ -407,6 +435,9 @@ async def job_view(
         "title": config["title"],
         "owned_only": config.get("owned_only", False),
         "selected_ids": config.get("selected_ids", []),
+        "online_label": SOURCE_LABELS[MetadataSource(config["online_source"])]
+        if config.get("online_source")
+        else None,
         "fields": EnrichmentFields.parse(config.get("groups", "all")),
         "catalog": EnrichmentCatalog(config.get("catalog", "all")),
         "series_id": config.get("series_id"),

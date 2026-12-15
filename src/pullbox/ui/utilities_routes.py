@@ -742,6 +742,12 @@ async def utilities_export(
 async def _enrichment_filters(request: Request) -> tuple[EnrichmentFields, EnrichmentCatalog]:
     # Only omitted filters mean all. Blank or repeated values must not widen a preview.
     data = request.query_params if request.method == "GET" else await request.form()
+    if "online_source" in data and (
+        request.method != "POST"
+        or request.url.path != _ENRICHMENT + "/selected"
+        or len(data.getlist("online_source")) != 1
+    ):
+        raise HTTPException(422, "Online lookup is only available for selected issues.")
 
     def selection(key: str) -> str:
         values = data.getlist(key)
@@ -898,6 +904,9 @@ async def utilities_enrichment(
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             matches=matches[:PAGE_SIZE],
             by_publisher=by_publisher,
+            online_options=await enrichment_jobs.online_options(session)
+            if matches and by == "series"
+            else {},
             whole_library=by == "library",
             selection_limit=enrichment_jobs.MAX_SELECTED_ISSUES,
             linked_counts=await enrichment_jobs.linked_issue_counts(
@@ -1008,6 +1017,7 @@ async def preview_selected_issues(
         list[int], Form(min_length=1, max_length=enrichment_jobs.MAX_SELECTED_ISSUES)
     ],
     owned_only: Annotated[bool, Form()] = False,
+    online_source: Annotated[str, Form(max_length=32)] = "",
 ) -> Response:
     from pullbox.utilities.router import _get_manager
 
@@ -1023,7 +1033,15 @@ async def preview_selected_issues(
             owned_only=owned_only,
             fields=fields,
             catalog=catalog,
+            online_source=online_source,
         )
+    except enrichment_jobs.InvalidOnlineSelectionError as exc:
+        if request.headers.get("HX-Request"):
+            return HTMLResponse(
+                '<p class="text-sm text-pb-warning" role="alert">'
+                "This API is unavailable. Reload or turn off online lookup.</p>"
+            )
+        raise HTTPException(422, str(exc)) from exc
     except ValueError:
         job = None
     if job is None:

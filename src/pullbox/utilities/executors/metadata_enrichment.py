@@ -9,12 +9,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Series
 from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
     EnrichmentFields,
     EnrichmentPreview,
     IssueNoLongerOwnedError,
+    preview_online_gaps,
     preview_series_enrichment,
     save_reviewed_enrichment,
 )
@@ -77,6 +79,7 @@ class EnrichmentExecutor(JobExecutor):
         target = job_config["targets"][item_data["index"]]
         item_id = item_data["id"]
         applying = job_config["mode"] == "apply"
+        lookup_notice = ""
         result = {"target": target["id"], "label": target["label"]}
         publisher_id = job_config.get("publisher_id")
         series_id = target["series_id"] if "series_id" in target else job_config["series_id"]
@@ -99,6 +102,17 @@ class EnrichmentExecutor(JobExecutor):
                     fields=EnrichmentFields.parse(job_config.get("groups", "all")),
                     catalog=EnrichmentCatalog(job_config.get("catalog", "all")),
                 )
+                if (
+                    job_config["mode"] == "preview"
+                    and job_config.get("online_source")
+                    and target["id"] in job_config.get("selected_ids", [])
+                ):
+                    preview, lookup_notice = await preview_online_gaps(
+                        db,
+                        preview,
+                        MetadataSource(job_config["online_source"]),
+                        job_config["online_revision"],
+                    )
         except IssueNoLongerOwnedError:
             result["notice"] = (
                 "This issue is no longer owned in the selected series. Nothing changed."
@@ -115,7 +129,7 @@ class EnrichmentExecutor(JobExecutor):
         result.update(
             label=record.label,
             proposals=[asdict(p) for p in record.proposals],
-            notice=record.notice,
+            notice=lookup_notice or record.notice,
             fingerprint=fingerprint,
         )
         if not applying and record.link_options:

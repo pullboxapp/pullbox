@@ -189,6 +189,7 @@ class RecordPreview:
     write: MetadataBaselineWrite | None = None
     unnumbered: bool = False
     link_options: tuple[LinkOption, ...] = ()
+    identity_conflict: bool = False
 
 
 class IssueNoLongerOwnedError(ValueError):
@@ -482,9 +483,13 @@ async def _preview_record(
                 )
                 or normalize_issue_number_text(candidate.issue_number_text) == number
             ):
-                return RecordPreview(label, notice="Review the provider issue number.")
+                return RecordPreview(
+                    label, notice="Review the provider issue number.", identity_conflict=True
+                )
     except ValueError:
-        return RecordPreview(label, notice="Review the provider match and saved metadata.")
+        return RecordPreview(
+            label, notice="Review the provider match and saved metadata.", identity_conflict=True
+        )
 
     changes = _proposals(fetched.snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
     notices = []
@@ -607,6 +612,80 @@ async def preview_series_enrichment(
             )
         )
     return EnrichmentPreview(selected, tuple(records), fields, catalog)
+
+
+async def preview_online_gaps(
+    session: AsyncSession,
+    offline: EnrichmentPreview,
+    source: MetadataSource,
+    revision: int,
+) -> tuple[EnrichmentPreview, str]:
+    """Optionally warm one detail entry. Only offline evidence can become a proposal."""
+    selected = offline.selection
+    if (
+        not selected.target
+        or offline.catalog != EnrichmentCatalog.LOCAL_CACHED
+        or source not in _API
+    ):
+        raise ValueError("Online lookup requires a selected issue and cached results.")
+    (record,) = offline.records
+    (issue,) = selected.state.issues
+    missing = _missing_fields(issue, _ISSUE, classified=bool(selected.classified_ids))
+    remaining = (
+        (missing & offline.fields.allowed) - {"content_rating"} - {p.key for p in record.proposals}
+    )
+    if not remaining or record.identity_conflict:
+        return offline, ""
+
+    label = SOURCE_LABELS[source]
+    namespace = source.identity_namespace
+    ids = {ref.namespace: ref.external_id for ref in issue.identities}
+    parent = selected.state.series
+    parents = {ref.namespace: ref.external_id for ref in parent.identities}
+    if namespace not in ids or namespace not in parents:
+        return offline, f"{label}: needs verified issue and series links."
+    eligible = {p.source: p.revision for p in cached_policies(selected.state.policies)}
+    changed = f"{label} settings changed. Select the provider again."
+    if eligible.get(source) != revision:
+        return offline, changed
+
+    cache = source_read_cache(session)
+    unavailable = f"{label}: could not retain the result for offline review. Try again."
+    if cache is None:
+        return offline, unavailable
+    identifier = ids[namespace]
+    if await cache.peek_issue(source, revision, identifier):
+        return offline, ""
+
+    gcd_enabled = source == MetadataSource.GCD_API_V2
+    runtime = await load_source_runtime(
+        session, gcd_api_enabled=gcd_enabled, sources=frozenset({source})
+    )
+    await session.rollback()
+    if not runtime or runtime[0].policy.revision != revision:
+        return offline, changed
+    reader = MetadataSourceRegistry(runtime, read_cache=cache, gcd_api_enabled=gcd_enabled)
+    result = await reader.issue(source, identifier)
+    if result.status != SourceStatus.OK or result.data is None:
+        reason = source_access_detail(
+            SourceOutcome(
+                source=source, status=result.status, retry_after_seconds=result.retry_after_seconds
+            )
+        )
+        return offline, f"{label}: {reason or 'no matching issue'}."
+    if is_gcd_unnumbered(result.data) or result.data.series_external_id != parents[namespace]:
+        return offline, f"{label}: review the provider issue and series links."
+    if not await cache.peek_issue(source, revision, identifier):
+        return offline, unavailable
+    refreshed = await preview_series_enrichment(
+        session,
+        parent.local_id,
+        target=selected.target,
+        owned_only=selected.owned_only,
+        fields=offline.fields,
+        catalog=offline.catalog,
+    )
+    return refreshed, ""
 
 
 async def _fill_series(

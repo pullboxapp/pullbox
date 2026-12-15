@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from pullbox.config import get_settings
+from pullbox.core.encryption import encrypt_secret
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
@@ -304,6 +305,223 @@ async def test_cached_details_priority_and_expiration_between_preview_and_apply(
     assert "Changed since preview" in receipt.text and "Filled 0 missing values" in receipt.text
     async with sec_db() as db:
         assert (await db.get(Issue, iid)).page_count is None
+
+
+async def online_issue(factory, monkeypatch, *, source=MetadataSource.METRON_API, cached=False):
+    sid, iid = await seed_cached_details(factory, source)
+    async with factory.begin() as db:
+        if not cached:
+            for row in await db.scalars(select(MetadataProviderCacheEntry)):
+                await db.delete(row)
+        if source == MetadataSource.METRON_API:
+            (await db.scalar(select(MetadataSourceConfig))).credential_secret = encrypt_secret(
+                "test-only-token"
+            )
+        else:
+            (
+                await db.scalar(
+                    select(SystemConfig).where(
+                        SystemConfig.key.in_(("gcd_www_comics_org_api_token", "comicvine_api_key"))
+                    )
+                )
+            ).value = encrypt_secret("test-only-token")
+    settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
+    monkeypatch.setattr("pullbox.services.metadata_enrichment.get_settings", lambda: settings)
+    adapter = AsyncMock(issue=AsyncMock())
+    adapter.issue.return_value = MetadataFetch(
+        status=SourceStatus.OK,
+        data=ProviderIssueRead(
+            source=source,
+            identity_namespace=source.identity_namespace,
+            external_id="101",
+            series_external_id="42",
+            issue_number_text="1",
+            page_count=52,
+            content_rating="Mature",
+            title="Do not overwrite",
+        ),
+    )
+
+    def choose(runtime):
+        assert runtime.policy.source == source
+        return adapter
+
+    for name in ("_api", "_metron", "_gcd_api"):
+        monkeypatch.setattr("pullbox.providers.metadata.sources." + name, choose)
+    form = dict(
+        series_id=sid,
+        issue_ids=[iid],
+        catalog="local_cached",
+        groups="pages",
+        online_source=source.value,
+    )
+    return form, adapter
+
+
+@pytest.mark.parametrize(
+    "source", [MetadataSource.METRON_API, MetadataSource.GCD_API_V2, MetadataSource.COMICVINE_API]
+)
+async def test_selected_online_preview_rechecks_offline_only(
+    authenticated_client, sec_db, manager, monkeypatch, source
+):
+    form, adapter = await online_issue(sec_db, monkeypatch, source=source)
+    if source == MetadataSource.COMICVINE_API:
+        async with sec_db.begin() as db:
+            db.add(MetadataSourceConfig(source="comicvine_local", enabled=False, priority=1))
+    client = authenticated_client
+    path = await post(client, URL + "/selected", **form)
+    adapter.issue.assert_not_awaited()
+    await manager.dispatch_next()
+    adapter.issue.assert_awaited_once_with("101", validator=None)
+    response = await client.get(path)
+    assert "1 suggested value" in response.text and "Online lookup:" in response.text
+    assert 'name="online_source"' not in response.text
+    async with sec_db() as db:
+        assert (await db.get(Issue, form["issue_ids"][0])).page_count is None
+    receipt = await apply(client, path)
+    await manager.dispatch_next()
+    assert "Filled 1 missing value" in (await client.get(receipt)).text
+    adapter.issue.assert_awaited_once()
+    async with sec_db() as db:
+        issue = await db.get(Issue, form["issue_ids"][0])
+        assert issue.page_count == 52 and issue.title == "Already set"
+        assert issue.content_rating is None
+        saved = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, issue.id)
+        assert {o.source for o in saved.snapshot.origins} == {source}
+
+
+@pytest.mark.parametrize("case", ["cached", "filled", "stale", "changed", "local", "offline"])
+async def test_selected_online_preview_avoids_unneeded_requests(
+    authenticated_client, sec_db, manager, monkeypatch, case
+):
+    source = MetadataSource.COMICVINE_API if case == "local" else MetadataSource.METRON_API
+    form, adapter = await online_issue(sec_db, monkeypatch, source=source, cached=case == "cached")
+    if case == "offline":
+        form.pop("online_source")
+    path = await post(authenticated_client, URL + "/selected", **form)
+    async with sec_db.begin() as db:
+        if case == "filled":
+            (await db.get(Issue, form["issue_ids"][0])).page_count = 0
+        elif case == "stale":
+            (
+                await db.scalar(select(SeriesExternalIdentity))
+            ).verification_state = IdentityVerificationState.STALE
+        elif case == "changed":
+            (await db.scalar(select(MetadataSourceConfig))).revision += 1
+    await manager.dispatch_next()
+    response = await authenticated_client.get(path)
+    adapter.issue.assert_not_awaited()
+    if case in ("cached", "local"):
+        assert "1 suggested value" in response.text
+    else:
+        assert "0 suggested values" in response.text
+    if case == "changed":
+        assert "settings changed" in response.text
+
+
+@pytest.mark.parametrize("case", ["all", "ratings", "disabled", "unknown", "multiple"])
+async def test_selected_online_preview_requires_explicit_valid_scope(
+    authenticated_client, sec_db, manager, monkeypatch, case
+):
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    if case == "all":
+        form["catalog"] = "all"
+    elif case == "ratings":
+        form["groups"] = "ratings"
+    elif case == "disabled":
+        async with sec_db.begin() as db:
+            (await db.scalar(select(MetadataSourceConfig))).enabled = False
+    elif case == "multiple":
+        form["online_source"] = ["metron_api", "metron_api"]
+    else:
+        form["online_source"] = "gcd_local"
+    response = await authenticated_client.post(
+        URL + "/selected", data=form, headers=headers(authenticated_client), follow_redirects=False
+    )
+    assert response.status_code == 422
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+    adapter.issue.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["rate", "parent", "number", "expired"])
+async def test_selected_online_preview_stops_on_bad_evidence(
+    authenticated_client, sec_db, manager, monkeypatch, case
+):
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    if case == "rate":
+        adapter.issue.side_effect = MetadataSourceError(SourceStatus.RATE_LIMITED, 60)
+    elif case in ("parent", "number"):
+        field = "series_external_id" if case == "parent" else "issue_number_text"
+        adapter.issue.return_value = MetadataFetch(
+            status=SourceStatus.OK,
+            data=adapter.issue.return_value.data.model_copy(update={field: "999"}),
+        )
+    path = await post(authenticated_client, URL + "/selected", **form)
+    await manager.dispatch_next()
+    response = await authenticated_client.get(path)
+    if case == "expired":
+        receipt = await apply(authenticated_client, path)
+        async with sec_db.begin() as db:
+            for row in await db.scalars(select(MetadataProviderCacheEntry)):
+                row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await manager.dispatch_next()
+        assert "Changed since preview" in (await authenticated_client.get(receipt)).text
+    else:
+        assert "0 suggested values" in response.text and 'name="preview_token"' not in response.text
+        if case == "rate":
+            assert "try again in 60 seconds" in response.text
+            assert "Needs attention 1" in result_counts(response)
+    adapter.issue.assert_awaited_once()
+    async with sec_db() as db:
+        assert (await db.get(Issue, form["issue_ids"][0])).page_count is None
+
+
+async def test_selected_online_preview_respects_metron_rejection_on_next_issue(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    async with sec_db.begin() as db:
+        second = Issue(series_id=form["series_id"], issue_number=2)
+        db.add(second)
+        await db.flush()
+        db.add(
+            IssueExternalIdentity(
+                issue_id=second.id,
+                external_id="102",
+                **{**LINK, "identity_namespace": MetadataSource.METRON_API.identity_namespace},
+            )
+        )
+        form["issue_ids"].append(second.id)
+    adapter.issue.side_effect = MetadataSourceError(SourceStatus.AUTHENTICATION_FAILED)
+    path = await post(authenticated_client, URL + "/selected", **form)
+    await manager.dispatch_next()
+    response = await authenticated_client.get(path)
+    assert "Needs attention 2" in result_counts(response)
+    assert response.text.count("credentials were rejected") == 2
+    adapter.issue.assert_awaited_once_with("101", validator=None)
+
+
+@pytest.mark.parametrize("path", ["/whole", "/library"])
+async def test_selected_online_preview_never_widens_to_bulk_jobs(
+    authenticated_client, sec_db, manager, monkeypatch, path
+):
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    form.pop("issue_ids")
+    if path == "/library":
+        form.update(scope="library", owned_only="false")
+        form.pop("series_id")
+    response = await authenticated_client.post(
+        URL + path, data=form, headers=headers(authenticated_client), follow_redirects=False
+    )
+    assert response.status_code == 422
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+    adapter.issue.assert_not_awaited()
 
 
 def result_counts(response):

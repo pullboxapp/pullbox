@@ -51,7 +51,7 @@
      }'>
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
-    "Fill missing fields from verified provider links. No online requests or file changes.",
+    "Fill missing fields from verified provider links. Offline by default. Comic files and series.json stay unchanged.",
     "Library only", "db-check", accent="LIBRARY METADATA"
   ) }}
 
@@ -77,7 +77,8 @@
       <p class="text-sm text-pb-text-sec" x-cloak x-show="catalog === 'all'">Uses the provider priority for each field in Metadata settings.</p>
       <p class="text-sm text-pb-text-sec" x-cloak x-show="catalog === 'local_cached'">
         Includes unexpired Comic Vine, Metron and GCD API results in your configured priority.
-        Missing or expired results are not fetched. Content rating still requires GCD Local.
+        {% if online_options %}Use Choose issues to check one API for remaining gaps.{% else %}Missing or expired results are not fetched.{% endif %}
+        Content rating still requires GCD Local.
       </p>
       <p class="text-sm text-pb-text-sec" role="status" x-cloak x-show="catalog === 'comicvine_local' && chosen.includes('ratings')">
         Content rating requires GCD Local. <span x-text="ready ? 'Only the other selected fields will be checked.' : 'Choose a different catalog or add another field group.'"></span>

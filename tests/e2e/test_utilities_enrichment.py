@@ -255,6 +255,76 @@ def test_cached_details_require_explicit_preview_and_keep_scope(
     expect(picker).to_contain_text("Local catalogs + cached API results")
 
 
+def test_selected_online_lookup_requires_consent_and_does_not_repeat(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.config import get_settings
+
+    name = f"Online gaps {browser_name}"
+    parent, _, iid = seeded_server.run_on_server(_seed(name))
+    settings = get_settings().model_copy(update={"comicvine_api_key": "unused"})
+    monkeypatch.setattr("pullbox.services.metadata_sources.get_settings", lambda: settings)
+    monkeypatch.setattr(
+        "pullbox.services.metadata_sources.get_comicvine_api_key", AsyncMock(return_value="unused")
+    )
+    adapter = AsyncMock(issue=AsyncMock())
+    adapter.issue.return_value = MetadataFetch(
+        status=SourceStatus.OK,
+        data=ProviderIssueRead(
+            source=MetadataSource.COMICVINE_API,
+            identity_namespace=IdentityNamespace.COMICVINE,
+            external_id=str(5000 + iid),
+            series_external_id=parent,
+            issue_number_text="1",
+            page_count=72,
+        ),
+    )
+    monkeypatch.setattr("pullbox.providers.metadata.sources._api", lambda runtime: adapter)
+
+    async def missing(self, identifier, *, validator=None):
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", missing)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?q={name}&groups=pages")
+    page.get_by_role("button", name="Choose issues").click()
+    page.get_by_role("checkbox", name="#1 ").first.check()
+    online = page.get_by_label("Online lookup", exact=True)
+    expect(online).not_to_be_visible()
+    catalog = page.get_by_label("Local catalog", exact=True)
+    catalog.click()
+    page.get_by_role("option", name="Local catalogs + cached API results").click()
+    expect(online).to_contain_text("Off")
+    online.click()
+    page.get_by_role("option", name="ComicVine API").click()
+    expect(page.get_by_role("button", name="Preview with ComicVine API")).to_be_visible()
+    catalog.click()
+    page.get_by_role("option", name="Both local catalogs").click()
+    expect(online).not_to_be_visible()
+    catalog.click()
+    page.get_by_role("option", name="Local catalogs + cached API results").click()
+    expect(online).to_contain_text("Off")
+    online.click()
+    page.get_by_role("option", name="ComicVine API").click()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-online", include=["#enrichment"])
+    adapter.issue.assert_not_awaited()
+    page.get_by_role("button", name="Preview with ComicVine API").click()
+    job = page.locator("#enrichment-job")
+    expect(job).to_contain_text("Online lookup: ComicVine API")
+    expect(job).to_contain_text("1 suggested value")
+    expect(job.get_by_role("table")).to_contain_text("72")
+    page.get_by_role("button", name="Preview again").click()
+    expect(job).not_to_contain_text("Online lookup:")
+    expect(job).to_contain_text("1 suggested value")
+    page.get_by_role("button", name="Apply 1 missing value across selected issues").click()
+    expect(job).to_contain_text("Filled 1 missing value")
+    adapter.issue.assert_awaited_once()
+
+
 def test_catalog_filter_changes_require_a_new_preview(authed_page, seeded_server, monkeypatch):
     parent, sid, _ = seeded_server.run_on_server(_seed("Catalog choice"))
 
@@ -430,10 +500,12 @@ def test_preview_selected_series(authed_page, seeded_server, browser_name, monke
     page = authed_page
     UtilitiesPage(page, seeded_server).goto()
     page.get_by_test_id("utilities-overview-card-enrich-metadata").click()
-    page.get_by_label("Series title", exact=True).fill("Example &")
+    # The module's shared library can have more than one page of Example & Friends.
+    query = f"Example & Friends {browser_name}"
+    page.get_by_label("Series title", exact=True).fill(query)
     page.get_by_role("button", name="Search", exact=True).click()
     try:
-        page.get_by_role("link", name=f"Preview by page: Example & Friends {browser_name}").focus()
+        page.get_by_role("link", name=f"Preview by page: {query}").focus()
         page.keyboard.press("Enter")
         expect(page.get_by_test_id("enrich-loading")).to_be_visible()
     finally:
@@ -455,7 +527,7 @@ def test_preview_selected_series(authed_page, seeded_server, browser_name, monke
     expect(page.get_by_test_id("utilities-enrichment-page")).to_contain_text("0 suggested values")
     expect(apply).to_have_count(0)
     page.get_by_role("link", name="Change series").click()
-    expect(page.get_by_label("Series title", exact=True)).to_have_value("Example &")
+    expect(page.get_by_label("Series title", exact=True)).to_have_value(query)
     expect(table).to_have_count(0)
 
 
