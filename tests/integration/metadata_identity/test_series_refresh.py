@@ -988,6 +988,41 @@ async def test_full_catalog_confirms_unchanged_unattributed_count_only_when_unlo
         assert ("issues", "42", 1) in adapters[Source.COMICVINE_LOCAL].calls
 
 
+async def test_repeat_refresh_preserves_verified_catalog_count_and_sidecar(
+    comicvine_count_disagreement,
+):
+    from pullbox.core.series_sidecar import render_series_sidecar, series_sidecar_is_current
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+
+    factory, series_id, _, adapters, instance = comicvine_count_disagreement
+    for adapter in adapters.values():
+        adapter.data.series.issue_count = 5
+    async with factory.begin() as session:
+        saved = await load_metadata_baseline(session, Kind.SERIES, series_id)
+        origins = tuple(o for o in saved.snapshot.origins if o.field != "issue_count")
+        legacy = saved.snapshot.model_copy(update={"origins": origins})
+        await save_metadata_baselines(
+            session, [MetadataBaselineWrite(series_id, legacy, saved.revision)]
+        )
+
+    async def refresh():
+        async with factory() as session:
+            await refresh_series_from_sources(session, series_id, registry=instance)
+            await session.commit()
+            baseline = await load_metadata_baseline(session, Kind.SERIES, series_id)
+            assert baseline.snapshot.values.issue_count == 5
+            origin = next(o for o in baseline.snapshot.origins if o.field == "issue_count")
+            return baseline.snapshot, origin
+
+    first, verified = await refresh()
+    assert verified.derivation == "catalog"
+    existing = render_series_sidecar(first, (), None, updated_at=verified.observed_at)
+    second, repeated = await refresh()
+    assert repeated == verified
+    rendered = render_series_sidecar(second, (), existing, updated_at=repeated.observed_at)
+    assert series_sidecar_is_current(existing, rendered)
+
+
 @pytest.mark.parametrize("summary_count", [4, 1000001, 1000000000])
 async def test_refresh_accepts_complete_catalog_with_stale_summary_without_fallback(
     comicvine_count_disagreement, summary_count

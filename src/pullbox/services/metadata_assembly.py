@@ -248,6 +248,14 @@ def assemble_metadata(
                 value = getattr(incoming, field)
                 if missing_metadata_value(value):
                     continue
+                # A matching provider summary is weaker evidence than the catalog itself.
+                if (
+                    field == "issue_count"
+                    and prior is not None
+                    and prior.derivation == "catalog"
+                    and value == existing
+                ):
+                    break
                 may_replace = (
                     replace_managed
                     and prior is not None
