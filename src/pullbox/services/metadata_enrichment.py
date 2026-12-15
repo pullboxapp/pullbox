@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import batched
+from typing import Literal
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import TypeAdapter
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.config import get_settings
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.issue_numbers import normalize_issue_number_text
-from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_source import MetadataSourceConfig
@@ -182,6 +183,13 @@ class LinkOption:
 
 
 @dataclass(frozen=True)
+class MatchReview:
+    kind: Literal["unmatched", "check_match"]
+    series: bool = False
+    detail: str = ""
+
+
+@dataclass(frozen=True)
 class RecordPreview:
     label: str
     proposals: tuple[Proposal, ...] = ()
@@ -190,6 +198,7 @@ class RecordPreview:
     unnumbered: bool = False
     link_options: tuple[LinkOption, ...] = ()
     identity_conflict: bool = False
+    match_review: MatchReview | None = None
 
 
 class IssueNoLongerOwnedError(ValueError):
@@ -379,6 +388,30 @@ def _link_options(
     )
 
 
+def _missing_link_review(
+    record: RefreshEntityState,
+    parent: RefreshEntityState | None,
+    namespaces: set[IdentityNamespace],
+) -> MatchReview | None:
+    if not namespaces:
+        return None
+    # Inspect the series first unless an eligible provider already verifies it.
+    linked = (
+        namespaces.intersection(ref.namespace for ref in parent.identities) if parent else set()
+    )
+    owner = parent if parent and not linked else record
+    series = not linked
+    entity = "series" if series else "issue"
+    if any(ref.namespace in (linked or namespaces) for ref, _, _ in owner.claims):
+        return MatchReview("check_match", series, f"The saved {entity} link is not verified.")
+    detail = (
+        "Link the series before matching this issue."
+        if parent and series
+        else f"No verified {entity} link for the selected sources."
+    )
+    return MatchReview("unmatched", series, detail)
+
+
 async def _cached_details(
     reader: MetadataSourceRegistry, record: RefreshEntityState, parent: RefreshEntityState | None
 ) -> list[ProviderSeriesRead | ProviderIssueRead]:
@@ -430,12 +463,10 @@ async def _preview_record(
     if not cached and not any(
         source in _LOCAL and source.identity_namespace in links for source in reader.runtime
     ):
+        capability = SourceCapability.ISSUE_DETAILS if parent else SourceCapability.SERIES_DETAILS
         if len(reader.runtime) == 1:
             source = next(iter(reader.runtime))
             source_label = SOURCE_LABELS[source]
-            capability = (
-                SourceCapability.ISSUE_DETAILS if parent else SourceCapability.SERIES_DETAILS
-            )
             status = reader.source_availability(source, capability)
             if status is not None:
                 reason = source_access_detail(SourceOutcome(source=source, status=status))
@@ -456,8 +487,20 @@ async def _preview_record(
             notice = "No verified issue and series link from the same provider."
         else:
             notice = "No verified provider link."
+        review = None
+        # Missing cached data is not evidence that an existing link is wrong.
+        if not (links and reader.read_cache is not None):
+            available = {
+                source.identity_namespace
+                for source in reader.runtime
+                if source in _LOCAL and reader.source_availability(source, capability) is None
+            }
+            review = _missing_link_review(record, parent, available)
         return RecordPreview(
-            label, notice=notice, link_options=_link_options(reader, record, parent, missing)
+            label,
+            notice=notice,
+            link_options=_link_options(reader, record, parent, missing),
+            match_review=review,
         )
     try:
         fetched = await fetch_metadata_snapshot(
@@ -484,11 +527,23 @@ async def _preview_record(
                 or normalize_issue_number_text(candidate.issue_number_text) == number
             ):
                 return RecordPreview(
-                    label, notice="Review the provider issue number.", identity_conflict=True
+                    label,
+                    notice="Review the provider issue number.",
+                    identity_conflict=True,
+                    match_review=MatchReview(
+                        "check_match",
+                        detail=(
+                            f"{SOURCE_LABELS[candidate.source]} lists "
+                            f"#{candidate.issue_number_text}. Your library has #{number}."
+                        ),
+                    ),
                 )
     except ValueError:
         return RecordPreview(
-            label, notice="Review the provider match and saved metadata.", identity_conflict=True
+            label,
+            notice="Review the provider match and saved metadata.",
+            identity_conflict=True,
+            match_review=MatchReview("check_match", series=parent is None),
         )
 
     changes = _proposals(fetched.snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
@@ -499,6 +554,7 @@ async def _preview_record(
             notices.append(f"{SOURCE_LABELS[outcome.source]}: {reason}.")
     if not changes and not notices:
         notices.append(NO_OFFLINE_VALUES if reader.read_cache is not None else NO_LOCAL_VALUES)
+    queried = {o.status for o in fetched.outcomes if o.status != SourceStatus.NOT_QUERIED}
     return RecordPreview(
         label,
         tuple(changes),
@@ -506,6 +562,9 @@ async def _preview_record(
         _fill_snapshot(record, fetched.snapshot, changes) if changes else None,
         any(isinstance(c, ProviderIssueRead) and is_gcd_unnumbered(c) for c in fetched.candidates),
         _link_options(reader, record, parent, missing.difference(p.key for p in changes)),
+        match_review=MatchReview("unmatched", series=parent is None)
+        if queried == {SourceStatus.NOT_FOUND}
+        else None,
     )
 
 
@@ -619,6 +678,7 @@ class OnlineGapResult:
     preview: EnrichmentPreview
     notice: str = ""
     deferred_until: datetime | None = None
+    match_review: MatchReview | None = None
 
 
 async def preview_online_gaps(
@@ -650,7 +710,11 @@ async def preview_online_gaps(
     parent = selected.state.series
     parents = {ref.namespace: ref.external_id for ref in parent.identities}
     if namespace not in ids or namespace not in parents:
-        return OnlineGapResult(offline, f"{label}: needs verified issue and series links.")
+        return OnlineGapResult(
+            offline,
+            f"{label}: needs verified issue and series links.",
+            match_review=_missing_link_review(issue, parent, {namespace}),
+        )
     eligible = {p.source: p.revision for p in cached_policies(selected.state.policies)}
     changed = f"{label} settings changed. Select the provider again."
     if eligible.get(source) != revision:
@@ -687,9 +751,18 @@ async def preview_online_gaps(
         ):
             delay = max(0, min(result.retry_after_seconds or 0, 7 * 86400))
             due = datetime.now(UTC) + timedelta(seconds=delay)
-        return OnlineGapResult(offline, f"{label}: {reason or 'no matching issue'}.", due)
+        return OnlineGapResult(
+            offline,
+            f"{label}: {reason or 'no matching issue'}.",
+            due,
+            MatchReview("unmatched") if result.status == SourceStatus.NOT_FOUND else None,
+        )
     if is_gcd_unnumbered(result.data) or result.data.series_external_id != parents[namespace]:
-        return OnlineGapResult(offline, f"{label}: review the provider issue and series links.")
+        return OnlineGapResult(
+            offline,
+            f"{label}: review the provider issue and series links.",
+            match_review=MatchReview("check_match"),
+        )
     if not await cache.peek_issue(source, revision, identifier):
         return OnlineGapResult(offline, unavailable)
     refreshed = await preview_series_enrichment(

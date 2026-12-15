@@ -700,6 +700,114 @@ def result_counts(response):
     return " ".join(re.sub(r"<[^>]*>", " ", nav[0]).split())
 
 
+async def test_match_filters_distinguish_stale_wrong_parent_number_and_outage(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    sid = await seed(sec_db, 6)
+    async with sec_db.begin() as db:
+        missing = Issue(series_id=sid, issue_number=7)
+        db.add(missing)
+        await db.flush()
+        ids = list(await db.scalars(select(Issue.id).order_by(Issue.issue_number)))
+    path = await post(client, URL + "/whole", series_id=sid, groups="pages")
+    await manager.dispatch_next()
+    calls = catalog.copy()
+    counts = result_counts(await client.get(path))
+    assert "Unmatched 1" in counts and "Check match 3" in counts
+    assert "Needs attention 4" in counts and "Review links 1" in counts
+    check = await client.get(path + "?result=check_match")
+    assert 'name="preview_token"' not in check.text and "Review all suggestions" in check.text
+    for iid in ids[1:4]:
+        assert f'href="/issues/{iid}"' in check.text
+    assert "The saved issue link is not verified." in check.text
+    assert "ComicVine Local lists #6. Your library has #4." in check.text
+    assert "unavailable" not in check.text and "#link-provider=" not in check.text
+    unmatched = await client.get(path + "?result=unmatched")
+    assert "No verified issue link for the selected sources." in unmatched.text
+    assert f'href="/issues/{missing.id}#link-provider=comicvine_local"' in unmatched.text
+    assert "Review the provider issue number." not in unmatched.text
+    assert "unavailable" in (await client.get(path + "?result=attention")).text
+    assert catalog == calls
+
+
+async def test_match_filters_use_the_right_parent_and_leave_old_results_alone(
+    authenticated_client, sec_db, manager, publisher_library
+):
+    client = authenticated_client
+    _, _, _, _, empty = publisher_library
+    async with sec_db() as db:
+        outside = await db.scalar(select(Series.id).where(Series.title == "Outside"))
+    path = await post(client, URL + "/library", **LIBRARY_FORM)
+    await manager.dispatch_next()
+    missing = await client.get(path + "?result=unmatched")
+    assert "Unmatched 3" in result_counts(missing)
+    assert f'href="/series/{empty}#link-provider=comicvine_local"' in missing.text
+    assert f'href="/series/{outside}"' in missing.text
+    assert 'href="/issues/' not in missing.text
+    assert "Link the series before matching this issue." in missing.text
+    async with sec_db.begin() as db:
+        for item in await db.scalars(select(UtilityJobItem)):
+            record = json.loads(item.after_state)
+            record.pop("match_review", None)
+            item.after_state = json.dumps(record)
+    counts = result_counts(await client.get(path))
+    assert "Unmatched" not in counts and "Check match" not in counts and "Review links 2" in counts
+
+
+@pytest.mark.parametrize("status", [SourceStatus.NOT_FOUND, SourceStatus.UNAVAILABLE])
+async def test_match_filters_separate_missing_catalog_ids_from_catalog_errors(
+    authenticated_client, sec_db, manager, monkeypatch, status
+):
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    sid = await seed(sec_db)
+    read = AsyncMock(return_value=MetadataFetch(status=SourceStatus.NOT_FOUND))
+    if status == SourceStatus.UNAVAILABLE:
+        read.side_effect = MetadataSourceError(status)
+    monkeypatch.setattr(ComicVineLocalSource, "issue", read)
+    path = await post(authenticated_client, URL + "/whole", series_id=sid, groups="pages")
+    await manager.dispatch_next()
+    counts = result_counts(await authenticated_client.get(path))
+    assert ("Unmatched 1" in counts) == (status == SourceStatus.NOT_FOUND)
+    assert "Check match" not in counts and "Suggestions 0" in counts
+    if status == SourceStatus.UNAVAILABLE:
+        assert "unavailable" in (await authenticated_client.get(path + "?result=attention")).text
+
+
+@pytest.mark.parametrize("case", ["not_found", "parent", "number", "offline", "timeout", "auth"])
+async def test_match_filters_use_the_actual_online_outcome(
+    authenticated_client, sec_db, manager, monkeypatch, case
+):
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    if case == "offline":
+        form.pop("online_source")
+    elif case == "not_found":
+        adapter.issue.return_value = MetadataFetch(status=SourceStatus.NOT_FOUND)
+    elif case in ("parent", "number"):
+        field = "series_external_id" if case == "parent" else "issue_number_text"
+        adapter.issue.return_value = MetadataFetch(
+            status=SourceStatus.OK,
+            data=adapter.issue.return_value.data.model_copy(update={field: "999"}),
+        )
+    else:
+        adapter.issue.side_effect = MetadataSourceError(
+            SourceStatus.TIMEOUT if case == "timeout" else SourceStatus.AUTHENTICATION_FAILED
+        )
+    path = await post(authenticated_client, URL + "/selected", **form)
+    await manager.dispatch_next()
+    counts = result_counts(await authenticated_client.get(path))
+    assert ("Unmatched 1" in counts) == (case == "not_found")
+    assert ("Check match 1" in counts) == (case in ("parent", "number"))
+    assert ("Deferred 1" in counts) == (case == "timeout")
+    assert adapter.issue.await_count == int(case != "offline")
+
+
 async def test_result_filters_page_before_display_but_never_narrow_apply(
     authenticated_client,
     sec_db,

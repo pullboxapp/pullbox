@@ -43,6 +43,8 @@ ResultFilter = Literal[
     "suggestions",
     "updated",
     "links",
+    "unmatched",
+    "check_match",
     "attention",
     "deferred",
     "unchanged",
@@ -348,6 +350,8 @@ class _Review:
         if "series_titles" in config:
             record["series_id"] = target["series_id"]
             record["series_title"] = config["series_titles"][str(target["series_id"])]
+        if result in ("unmatched", "check_match"):
+            record["review_issue_id"] = None if record["match_review"]["series"] else target["id"]
         self.records.append(record)
 
 
@@ -365,6 +369,8 @@ def _categories(state: str, record: dict[str, Any], applying: bool) -> list[str]
         categories.append("unchanged")
     elif record.get("notice") or not categories:
         categories.append("attention")
+    if not applying and (review := record.get("match_review")):
+        categories.append(review["kind"])
     return categories
 
 

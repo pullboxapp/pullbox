@@ -79,7 +79,7 @@ class EnrichmentExecutor(JobExecutor):
         target = job_config["targets"][item_data["index"]]
         item_id = item_data["id"]
         applying = job_config["mode"] == "apply"
-        lookup_notice = ""
+        lookup = None
         result = {"target": target["id"], "label": target["label"]}
         publisher_id = job_config.get("publisher_id")
         series_id = target["series_id"] if "series_id" in target else job_config["series_id"]
@@ -113,7 +113,7 @@ class EnrichmentExecutor(JobExecutor):
                         MetadataSource(job_config["online_source"]),
                         job_config["online_revision"],
                     )
-                    preview, lookup_notice = lookup.preview, lookup.notice
+                    preview = lookup.preview
                     if lookup.deferred_until is not None:
                         result["deferred_until"] = lookup.deferred_until.isoformat()
         except IssueNoLongerOwnedError:
@@ -129,10 +129,16 @@ class EnrichmentExecutor(JobExecutor):
         if applying and (not preview.proposal_count or target["fingerprint"] != fingerprint):
             result["notice"] = _CHANGED
             return ProcessedItem(item_id, ItemResult.SKIPPED, after_state=result)
+        notice = record.notice
+        review = record.match_review
+        if lookup and lookup.notice:
+            notice, review = lookup.notice, lookup.match_review
+        if not applying and review:
+            result["match_review"] = asdict(review)
         result.update(
             label=record.label,
             proposals=[asdict(p) for p in record.proposals],
-            notice=lookup_notice or record.notice,
+            notice=notice,
             fingerprint=fingerprint,
         )
         if not applying and record.link_options:

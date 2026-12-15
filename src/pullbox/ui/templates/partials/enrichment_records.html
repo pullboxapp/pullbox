@@ -1,6 +1,13 @@
 {% macro record_name(record) -%}
   {% if record.series_title is defined %}{{ record.series_title }} &middot; {% endif %}{{ record.label }}
 {%- endmacro %}
+{% macro provider_links(record) %}
+  {% for option in record.link_options %}
+    <a class="btn-ghost btn-sm" target="_blank" rel="noopener" hx-boost="false"
+       href="{{ '/issues/' ~ option.issue_id if option.issue_id else '/series/' ~ (record.series_id|default(series_id)) }}#link-provider={{ option.source }}"
+       aria-label="Review {{ option.label }} for {{ record_name(record) }} (opens in a new tab)">Review {{ option.label }}</a>
+  {% endfor %}
+{% endmacro %}
 {% set page_suffix = " on this page" if result is defined and total_pages > 1 else "" %}
 {% if has_proposals %}
 <div class="table-shell">
@@ -46,13 +53,7 @@
       {% for record in reviews %}
         <li class="flex flex-wrap items-center justify-between gap-2 py-2">
           <span class="font-medium break-words">{{ record_name(record) }}</span>
-          <div class="flex flex-wrap gap-2">
-            {% for option in record.link_options %}
-              <a class="btn-ghost btn-sm" target="_blank" rel="noopener" hx-boost="false"
-                 href="{{ '/issues/' ~ option.issue_id if option.issue_id else '/series/' ~ (record.series_id|default(series_id)) }}#link-provider={{ option.source }}"
-                 aria-label="Review {{ option.label }} for {{ record_name(record) }} (opens in a new tab)">Review {{ option.label }}</a>
-            {% endfor %}
-          </div>
+          <div class="flex flex-wrap gap-2">{{ provider_links(record) }}</div>
         </li>
       {% endfor %}
     </ul>
@@ -62,7 +63,31 @@
   </details>
 {% endif %}
 {% set notes = records|selectattr("notice")|list %}
-{% if notes and result|default("all") not in ("links", "suggestions", "updated") %}
+{% if result|default("all") in ("unmatched", "check_match") %}
+  <p class="text-sm text-pb-text-sec">
+    {% if result == "unmatched" %}No verified link or matching provider record was available.
+    {% else %}Pullbox could not confirm the saved match.{% endif %}
+    Check Metadata Sources in a new tab, then preview again.
+  </p>
+  <ul class="text-sm divide-y divide-pb-border">
+    {% for record in records %}
+      <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+        <div class="min-w-0 break-words">
+          <p class="font-medium">{{ record_name(record) }}</p>
+          <p class="text-pb-text-sec">{{ record.match_review.detail or record.notice }}</p>
+        </div>
+        {% if result == "unmatched" and record.link_options and not online_label %}
+          <div class="flex flex-wrap gap-2">{{ provider_links(record) }}</div>
+        {% else %}
+          {% set action = "Open issue" if record.review_issue_id else "Open series" %}
+          <a class="btn-ghost btn-sm" target="_blank" rel="noopener" hx-boost="false"
+             href="{{ '/issues/' ~ record.review_issue_id if record.review_issue_id else '/series/' ~ (record.series_id|default(series_id)) }}"
+             aria-label="{{ action }} {{ record_name(record) }} (opens in a new tab)">{{ action }}</a>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+{% elif notes and result|default("all") not in ("links", "suggestions", "updated") %}
   <details class="text-sm" {% if not has_proposals %}open{% endif %}>
     <summary class="cursor-pointer font-medium">Skipped records and catalog notices ({{ notes|length }}{{ page_suffix }})</summary>
     <dl class="mt-3 space-y-2">

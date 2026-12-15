@@ -909,6 +909,63 @@ def test_result_filters_review_saved_run_without_repeating_preview(
     expect(job.get_by_role("table", name="Saved metadata")).to_contain_text("32")
 
 
+def test_match_filters_open_the_affected_record_without_rechecking_the_catalog(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    name = f"Match review {browser_name}"
+    parent, sid, iid = seeded_server.run_on_server(_seed(name))
+
+    async def add_missing():
+        async with get_session_factory().begin() as db:
+            db.add(Issue(series_id=sid, issue_number=2))
+
+    calls = []
+
+    async def wrong_number(self, identifier, *, validator=None):
+        calls.append(identifier)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="99",
+                page_count=42,
+            ),
+        )
+
+    seeded_server.run_on_server(add_missing())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", wrong_number)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?q={name}&groups=pages")
+    page.get_by_role("button", name="Preview whole series", exact=True).click()
+    job = page.locator("#enrichment-job")
+    expect(job).to_contain_text("2 of 2 records processed")
+    job.get_by_role("link", name="Unmatched 1", exact=True).click()
+    expect(job.get_by_role("link", name="Review ComicVine Local for #2")).to_be_visible()
+    expect(job.get_by_role("button", name="Apply")).to_have_count(0)
+    job.get_by_role("link", name="Check match 1", exact=True).click()
+    action = job.get_by_role("link", name="Open issue #1")
+    expect(action).to_be_visible()
+    expect(job).to_contain_text("ComicVine Local lists #99. Your library has #1.")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-check-match", include=["#enrichment-job"])
+    with page.expect_popup() as opened:
+        action.focus()
+        action.press("Enter")
+    detail = opened.value
+    try:
+        expect(detail).to_have_url(f"{seeded_server}/issues/{iid}")
+        expect(detail.get_by_test_id("issue-metadata-links")).to_be_visible()
+        expect(detail.get_by_role("dialog", name="Link issue metadata provider")).to_be_hidden()
+    finally:
+        detail.close()
+    expect(action).to_be_visible()
+    assert len(calls) == 1
+
+
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):
     name = f"Whole {browser_name}"
     parent, _, _ = seeded_server.run_on_server(_seed(name))

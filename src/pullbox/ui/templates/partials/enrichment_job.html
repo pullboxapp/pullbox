@@ -63,7 +63,8 @@
       {% set tabs = [] %}
       {% for key, label in [
           ("all", "All records"), ("updated", "Updated") if applying else ("suggestions", "Suggestions"),
-          ("links", "Review links"), ("attention", "Needs attention"), ("deferred", "Deferred"), ("unchanged", "No changes"),
+          ("links", "Review links"), ("unmatched", "Unmatched"), ("check_match", "Check match"),
+          ("attention", "Needs attention"), ("deferred", "Deferred"), ("unchanged", "No changes"),
           ("failed", "Failed"), ("unfinished", "Not processed")
       ] %}
         {% if key in ("all", "updated", "suggestions", result) or result_counts[key] %}
