@@ -1,0 +1,25 @@
+{% if page > 1 or has_next %}
+  <div class="mb-2 flex flex-wrap items-center justify-end gap-2">
+    {% if page > 1 %}<button type="submit" class="btn-ghost btn-sm" name="page" value="{{ page - 1 }}">Previous issues</button>{% endif %}
+    <span class="text-sm">Page {{ page }}</span>
+    {% if has_next %}<button type="submit" class="btn-ghost btn-sm" name="page" value="{{ page + 1 }}">Next issues</button>{% endif %}
+  </div>
+{% endif %}
+{% if choices %}
+  <fieldset class="max-h-80 overflow-y-auto divide-y divide-pb-border text-sm">
+    <legend class="sr-only">Issues to preview</legend>
+    {% for issue in choices %}
+      <label class="flex cursor-pointer items-center gap-3 px-2 py-2">
+        <input type="checkbox" class="checkbox-pb shrink-0" value="{{ issue.id }}" x-model="picked"
+               :disabled="picked.length >= {{ selection_limit }} && !picked.includes($el.value)">
+        <span class="min-w-0 flex-1 break-words">
+          <strong>#{{ issue.issue_number_text or format_number(issue.issue_number) }}</strong>
+          {% if issue.title %} {{ issue.title }}{% endif %}
+        </span>
+        <span class="text-pb-text-sec">{{ issue.status.value|title }}</span>
+      </label>
+    {% endfor %}
+  </fieldset>
+{% else %}
+  <p class="text-sm text-pb-text-sec">No matching issues. Try another number or title.</p>
+{% endif %}

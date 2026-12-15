@@ -683,6 +683,14 @@ GCD links. Use library data only, not catalog reads or a queued job. These
 counts do not predict which fields will change. After preview, report the
 actual number of records with suggestions that Apply will recheck.
 
+**Choose issues** searches one series by issue number or title, using only
+library data. Keep selections across searches and pages of 25. Preview 1 to
+100 distinct issues in issue order, never the series record. Reject the
+whole selection if any issue is missing, belongs to a different series, or
+no longer satisfies the ownership filter. Apply uses the reviewed suggestions
+only. Preview again uses the original selection, including issues without
+suggestions, and rechecks its scope. Never fall back to a whole-series run.
+
 **Preview whole series** queues a read-only comparison of a fixed set of issues
 and the series. It does not modify library metadata. Review results in pages of
 25 records; the whole-series Apply action explicitly covers every page. The

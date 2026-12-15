@@ -1,0 +1,40 @@
+<div id="enrich-picker-{{ match.id }}" class="w-full min-w-0 space-y-3" x-cloak x-show="choosing">
+  <form hx-get="{{ url }}/issues" hx-trigger="submit, click once from:#enrich-toggle-{{ match.id }}"
+        hx-target="#enrich-options-{{ match.id }}" hx-sync="this:replace" class="space-y-3">
+    <input type="hidden" name="series_id" value="{{ match.id }}">
+    {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
+    <label for="enrich-term-{{ match.id }}" class="utility-tool-section-label block">Issue number or title</label>
+    <div class="flex gap-2">
+      <input id="enrich-term-{{ match.id }}" class="input-pb min-w-0 flex-1" name="term" type="search"
+             placeholder="Search by title or #1" maxlength="150">
+      <button type="submit" class="btn-ghost shrink-0">Find issues</button>
+    </div>
+    <div id="enrich-options-{{ match.id }}" aria-live="polite">
+      <p class="text-sm text-pb-text-sec">Loading issues...</p>
+    </div>
+  </form>
+  <form method="post" action="{{ url }}/selected" hx-post="{{ url }}/selected"
+        hx-disabled-elt="find button[type=submit]" hx-sync="this:drop" hx-target="#enrich-error-{{ match.id }}">
+    <input type="hidden" name="series_id" value="{{ match.id }}">
+    <input type="hidden" name="groups" value="{{ fields.value }}" :value="groups">
+    <input type="hidden" name="catalog" value="{{ catalog.value }}" :value="catalog">
+    {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
+    <template x-for="id in picked" :key="id">
+      <input type="hidden" name="issue_ids" :value="id">
+    </template>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="text-sm">
+        <strong role="status" x-text="picked.length + ' selected'"></strong>
+        <span class="text-pb-text-sec" x-show="picked.length > {{ page_size }}">
+          &middot; Review pages: <span x-text="Math.ceil(picked.length / {{ page_size }})"></span>
+        </span>
+        <span class="text-pb-text-sec"> &middot; Up to {{ selection_limit }} issues. The series stays unchanged.</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="btn-ghost btn-sm" @click="picked = []" :disabled="!picked.length">Clear selection</button>
+        <button type="submit" class="btn-primary btn-sm" :disabled="!ready || !picked.length">Preview selected issues</button>
+      </div>
+    </div>
+    <div id="enrich-error-{{ match.id }}"></div>
+  </form>
+</div>

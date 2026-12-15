@@ -1,4 +1,4 @@
-"""Server-owned whole-series selections and expiring confirmation of completed previews."""
+"""Server-owned enrichment selections and expiring confirmation of completed previews."""
 
 import hashlib
 import json
@@ -23,6 +23,8 @@ from pullbox.services.metadata_enrichment import (
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
+
+MAX_SELECTED_ISSUES = 100
 
 
 async def linked_issue_counts(
@@ -80,6 +82,7 @@ async def queue_preview(
     owner: int,
     name: str,
     *,
+    issue_ids: list[int] | None = None,
     owned_only: bool = False,
     fields: EnrichmentFields = ALL_FIELDS,
     catalog: EnrichmentCatalog = EnrichmentCatalog.ALL,
@@ -94,14 +97,26 @@ async def queue_preview(
     )
     if owned_only:
         query = query.where(Issue.status == IssueStatus.OWNED)
+    if issue_ids is not None:
+        if (
+            not 1 <= len(issue_ids) <= MAX_SELECTED_ISSUES
+            or len(set(issue_ids)) != len(issue_ids)
+            or any(not 0 < pk < 2**63 for pk in issue_ids)
+        ):
+            raise ValueError("Invalid issue selection.")
+        query = query.where(Issue.id.in_(issue_ids))
     issues = await db.execute(query)
     targets = [{"id": pk, "label": f"#{number or numeric}"} for pk, number, numeric in issues]
-    if not owned_only and fields.includes_series:
+    label = "Preview owned issues" if owned_only else "Preview metadata"
+    if issue_ids is not None:
+        if len(targets) != len(issue_ids):
+            raise ValueError("Some issues are no longer in this selection.")
+        label = "Preview selected issues"
+    elif not owned_only and fields.includes_series:
         # Series changes must not invalidate the parent evidence for the remaining issues.
         targets.append({"id": 0, "label": "Series"})
     elif not targets:
         return None
-    label = "Preview owned issues" if owned_only else "Preview metadata"
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
@@ -115,6 +130,8 @@ async def queue_preview(
             "groups": fields.value,
             "catalog": catalog.value,
             "targets": targets,
+            # Apply narrows targets to proposals. Preview again needs the original selection.
+            "selected_ids": [t["id"] for t in targets] if issue_ids is not None else [],
         },
         name,
     )
@@ -179,6 +196,8 @@ async def queue_apply(
     if existing:
         return existing
     label = "Enrich owned issues" if config.get("owned_only") else "Enrich metadata"
+    if config.get("selected_ids"):
+        label = "Enrich selected issues"
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
@@ -231,6 +250,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
         "applying": applying,
         "title": config["title"],
         "owned_only": config.get("owned_only", False),
+        "selected_ids": config.get("selected_ids", []),
         "fields": EnrichmentFields.parse(config.get("groups", "all")),
         "catalog": EnrichmentCatalog(config.get("catalog", "all")),
         "series_id": config["series_id"],

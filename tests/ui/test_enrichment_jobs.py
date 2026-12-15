@@ -62,6 +62,139 @@ async def test_whole_offer_is_separate_from_page_apply(authenticated_client, sec
         assert await session.scalar(select(UtilityJob)) is None
 
 
+async def test_selected_issues_picker_is_local_paged_and_searchable(
+    authenticated_client,
+    sec_db,
+    catalog,  # noqa: F811
+):
+    sid = await seed(sec_db, 26)
+    async with sec_db.begin() as db:
+        last = await db.scalar(select(Issue).where(Issue.issue_number == 26))
+        last.title = "One of a kind"
+        last.status = IssueStatus.OWNED
+    client = authenticated_client
+    path = f"{URL}/issues?series_id={sid}"
+    first = await client.get(path)
+    assert first.status_code == 200
+    assert "Already set" in first.text and "One of a kind" not in first.text
+    for query in ("page=2", "term=%2326", "term=of+a+kind", "owned_only=true"):
+        response = await client.get(f"{path}&{query}")
+        assert "One of a kind" in response.text and "Already set" not in response.text
+    exact = await client.get(f"{path}&term=%231")
+    assert "Already set" in exact.text and "#10" not in exact.text
+    not_an_issue_number = await client.get(f"{path}&term=%231e1")
+    assert "No matching issues" in not_an_issue_number.text
+    assert not catalog
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
+async def test_selected_issues_only_recheck_proposals_but_preview_again_keeps_original_scope(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    sid = await seed(sec_db, 26)
+    async with sec_db() as db:
+        ids = list(await db.scalars(select(Issue.id).order_by(Issue.issue_number)))
+    client = authenticated_client
+    chosen = [ids[-1], ids[1], ids[0]]
+    path = await post(client, URL + "/selected", series_id=sid, issue_ids=chosen, groups="pages")
+    await manager.dispatch_next()
+    page = await client.get(path)
+    assert "3 of 3 records processed" in page.text
+    assert "Apply will recheck 2 of 3 records" in page.text
+    assert catalog == [("issue", "101"), ("issue", "126")]
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    result = await client.get(applied)
+    assert "Filled 2 missing values" in result.text
+    assert 'name="groups" value="pages"' in result.text
+    for response in (page, result):
+        assert f'action="{URL}/selected"' in response.text
+        assert re.findall(r'name="issue_ids" value="(\d+)"', response.text) == [
+            str(pk) for pk in reversed(chosen)
+        ]
+    async with sec_db() as db:
+        changed = set(await db.scalars(select(Issue.id).where(Issue.page_count == 37)))
+        assert changed == {ids[0], ids[-1]}
+        assert (await db.get(Series, sid)).description is None
+
+
+async def test_selected_issues_single_owned_issue_keeps_catalog_and_skips_lost_ownership(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    sid = await seed(sec_db)
+    async with sec_db.begin() as db:
+        issue = await db.scalar(select(Issue))
+        issue.status = IssueStatus.OWNED
+    client = authenticated_client
+    path = await post(
+        client,
+        URL + "/selected",
+        series_id=sid,
+        issue_ids=[issue.id],
+        owned_only="true",
+        catalog="comicvine_local",
+        groups="pages",
+    )
+    await manager.dispatch_next()
+    applied = await apply(client, path)
+    async with sec_db.begin() as db:
+        (await db.get(Issue, issue.id)).status = IssueStatus.WANTED
+    await manager.dispatch_next()
+    result = await client.get(applied)
+    assert "no longer owned" in result.text
+    assert 'name="catalog" value="comicvine_local"' in result.text
+    assert 'name="owned_only" value="true"' in result.text
+    assert catalog == [("issue", "101")]
+    async with sec_db() as db:
+        assert (await db.get(Issue, issue.id)).page_count is None
+
+
+async def test_selected_issues_reject_invalid_or_changed_scope_without_queueing(
+    authenticated_client, sec_db, manager
+):
+    sid = await seed(sec_db, 2)
+    async with sec_db.begin() as db:
+        first, second = list(await db.scalars(select(Issue).order_by(Issue.issue_number)))
+        first.status = IssueStatus.OWNED
+        other = Series(title="Another series", sort_title="Another series")
+        db.add(other)
+        await db.flush()
+        foreign = Issue(series_id=other.id, issue_number=1)
+        db.add(foreign)
+    client = authenticated_client
+    for ids, owned in (
+        ([], False),
+        ([0], False),
+        ([first.id, first.id], False),
+        ([first.id, foreign.id], False),
+        ([first.id, second.id], True),
+        ([first.id, 2**64], False),
+        (list(range(1, 102)), False),
+    ):
+        response = await client.post(
+            URL + "/selected",
+            data={"series_id": sid, "issue_ids": ids, "owned_only": str(owned).lower()},
+            headers=headers(client),
+            follow_redirects=False,
+        )
+        assert response.status_code in (409, 422)
+    stale = await client.post(
+        URL + "/selected",
+        data={"series_id": sid, "issue_ids": [foreign.id]},
+        headers={**headers(client), "HX-Request": "true"},
+    )
+    assert "No run was started." in stale.text and "HX-Redirect" not in stale.headers
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
 async def test_field_groups_survive_review_apply_and_preview_again(
     authenticated_client,
     sec_db,

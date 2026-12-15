@@ -1,6 +1,7 @@
 """Utilities UI routes and tab partials."""
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -15,6 +16,7 @@ from starlette.responses import Response
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.issue_numbers import format_issue_number, parse_issue_number_text
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
@@ -845,6 +847,7 @@ async def utilities_enrichment(
             catalog=catalog,
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             matches=matches[:PAGE_SIZE],
+            selection_limit=enrichment_jobs.MAX_SELECTED_ISSUES,
             linked_counts=await enrichment_jobs.linked_issue_counts(
                 session, [row.id for row in matches[:PAGE_SIZE]], owned_only=owned_only
             ),
@@ -880,6 +883,100 @@ async def _open_enrichment_job(request: Request, session: DbSession, job: Utilit
     if request.headers.get("HX-Request"):
         return Response(headers={"HX-Redirect": url})
     return RedirectResponse(url, status_code=303)
+
+
+@page_router.get(_ENRICHMENT + "/issues", response_class=HTMLResponse, include_in_schema=False)
+async def enrichment_issue_choices(
+    request: Request,
+    user: AuthenticatedUser,
+    session: DbSession,
+    series_id: int = Query(..., gt=0, le=2**63 - 1),
+    owned_only: bool = Query(False),
+    term: str = Query("", max_length=150),
+    page: int = Query(1, ge=1, le=2**31 - 1),
+) -> Response:
+    """Browse one page of library issues without opening any provider catalog."""
+    query = select(
+        Issue.id, Issue.issue_number_text, Issue.issue_number, Issue.title, Issue.status
+    ).where(Issue.series_id == series_id)
+    if owned_only:
+        query = query.where(Issue.status == IssueStatus.OWNED)
+    term = term.strip()
+    if term:
+        number = term.removeprefix("#").strip()
+        try:
+            # A suffix like 1E is valid, but never expand exponents in free-form search text.
+            if re.search(r"[eE].*\d", number):
+                raise ValueError("Not an issue designation.")
+            numeric, exact = parse_issue_number_text(number)
+        except ValueError:
+            match = Issue.issue_number_text.icontains(term, autoescape=True)
+        else:
+            match = func.lower(Issue.issue_number_text) == exact.casefold()
+            if exact == format_issue_number(numeric):
+                match = match | (
+                    Issue.issue_number_text.is_(None) & (Issue.issue_number == numeric)
+                )
+        if not term.startswith("#"):
+            match = match | Issue.title.icontains(term, autoescape=True)
+        query = query.where(match)
+    rows = (
+        await session.execute(
+            query.order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
+            .offset((page - 1) * PAGE_SIZE)
+            .limit(PAGE_SIZE + 1)
+        )
+    ).all()
+    return _templates().TemplateResponse(
+        request,
+        "partials/enrichment_issue_choices.html",
+        _ctx(
+            request,
+            user,
+            choices=rows[:PAGE_SIZE],
+            page=page,
+            has_next=len(rows) > PAGE_SIZE,
+            format_number=format_issue_number,
+            selection_limit=enrichment_jobs.MAX_SELECTED_ISSUES,
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@page_router.post(_ENRICHMENT + "/selected", include_in_schema=False)
+async def preview_selected_issues(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    series_id: Annotated[int, Form(gt=0, le=2**63 - 1)],
+    issue_ids: Annotated[
+        list[int], Form(min_length=1, max_length=enrichment_jobs.MAX_SELECTED_ISSUES)
+    ],
+    owned_only: Annotated[bool, Form()] = False,
+) -> Response:
+    from pullbox.utilities.router import _get_manager
+
+    fields, catalog = await _enrichment_filters(request)
+    try:
+        job = await enrichment_jobs.queue_preview(
+            session,
+            _get_manager(),
+            series_id,
+            user.id,
+            user.username,
+            issue_ids=issue_ids,
+            owned_only=owned_only,
+            fields=fields,
+            catalog=catalog,
+        )
+    except ValueError:
+        job = None
+    if job is None:
+        message = "The selection changed. Search again and reselect the issues. No run was started."
+        if request.headers.get("HX-Request"):
+            return HTMLResponse(f'<p class="text-sm text-pb-warning" role="alert">{message}</p>')
+        raise HTTPException(409, message)
+    return await _open_enrichment_job(request, session, job)
 
 
 @page_router.post(_ENRICHMENT + "/whole", include_in_schema=False)

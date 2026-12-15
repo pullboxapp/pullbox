@@ -436,6 +436,63 @@ def test_work_estimate_updates_before_queuing(authed_page, seeded_server, browse
     assert_no_axe_violations(page, name="enrichment-work-estimate", include=["#enrichment"])
 
 
+def test_selected_issues_persist_across_pages_and_search(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    name = f"Selection {browser_name}"
+    parent, sid, _ = seeded_server.run_on_server(_seed(name))
+
+    async def populate():
+        async with get_session_factory().begin() as db:
+            db.add_all(Issue(series_id=sid, issue_number=i) for i in range(2, 27))
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                title="Only this issue",
+            ),
+        )
+
+    seeded_server.run_on_server(populate())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    page.get_by_label("Series title", exact=True).fill(name)
+    page.get_by_role("button", name="Search", exact=True).click()
+    choose = page.get_by_role("button", name="Choose issues")
+    expect(choose).to_be_visible()
+    choose.click()
+    preview = page.get_by_role("button", name="Preview selected issues")
+    expect(preview).to_be_disabled()
+    expect(page.get_by_role("button", name="Preview whole series")).not_to_be_visible()
+    first = page.get_by_role("checkbox", name="#1 ", exact=False).first
+    first.check()
+    page.get_by_role("button", name="Next issues").click()
+    page.get_by_role("checkbox", name="#26 ").check()
+    page.get_by_label("Issue number or title").fill("#1")
+    page.get_by_role("button", name="Find issues").click()
+    expect(first).to_be_checked()
+    expect(page.get_by_text("2 selected", exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-selected-issues", include=["#enrichment"])
+    preview.click()
+    job = page.locator("#enrichment-job")
+    expect(job).to_contain_text("2 of 2 records processed")
+    expect(job).to_contain_text("Only this issue")
+    page.get_by_role("button", name="Apply 1 missing value across selected issues").click()
+    expect(job).to_contain_text("Filled 1 missing value")
+    page.get_by_role("button", name="Preview again").click()
+    expect(job).to_contain_text("2 of 2 records processed")
+    expect(job).to_contain_text("0 suggested values")
+
+
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):
     name = f"Whole {browser_name}"
     parent, _, _ = seeded_server.run_on_server(_seed(name))
