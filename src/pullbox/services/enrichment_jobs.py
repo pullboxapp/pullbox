@@ -10,34 +10,49 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.services.metadata_enrichment import PAGE_SIZE
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 
 async def queue_preview(
-    db: AsyncSession, manager: JobQueueManager, series_id: int, owner: int, name: str
-) -> UtilityJob:
+    db: AsyncSession,
+    manager: JobQueueManager,
+    series_id: int,
+    owner: int,
+    name: str,
+    *,
+    owned_only: bool = False,
+) -> UtilityJob | None:
     series = await db.get(Series, series_id)
     if not series:
         raise ValueError("This series is no longer in the library.")
-    issues = await db.execute(
+    query = (
         select(Issue.id, Issue.issue_number_text, Issue.issue_number)
         .where(Issue.series_id == series_id)
         .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
     )
+    if owned_only:
+        query = query.where(Issue.status == IssueStatus.OWNED)
+    issues = await db.execute(query)
     targets = [{"id": pk, "label": f"#{number or numeric}"} for pk, number, numeric in issues]
-    # Series changes must not invalidate the parent evidence for the remaining issues.
-    targets.append({"id": 0, "label": "Series"})
+    if not owned_only:
+        # Series changes must not invalidate the parent evidence for the remaining issues.
+        targets.append({"id": 0, "label": "Series"})
+    elif not targets:
+        return None
+    label = "Preview owned issues" if owned_only else "Preview metadata"
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        f"Preview metadata: {series.title}",
+        f"{label}: {series.title}",
         {
             "mode": "preview",
             "owner": owner,
             "series_id": series_id,
             "title": series.title,
+            "owned_only": owned_only,
             "targets": targets,
         },
         name,
@@ -102,10 +117,11 @@ async def queue_apply(
     existing = await db.get(UtilityJob, key)
     if existing:
         return existing
+    label = "Enrich owned issues" if config.get("owned_only") else "Enrich metadata"
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        f"Enrich metadata: {config['title']}",
+        f"{label}: {config['title']}",
         {**config, "mode": "apply", "targets": targets, "preview_id": job.id},
         name,
         job_id=key,
@@ -151,6 +167,7 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
         "job": job,
         "applying": applying,
         "title": config["title"],
+        "owned_only": config.get("owned_only", False),
         "series_id": config["series_id"],
         "total": total,
         "done": done,

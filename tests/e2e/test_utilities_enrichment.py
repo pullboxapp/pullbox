@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespa
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.database import get_session_factory
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.sources import ComicVineLocalSource
 from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
@@ -118,6 +119,65 @@ def test_review_series_link_and_stale_issue_link(authed_page, seeded_server, bro
     card = page.get_by_test_id("issue-metadata-links")
     expect(card.get_by_role("alert")).to_contain_text("already linked or no longer available")
     expect(page.get_by_role("dialog", name="Link issue metadata provider")).to_be_hidden()
+
+
+@pytest.mark.parametrize("mode", ["page", "job"])
+def test_owned_only_review_by_page_and_background_job(
+    authed_page, seeded_server, browser_name, monkeypatch, mode
+):
+    name = f"Owned subset {mode} {browser_name}"
+    parent, sid, iid = seeded_server.run_on_server(_seed(name))
+
+    async def mark_owned():
+        async with get_session_factory().begin() as db:
+            (await db.get(Issue, iid)).status = IssueStatus.OWNED
+            db.add(Issue(series_id=sid, issue_number=2, status=IssueStatus.WANTED))
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                title="Only this issue",
+            ),
+        )
+
+    seeded_server.run_on_server(mark_owned())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    scope = page.get_by_role("link", name="Owned issues only", exact=True)
+    scope.click()
+    expect(scope).to_have_attribute("aria-current", "page")
+    page.get_by_label("Series title", exact=True).fill(name)
+    page.get_by_role("button", name="Search", exact=True).click()
+    expect(page.get_by_text("1 of 2 owned", exact=False)).to_be_visible()
+    page.get_by_role("link", name=f"Preview Example & Friends {name}").click()
+    expect(page.get_by_role("table", name="Metadata preview")).to_contain_text("Only this issue")
+    expect(page.get_by_text("Review provider links", exact=False)).to_have_count(0)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="owned-enrichment-preview", include=["#enrichment"])
+    if mode == "page":
+        page.get_by_role("button", name="Apply 1 missing value", exact=True).click()
+        expect(page.locator("#enrichment")).to_contain_text("Filled 1 missing value")
+        expect(scope).to_have_attribute("aria-current", "page")
+        page.reload()
+        expect(page.locator("#enrichment")).to_contain_text("0 suggested values for 1 owned issue")
+        return
+    page.get_by_role("link", name="Change series").click()
+    page.get_by_role("button", name="Preview all owned issues", exact=True).click()
+    expect(page.get_by_role("table", name="Metadata preview")).to_contain_text("Only this issue")
+    expect(page.locator("#enrichment-job")).to_contain_text("1 of 1 records processed")
+    page.get_by_role("button", name="Apply 1 missing value across owned issues").click()
+    expect(page.locator("#enrichment-job")).to_contain_text("Filled 1 missing value")
+    page.get_by_role("button", name="Preview again").click()
+    expect(page.locator("#enrichment-job")).to_contain_text("0 suggested values")
+    expect(page.locator("#enrichment-job")).to_contain_text("1 of 1 records processed")
 
 
 def test_preview_selected_series(authed_page, seeded_server, browser_name, monkeypatch):

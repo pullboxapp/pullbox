@@ -15,6 +15,7 @@ from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot
 from pullbox.schemas.metadata_sources import (
@@ -87,6 +88,10 @@ class RecordPreview:
     link_options: tuple[LinkOption, ...] = ()
 
 
+class IssueNoLongerOwnedError(ValueError):
+    """An owned-only job target is no longer eligible in the selected series."""
+
+
 @dataclass(frozen=True)
 class _Selection:
     state: SeriesRefreshState
@@ -96,13 +101,19 @@ class _Selection:
     page: int
     # None selects a page; a background job targets one issue, or 0 for the series.
     target: int | None = None
+    owned_count: int | None = None
+
+    @property
+    def owned_only(self) -> bool:
+        return self.owned_count is not None
 
 
 _SELECTION = TypeAdapter(_Selection)
 
 
-def _signer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(get_application_secret(), salt="metadata-enrichment-page-v1")
+def _signer(owned_only: bool) -> URLSafeTimedSerializer:
+    salt = "metadata-enrichment-owned-page-v1" if owned_only else "metadata-enrichment-page-v1"
+    return URLSafeTimedSerializer(get_application_secret(), salt=salt)
 
 
 @dataclass(frozen=True)
@@ -120,6 +131,8 @@ class EnrichmentPreview:
 
     @property
     def issue_count(self) -> int:
+        if self.selection.owned_count is not None:
+            return self.selection.owned_count
         return self.selection.total
 
     @property
@@ -130,6 +143,9 @@ class EnrichmentPreview:
         # Bind the native values (not truncated display strings) and their sources.
         # Fresh observation times change on every read and are not part of consent.
         state = _SELECTION.dump_python(self.selection, mode="json")
+        if not self.selection.owned_only:
+            # Keep existing page confirmations and resumable job fingerprints valid.
+            state.pop("owned_count")
         # A paused run can resume in another process with a different set order.
         parent = state["state"]["series"]
         parent["overrides"] = sorted(parent["overrides"])
@@ -143,7 +159,7 @@ class EnrichmentPreview:
         return evidence.hexdigest()
 
     def confirmation(self, user_id: int) -> str:
-        return _signer().dumps(
+        return _signer(self.selection.owned_only).dumps(
             [user_id, self.selection.state.series.local_id, self.selection.page, self.fingerprint()]
         )
 
@@ -313,15 +329,27 @@ async def _preview_record(
 
 
 async def _selection(
-    session: AsyncSession, series_id: int, page: int, target: int | None = None
+    session: AsyncSession, series_id: int, page: int, target: int | None, *, owned_only: bool
 ) -> _Selection:
+    # GCD standalone evidence must always consider the entire library series.
     count = (
         await session.scalar(select(func.count(Issue.id)).where(Issue.series_id == series_id)) or 0
     )
-    offset = (page - 1) * PAGE_SIZE
-    if offset and offset >= count:
-        raise ValueError("This page is no longer available.")
     query = select(Issue.id, Issue.age_classification).where(Issue.series_id == series_id)
+    owned_count = None
+    if owned_only:
+        if target == 0:
+            raise ValueError("Owned issues only excludes the series record.")
+        query = query.where(Issue.status == IssueStatus.OWNED)
+        # An individual queued target must not depend on ownership of its siblings.
+        owned_count = (
+            1
+            if target is not None
+            else await session.scalar(query.with_only_columns(func.count(Issue.id))) or 0
+        )
+    offset = (page - 1) * PAGE_SIZE
+    if offset and offset >= (owned_count if owned_count is not None else count):
+        raise ValueError("This page is no longer available.")
     if target is not None:
         query = query.where(Issue.id == target)
     rows = await session.execute(
@@ -332,6 +360,8 @@ async def _selection(
     members = rows.tuples().all()
     ids = tuple(pk for pk, _ in members)
     if target and ids != (target,):
+        if owned_only:
+            raise IssueNoLongerOwnedError("This issue is no longer owned in the selected series.")
         raise ValueError("The issue is no longer in this series.")
     classified = tuple(pk for pk, rating in members if rating is not None)
     state = await read_series_refresh_state(
@@ -341,23 +371,35 @@ async def _selection(
         include_issues=bool(ids),
         allow_partial_catalog=bool(ids),
     )
-    return _Selection(state, ids, classified, count, page, target)
+    return _Selection(state, ids, classified, count, page, target, owned_count)
 
 
 async def preview_series_enrichment(
-    session: AsyncSession, series_id: int, page: int = 1, *, target: int | None = None
+    session: AsyncSession,
+    series_id: int,
+    page: int = 1,
+    *,
+    target: int | None = None,
+    owned_only: bool = False,
 ) -> EnrichmentPreview:
     """Inspect one bounded page; never invoke API, catalog discovery or write paths."""
     if page < 1 or session.new or session.dirty or session.deleted:
         raise ValueError("Preview requires a valid page and no pending changes.")
-    selected = await _selection(session, series_id, page, target)
+    selected = await _selection(session, series_id, page, target, owned_only=owned_only)
+    if owned_only and not selected.issue_ids:
+        await session.rollback()
+        return EnrichmentPreview(selected, ())
     reader = MetadataSourceRegistry(
         await load_source_runtime(session, gcd_api_enabled=False, sources=_LOCAL)
     )
     await session.rollback()
     parent = selected.state.series
     members = {issue.local_id: issue for issue in selected.state.issues}
-    records = [] if target else [await _preview_record(reader, parent, None, only_issue=False)]
+    records = (
+        []
+        if target or owned_only
+        else [await _preview_record(reader, parent, None, only_issue=False)]
+    )
     # Comic Vine Local admits only two reads. Leave a slot for normal browsing.
     for pk in selected.issue_ids:
         records.append(
@@ -415,16 +457,22 @@ def _fill_issue(issue: Issue, snapshot: MetadataSnapshot, fields: set[str]) -> N
 
 
 async def apply_series_enrichment(
-    session: AsyncSession, series_id: int, page: int, user_id: int, token: str
+    session: AsyncSession,
+    series_id: int,
+    page: int,
+    user_id: int,
+    token: str,
+    *,
+    owned_only: bool = False,
 ) -> EnrichmentPreview:
     """Rebuild a confirmed page, then fill it atomically in the caller's transaction."""
     try:
-        proof = _signer().loads(token, max_age=900)
+        proof = _signer(owned_only).loads(token, max_age=900)
     except BadSignature as exc:
         raise ValueError("Preview has expired or is invalid.") from exc
     if proof[:3] != [user_id, series_id, page]:
         raise ValueError("Preview belongs to a different selection.")
-    preview = await preview_series_enrichment(session, series_id, page)
+    preview = await preview_series_enrichment(session, series_id, page, owned_only=owned_only)
     if not preview.proposal_count or preview.fingerprint() != proof[3]:
         raise ValueError("The reviewed suggestions changed.")
     await save_reviewed_enrichment(session, preview)
@@ -456,7 +504,11 @@ async def save_reviewed_enrichment(session: AsyncSession, preview: EnrichmentPre
         if (
             series is None
             or await _selection(
-                session, series_id, preview.selection.page, preview.selection.target
+                session,
+                series_id,
+                preview.selection.page,
+                preview.selection.target,
+                owned_only=preview.selection.owned_only,
             )
             != preview.selection
         ):

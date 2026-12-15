@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_baseline import IssueMetadataBaseline, SeriesMetadataBaseline
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
@@ -27,17 +28,45 @@ pytestmark = pytest.mark.usefixtures("catalog")
 APPLY = URL + "/apply"
 
 
-async def preview(client, sid, page=1):
-    response = await client.get(URL, params={"series_id": sid, "page": page})
+async def preview(client, sid, page=1, **scope):
+    response = await client.get(URL, params={"series_id": sid, "page": page, **scope})
     assert response.status_code == 200
     token = re.search(r'name="preview_token" value="([^"]+)"', response.text)
     assert token is not None, "Preview needs a signed Apply action"
-    return {"series_id": sid, "page": page, "preview_token": token[1]}
+    return {"series_id": sid, "page": page, "preview_token": token[1], **scope}
 
 
 async def submit(client, form):
     csrf = AuthService.get_csrf_token_from_session(client.cookies[SESSION_COOKIE_NAME])
     return await client.post(APPLY, data=form, headers={"X-CSRF-Token": csrf})
+
+
+@pytest.mark.parametrize("change", ["none", "widen", "during_read"])
+async def test_owned_only_apply_rechecks_scope_and_never_updates_parent(
+    authenticated_client, sec_db, monkeypatch, change
+):
+    sid = await seed(sec_db, 7)
+    async with sec_db.begin() as db:
+        issue = await db.scalar(select(Issue).where(Issue.issue_number == 1))
+        issue.status = IssueStatus.OWNED
+    data = await preview(authenticated_client, sid, owned_only="true")
+    if change == "widen":
+        data.pop("owned_only")
+    if change == "during_read":
+        original = ComicVineLocalSource.issue
+
+        async def lose_ownership(*args, **kwargs):
+            async with sec_db.begin() as db:
+                (await db.get(Issue, issue.id)).status = IssueStatus.SKIPPED
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(ComicVineLocalSource, "issue", lose_ownership)
+    response = await submit(authenticated_client, data)
+    assert ("Filled 2 missing values" if change == "none" else "Nothing was saved") in response.text
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).description is None
+        changed = list(await db.scalars(select(Issue.id).where(Issue.description.is_not(None))))
+        assert changed == ([issue.id] if change == "none" else [])
 
 
 async def test_apply_writes_only_previewed_gaps_and_keeps_provenance(authenticated_client, sec_db):

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from pullbox.core.exceptions import NotFoundError
 from pullbox.services.metadata_enrichment import (
     EnrichmentPreview,
+    IssueNoLongerOwnedError,
     preview_series_enrichment,
     save_reviewed_enrichment,
 )
@@ -76,8 +77,16 @@ class EnrichmentExecutor(JobExecutor):
         try:
             async with asyncio.timeout(15), job_context["factory"]() as db:
                 preview = await preview_series_enrichment(
-                    db, job_config["series_id"], target=target["id"]
+                    db,
+                    job_config["series_id"],
+                    target=target["id"],
+                    owned_only=job_config.get("owned_only", False),
                 )
+        except IssueNoLongerOwnedError:
+            result["notice"] = (
+                "This issue is no longer owned in the selected series. Nothing changed."
+            )
+            return ProcessedItem(item_id, ItemResult.SKIPPED, after_state=result)
         except (ValueError, NotFoundError, TimeoutError):
             result["notice"] = "Could not verify this record. Check the series and preview again."
             return ProcessedItem(item_id, ItemResult.SKIPPED, after_state=result)

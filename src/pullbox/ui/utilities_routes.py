@@ -15,7 +15,7 @@ from starlette.responses import Response
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
-from pullbox.models.issue import Issue
+from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
@@ -742,6 +742,7 @@ async def utilities_enrichment(
     q: str = Query("", max_length=500),
     series_id: int | None = Query(None, gt=0, le=2**63 - 1),
     page: int = Query(1, ge=1, le=2**31 - 1),
+    owned_only: bool = Query(False),
 ) -> Response:
     """Search library titles first; only an explicit series selection reads catalogs."""
     query = q.strip()
@@ -756,7 +757,9 @@ async def utilities_enrichment(
             session.expunge(user)
         try:
             async with asyncio.timeout(15):
-                preview = await preview_series_enrichment(session, series_id, page)
+                preview = await preview_series_enrichment(
+                    session, series_id, page, owned_only=owned_only
+                )
         except NotFoundError:
             status = 404
             error = "This series is no longer in your library. Search for another series."
@@ -776,6 +779,10 @@ async def utilities_enrichment(
                     .where(Issue.series_id == Series.id)
                     .scalar_subquery()
                     .label("issue_total"),
+                    select(func.count(Issue.id))
+                    .where(Issue.series_id == Series.id, Issue.status == IssueStatus.OWNED)
+                    .scalar_subquery()
+                    .label("owned_total"),
                 )
                 .outerjoin(Publisher, Publisher.id == Series.publisher_id)
                 .where(Series.title.icontains(query, autoescape=True))
@@ -804,6 +811,7 @@ async def utilities_enrichment(
             user,
             query=query,
             series_id=series_id,
+            owned_only=owned_only,
             matches=matches[:PAGE_SIZE],
             recent=recent,
             preview=preview,
@@ -844,15 +852,21 @@ async def preview_whole_series(
     user: InteractiveOperatorUser,
     session: DbSession,
     series_id: Annotated[int, Form(gt=0, le=2**63 - 1)],
+    owned_only: Annotated[bool, Form()] = False,
 ) -> Response:
     from pullbox.utilities.router import _get_manager
 
     try:
         job = await enrichment_jobs.queue_preview(
-            session, _get_manager(), series_id, user.id, user.username
+            session, _get_manager(), series_id, user.id, user.username, owned_only=owned_only
         )
     except ValueError as exc:
         raise HTTPException(404, "Series no longer available.") from exc
+    if job is None:
+        url = f"{_ENRICHMENT}?series_id={series_id}&owned_only=true"
+        if request.headers.get("HX-Request"):
+            return Response(headers={"HX-Redirect": url})
+        return RedirectResponse(url, status_code=303)
     return await _open_enrichment_job(request, session, job)
 
 
@@ -930,6 +944,7 @@ async def apply_utilities_enrichment(
     page: Annotated[int, Form(ge=1, le=2**31 - 1)],
     preview_token: Annotated[str, Form(min_length=1, max_length=512)],
     q: Annotated[str, Form(max_length=500)] = "",
+    owned_only: Annotated[bool, Form()] = False,
 ) -> Response:
     """Apply only the missing values reviewed on this page."""
     if user in session:
@@ -938,7 +953,9 @@ async def apply_utilities_enrichment(
     applied = None
     try:
         async with asyncio.timeout(15):
-            result = await apply_series_enrichment(session, series_id, page, user.id, preview_token)
+            result = await apply_series_enrichment(
+                session, series_id, page, user.id, preview_token, owned_only=owned_only
+            )
         await session.commit()
         applied = result
     except (ValueError, NotFoundError, IntegrityError):
@@ -955,6 +972,7 @@ async def apply_utilities_enrichment(
             user,
             query=q,
             series_id=series_id,
+            owned_only=owned_only,
             matches=[],
             error=error,
             preview=applied,

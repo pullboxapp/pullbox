@@ -19,7 +19,8 @@
     </div>
     <div class="space-y-2" role="status">
       <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
-        {% if not applying %} &middot; {{ total - 1 }} issue{{ "" if total == 2 else "s" }} and the series{% endif %}
+        {% if owned_only %} &middot; Owned issues only
+        {% elif not applying %} &middot; {{ total - 1 }} issue{{ "" if total == 2 else "s" }} and the series{% endif %}
         {% if job.skipped_items %} &middot; {{ job.skipped_items }} skipped{% endif %}
         {% if job.failed_items %} &middot; {{ job.failed_items }} failed{% endif %}
       </p>
@@ -41,7 +42,7 @@
     {% else %}
       <p class="text-sm font-medium">
         {% if applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
-        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} across the whole series.
+        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} across {{ "owned issues" if owned_only else "the whole series" }}.
         {% else %}Preview incomplete. No library changes were made.{% endif %}
       </p>
       {% if job.state != "COMPLETED" %}
@@ -63,12 +64,13 @@
       <div class="flex flex-wrap justify-end gap-2">
         <form method="post" action="{{ base }}/whole" hx-post="{{ base }}/whole" hx-disabled-elt="find button" hx-target="#enrich-message">
           <input type="hidden" name="series_id" value="{{ series_id }}">
+          {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
           <button class="btn-ghost btn-sm" type="submit">Preview again</button>
         </form>
         {% if applied_id %}
           <a class="btn-primary btn-sm" href="{{ base }}/jobs/{{ applied_id }}">View Apply run</a>
         {% elif preview_token %}
-          {{ control("apply", "Apply " ~ count ~ " missing " ~ ("value" if count == 1 else "values") ~ " across series", true) }}
+          {{ control("apply", "Apply " ~ count ~ " missing " ~ ("value" if count == 1 else "values") ~ (" across owned issues" if owned_only else " across series"), true) }}
         {% endif %}
       </div>
     {% endif %}

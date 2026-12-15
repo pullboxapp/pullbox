@@ -2,6 +2,7 @@
 {% from "components/utility_workflow.html" import utility_workflow_header %}
 {% from "components/settings_shell.html" import inline_alert, section_card %}
 {% from "components/comicvine_search_loading.html" import comicvine_search_loading %}
+{% from "components/chip_bars.html" import workspace_tabs %}
 
 {% block title %}Enrich library metadata | {{ instance_name() }}{% endblock %}
 {% block page_title %}Utilities{% endblock %}
@@ -9,7 +10,9 @@
 
 {% block content %}
 {% set url = "/utilities/enrich-metadata" %}
-{% set search = url ~ "?q=" ~ (query|urlencode) %}
+{% set unfiltered = url ~ "?q=" ~ (query|urlencode) %}
+{% set scope_url = unfiltered ~ "&series_id=" ~ series_id if series_id else unfiltered %}
+{% set search = unfiltered ~ "&owned_only=true" if owned_only else unfiltered %}
 {% set selected = search ~ "&series_id=" ~ series_id if series_id else search %}
 <div id="enrichment" data-testid="utilities-enrichment-page" class="utilities-tool-page space-y-6"
      hx-boost="false">
@@ -20,7 +23,18 @@
   ) }}
 
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+    <nav aria-label="Enrichment scope" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
+         hx-swap="outerHTML" hx-sync="#enrichment:drop" {% if preview %}hx-indicator="#enrich-loading"{% endif %}>
+      {{ workspace_tabs("enrichment-scope", [
+        {"label": "Series and all issues", "href": scope_url, "active": not owned_only, "base_class": "chip-btn chip-btn-sm"},
+        {"label": "Owned issues only", "href": scope_url ~ "&owned_only=true", "active": owned_only, "base_class": "chip-btn chip-btn-sm"}
+      ], classes="flex flex-wrap items-center gap-2") }}
+    </nav>
+    {% if owned_only %}
+      <p class="text-sm text-pb-text-sec">Only issues marked Owned are included. The series record stays unchanged.</p>
+    {% endif %}
     <form action="{{ url }}" method="get" role="search">
+      {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
       <label class="utility-tool-section-label block" for="enrich-title">Series title</label>
       <div class="flex gap-2">
         <input id="enrich-title" name="q" class="input-pb min-w-0 flex-1" type="search" required
@@ -41,17 +55,20 @@
           <li class="flex flex-wrap items-center justify-between gap-3 py-3">
             <div class="min-w-0">
               <p class="font-medium break-words">{{ match.title }}{% if match.year_start %} ({{ match.year_start }}){% endif %}</p>
-              <p class="text-sm text-pb-text-dim">{{ match.publisher or "Unknown publisher" }} &middot; Series #{{ match.id }} &middot; {{ match.issue_total }} issue{{ '' if match.issue_total == 1 else 's' }}</p>
+              <p class="text-sm text-pb-text-dim">{{ match.publisher or "Unknown publisher" }} &middot; Series #{{ match.id }} &middot; {{ match.owned_total }} of {{ match.issue_total }} owned</p>
             </div>
+            {% if not owned_only or match.owned_total %}
             <div class="flex flex-wrap items-center gap-2">
               <a class="btn-ghost btn-sm" href="{{ search }}&amp;series_id={{ match.id }}"
                  aria-label="Preview {{ match.title }} ({{ match.year_start or 'unknown year' }}), series {{ match.id }} by page">Preview by page</a>
               <form method="post" action="{{ url }}/whole" hx-post="{{ url }}/whole"
                     hx-disabled-elt="find button" hx-boost="false">
                 <input type="hidden" name="series_id" value="{{ match.id }}">
-                <button class="btn-primary btn-sm" type="submit">Preview whole series</button>
+                {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
+                <button class="btn-primary btn-sm" type="submit">{{ "Preview all owned issues" if owned_only else "Preview whole series" }}</button>
               </form>
             </div>
+            {% endif %}
           </li>
         {% endfor %}
       </ul>
@@ -62,7 +79,7 @@
 
   {% if recent %}
     {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
-      <h2 class="section-title-plain">Recent whole-series runs</h2>
+      <h2 class="section-title-plain">Recent enrichment runs</h2>
       <ul class="divide-y divide-pb-border">
         {% for job in recent %}
           <li class="flex flex-wrap items-center justify-between gap-2 py-2">
@@ -80,14 +97,23 @@
         <h2 class="section-title-plain">{{ preview.title }}{% if preview.year %} ({{ preview.year }}){% endif %}</h2>
         {% if query %}<a href="{{ search }}" class="btn-ghost btn-sm">Change series</a>{% endif %}
       </div>
-      {% if applied %}
+      {% if owned_only and not preview.issue_count %}
+        <p class="text-sm text-pb-text-sec" role="status">No owned issues in this series. Select Series and all issues to preview the full catalog.</p>
+      {% elif applied %}
       <p role="status" class="text-sm text-pb-success">
         Filled {{ preview.proposal_count }} missing value{{ '' if preview.proposal_count == 1 else 's' }} in the library. Comic files and series.json were not changed.
       </p>
       {% else %}
+      {% set first = (page - 1) * page_size + 1 %}
+      {% set last = first + preview.selection.issue_ids|length - 1 %}
       <p class="text-sm">
         <strong>{{ preview.proposal_count }} suggested value{{ '' if preview.proposal_count == 1 else 's' }}</strong>
-        for the series{% if preview.issue_count %} and issues {{ (page - 1) * page_size + 1 }}&ndash;{{ (page - 1) * page_size + preview.records|length - 1 }} of {{ preview.issue_count }}{% else %} (no library issues){% endif %}.
+        {% if not preview.issue_count %}
+          for the series (no library issues).
+        {% else %}
+          {{ "for" if owned_only else "for the series and" }}
+          {% if preview.issue_count > page_size %}{{ first }}{% if last != first %}&ndash;{{ last }}{% endif %} of {% endif %}{{ preview.issue_count }} {{ "owned " if owned_only else "" }}issue{{ "" if preview.issue_count == 1 else "s" }}.
+        {% endif %}
         <span class="text-pb-text-dim">Existing values, locks and intentional clears are excluded.</span>
       </p>
       {% endif %}
@@ -100,6 +126,7 @@
               hx-sync="#enrichment:drop" hx-indicator="#enrich-saving" hx-disabled-elt="find button"
               class="flex flex-wrap items-center justify-between gap-3">
           <input type="hidden" name="preview_token" value="{{ preview_token }}">
+          {% if owned_only %}<input type="hidden" name="owned_only" value="true">{% endif %}
           <input type="hidden" name="series_id" value="{{ series_id }}">
           <input type="hidden" name="page" value="{{ page }}">
           <input type="hidden" name="q" value="{{ query }}">

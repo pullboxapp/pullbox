@@ -627,6 +627,17 @@ membership. Existing values, locks and intentional clears are not suggestions.
 It never fetches remote data or promotes editor-only comparisons. No job or
 write is created by previewing.
 
+**Owned issues only** is optional. The default includes the series and all
+its issues. Use the same Owned status as the Series grid, not a filesystem
+scan. Show owned and total counts in search. In owned-only mode filter before
+paging or queuing, omit the shared series record and never queue an empty run.
+One owned issue does not make a multi-issue series a standalone publication.
+
+Bind page confirmation to the selected scope. Recheck ownership before saving:
+a changed page requires a new preview; a background run skips a lost target
+without adding newly owned issues. Preserve scope on resume and Preview again.
+Older jobs with no ownership filter retain their original scope.
+
 **Review provider links** is separate from the suggested values in both
 preview modes. If gaps remain and an issue has no claim for an available
 local catalog linked to the series, offer that issue's provider picker. For

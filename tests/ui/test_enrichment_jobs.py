@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.providers.metadata.sources import ComicVineLocalSource
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from pullbox.utilities import router
@@ -59,6 +60,54 @@ async def test_whole_offer_is_separate_from_page_apply(authenticated_client, sec
     ).status_code == 403
     async with sec_db() as session:
         assert await session.scalar(select(UtilityJob)) is None
+
+
+async def test_owned_only_empty_run_does_not_queue_anything(authenticated_client, sec_db, manager):
+    sid = await seed(sec_db)
+    client = authenticated_client
+    response = await client.post(
+        URL + "/whole",
+        data={"series_id": sid, "owned_only": "true"},
+        headers=headers(client),
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"{URL}?series_id={sid}&owned_only=true"
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
+async def test_owned_only_job_keeps_fixed_targets_and_skips_lost_ownership(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    sid = await seed(sec_db, 8)
+    client = authenticated_client
+    async with sec_db.begin() as db:
+        issues = list(await db.scalars(select(Issue).order_by(Issue.issue_number)))
+        issues[0].status = issues[6].status = IssueStatus.OWNED
+    path = await post(client, URL + "/whole", series_id=sid, owned_only="true")
+    async with sec_db.begin() as db:
+        (await db.get(Issue, issues[7].id)).status = IssueStatus.OWNED
+    await manager.dispatch_next()
+    response = await client.get(path)
+    assert "2 of 2 records processed" in response.text
+    assert 'name="owned_only" value="true"' in response.text
+    assert "Owned issues only" in response.text
+    assert catalog == [("issue", "101"), ("issue", "107")]
+    applied = await apply(client, path)
+    async with sec_db.begin() as db:
+        (await db.get(Issue, issues[0].id)).status = IssueStatus.WANTED
+    await manager.dispatch_next()
+    result = await client.get(applied)
+    assert "Filled 3 missing values" in result.text and "no longer owned" in result.text
+    assert catalog == [("issue", "101"), ("issue", "107"), ("issue", "107")]
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).description is None
+        changed = list(await db.scalars(select(Issue.id).where(Issue.description.is_not(None))))
+        assert changed == [issues[6].id]
 
 
 async def test_whole_preview_keeps_link_review_separate_from_apply(

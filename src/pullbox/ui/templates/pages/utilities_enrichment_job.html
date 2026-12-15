@@ -10,8 +10,8 @@
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
     "Only missing library values from verified local catalogs. Comic files and series.json stay unchanged.",
-    "Whole series", "db-check", accent="LIBRARY METADATA",
-    back_href="/utilities/enrich-metadata", back_label="Enrich library metadata"
+    "Owned issues only" if owned_only else "Whole series", "db-check", accent="LIBRARY METADATA",
+    back_href="/utilities/enrich-metadata?owned_only=true" if owned_only else "/utilities/enrich-metadata", back_label="Enrich library metadata"
   ) }}
   {% include "partials/enrichment_job.html" %}
 </div>

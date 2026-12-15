@@ -1,6 +1,6 @@
 {% if has_proposals %}
 <div class="table-shell">
-  <div class="table-scroll">
+  <div class="table-scroll" tabindex="0" role="region" aria-label="{{ 'Saved fields' if applied else 'Suggested fields' }}">
     <table class="table-base" aria-label="{{ 'Saved metadata' if applied else 'Metadata preview' }}">
       <thead class="table-head">
         <tr class="table-head-row">

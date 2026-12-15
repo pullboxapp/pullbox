@@ -18,6 +18,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_baseline import IssueMetadataBaseline
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
@@ -148,6 +149,60 @@ async def test_search_only_reads_the_library_and_requires_a_selection(
     assert f"series_id={sid}" in results.text
     assert "No series found" in (await authenticated_client.get(URL, params={"q": "%"})).text
     assert catalog == []
+
+
+async def test_owned_only_empty_selection_never_reads_the_series_or_suggests_links(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db, 3)
+    client = authenticated_client
+    results = await client.get(URL, params={"q": "Gap Finder", "owned_only": True})
+    assert "0 of 3 owned" in results.text
+    assert "Preview all owned issues" not in results.text
+    response = await client.get(URL, params={"series_id": sid, "owned_only": True})
+    assert response.status_code == 200
+    assert "No owned issues in this series." in response.text
+    assert 'name="preview_token"' not in response.text
+    assert "Review provider links" not in response.text
+    assert not catalog
+
+
+async def test_owned_only_filters_before_paging_and_keeps_the_scope(
+    authenticated_client, sec_db, catalog
+):
+    sid = await seed(sec_db, 28)
+    async with sec_db.begin() as db:
+        issues = list(await db.scalars(select(Issue).order_by(Issue.issue_number)))
+        issues[0].status = IssueStatus.WANTED
+        issues[1].status = IssueStatus.DOWNLOADING
+        for issue in issues[2:]:
+            issue.status = IssueStatus.OWNED
+    params = {"q": "Gap", "series_id": sid, "owned_only": True}
+    first = await authenticated_client.get(URL, params=params)
+    assert "Catalog title 127" in first.text and "Catalog title 128" not in first.text
+    assert "owned_only=true" in first.text and "page=2" in first.text
+    assert "Catalog overview" not in first.text
+    assert ("issue", "101") not in catalog
+    catalog.clear()
+    last = await authenticated_client.get(URL, params={**params, "page": 2})
+    assert "Catalog title 128" in last.text and "26 of 26" in last.text
+    assert catalog == [("issue", "128")]
+
+
+async def test_owned_only_does_not_turn_a_single_owned_issue_into_a_standalone(
+    authenticated_client, sec_db, catalog, monkeypatch
+):
+    from pullbox.services import metadata_enrichment
+
+    sid = await seed(sec_db, 2)
+    async with sec_db.begin() as db:
+        (await db.scalar(select(Issue).where(Issue.issue_number == 1))).status = IssueStatus.OWNED
+    fetch = AsyncMock(wraps=metadata_enrichment.fetch_metadata_snapshot)
+    monkeypatch.setattr(metadata_enrichment, "fetch_metadata_snapshot", fetch)
+    response = await authenticated_client.get(URL, params={"series_id": sid, "owned_only": True})
+    assert "Catalog summary" in response.text
+    assert catalog == [("issue", "101")]
+    assert fetch.await_count == 1 and fetch.await_args.kwargs["reviewed_issue_year"] is None
 
 
 async def test_review_links_for_missing_issue_only_under_verified_local_parent(
