@@ -1072,7 +1072,9 @@ async def confirm_locg_add(
     headers = {"Cache-Control": "no-store"}
     try:
         selection = reader.selection(choice.q, choice.series_id, choice.publication_id)
-        series_id = await add_locg_series(session, selection, user_id, choice.token)
+        series_id = await add_locg_series(
+            session, selection, user_id, choice.token, cover=reader.cached_cover(selection)
+        )
     except CatalogPreviewError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=409, headers=headers)
     return JSONResponse(

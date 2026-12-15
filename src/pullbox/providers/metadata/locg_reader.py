@@ -315,6 +315,9 @@ class LocgPreviewReader:
         self._covers = ThumbnailCache()
         self._covers_paused_until = 0.0
 
+    def cached_thumbnail(self, cover_id: int) -> bytes | None:
+        return self._covers.peek(("locg", cover_id, "medium"))
+
     async def thumbnail(self, cover_id: int) -> bytes | None:
         """Read only static cover assets, never an issue detail page or a supplied URL."""
 

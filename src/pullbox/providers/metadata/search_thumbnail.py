@@ -58,10 +58,14 @@ class ThumbnailCache:
         self.entries: dict[CacheKey, tuple[float, bytes]] = {}
         self.pending: dict[CacheKey, asyncio.Future[bytes | None]] = {}
 
-    async def get(self, key: CacheKey, load: Callable[[], Awaitable[bytes | None]]) -> bytes | None:
+    def peek(self, key: CacheKey) -> bytes | None:
+        """A confirmed add may reuse pixels but must not start or wait for a fetch."""
         hit = self.entries.get(key)
-        if hit is not None and hit[0] > monotonic():
-            return hit[1]
+        return hit[1] if hit is not None and hit[0] > monotonic() else None
+
+    async def get(self, key: CacheKey, load: Callable[[], Awaitable[bytes | None]]) -> bytes | None:
+        if (cached := self.peek(key)) is not None:
+            return cached
         if key in self.pending:
             return await asyncio.shield(self.pending[key])
         if len(self.pending) >= 2:

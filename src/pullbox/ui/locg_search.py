@@ -117,6 +117,7 @@ async def locg_cards(
             locg_publication=str(row.id) if result.publication else "",
             issue_count=1 if result.publication else result.parent.issue_count,
             locg_cover_id=row.cover_id,
+            cover_url=f"/htmx/series/locg-cover/{row.cover_id}" if row.cover_id else None,
         )
         if owner := owners.get((kind, str(row.id))):
             verified = owner[1] == IdentityVerificationState.VERIFIED

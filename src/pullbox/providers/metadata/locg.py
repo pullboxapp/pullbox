@@ -300,6 +300,8 @@ class LocgReader(Protocol):
 
     async def thumbnail(self, cover_id: int) -> bytes | None: ...
 
+    def cached_thumbnail(self, cover_id: int) -> bytes | None: ...
+
     async def publications(self, query: str, series_id: int) -> PublicationPage: ...
 
     async def catalog(self, series_id: int, offset: int) -> CatalogPage: ...
@@ -448,6 +450,11 @@ class LocgDiscovery:
                     if current and self._clock() < current.expires:
                         return current.selection(series)
         raise CatalogPreviewError("The LOCG preview expired. Search again and review the issues.")
+
+    def cached_cover(self, selection: CatalogSelection) -> bytes | None:
+        """Do not substitute the parent artwork for an edition with no cover."""
+        key = (selection.publication or selection.series).cover_id
+        return self._reader.cached_thumbnail(key) if key else None
 
     async def thumbnail(self, cover_id: int) -> bytes | None:
         """Only recent series and standalone edition cards authorize a CDN read."""

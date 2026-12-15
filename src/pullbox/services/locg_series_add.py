@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import structlog
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +51,7 @@ from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus, SeriesType
 from pullbox.models.user import User
 from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelection
+from pullbox.services.cover_cache_service import cache_added_series_thumbnail
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
@@ -314,6 +316,8 @@ async def add_locg_series(
     selection: CatalogSelection,
     user_id: int,
     token: str,
+    *,
+    cover: bytes | None = None,
 ) -> int:
     """Own the transaction and only clean up empty directories created by this add."""
     folder = None
@@ -324,6 +328,7 @@ async def add_locg_series(
                 raise CatalogPreviewError("The catalog or destination changed. Retry the preview.")
             series, identity = await _adopt(session, selection, user_id, plan)
             series_id = series.id
+            refreshed_at = series.metadata_last_refreshed
             folder = await SeriesService._create_series_folder(
                 session, series, plan.root_id, None, source_identity=identity
             )
@@ -341,5 +346,13 @@ async def add_locg_series(
                 "Could not create the series folder. Check the default library root and retry."
             ) from exc
         raise
+    if cover and refreshed_at is not None:
+        # Artwork is optional. Never report a failed Add after the catalog has committed.
+        try:
+            await cache_added_series_thumbnail(session, series_id, refreshed_at, cover)
+        except Exception as exc:
+            structlog.get_logger(__name__).warning(
+                "locg_thumbnail_cache_failed", series_id=series_id, kind=type(exc).__name__
+            )
     await get_event_bus().emit(SeriesAdded(series_id=series_id, comicvine_id=None))
     return series_id

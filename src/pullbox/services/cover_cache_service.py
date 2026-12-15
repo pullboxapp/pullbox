@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,11 +15,14 @@ import structlog
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import ConfigurationError
+from pullbox.core.file_publication import rename_path_without_overwrite
 from pullbox.core.library_file_ownership import build_managed_placement_signature
 from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.services.cover_resolver import resolve_covers_dir
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.models.series import Series
@@ -260,6 +264,46 @@ async def purge_series_cover_cache(
                 series_id=series_id,
                 path=str(cover_dir),
             )
+
+
+def _install_thumbnail(base: Path, series_id: int, pixels: bytes) -> None:
+    # Claim a new cache directory atomically. Never reuse a previous owner's
+    # directory, overwrite another cover, or follow a linked cache root.
+    if base.is_symlink():
+        raise OSError("Linked thumbnail cache directory")
+    base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=base, prefix=".thumbnail-") as tmp:
+        (Path(tmp) / "series.jpg").write_bytes(pixels)
+        rename_path_without_overwrite(Path(tmp), base / str(series_id))
+
+
+async def cache_added_series_thumbnail(
+    session: AsyncSession, series_id: int, refreshed_at: datetime, pixels: bytes
+) -> None:
+    """Retain re-encoded search artwork only for the just-committed catalog."""
+    from sqlalchemy import select
+
+    from pullbox.models.series import Series
+
+    async with session.begin():
+        series = await session.scalar(
+            select(Series)
+            .where(
+                Series.id == series_id,
+                Series.metadata_last_refreshed == refreshed_at,
+                Series.cover_path.is_(None),
+                Series.cover_url.is_(None),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if series is None:
+            return
+        base = await resolve_covers_dir(session)
+        if base.is_symlink() or await resolve_series_cover_file(session, series):
+            return
+        await asyncio.to_thread(_install_thumbnail, base, series_id, pixels)
+        series.cover_path = f"/api/v1/series/{series_id}/cover"
 
 
 async def cache_series_cover(session: AsyncSession, series: Series) -> Path | None:

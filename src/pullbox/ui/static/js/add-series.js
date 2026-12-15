@@ -1,5 +1,6 @@
 function safeSeriesCoverUrl(value) {
   if (typeof value === 'string' && /^\/api\/v1\/metadata\/artwork\/[a-f0-9]{32}$/.test(value)) return value;
+  if (typeof value === 'string' && /^\/htmx\/series\/locg-cover\/[1-9][0-9]{0,17}$/.test(value)) return value;
   if (typeof value !== 'string' || value.length > 4096 || /[\s\x00-\x1f]/.test(value)) return '';
   try {
     const url = new URL(value);

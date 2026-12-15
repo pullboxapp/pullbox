@@ -1,10 +1,12 @@
 """Experimental Add Series discovery against disposable provider responses only."""
 
+import io
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from PIL import Image
 from sqlalchemy import func, select
 
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
@@ -152,6 +154,76 @@ async def reviewed(authenticated_client, reader, managed):
     return {"q": "Thor by Straczynski", "series_id": "108391", "token": preview["add"]["token"]}
 
 
+@pytest.fixture
+def card_art(reader, managed, monkeypatch):
+    covers = managed / ".covers"
+    monkeypatch.setattr(
+        "pullbox.services.cover_cache_service.resolve_covers_dir", AsyncMock(return_value=covers)
+    )
+    page = reader.series.return_value
+    reader.series.return_value = page.model_copy(
+        update={
+            "items": (page.items[0].model_copy(update={"cover_id": 601}),),
+        }
+    )
+    jpeg = io.BytesIO()
+    Image.new("RGB", (130, 210), "green").save(jpeg, "JPEG")
+    reader.cached_thumbnail = Mock(return_value=jpeg.getvalue())
+    return covers, jpeg.getvalue()
+
+
+async def test_locg_add_saves_only_a_local_cover(
+    authenticated_client, card_art, reader, reviewed, sec_db
+):
+    client = authenticated_client
+    covers, pixels = card_art
+    assert not covers.exists()
+    assert (
+        await client.post(ADD, json={**reviewed, "cover_id": 456}, headers=csrf(client))
+    ).status_code == 422
+    assert not covers.exists()
+    added = await client.post(ADD, json=reviewed, headers=csrf(client))
+    assert added.status_code == 201
+    series_id = added.json()["id"]
+    reader.cached_thumbnail.assert_called_once_with(601)
+    reader.thumbnail.assert_not_awaited()
+    assert (covers / str(series_id) / "series.jpg").read_bytes() == pixels
+    async with sec_db() as session:
+        saved = await session.get(Series, series_id)
+        assert saved.cover_url is None and saved.cover_path == f"/api/v1/series/{series_id}/cover"
+        assert not await session.scalar(select(Issue.id).where(Issue.cover_path.is_not(None)))
+    assert (await client.get(f"/api/v1/series/{series_id}/cover")).content == pixels
+
+
+@pytest.mark.parametrize("blocked", ["occupied", "symlink", "unwritable", "expired"])
+async def test_locg_optional_cover_does_not_replace_or_block_add(
+    authenticated_client, card_art, reader, reviewed, sec_db, blocked, managed
+):
+    covers, _ = card_art
+    original = managed / "existing"
+    original.mkdir()
+    if blocked == "occupied":
+        covers.mkdir()
+        original = covers / "1"
+        original.mkdir()
+    elif blocked == "symlink":
+        covers.symlink_to(original, target_is_directory=True)
+    elif blocked == "unwritable":
+        covers.write_bytes(b"not a directory")
+    else:
+        reader.cached_thumbnail.return_value = None
+    (original / "series.jpg").write_bytes(b"existing")
+    client = authenticated_client
+    response = await client.post(ADD, json=reviewed, headers=csrf(client))
+    assert response.status_code == 201
+    assert (original / "series.jpg").read_bytes() == b"existing"
+    assert list(original.iterdir()) == [original / "series.jpg"]
+    async with sec_db() as session:
+        saved = await session.get(Series, response.json()["id"])
+        assert saved.cover_path is None and saved.cover_url is None
+    reader.thumbnail.assert_not_awaited()
+
+
 async def test_locg_add_requires_enabled_reader_session_and_csrf(
     authenticated_client,
     unauthenticated_client,
@@ -219,6 +291,7 @@ async def test_locg_issue_owner_conflict_rolls_back_entire_selection(
 
 async def test_locg_late_commit_failure_removes_only_new_folder(
     authenticated_client,
+    card_art,
     reviewed,
     managed,
     sec_db,
@@ -247,6 +320,7 @@ async def test_locg_late_commit_failure_removes_only_new_folder(
     finally:
         event.remove(Session, "before_commit", fail_commit)
     assert observed and list(managed.iterdir()) == [existing]
+    assert not card_art[0].exists()
     bus.emit.assert_not_awaited()
     async with sec_db() as session:
         assert not await session.scalar(select(func.count(Series.id)))

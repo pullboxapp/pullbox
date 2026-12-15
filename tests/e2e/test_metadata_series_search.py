@@ -2,7 +2,7 @@
 
 import io
 import re
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image
@@ -46,6 +46,7 @@ def test_locg_discovery_reviews_all_pages_before_explicit_add(
     jpeg = io.BytesIO()
     Image.new("RGB", (60, 90)).save(jpeg, "JPEG")
     reader.thumbnail.return_value = jpeg.getvalue()
+    reader.cached_thumbnail = Mock(return_value=jpeg.getvalue())
     reader.publications.return_value = PublicationPage(
         series_id=109250,
         items=(
@@ -123,13 +124,18 @@ def test_locg_discovery_reviews_all_pages_before_explicit_add(
     confirm = dialog.get_by_role("button", name="Add series", exact=True)
     annual.get_by_role("button", name="Add", exact=True).click()
     expect(dialog).to_contain_text("1 issue")
+    preview_art = dialog.get_by_test_id("add-series-preview-cover")
+    expect(preview_art).to_have_attribute("src", "/htmx/series/locg-cover/7529580")
+    expect(preview_art).to_have_js_property("naturalWidth", 60)
     expect(confirm).to_be_enabled()
     expect(dialog).not_to_contain_text("Annuals, collections and variants are excluded")
     confirm.click()
     expect(annual.get_by_test_id("add-series-existing-title-link")).to_be_visible()
+    reader.cached_thumbnail.assert_called_once_with(7529580)
     reader.catalog.assert_not_awaited()
     series.get_by_role("button", name="Add", exact=True).click()
     expect(dialog).to_contain_text("2 issues")
+    expect(preview_art).to_have_attribute("src", "/htmx/series/locg-cover/123")
     expect(confirm).to_be_enabled()
     assert [call.args for call in reader.catalog.await_args_list] == [(109250, 0), (109250, 2)]
     dialog.get_by_role("button", name="Cancel", exact=True).click()
@@ -137,6 +143,7 @@ def test_locg_discovery_reviews_all_pages_before_explicit_add(
     run = page.locator("#metadata-result-locg-series-109743")
     run.get_by_role("button", name="Add", exact=True).click()
     expect(dialog).to_contain_text("201 issues")
+    expect(preview_art).not_to_be_visible()
     expect(dialog).to_contain_text("LOCG (experimental)")
     expect(dialog).to_contain_text("Issue details")
     with page.expect_response("**/htmx/series/locg-add") as added:
