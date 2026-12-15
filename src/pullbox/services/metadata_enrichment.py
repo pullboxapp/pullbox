@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import batched
 
@@ -614,12 +614,19 @@ async def preview_series_enrichment(
     return EnrichmentPreview(selected, tuple(records), fields, catalog)
 
 
+@dataclass(frozen=True)
+class OnlineGapResult:
+    preview: EnrichmentPreview
+    notice: str = ""
+    deferred_until: datetime | None = None
+
+
 async def preview_online_gaps(
     session: AsyncSession,
     offline: EnrichmentPreview,
     source: MetadataSource,
     revision: int,
-) -> tuple[EnrichmentPreview, str]:
+) -> OnlineGapResult:
     """Optionally warm one detail entry. Only offline evidence can become a proposal."""
     selected = offline.selection
     if (
@@ -635,7 +642,7 @@ async def preview_online_gaps(
         (missing & offline.fields.allowed) - {"content_rating"} - {p.key for p in record.proposals}
     )
     if not remaining or record.identity_conflict:
-        return offline, ""
+        return OnlineGapResult(offline)
 
     label = SOURCE_LABELS[source]
     namespace = source.identity_namespace
@@ -643,19 +650,19 @@ async def preview_online_gaps(
     parent = selected.state.series
     parents = {ref.namespace: ref.external_id for ref in parent.identities}
     if namespace not in ids or namespace not in parents:
-        return offline, f"{label}: needs verified issue and series links."
+        return OnlineGapResult(offline, f"{label}: needs verified issue and series links.")
     eligible = {p.source: p.revision for p in cached_policies(selected.state.policies)}
     changed = f"{label} settings changed. Select the provider again."
     if eligible.get(source) != revision:
-        return offline, changed
+        return OnlineGapResult(offline, changed)
 
     cache = source_read_cache(session)
     unavailable = f"{label}: could not retain the result for offline review. Try again."
     if cache is None:
-        return offline, unavailable
+        return OnlineGapResult(offline, unavailable)
     identifier = ids[namespace]
     if await cache.peek_issue(source, revision, identifier):
-        return offline, ""
+        return OnlineGapResult(offline)
 
     gcd_enabled = source == MetadataSource.GCD_API_V2
     runtime = await load_source_runtime(
@@ -663,7 +670,7 @@ async def preview_online_gaps(
     )
     await session.rollback()
     if not runtime or runtime[0].policy.revision != revision:
-        return offline, changed
+        return OnlineGapResult(offline, changed)
     reader = MetadataSourceRegistry(runtime, read_cache=cache, gcd_api_enabled=gcd_enabled)
     result = await reader.issue(source, identifier)
     if result.status != SourceStatus.OK or result.data is None:
@@ -672,11 +679,19 @@ async def preview_online_gaps(
                 source=source, status=result.status, retry_after_seconds=result.retry_after_seconds
             )
         )
-        return offline, f"{label}: {reason or 'no matching issue'}."
+        due = None
+        if result.status in (
+            SourceStatus.RATE_LIMITED,
+            SourceStatus.TIMEOUT,
+            SourceStatus.UNAVAILABLE,
+        ):
+            delay = max(0, min(result.retry_after_seconds or 0, 7 * 86400))
+            due = datetime.now(UTC) + timedelta(seconds=delay)
+        return OnlineGapResult(offline, f"{label}: {reason or 'no matching issue'}.", due)
     if is_gcd_unnumbered(result.data) or result.data.series_external_id != parents[namespace]:
-        return offline, f"{label}: review the provider issue and series links."
+        return OnlineGapResult(offline, f"{label}: review the provider issue and series links.")
     if not await cache.peek_issue(source, revision, identifier):
-        return offline, unavailable
+        return OnlineGapResult(offline, unavailable)
     refreshed = await preview_series_enrichment(
         session,
         parent.local_id,
@@ -685,7 +700,7 @@ async def preview_online_gaps(
         fields=offline.fields,
         catalog=offline.catalog,
     )
-    return refreshed, ""
+    return OnlineGapResult(refreshed)
 
 
 async def _fill_series(

@@ -685,6 +685,18 @@ back through the same offline validation and field priorities. Pausing retains
 the selection; Apply and Preview again stay offline. Expired or changed
 evidence cannot be applied.
 
+**Deferred** separates temporary API timeouts, rate limits and outages from
+permanent problems in a selected-issue preview. These records still count in
+Needs attention. Never infer eligibility from message text. Authentication,
+unverified links, mismatches and missing records are not retryable here.
+
+After the cooldown, the operator can explicitly retry all deferred lookups in
+a new preview for that API. The server uses the saved targets across all pages,
+original field and ownership filters and unchanged provider revision. Recheck
+scope before queuing and verify each record offline again before any API lookup.
+Repeated submissions open the same retry. Checking availability never contacts
+the provider. No automatic retries or changes to the original review or Apply.
+
 **Review provider links** is separate from the suggested values in both
 preview modes. If gaps remain and an issue has no claim for an available
 local catalog linked to the series, offer that issue's provider picker. For
@@ -762,8 +774,8 @@ larger previews remain offline.
 
 **Run results** summarize saved records across the full background run. Filter
 before paginating: Suggestions (Updated after Apply), Review links, Needs
-attention, No changes, Failed and Not processed. A record with a suggestion
-and a link to review appears in both filters but only once in All records.
+attention, Deferred, No changes, Failed and Not processed. A record with a
+suggestion and a link to review appears in both filters but only once in All records.
 Field totals are separate. No eligible gaps and no additional catalog values
 are normal outcomes, not errors. Filters do not query catalogs, create links
 or change the original selection. Only All records and Suggestions offer

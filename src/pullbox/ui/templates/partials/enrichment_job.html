@@ -63,7 +63,7 @@
       {% set tabs = [] %}
       {% for key, label in [
           ("all", "All records"), ("updated", "Updated") if applying else ("suggestions", "Suggestions"),
-          ("links", "Review links"), ("attention", "Needs attention"), ("unchanged", "No changes"),
+          ("links", "Review links"), ("attention", "Needs attention"), ("deferred", "Deferred"), ("unchanged", "No changes"),
           ("failed", "Failed"), ("unfinished", "Not processed")
       ] %}
         {% if key in ("all", "updated", "suggestions", result) or result_counts[key] %}
@@ -80,6 +80,27 @@
       </nav>
       {% if overlapping %}
         <p class="text-sm text-pb-text-sec">Counts are records, not fields. A record can appear in more than one filter.</p>
+      {% endif %}
+      {% if retry %}
+        {% set n = result_counts["deferred"] %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          {% if retry.existing_id %}
+            <p class="text-sm text-pb-text-sec">These lookups have a separate retry preview.</p>
+            <a class="btn-ghost btn-sm" href="{{ base }}/jobs/{{ retry.existing_id }}">View retry</a>
+          {% elif retry.needs_settings %}
+            <p class="text-sm text-pb-warning">Check {{ online_label }} access and settings before starting a new preview.</p>
+            <a class="btn-ghost btn-sm" href="/settings?tab=metadata">Metadata settings</a>
+          {% elif retry.wait_until %}
+            <p class="text-sm text-pb-text-sec">{{ online_label }} lookups paused until {{ retry.wait_until|localtime }}. No automatic retries.</p>
+            <a class="btn-ghost btn-sm" href="{{ path }}?result=deferred&amp;page={{ page }}"
+               hx-boost="true" hx-target="#enrichment-job" hx-swap="outerHTML" hx-sync="#enrichment-job:replace">Check availability</a>
+          {% else %}
+            <p class="text-sm text-pb-text-sec">Start a new preview for only the deferred issues{% if multiple_pages %} across all pages{% endif %}. Uses provider quota.</p>
+            {{ control("retry-deferred", "Retry " ~ n ~ " " ~ online_label ~ " lookup" ~ ("" if n == 1 else "s"), true) }}
+          {% endif %}
+        </div>
+      {% elif result_counts["deferred"] and job.state == "COMPLETED" %}
+        <p class="text-sm text-pb-text-sec">Open Deferred to retry temporary {{ online_label }} failures. No automatic retries.</p>
       {% endif %}
       {% if records %}
         {% with applied=applying, has_proposals=result in ("all", "suggestions", "updated") and records|selectattr("proposals")|list %}

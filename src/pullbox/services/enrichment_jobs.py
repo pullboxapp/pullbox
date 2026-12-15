@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -17,7 +18,9 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.metadata_source_account import MetadataSourceAccount
 from pullbox.models.publisher import Publisher
+from pullbox.schemas.metadata_sources import SourceStatus
 from pullbox.services.metadata_enrichment import (
     ALL_FIELDS,
     NO_ELIGIBLE_GAPS,
@@ -36,7 +39,15 @@ from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, U
 MAX_SELECTED_ISSUES = 100
 EnrichmentScope = Literal["series", "publisher", "library"]
 ResultFilter = Literal[
-    "all", "suggestions", "updated", "links", "attention", "unchanged", "failed", "unfinished"
+    "all",
+    "suggestions",
+    "updated",
+    "links",
+    "attention",
+    "deferred",
+    "unchanged",
+    "failed",
+    "unfinished",
 ]
 
 
@@ -199,6 +210,7 @@ async def queue_preview(
     fields: EnrichmentFields = ALL_FIELDS,
     catalog: EnrichmentCatalog = EnrichmentCatalog.ALL,
     online_source: str = "",
+    retry_of: UtilityJob | None = None,
 ) -> UtilityJob | None:
     online = {}
     if online_source:
@@ -209,6 +221,10 @@ async def queue_preview(
             or catalog != EnrichmentCatalog.LOCAL_CACHED
             or fields.keys == ("ratings",)
             or source is None
+            or (
+                retry_of is not None
+                and source.revision != json.loads(retry_of.config)["online_revision"]
+            )
         ):
             raise InvalidOnlineSelectionError("Choose an available API for selected issues.")
         online = {"online_source": online_source, "online_revision": source.revision}
@@ -260,6 +276,7 @@ async def queue_preview(
             "selected_ids": [t["id"] for t in targets] if issue_ids is not None else [],
         },
         name,
+        job_id=_retry_id(retry_of) if retry_of else None,
     )
 
 
@@ -282,6 +299,10 @@ def _apply_id(job: UtilityJob) -> str:
     return hashlib.sha256(f"apply-enrichment:{job.id}".encode()).hexdigest()[:32]
 
 
+def _retry_id(job: UtilityJob) -> str:
+    return hashlib.sha256(f"retry-enrichment:{job.id}".encode()).hexdigest()[:32]
+
+
 @dataclass
 class _Review:
     targets: list[dict[str, Any]] = field(default_factory=list)
@@ -290,6 +311,8 @@ class _Review:
     counts: Counter[str] = field(default_factory=Counter)
     records: list[dict[str, Any]] = field(default_factory=list)
     overlapping: bool = False
+    deferred_ids: list[int] = field(default_factory=list)
+    retry_at: datetime | None = None
 
     def include(
         self,
@@ -301,6 +324,14 @@ class _Review:
         result: ResultFilter,
     ) -> None:
         categories = _categories(state, record, config["mode"] == "apply")
+        if config.get("online_source") and record.get("deferred_until"):
+            # Count the entire review, not just the visible page. Never trust a posted ID.
+            self.deferred_ids.append(target["id"])
+            due = datetime.fromisoformat(record["deferred_until"])
+            self.retry_at = max(self.retry_at, due) if self.retry_at else due
+            categories.append("deferred")
+            if "attention" not in categories:
+                categories.append("attention")
         self.overlapping |= len(categories) > 1
         self.counts.update(["all", *categories])
         if result != "all" and result not in categories:
@@ -412,6 +443,77 @@ async def queue_apply(
     )
 
 
+@dataclass(frozen=True)
+class _RetryState:
+    existing_id: str | None = None
+    wait_until: datetime | None = None
+    needs_settings: bool = False
+
+
+async def _retry_state(
+    db: AsyncSession, job: UtilityJob, config: dict[str, Any], review: _Review
+) -> _RetryState | None:
+    if (
+        job.state != JobState.COMPLETED
+        or config["mode"] != "preview"
+        or not review.deferred_ids
+        or not config.get("selected_ids")
+        or config.get("catalog") != EnrichmentCatalog.LOCAL_CACHED
+        or not set(review.deferred_ids).issubset(config["selected_ids"])
+    ):
+        return None
+    existing = await db.get(UtilityJob, _retry_id(job))
+    if existing:
+        return _RetryState(existing_id=existing.id)
+    source = config["online_source"]
+    policies = cached_policies(await read_source_policies(db))
+    if not any(p.source == source and p.revision == config["online_revision"] for p in policies):
+        return _RetryState(needs_settings=True)
+    # Read only the current hold. Normal account admission still runs on every lookup.
+    account = await db.scalar(
+        select(MetadataSourceAccount).where(MetadataSourceAccount.source == source)
+    )
+    due = review.retry_at
+    if account:
+        if account.status == SourceStatus.AUTHENTICATION_FAILED:
+            return _RetryState(needs_settings=True)
+        due = max(d for d in (due, account.retry_at, account.lease_until) if d)
+    return _RetryState(wait_until=due if due and due > datetime.now(UTC) else None)
+
+
+async def queue_deferred_preview(
+    db: AsyncSession, manager: JobQueueManager, job: UtilityJob, name: str
+) -> UtilityJob:
+    config = json.loads(job.config)
+    if not config.get("online_source") or not config.get("selected_ids"):
+        raise ValueError("Only selected online previews can have deferred lookups.")
+    review = await _review(db, job, config, page=1, result="deferred")
+    retry = await _retry_state(db, job, config, review)
+    if not retry or retry.needs_settings or retry.wait_until:
+        raise ValueError("Deferred lookups are not ready.")
+    if retry.existing_id:
+        existing = await owned_job(db, retry.existing_id, config["owner"])
+        if existing:
+            return existing
+        raise ValueError("Retry no longer available.")
+    queued = await queue_preview(
+        db,
+        manager,
+        config["series_id"],
+        config["owner"],
+        name,
+        issue_ids=review.deferred_ids,
+        owned_only=config["owned_only"],
+        fields=EnrichmentFields.parse(config["groups"]),
+        catalog=EnrichmentCatalog.LOCAL_CACHED,
+        online_source=config["online_source"],
+        retry_of=job,
+    )
+    if queued is None:
+        raise ValueError("Nothing left to retry.")
+    return queued
+
+
 async def job_view(
     db: AsyncSession, job: UtilityJob, page: int, result: ResultFilter = "all"
 ) -> dict[str, Any]:
@@ -450,6 +552,7 @@ async def job_view(
         "page": page,
         "result": result,
         "result_counts": review.counts,
+        "retry": await _retry_state(db, job, config, review) if result == "deferred" else None,
         "overlapping": review.overlapping,
         "total_pages": (review.counts[result] + PAGE_SIZE - 1) // PAGE_SIZE,
         "multiple_pages": total > PAGE_SIZE,

@@ -325,6 +325,81 @@ def test_selected_online_lookup_requires_consent_and_does_not_repeat(
     adapter.issue.assert_awaited_once()
 
 
+def test_deferred_lookup_reopens_only_after_operator_retry(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from pullbox.config import get_settings
+    from pullbox.models.metadata_source_account import MetadataSourceAccount
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    name = f"Deferred lookup {browser_name}"
+    parent, _, iid = seeded_server.run_on_server(_seed(name))
+    settings = get_settings().model_copy(update={"comicvine_api_key": "unused"})
+    monkeypatch.setattr("pullbox.services.metadata_sources.get_settings", lambda: settings)
+    monkeypatch.setattr(
+        "pullbox.services.metadata_sources.get_comicvine_api_key", AsyncMock(return_value="unused")
+    )
+    adapter = AsyncMock(issue=AsyncMock())
+    adapter.issue.side_effect = [
+        MetadataSourceError(SourceStatus.RATE_LIMITED),
+        MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_API,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=str(5000 + iid),
+                series_external_id=parent,
+                issue_number_text="1",
+                page_count=37,
+            ),
+        ),
+    ]
+    monkeypatch.setattr("pullbox.providers.metadata.sources._api", lambda runtime: adapter)
+
+    async def missing(self, identifier, *, validator=None):
+        return MetadataFetch(status=SourceStatus.NOT_FOUND)
+
+    async def expire_hold():
+        async with get_session_factory().begin() as db:
+            account = await db.scalar(
+                select(MetadataSourceAccount).where(
+                    MetadataSourceAccount.source == MetadataSource.COMICVINE_API.value
+                )
+            )
+            account.retry_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", missing)
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(
+        f"{seeded_server}/utilities/enrich-metadata?q={name}&groups=pages&catalog=local_cached"
+    )
+    page.get_by_role("button", name="Choose issues").click()
+    page.get_by_role("checkbox", name="#1 ").first.check()
+    page.get_by_label("Online lookup", exact=True).click()
+    page.get_by_role("option", name="ComicVine API").click()
+    page.get_by_role("button", name="Preview with ComicVine API").click()
+    job = page.locator("#enrichment-job")
+    page.get_by_role("link", name="Deferred 1").click()
+    check = page.get_by_role("link", name="Check availability")
+    expect(check).to_be_visible()
+    expect(job).to_contain_text("No automatic retries")
+    assert_no_axe_violations(page, name="enrichment-deferred", include=["#enrichment-job"])
+    seeded_server.run_on_server(expire_hold())
+    check.click()
+    retry = page.get_by_role("button", name="Retry 1 ComicVine API lookup", exact=True)
+    expect(retry).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    adapter.issue.assert_awaited_once()
+    retry.click()
+    expect(job).to_contain_text("1 suggested value")
+    expect(job.get_by_role("table")).to_contain_text("37")
+    assert adapter.issue.await_count == 2
+
+
 def test_catalog_filter_changes_require_a_new_preview(authed_page, seeded_server, monkeypatch):
     parent, sid, _ = seeded_server.run_on_server(_seed("Catalog choice"))
 

@@ -107,12 +107,15 @@ class EnrichmentExecutor(JobExecutor):
                     and job_config.get("online_source")
                     and target["id"] in job_config.get("selected_ids", [])
                 ):
-                    preview, lookup_notice = await preview_online_gaps(
+                    lookup = await preview_online_gaps(
                         db,
                         preview,
                         MetadataSource(job_config["online_source"]),
                         job_config["online_revision"],
                     )
+                    preview, lookup_notice = lookup.preview, lookup.notice
+                    if lookup.deferred_until is not None:
+                        result["deferred_until"] = lookup.deferred_until.isoformat()
         except IssueNoLongerOwnedError:
             result["notice"] = (
                 "This issue is no longer owned in the selected series. Nothing changed."

@@ -17,6 +17,7 @@ from pullbox.models.config import SystemConfig
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.models.metadata_source_account import MetadataSourceAccount
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.models.publisher import Publisher
 from pullbox.providers.metadata.sources import ComicVineLocalSource
@@ -522,6 +523,174 @@ async def test_selected_online_preview_never_widens_to_bulk_jobs(
     async with sec_db() as db:
         assert await db.scalar(select(UtilityJob)) is None
     adapter.issue.assert_not_awaited()
+
+
+async def deferred_preview(client, factory, manager, monkeypatch, status, *, seconds=None):
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    form, adapter = await online_issue(factory, monkeypatch)
+    adapter.issue.side_effect = MetadataSourceError(status, seconds)
+    path = await post(client, URL + "/selected", **form)
+    await manager.dispatch_next()
+    adapter.issue.assert_awaited_once()
+    adapter.issue.side_effect = None
+    return path, form, adapter
+
+
+@pytest.mark.parametrize(
+    "status", [SourceStatus.RATE_LIMITED, SourceStatus.TIMEOUT, SourceStatus.UNAVAILABLE]
+)
+async def test_deferred_lookup_waits_for_account_and_only_retries_on_request(
+    authenticated_client, sec_db, manager, monkeypatch, status
+):
+    client = authenticated_client
+    path, form, adapter = await deferred_preview(client, sec_db, manager, monkeypatch, status)
+    url = path + "?result=deferred"
+    assert "Deferred 1" in result_counts(await client.get(path))
+    waiting = await client.get(url)
+    assert "Check availability" in waiting.text and "Retry 1 Metron lookup" not in waiting.text
+    assert (await client.post(path + "/retry-deferred", headers=headers(client))).status_code == 409
+    async with sec_db.begin() as db:
+        account = await db.scalar(select(MetadataSourceAccount))
+        account.retry_at = datetime.now(UTC) - timedelta(seconds=5)
+        assert len((await db.scalars(select(UtilityJob))).all()) == 1
+    ready = await client.get(url, headers={"HX-Target": "enrichment-job"})
+    assert "Retry 1 Metron lookup" in ready.text and "Preview again" in ready.text
+    adapter.issue.assert_awaited_once()
+    retry = await post(client, path + "/retry-deferred")
+    assert retry != path and await post(client, path + "/retry-deferred") == retry
+    await manager.dispatch_next()
+    assert adapter.issue.await_count == 2
+    assert "1 suggested value" in (await client.get(retry)).text
+    assert "View retry" in (await client.get(url)).text
+    assert "Deferred 1" in result_counts(await client.get(path))
+    async with sec_db() as db:
+        assert (await db.get(Issue, form["issue_ids"][0])).page_count is None
+    receipt = await apply(client, retry)
+    await manager.dispatch_next()
+    assert "Filled 1 missing value" in (await client.get(receipt)).text
+    assert adapter.issue.await_count == 2
+
+
+async def test_deferred_lookup_preserves_provider_delay_after_account_hold_clears(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    client = authenticated_client
+    path, _, adapter = await deferred_preview(
+        client, sec_db, manager, monkeypatch, SourceStatus.RATE_LIMITED, seconds=120
+    )
+    async with sec_db.begin() as db:
+        account = await db.scalar(select(MetadataSourceAccount))
+        account.status = None
+        account.retry_at = None
+    waiting = await client.get(path + "?result=deferred")
+    assert "Check availability" in waiting.text and "Retry 1 Metron lookup" not in waiting.text
+    assert (await client.post(path + "/retry-deferred", headers=headers(client))).status_code == 409
+    adapter.issue.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", ["settings", "account", "link", "filled", "ownership"])
+async def test_deferred_lookup_rechecks_scope_without_spending_quota(
+    authenticated_client, sec_db, manager, monkeypatch, case
+):
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    client = authenticated_client
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    async with sec_db.begin() as db:
+        (await db.scalar(select(Issue))).status = IssueStatus.OWNED
+    adapter.issue.side_effect = MetadataSourceError(SourceStatus.TIMEOUT)
+    path = await post(client, URL + "/selected", owned_only="true", **form)
+    await manager.dispatch_next()
+    async with sec_db.begin() as db:
+        account = await db.scalar(select(MetadataSourceAccount))
+        account.retry_at = datetime.now(UTC) - timedelta(seconds=5)
+        if case == "settings":
+            (await db.scalar(select(MetadataSourceConfig))).revision += 1
+        elif case == "account":
+            account.status = SourceStatus.AUTHENTICATION_FAILED.value
+            account.retry_at = None
+        elif case == "filled":
+            (await db.scalar(select(Issue))).page_count = 12
+        elif case == "ownership":
+            (await db.scalar(select(Issue))).status = IssueStatus.WANTED
+        elif case == "link":
+            (
+                await db.scalar(select(IssueExternalIdentity))
+            ).verification_state = IdentityVerificationState.STALE
+    if case in {"settings", "account", "ownership"}:
+        response = await client.post(path + "/retry-deferred", headers=headers(client))
+        assert response.status_code == 409
+        if case != "ownership":
+            html = (await client.get(path + "?result=deferred")).text
+            assert "Metadata settings" in html and "Retry 1 Metron lookup" not in html
+    else:
+        retry = await post(client, path + "/retry-deferred")
+        await manager.dispatch_next()
+        assert "0 suggested values" in (await client.get(retry)).text
+    adapter.issue.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "status", [SourceStatus.AUTHENTICATION_FAILED, SourceStatus.INCOMPATIBLE_RESPONSE]
+)
+async def test_deferred_lookup_excludes_permanent_errors(
+    authenticated_client, sec_db, manager, monkeypatch, status
+):
+    client = authenticated_client
+    path, _, adapter = await deferred_preview(client, sec_db, manager, monkeypatch, status)
+    counts = result_counts(await client.get(path))
+    assert "Deferred" not in counts and "Needs attention 1" in counts
+    assert (await client.post(path + "/retry-deferred", headers=headers(client))).status_code == 409
+    adapter.issue.assert_awaited_once()
+
+
+async def test_deferred_lookup_uses_only_saved_targets_across_pages(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    from pullbox.services.metadata_discovery import MetadataSourceError
+
+    client = authenticated_client
+    form, adapter = await online_issue(sec_db, monkeypatch)
+    async with sec_db.begin() as db:
+        for number in range(2, 28):
+            issue = Issue(
+                series_id=form["series_id"], issue_number=number, status=IssueStatus.OWNED
+            )
+            db.add(issue)
+            await db.flush()
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=issue.id,
+                    external_id=str(100 + number),
+                    **{**LINK, "identity_namespace": MetadataSource.METRON_API.identity_namespace},
+                )
+            )
+            form["issue_ids"].append(issue.id)
+    # First issue succeeds. The other lookups time out locally, without an account hold.
+    adapter.issue.side_effect = [adapter.issue.return_value] + [
+        MetadataSourceError(SourceStatus.TIMEOUT, account_failure=False) for _ in range(26)
+    ]
+    path = await post(client, URL + "/selected", **form)
+    await manager.dispatch_next()
+    assert adapter.issue.await_count == 27
+    page = await client.get(path + "?result=deferred&page=2")
+    assert "Deferred 26" in result_counts(page) and "Suggestions 1" in result_counts(page)
+    assert "#27</dt>" in page.text and "#1</dt>" not in page.text
+    assert "Retry 26 Metron lookups" in page.text and 'name="preview_token"' not in page.text
+    retry = await post(
+        client,
+        path + "/retry-deferred",
+        issue_ids=form["issue_ids"][:1],
+        online_source="gcd_api_v2",
+        groups="all",
+    )
+    async with sec_db() as db:
+        config = json.loads((await db.get(UtilityJob, retry.rsplit("/", 1)[1])).config)
+        assert config["selected_ids"] == form["issue_ids"][1:]
+        assert [t["id"] for t in config["targets"]] == form["issue_ids"][1:]
+        assert config["online_source"] == "metron_api" and config["groups"] == "pages"
+    assert adapter.issue.await_count == 27
 
 
 def result_counts(response):

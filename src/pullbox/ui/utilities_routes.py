@@ -1198,6 +1198,8 @@ async def control_enrichment_job(
             job = await enrichment_jobs.queue_apply(
                 session, manager, job, preview_token, user.username
             )
+        elif action == "retry-deferred":
+            job = await enrichment_jobs.queue_deferred_preview(session, manager, job, user.username)
         elif action in controls:
             await controls[action](session, job_id)
         else:
@@ -1205,6 +1207,16 @@ async def control_enrichment_job(
         return await _open_enrichment_job(request, session, job)
     except (ValueError, IntegrityError) as exc:
         await session.rollback()
+        if action == "retry-deferred":
+            message = (
+                "Could not retry these lookups. Reopen Deferred to check availability. "
+                "If the selection changed, choose issues again."
+            )
+            if request.headers.get("HX-Request"):
+                return HTMLResponse(
+                    f'<p class="text-sm text-pb-warning" role="alert">{message}</p>'
+                )
+            raise HTTPException(409, message) from exc
         if request.headers.get("HX-Request"):
             return HTMLResponse(
                 '<p class="text-sm text-pb-warning" role="alert">The run changed or your '
