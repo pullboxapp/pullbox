@@ -597,7 +597,9 @@ async def apply_series_enrichment(
     return preview
 
 
-async def save_reviewed_enrichment(session: AsyncSession, preview: EnrichmentPreview) -> None:
+async def save_reviewed_enrichment(
+    session: AsyncSession, preview: EnrichmentPreview, *, publisher_id: int | None = None
+) -> None:
     """Persist a freshly rebuilt, verified result with its caller's checkpoint."""
     series_id = preview.selection.state.series.local_id
     async with metadata_write_scope(session):
@@ -608,8 +610,13 @@ async def save_reviewed_enrichment(session: AsyncSession, preview: EnrichmentPre
             .with_for_update(read=True)
         )
         series = await session.scalar(
-            select(Series).where(Series.id == series_id).with_for_update()
+            select(Series)
+            .where(Series.id == series_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
+        if series is None or (publisher_id is not None and series.publisher_id != publisher_id):
+            raise ValueError("The series is no longer in scope.")
         issues = {
             issue.id: issue
             for issue in await session.scalars(
@@ -620,8 +627,7 @@ async def save_reviewed_enrichment(session: AsyncSession, preview: EnrichmentPre
             )
         }
         if (
-            series is None
-            or await _selection(
+            await _selection(
                 session,
                 series_id,
                 preview.selection.page,

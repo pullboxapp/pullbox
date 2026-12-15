@@ -4,12 +4,12 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import and_, case, func, not_, select
+from sqlalchemy import Row, and_, case, func, not_, select
 from sqlalchemy.exc import IntegrityError
 from starlette.responses import Response
 
@@ -769,19 +769,42 @@ async def utilities_enrichment(
     user: AuthenticatedUser,
     session: DbSession,
     q: str = Query("", max_length=500),
+    by: Literal["series", "publisher"] = Query("series"),
     series_id: int | None = Query(None, gt=0, le=2**63 - 1),
     page: int = Query(1, ge=1, le=2**31 - 1),
     owned_only: bool = Query(False),
 ) -> Response:
-    """Search library titles first; only an explicit series selection reads catalogs."""
+    """Estimate scopes from the library. Only an explicit preview reads catalogs."""
     fields, catalog = await _enrichment_filters(request)
     query = q.strip()
-    matches = []
+    by_publisher = by == "publisher"
+    matches: list[Row[Any]] = []
     recent: Sequence[UtilityJob] = ()
     preview = None
     error = None
     status = 200
-    if series_id is not None:
+    if by_publisher:
+        if series_id is not None:
+            raise HTTPException(422, "Choose either a series or a publisher.")
+        publishers = (
+            select(
+                Publisher.id,
+                Publisher.name.label("title"),
+                func.count(Series.id.distinct()).label("series_total"),
+                func.count(Issue.id).label("issue_total"),
+                func.count(Issue.id).filter(Issue.status == IssueStatus.OWNED).label("owned_total"),
+            )
+            .join(Series, Series.publisher_id == Publisher.id)
+            .outerjoin(Issue, Issue.series_id == Series.id)
+            .group_by(Publisher.id, Publisher.name)
+            .order_by(Publisher.name, Publisher.id)
+            .offset((page - 1) * PAGE_SIZE)
+            .limit(PAGE_SIZE + 1)
+        )
+        if query:
+            publishers = publishers.where(Publisher.name.icontains(query, autoescape=True))
+        matches = list(await session.execute(publishers))
+    elif series_id is not None:
         # The preview releases its read transaction before consulting local catalogs.
         if user in session:
             session.expunge(user)
@@ -847,9 +870,13 @@ async def utilities_enrichment(
             catalog=catalog,
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
             matches=matches[:PAGE_SIZE],
+            by_publisher=by_publisher,
             selection_limit=enrichment_jobs.MAX_SELECTED_ISSUES,
             linked_counts=await enrichment_jobs.linked_issue_counts(
-                session, [row.id for row in matches[:PAGE_SIZE]], owned_only=owned_only
+                session,
+                [row.id for row in matches[:PAGE_SIZE]],
+                owned_only=owned_only,
+                by_publisher=by_publisher,
             ),
             series_groups=[key for key in FIELD_GROUPS if EnrichmentFields((key,)).includes_series],
             recent=recent,
@@ -973,6 +1000,37 @@ async def preview_selected_issues(
         job = None
     if job is None:
         message = "The selection changed. Search again and reselect the issues. No run was started."
+        if request.headers.get("HX-Request"):
+            return HTMLResponse(f'<p class="text-sm text-pb-warning" role="alert">{message}</p>')
+        raise HTTPException(409, message)
+    return await _open_enrichment_job(request, session, job)
+
+
+@page_router.post(_ENRICHMENT + "/publisher", include_in_schema=False)
+async def preview_publisher(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    publisher_id: Annotated[int, Form(gt=0, le=2**63 - 1)],
+    owned_only: Annotated[bool, Form()] = False,
+) -> Response:
+    from pullbox.utilities.router import _get_manager
+
+    fields, catalog = await _enrichment_filters(request)
+    job = await enrichment_jobs.queue_publisher_preview(
+        session,
+        _get_manager(),
+        publisher_id,
+        user.id,
+        user.username,
+        owned_only=owned_only,
+        fields=fields,
+        catalog=catalog,
+    )
+    if job is None:
+        message = (
+            "No records match this publisher and selection. Search again or change the filters."
+        )
         if request.headers.get("HX-Request"):
             return HTMLResponse(f'<p class="text-sm text-pb-warning" role="alert">{message}</p>')
         raise HTTPException(409, message)

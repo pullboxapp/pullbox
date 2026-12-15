@@ -7,12 +7,15 @@ from sqlalchemy import select
 
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.publisher import Publisher
 from pullbox.providers.metadata.sources import ComicVineLocalSource
+from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from pullbox.utilities import router
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobState, UtilityJob
-from tests.ui.test_utilities_enrichment import URL, catalog, seed  # noqa: F401
+from tests.ui.test_utilities_enrichment import LINK, LOCAL, URL, catalog, seed  # noqa: F401
 
 pytest_plugins = ["conftest_security"]
 pytestmark = pytest.mark.usefixtures("catalog")
@@ -49,6 +52,225 @@ async def apply(client, path):
     proof = re.search(r'name="preview_token" value="([^"]+)"', response.text)
     assert proof, response.text[-500:]
     return await post(client, path + "/apply", preview_token=proof[1])
+
+
+@pytest.fixture
+async def publisher_library(sec_db, monkeypatch, catalog):  # noqa: F811
+    first = await seed(sec_db)
+    async with sec_db.begin() as db:
+        publisher = Publisher(name="Twin Press")
+        other = Publisher(name="Twin Press")
+        db.add_all([publisher, other])
+        await db.flush()
+        (await db.get(Series, first)).publisher_id = publisher.id
+        (await db.scalar(select(Issue))).status = IssueStatus.OWNED
+        second = Series(
+            title="Second", sort_title="Second", publisher_id=publisher.id, year_start=2024
+        )
+        empty = Series(title="Missing link", sort_title="Missing link", publisher_id=publisher.id)
+        outside = Series(title="Outside", sort_title="Outside", publisher_id=other.id)
+        db.add_all([second, empty, outside])
+        await db.flush()
+        issue = Issue(series_id=second.id, issue_number=1)
+        db.add_all([issue, Issue(series_id=outside.id, issue_number=1)])
+        await db.flush()
+        db.add(SeriesExternalIdentity(series_id=second.id, external_id="43", **LINK))
+        db.add(IssueExternalIdentity(issue_id=issue.id, external_id="201", **LINK))
+    original = ComicVineLocalSource.issue
+
+    async def fetch(self, identifier, **kwargs):
+        if identifier != "201":
+            return await original(self, identifier, **kwargs)
+        catalog.append(("issue", identifier))
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                **LOCAL,
+                external_id=identifier,
+                series_external_id="43",
+                issue_number_text="1",
+                title="Second title",
+                page_count=45,
+            ),
+        )
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch)
+    return publisher.id, other.id, first, second.id, empty.id
+
+
+async def test_publisher_search_counts_series_once_including_empty_series(
+    authenticated_client,
+    sec_db,
+    publisher_library,
+    catalog,  # noqa: F811
+):
+    pid, _, *_ = publisher_library
+    for options, total, issues in [
+        ({}, 5, 2),
+        ({"groups": "pages"}, 2, 2),
+        ({"owned_only": True}, 1, 1),
+    ]:
+        response = await authenticated_client.get(
+            URL, params={"by": "publisher", "q": "twin", **options}
+        )
+        assert response.status_code == 200
+        assert "Preview publisher" in response.text and "Preview whole series" not in response.text
+        assert f'name="publisher_id" value="{pid}"' in response.text
+        rendered = " ".join(re.sub(r"<[^>]*>", "", response.text).split())
+        assert f"Records to check: {total}" in rendered
+        assert f"Linked issues: {issues} of {issues}" in rendered
+    assert not catalog
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+
+
+async def test_publisher_preview_and_apply_keep_each_parent_and_series_link(
+    authenticated_client,
+    sec_db,
+    publisher_library,
+    manager,
+    catalog,  # noqa: F811
+):
+    pid, _, first, second, empty = publisher_library
+    client = authenticated_client
+    path = await post(client, URL + "/publisher", publisher_id=pid)
+    await manager.dispatch_next()
+    result = await client.get(path)
+    assert "5 of 5 records processed" in result.text
+    assert "Gap Finder (2010)" in result.text and "Second (2024)" in result.text
+    assert "Outside" not in result.text
+    assert f'href="/series/{empty}#link-provider=comicvine_local"' in result.text
+    assert "Apply will recheck 4 of 5 records" in result.text
+    assert sorted(catalog) == [
+        ("issue", "101"),
+        ("issue", "201"),
+        ("series", "42"),
+        ("series", "43"),
+    ]
+    async with sec_db() as db:
+        assert await db.scalar(select(Issue).where(Issue.page_count.is_not(None))) is None
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    saved = await client.get(applied)
+    assert f'action="{URL}/publisher"' in saved.text
+    assert f'name="publisher_id" value="{pid}"' in saved.text
+    assert "4 of 4 records processed" in saved.text
+    async with sec_db() as db:
+        rows = dict((await db.execute(select(Issue.series_id, Issue.page_count))).tuples().all())
+        assert rows.pop(first) == 37 and rows.pop(second) == 45
+        assert list(rows.values()) == [None]
+        assert (await db.get(Series, first)).description == "Catalog overview"
+        assert (await db.get(Series, second)).description == "Catalog overview"
+        assert (await db.get(Series, empty)).description is None
+
+
+@pytest.mark.parametrize("when", ["before_preview", "during_apply"])
+async def test_publisher_moved_to_same_name_is_out_of_scope(
+    authenticated_client, sec_db, publisher_library, manager, monkeypatch, when
+):
+    pid, other, first, second, _ = publisher_library
+    client = authenticated_client
+    path = await post(client, URL + "/publisher", publisher_id=pid, groups="pages")
+
+    async def move():
+        async with sec_db.begin() as db:
+            (await db.get(Series, first)).publisher_id = other
+            late = Series(title="Late entry", sort_title="Late entry", publisher_id=pid)
+            db.add(late)
+            await db.flush()
+            db.add(Issue(series_id=late.id, issue_number=1))
+
+    if when == "before_preview":
+        await move()
+    await manager.dispatch_next()
+    preview = await client.get(path)
+    assert "2 of 2 records processed" in preview.text
+    if when == "before_preview":
+        assert "no longer belongs" in preview.text
+    applied = await apply(client, path)
+    original = ComicVineLocalSource.issue
+
+    async def intercept(self, identifier, **kwargs):
+        if identifier == "101":
+            await move()
+        return await original(self, identifier, **kwargs)
+
+    if when == "during_apply":
+        monkeypatch.setattr(ComicVineLocalSource, "issue", intercept)
+    await manager.dispatch_next()
+    result = await client.get(applied)
+    assert "Filled 1 missing value" in result.text
+    async with sec_db() as db:
+        assert await db.scalar(select(Issue.page_count).where(Issue.series_id == first)) is None
+        assert await db.scalar(select(Issue.page_count).where(Issue.series_id == second)) == 45
+
+
+async def test_publisher_pause_and_resume_apply_across_review_pages(
+    authenticated_client, sec_db, publisher_library, manager, monkeypatch
+):
+    pid, _, first, second, _ = publisher_library
+    client = authenticated_client
+    async with sec_db.begin() as db:
+        db.add_all(Issue(series_id=first, issue_number=i) for i in range(2, 26))
+    path = await post(client, URL + "/publisher", publisher_id=pid, groups="pages")
+    await manager.dispatch_next()
+    page = await client.get(path + "?page=2")
+    assert "Second (2024)" in page.text
+    assert "Apply will recheck 2 of 26 records across all pages" in page.text
+    applied = await apply(client, path)
+    seen = []
+    original = ComicVineLocalSource.issue
+
+    async def intercept(self, identifier, **kwargs):
+        seen.append(identifier)
+        if len(seen) == 1:
+            await post(client, applied + "/pause")
+        return await original(self, identifier, **kwargs)
+
+    monkeypatch.setattr(ComicVineLocalSource, "issue", intercept)
+    await manager.dispatch_next()
+    assert seen == ["101"]
+    assert "Resume" in (await client.get(applied)).text
+    await post(client, applied + "/resume")
+    await manager.dispatch_next()
+    assert seen == ["101", "201"]
+    async with sec_db() as db:
+        assert await db.scalar(select(Issue.page_count).where(Issue.series_id == second)) == 45
+
+
+async def test_publisher_owned_only_keeps_filters_and_rejects_empty_runs(
+    authenticated_client,
+    sec_db,
+    publisher_library,
+    manager,
+    catalog,  # noqa: F811
+):
+    pid, other, *_ = publisher_library
+    client = authenticated_client
+    for invalid in (other, 999999):
+        response = await client.post(
+            URL + "/publisher",
+            data={"publisher_id": invalid, "owned_only": "true"},
+            headers=headers(client),
+            follow_redirects=False,
+        )
+        assert response.status_code in (404, 409)
+    async with sec_db() as db:
+        assert await db.scalar(select(UtilityJob)) is None
+    path = await post(
+        client,
+        URL + "/publisher",
+        publisher_id=pid,
+        owned_only="true",
+        groups="pages",
+        catalog="gcd_local",
+    )
+    await manager.dispatch_next()
+    page = await client.get(path)
+    assert "1 of 1 records processed" in page.text and "0 suggested values" in page.text
+    assert 'name="catalog" value="gcd_local"' in page.text
+    assert 'name="groups" value="pages"' in page.text
+    assert 'name="owned_only" value="true"' in page.text and not catalog
 
 
 async def test_whole_offer_is_separate_from_page_apply(authenticated_client, sec_db):

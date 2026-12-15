@@ -1,7 +1,8 @@
 {% from "components/settings_shell.html" import section_card %}
 {% set base = "/utilities/enrich-metadata" %}
 {% set path = base ~ "/jobs/" ~ job.id %}
-{% set preview_path = base ~ ("/selected" if selected_ids else "/whole") %}
+{% set preview_path = base ~ ("/publisher" if publisher_id else "/selected" if selected_ids else "/whole") %}
+{% set scope = "for this publisher" if publisher_id else "across selected issues" if selected_ids else "across owned issues" if owned_only else "across series" %}
 {% macro control(action, label, primary=false) %}
   <form method="post" action="{{ path }}/{{ action }}" hx-post="{{ path }}/{{ action }}"
         hx-sync="#enrichment-job:replace" hx-target="#enrich-message" hx-disabled-elt="find button">
@@ -24,6 +25,7 @@
         {% if owned_only %} &middot; Owned issues only
         {% elif selected_ids %} &middot; Selected issues only
         {% elif not fields.includes_series %} &middot; Issues only
+        {% elif publisher_id %} &middot; Series and issues
         {% elif not applying %} &middot; {{ total - 1 }} issue{{ "" if total == 2 else "s" }} and the series{% endif %}
         {% if job.skipped_items %} &middot; {{ job.skipped_items }} skipped{% endif %}
         {% if job.failed_items %} &middot; {{ job.failed_items }} failed{% endif %}
@@ -46,7 +48,7 @@
     {% else %}
       <p class="text-sm font-medium">
         {% if applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
-        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} across {{ "selected issues" if selected_ids else "owned issues" if owned_only else "the whole series" }}.
+        {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ scope if publisher_id or selected_ids or owned_only else "across the whole series" }}.
         {% else %}Preview incomplete. No library changes were made.{% endif %}
       </p>
       {% if job.state != "COMPLETED" %}
@@ -70,7 +72,8 @@
       {% endif %}
       <div class="flex flex-wrap justify-end gap-2">
         <form method="post" action="{{ preview_path }}" hx-post="{{ preview_path }}" hx-disabled-elt="find button" hx-target="#enrich-message">
-          <input type="hidden" name="series_id" value="{{ series_id }}">
+          {% if publisher_id %}<input type="hidden" name="publisher_id" value="{{ publisher_id }}">
+          {% else %}<input type="hidden" name="series_id" value="{{ series_id }}">{% endif %}
           {% for pk in selected_ids %}<input type="hidden" name="issue_ids" value="{{ pk }}">{% endfor %}
           <input type="hidden" name="groups" value="{{ fields.value }}">
           <input type="hidden" name="catalog" value="{{ catalog.value }}">
@@ -80,7 +83,7 @@
         {% if applied_id %}
           <a class="btn-primary btn-sm" href="{{ base }}/jobs/{{ applied_id }}">View Apply run</a>
         {% elif preview_token %}
-          {{ control("apply", "Apply " ~ count ~ " missing " ~ ("value" if count == 1 else "values") ~ (" across selected issues" if selected_ids else " across owned issues" if owned_only else " across series"), true) }}
+          {{ control("apply", "Apply " ~ count ~ " missing " ~ ("value" if count == 1 else "values") ~ " " ~ scope, true) }}
         {% endif %}
       </div>
     {% endif %}

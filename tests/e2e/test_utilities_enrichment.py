@@ -12,6 +12,7 @@ from pullbox.database import get_session_factory
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.publisher import Publisher
 from pullbox.providers.metadata.sources import ComicVineLocalSource
 from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, SourceStatus
 from tests.e2e.accessibility import assert_no_axe_violations
@@ -491,6 +492,73 @@ def test_selected_issues_persist_across_pages_and_search(
     page.get_by_role("button", name="Preview again").click()
     expect(job).to_contain_text("2 of 2 records processed")
     expect(job).to_contain_text("0 suggested values")
+
+
+def test_publisher_enrichment_keeps_the_scope_and_filters(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    name = f"Sample Press {browser_name}"
+    parent, sid, iid = seeded_server.run_on_server(_seed(name))
+
+    async def populate():
+        async with get_session_factory().begin() as db:
+            publisher = Publisher(name=name)
+            db.add(publisher)
+            await db.flush()
+            (await db.get(Series, sid)).publisher_id = publisher.id
+            (await db.get(Issue, iid)).status = IssueStatus.OWNED
+            sibling = Series(
+                title="Other title", sort_title="Other title", publisher_id=publisher.id
+            )
+            db.add(sibling)
+            await db.flush()
+            db.add_all(Issue(series_id=sibling.id, issue_number=i) for i in range(1, 26))
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                page_count=36,
+            ),
+        )
+
+    seeded_server.run_on_server(populate())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    publishers = page.get_by_role("link", name="Publishers", exact=True)
+    expect(publishers).to_be_visible()
+    publishers.click()
+    page.get_by_label("Publisher name", exact=True).fill(name)
+    page.get_by_role("button", name="Search", exact=True).click()
+    estimate = page.get_by_test_id("enrichment-work-estimate")
+    expect(estimate).to_contain_text("Records to check: 28")
+    expect(estimate).to_contain_text("Review pages: 2")
+    expect(estimate).to_contain_text("Linked issues: 1 of 26")
+    page.locator("#enrichment summary", has_text="Field groups").click()
+    page.get_by_role("button", name="Clear all", exact=True).click()
+    page.get_by_role("checkbox", name="Catalog page count").check()
+    expect(estimate).to_contain_text("Records to check: 26")
+    page.get_by_role("link", name="Owned issues only", exact=True).click()
+    expect(estimate).to_contain_text("Records to check: 1")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-publisher", include=["#enrichment"])
+    page.get_by_role("button", name="Preview publisher", exact=True).click()
+    job = page.locator("#enrichment-job")
+    expect(job).to_contain_text("1 of 1 records processed")
+    expect(job).to_contain_text("Owned issues only")
+    expect(job).to_contain_text("Example & Friends " + name)
+    page.get_by_role("button", name="Apply 1 missing value for this publisher").click()
+    expect(job).to_contain_text("Filled 1 missing value")
+    page.get_by_role("button", name="Preview again").click()
+    expect(job).to_contain_text("0 suggested values")
+    expect(job).to_contain_text("1 of 1 records processed")
 
 
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):

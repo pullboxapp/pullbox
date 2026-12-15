@@ -676,7 +676,7 @@ field provenance without adopting new provider links. Comic files and
 `series.json` stay untouched.
 
 **Work estimate** appears in search before starting a whole preview. Count
-the records in scope (including the series only when applicable), review
+the records in scope (including series records only when applicable), review
 pages of 25 records and distinct issues with verified issue and series links
 in the same selected, enabled local catalog. For ratings alone, count only
 GCD links. Use library data only, not catalog reads or a queued job. These
@@ -690,6 +690,19 @@ whole selection if any issue is missing, belongs to a different series, or
 no longer satisfies the ownership filter. Apply uses the reviewed suggestions
 only. Preview again uses the original selection, including issues without
 suggestions, and rechecks its scope. Never fall back to a whole-series run.
+
+**Publishers** lists library publishers, not imprints or catalog search results.
+Group by publisher ID, even for identical names. Preview publisher queues one
+run with the current series and issue IDs for that publisher. Include series
+without issues only when checking series fields. Owned issues only excludes
+all series records. Identify each issue by series and number in the review,
+and send provider-link reviews to that specific series or issue.
+
+Recheck publisher membership before a catalog lookup and under the write lock
+before saving. Skip moved or deleted records. Apply covers the reviewed
+proposals across all pages. Pause and resume preserve the original targets.
+Preview again takes a fresh membership snapshot for the same publisher ID,
+ownership filter, field groups and catalog. No publisher record is edited.
 
 **Preview whole series** queues a read-only comparison of a fixed set of issues
 and the series. It does not modify library metadata. Review results in pages of

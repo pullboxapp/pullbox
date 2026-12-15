@@ -5,9 +5,11 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from pullbox.core.exceptions import NotFoundError
+from pullbox.models import Series
 from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
     EnrichmentFields,
@@ -76,11 +78,22 @@ class EnrichmentExecutor(JobExecutor):
         item_id = item_data["id"]
         applying = job_config["mode"] == "apply"
         result = {"target": target["id"], "label": target["label"]}
+        publisher_id = job_config.get("publisher_id")
+        series_id = target["series_id"] if publisher_id is not None else job_config["series_id"]
         try:
             async with asyncio.timeout(15), job_context["factory"]() as db:
+                if (
+                    publisher_id is not None
+                    and await db.scalar(select(Series.publisher_id).where(Series.id == series_id))
+                    != publisher_id
+                ):
+                    result["notice"] = (
+                        "This series no longer belongs to this publisher. Nothing changed."
+                    )
+                    return ProcessedItem(item_id, ItemResult.SKIPPED, after_state=result)
                 preview = await preview_series_enrichment(
                     db,
-                    job_config["series_id"],
+                    series_id,
                     target=target["id"],
                     owned_only=job_config.get("owned_only", False),
                     fields=EnrichmentFields.parse(job_config.get("groups", "all")),
@@ -127,7 +140,9 @@ class EnrichmentExecutor(JobExecutor):
         if isinstance(processed, _VerifiedItem) and processed.reviewed is not None:
             # The queue commits the library, baseline, progress and item receipt together.
             try:
-                await save_reviewed_enrichment(session, processed.reviewed)
+                await save_reviewed_enrichment(
+                    session, processed.reviewed, publisher_id=job_config.get("publisher_id")
+                )
             except (ValueError, NotFoundError):
                 processed.result = ItemResult.SKIPPED
                 item.state = ItemState.SKIPPED

@@ -425,6 +425,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             "preview_selected_issues",
         ),
         (
+            "/utilities/enrich-metadata/publisher",
+            ("POST",),
+            "preview_publisher",
+            "preview_publisher",
+        ),
+        (
             "/utilities/enrich-metadata/whole",
             ("POST",),
             "preview_whole_series",
