@@ -1,6 +1,7 @@
 {% macro record_name(record) -%}
   {% if record.series_title is defined %}{{ record.series_title }} &middot; {% endif %}{{ record.label }}
 {%- endmacro %}
+{% set page_suffix = " on this page" if result is defined and total_pages > 1 else "" %}
 {% if has_proposals %}
 <div class="table-shell">
   <div class="table-scroll" tabindex="0" role="region" aria-label="{{ 'Saved fields' if applied else 'Suggested fields' }}">
@@ -37,9 +38,9 @@
 </div>
 {% endif %}
 {% set reviews = records|selectattr("link_options", "defined")|selectattr("link_options")|list %}
-{% if reviews and not applied %}
+{% if reviews and not applied and result|default("all") in ("all", "links") %}
   <details class="text-sm" {% if not has_proposals %}open{% endif %}>
-    <summary class="cursor-pointer font-medium">Review provider links ({{ reviews|length }})</summary>
+    <summary class="cursor-pointer font-medium">Review provider links ({{ reviews|length }}{{ page_suffix }})</summary>
     <p class="mt-2 text-pb-text-sec">These records have missing values. Review a provider in a new tab to look for a match. Apply does not create links. After linking, preview again.</p>
     <ul class="mt-2 divide-y divide-pb-border">
       {% for record in reviews %}
@@ -61,9 +62,9 @@
   </details>
 {% endif %}
 {% set notes = records|selectattr("notice")|list %}
-{% if notes %}
+{% if notes and result|default("all") not in ("links", "suggestions", "updated") %}
   <details class="text-sm" {% if not has_proposals %}open{% endif %}>
-    <summary class="cursor-pointer font-medium">Skipped records and catalog notices ({{ notes|length }})</summary>
+    <summary class="cursor-pointer font-medium">Skipped records and catalog notices ({{ notes|length }}{{ page_suffix }})</summary>
     <dl class="mt-3 space-y-2">
       {% for record in notes %}
         <div class="{{ 'space-y-1 break-words' if record.series_title is defined else 'flex gap-3' }}">

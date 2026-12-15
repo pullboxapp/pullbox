@@ -629,6 +629,68 @@ def test_entire_library_owned_preview_and_apply(
     )
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_result_filters_review_saved_run_without_repeating_preview(
+    authed_page, seeded_server, browser_name, monkeypatch, theme
+):
+    name = f"Filters {browser_name} {theme}"
+    parent, sid, _ = seeded_server.run_on_server(_seed(name))
+
+    async def populate():
+        async with get_session_factory().begin() as db:
+            db.add_all(Issue(series_id=sid, issue_number=i) for i in range(2, 28))
+
+    async def fetch_issue(self, identifier, *, validator=None):
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=ProviderIssueRead(
+                source=MetadataSource.COMICVINE_LOCAL,
+                identity_namespace=IdentityNamespace.COMICVINE,
+                external_id=identifier,
+                series_external_id=parent,
+                issue_number_text="1",
+                page_count=32,
+            ),
+        )
+
+    seeded_server.run_on_server(populate())
+    monkeypatch.setattr(ComicVineLocalSource, "issue", fetch_issue)
+    page = authed_page
+    page.add_init_script(f"localStorage.setItem('pullbox-theme', '{theme}')")
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?q={name}&groups=pages")
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
+    page.get_by_role("button", name="Preview whole series", exact=True).click()
+    job = page.locator("#enrichment-job")
+    expect(job).to_contain_text("27 of 27 records processed")
+    filters = job.get_by_role("navigation", name="Result filters")
+    expect(filters.get_by_role("link", name="Suggestions 1", exact=True)).to_be_visible()
+    posts = []
+
+    def record_post(request):
+        if request.method == "POST" and "/utilities/enrich-metadata" in request.url:
+            posts.append(request.url)
+
+    page.on("request", record_post)
+    filters.get_by_role("link", name="Review links 26", exact=True).click()
+    expect(job.get_by_role("link", name="Review ComicVine Local for #2 (")).to_be_visible()
+    expect(job.get_by_role("table")).to_have_count(0)
+    page.set_viewport_size({"width": 390, "height": 844})
+    job.get_by_role("button", name="Next").click()
+    expect(job.get_by_role("link", name="Review ComicVine Local for #27 (")).to_be_visible()
+    assert "result=links" in page.url and "page=2" in page.url
+    page.reload()
+    expect(filters.locator('[aria-current="page"]')).to_contain_text("Review links")
+    expect(job.get_by_role("link", name="Review ComicVine Local for #27 (")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-result-filters", include=["#enrichment-job"])
+    job.get_by_role("link", name="Review all suggestions").click()
+    expect(job.get_by_role("table", name="Metadata preview")).to_contain_text("Catalog page count")
+    assert "result=suggestions" in page.url and "page=" not in page.url and not posts
+    job.get_by_role("button", name="Apply 1 missing value across series").click()
+    expect(filters.get_by_role("link", name="Updated 1", exact=True)).to_be_visible()
+    expect(job.get_by_role("table", name="Saved metadata")).to_contain_text("32")
+
+
 def test_whole_series_enrichment_job(authed_page, seeded_server, browser_name, monkeypatch):
     name = f"Whole {browser_name}"
     parent, _, _ = seeded_server.run_on_server(_seed(name))

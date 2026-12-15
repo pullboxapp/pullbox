@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -18,6 +20,8 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.models.publisher import Publisher
 from pullbox.services.metadata_enrichment import (
     ALL_FIELDS,
+    NO_ELIGIBLE_GAPS,
+    NO_LOCAL_VALUES,
     PAGE_SIZE,
     EnrichmentCatalog,
     EnrichmentFields,
@@ -28,6 +32,9 @@ from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, U
 
 MAX_SELECTED_ISSUES = 100
 EnrichmentScope = Literal["series", "publisher", "library"]
+ResultFilter = Literal[
+    "all", "suggestions", "updated", "links", "attention", "unchanged", "failed", "unfinished"
+]
 
 
 async def linked_issue_counts(
@@ -239,27 +246,100 @@ def _apply_id(job: UtilityJob) -> str:
     return hashlib.sha256(f"apply-enrichment:{job.id}".encode()).hexdigest()[:32]
 
 
+@dataclass
+class _Review:
+    targets: list[dict[str, Any]] = field(default_factory=list)
+    values: int = 0
+    digest: str = ""
+    counts: Counter[str] = field(default_factory=Counter)
+    records: list[dict[str, Any]] = field(default_factory=list)
+    overlapping: bool = False
+
+    def include(
+        self,
+        config: dict[str, Any],
+        target: dict[str, Any],
+        state: str,
+        record: dict[str, Any],
+        page: int,
+        result: ResultFilter,
+    ) -> None:
+        categories = _categories(state, record, config["mode"] == "apply")
+        self.overlapping |= len(categories) > 1
+        self.counts.update(["all", *categories])
+        if result != "all" and result not in categories:
+            return
+        if not (page - 1) * PAGE_SIZE < self.counts[result] <= page * PAGE_SIZE:
+            return
+        if not record:
+            record = {
+                "label": target["label"],
+                "notice": "Could not finish this record. Preview again."
+                if state == ItemState.FAILED
+                else "Not processed.",
+            }
+        if "series_titles" in config:
+            record["series_id"] = target["series_id"]
+            record["series_title"] = config["series_titles"][str(target["series_id"])]
+        self.records.append(record)
+
+
+def _categories(state: str, record: dict[str, Any], applying: bool) -> list[str]:
+    if state == ItemState.FAILED:
+        return ["failed"]
+    if state not in (ItemState.COMPLETED, ItemState.SKIPPED):
+        return ["unfinished"]
+    categories = []
+    if record.get("proposals"):
+        categories.append("updated" if applying else "suggestions")
+    if not applying and record.get("link_options"):
+        categories.append("links")
+    elif record.get("notice") in (NO_ELIGIBLE_GAPS, NO_LOCAL_VALUES):
+        categories.append("unchanged")
+    elif record.get("notice") or not categories:
+        categories.append("attention")
+    return categories
+
+
 async def _review(
-    db: AsyncSession, job: UtilityJob, config: dict[str, Any]
-) -> tuple[list[dict[str, Any]], int, str]:
-    # Stream display data; only stable target IDs and digests travel into Apply.
-    targets = []
-    count = 0
+    db: AsyncSession,
+    job: UtilityJob,
+    config: dict[str, Any],
+    *,
+    page: int | None = None,
+    result: ResultFilter = "all",
+) -> _Review:
+    review = _Review()
     evidence = hashlib.sha256(job.config.encode())
-    rows = await db.stream(
-        select(UtilityJobItem.item_index, UtilityJobItem.after_state)
-        .where(UtilityJobItem.job_id == job.id, UtilityJobItem.state == ItemState.COMPLETED)
+    query = (
+        select(UtilityJobItem.item_index, UtilityJobItem.state, UtilityJobItem.after_state)
+        .where(UtilityJobItem.job_id == job.id)
         .order_by(UtilityJobItem.item_index)
+        .execution_options(yield_per=250)
     )
-    async for index, raw in rows:
-        if not raw:
+    if page is None:
+        query = query.where(UtilityJobItem.state == ItemState.COMPLETED)
+    rows = await db.stream(query)
+    async for index, state, raw in rows:
+        target = config["targets"][index]
+        record = (
+            json.loads(raw) if raw and state in (ItemState.COMPLETED, ItemState.SKIPPED) else {}
+        )
+        # Sign every completed receipt in its original order, regardless of the displayed page.
+        if state == ItemState.COMPLETED and raw:
+            evidence.update(raw.encode())
+            review.values += len(record["proposals"])
+            if page is None:
+                review.targets.append({**target, "fingerprint": record["fingerprint"]})
+        if page is None:
             continue
-        row = json.loads(raw)
-        evidence.update(raw.encode())
-        count += len(row["proposals"])
-        # Keep the exact parent even when multiple series have an issue #1 or target 0.
-        targets.append({**config["targets"][index], "fingerprint": row["fingerprint"]})
-    return targets, count, evidence.hexdigest()
+        review.include(config, target, state, record, page, result)
+    # Cancelling before dispatch leaves the frozen targets but no queue items.
+    if page is not None and not review.counts:
+        for target in config["targets"]:
+            review.include(config, target, ItemState.PENDING, {}, page, result)
+    review.digest = evidence.hexdigest()
+    return review
 
 
 async def queue_apply(
@@ -268,12 +348,12 @@ async def queue_apply(
     config = json.loads(job.config)
     if config["mode"] != "preview" or job.state != JobState.COMPLETED:
         raise ValueError("Review a completed preview first.")
-    targets, count, digest = await _review(db, job, config)
+    review = await _review(db, job, config)
     try:
         proof = _signer().loads(token, max_age=900)
     except BadSignature:
         proof = None
-    if not count or proof != [job.id, config["owner"], digest]:
+    if not review.values or proof != [job.id, config["owner"], review.digest]:
         raise ValueError("The preview expired or changed. Reload it before applying.")
     key = _apply_id(job)
     existing = await db.get(UtilityJob, key)
@@ -288,52 +368,29 @@ async def queue_apply(
         db,
         JobType.METADATA_ENRICHMENT,
         "Enrich library metadata" if config.get("whole_library") else f"{label}: {config['title']}",
-        {**config, "mode": "apply", "targets": targets, "preview_id": job.id},
+        {**config, "mode": "apply", "targets": review.targets, "preview_id": job.id},
         name,
         job_id=key,
     )
 
 
-async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, Any]:
+async def job_view(
+    db: AsyncSession, job: UtilityJob, page: int, result: ResultFilter = "all"
+) -> dict[str, Any]:
     config = json.loads(job.config)
     applying = config["mode"] == "apply"
     total = len(config["targets"])
     done = (job.completed_items or 0) + (job.skipped_items or 0) + (job.failed_items or 0)
     token = None
     applied_id = None
-    apply_records = 0
-    count = 0
-    records = []
+    review = _Review()
     if job.is_terminal:
-        targets, count, digest = await _review(db, job, config)
-        if not applying and targets and job.state == JobState.COMPLETED:
+        review = await _review(db, job, config, page=page, result=result)
+        if not applying and review.values and job.state == JobState.COMPLETED:
             if await db.get(UtilityJob, _apply_id(job)):
                 applied_id = _apply_id(job)
-            else:
-                apply_records = len(targets)
-                token = _signer().dumps([job.id, config["owner"], digest])
-        items = await db.scalars(
-            select(UtilityJobItem)
-            .where(UtilityJobItem.job_id == job.id)
-            .order_by(UtilityJobItem.item_index)
-            .offset((page - 1) * PAGE_SIZE)
-            .limit(PAGE_SIZE)
-        )
-        for item in items:
-            target = config["targets"][item.item_index]
-            if item.state in (ItemState.COMPLETED, ItemState.SKIPPED) and item.after_state:
-                record = json.loads(item.after_state)
-            else:
-                record = {
-                    "label": target["label"],
-                    "notice": "Could not finish this record. Preview again."
-                    if item.state == ItemState.FAILED
-                    else "Not processed.",
-                }
-            if "series_titles" in config:
-                record["series_id"] = target["series_id"]
-                record["series_title"] = config["series_titles"][str(target["series_id"])]
-            records.append(record)
+            elif result in ("all", "suggestions") and review.records:
+                token = _signer().dumps([job.id, config["owner"], review.digest])
     return {
         "job": job,
         "applying": applying,
@@ -346,12 +403,16 @@ async def job_view(db: AsyncSession, job: UtilityJob, page: int) -> dict[str, An
         "publisher_id": config.get("publisher_id"),
         "whole_library": config.get("whole_library", False),
         "total": total,
-        "apply_records": apply_records,
+        "apply_records": review.counts["suggestions"],
         "done": done,
-        "count": count,
+        "count": review.values,
         "page": page,
-        "has_next": page * PAGE_SIZE < total,
-        "records": records,
+        "result": result,
+        "result_counts": review.counts,
+        "overlapping": review.overlapping,
+        "total_pages": (review.counts[result] + PAGE_SIZE - 1) // PAGE_SIZE,
+        "multiple_pages": total > PAGE_SIZE,
+        "records": review.records,
         "preview_token": token,
         "applied_id": applied_id,
     }

@@ -44,6 +44,8 @@ from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 PAGE_SIZE = 25
+NO_ELIGIBLE_GAPS = "No eligible gaps."
+NO_LOCAL_VALUES = "No additional values found in local catalogs."
 _LOCAL = frozenset({MetadataSource.COMICVINE_LOCAL, MetadataSource.GCD_LOCAL})
 _SERIES = {
     "sort_title": "Sort title",
@@ -358,7 +360,7 @@ async def _preview_record(
         _missing_fields(record, _ISSUE if parent else _SERIES, classified=classified) & allowed
     )
     if not missing:
-        return RecordPreview(label, notice="No eligible gaps.")
+        return RecordPreview(label, notice=NO_ELIGIBLE_GAPS)
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
@@ -422,7 +424,7 @@ async def _preview_record(
             reason = source_access_detail(outcome) or "no matching record"
             notices.append(f"{SOURCE_LABELS[outcome.source]}: {reason}.")
     if not changes and not notices:
-        notices.append("No additional values found in local catalogs.")
+        notices.append(NO_LOCAL_VALUES)
     return RecordPreview(
         label,
         tuple(changes),

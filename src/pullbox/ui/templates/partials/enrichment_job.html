@@ -1,4 +1,6 @@
 {% from "components/settings_shell.html" import section_card %}
+{% from "components/chip_bars.html" import workspace_tabs %}
+{% from "components/pagination.html" import pagination %}
 {% set base = "/utilities/enrich-metadata" %}
 {% set path = base ~ "/jobs/" ~ job.id %}
 {% set preview_path = base ~ ("/library" if whole_library else "/publisher" if publisher_id else "/selected" if selected_ids else "/whole") %}
@@ -54,19 +56,44 @@
       {% if job.state != "COMPLETED" %}
         <p class="text-sm text-pb-text-sec">Unfinished records were not changed. Start a new preview to check remaining gaps.</p>
       {% endif %}
-      {% with applied=applying, has_proposals=records|selectattr("proposals")|list %}
-        {% include "partials/enrichment_records.html" %}
-      {% endwith %}
-      {% if page > 1 or has_next %}
-        <nav class="flex flex-wrap items-center justify-end gap-2" aria-label="Review pages">
-          {% if page > 1 %}<a class="btn-ghost btn-sm" href="{{ path }}?page={{ page-1 }}">Previous</a>{% endif %}
-          <span class="text-sm">Page {{ page }}</span>
-          {% if has_next %}<a class="btn-ghost btn-sm" href="{{ path }}?page={{ page+1 }}">Next</a>{% endif %}
-        </nav>
+      {% set tabs = [] %}
+      {% for key, label in [
+          ("all", "All records"), ("updated", "Updated") if applying else ("suggestions", "Suggestions"),
+          ("links", "Review links"), ("attention", "Needs attention"), ("unchanged", "No changes"),
+          ("failed", "Failed"), ("unfinished", "Not processed")
+      ] %}
+        {% if key in ("all", "updated", "suggestions", result) or result_counts[key] %}
+          {% set _ = tabs.append({
+            "href": path if key == "all" else path ~ "?result=" ~ key,
+            "label": label, "count": result_counts[key], "active": result == key,
+            "base_class": "chip-btn chip-btn-sm", "count_active_class": "count-badge-neutral"
+          }) %}
+        {% endif %}
+      {% endfor %}
+      <nav aria-label="Result filters" hx-boost="true" hx-target="#enrichment-job"
+           hx-swap="outerHTML" hx-sync="#enrichment-job:replace">
+        {{ workspace_tabs("enrichment-filters", tabs, classes="flex flex-wrap items-center gap-2") }}
+      </nav>
+      {% if overlapping %}
+        <p class="text-sm text-pb-text-sec">Counts are records, not fields. A record can appear in more than one filter.</p>
+      {% endif %}
+      {% if records %}
+        {% with applied=applying, has_proposals=result in ("all", "suggestions", "updated") and records|selectattr("proposals")|list %}
+          {% include "partials/enrichment_records.html" %}
+        {% endwith %}
+      {% else %}
+        <p class="text-sm text-pb-text-sec">No records match this filter.</p>
+      {% endif %}
+      {% if total_pages > 1 %}
+        <div class="overflow-x-auto">
+          {{ pagination(page, total_pages, path if result == "all" else path ~ "?result=" ~ result,
+              hx_target="#enrichment-job", hx_select="", hx_swap="outerHTML show:#enrichment-job:top",
+              hx_sync="#enrichment-job:replace", id_prefix="enrichment-") }}
+        </div>
       {% endif %}
       {% if preview_token %}
         <p class="text-sm text-pb-text-sec">
-          Apply will recheck {% if total == 1 %}the selected record{% else %}{{ apply_records }} of {{ total }} records{% endif %}{% if page > 1 or has_next %} across all pages{% endif %}.
+          Apply will recheck {% if total == 1 %}the selected record{% else %}{{ apply_records }} of {{ total }} records{% endif %}{% if multiple_pages %} across all pages{% endif %}.
           Records that changed since preview will be skipped.
         </p>
       {% endif %}
@@ -85,6 +112,9 @@
           <a class="btn-primary btn-sm" href="{{ base }}/jobs/{{ applied_id }}">View Apply run</a>
         {% elif preview_token %}
           {{ control("apply", "Apply " ~ count ~ " missing " ~ ("value" if count == 1 else "values") ~ " " ~ scope, true) }}
+        {% elif not applying and count and job.state == "COMPLETED" %}
+          <a class="btn-primary btn-sm" href="{{ path }}?result=suggestions" hx-boost="true"
+             hx-target="#enrichment-job" hx-swap="outerHTML show:#enrichment-job:top">Review all suggestions</a>
         {% endif %}
       </div>
     {% endif %}

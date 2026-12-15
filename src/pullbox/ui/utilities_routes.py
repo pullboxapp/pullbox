@@ -1140,6 +1140,7 @@ async def enrichment_job(
     session: DbSession,
     job_id: str,
     page: int = Query(1, ge=1, le=2**31 - 1),
+    result: enrichment_jobs.ResultFilter = "all",
 ) -> Response:
     job = await enrichment_jobs.owned_job(session, job_id, user.id)
     if job is None:
@@ -1149,7 +1150,7 @@ async def enrichment_job(
         "partials/enrichment_job.html"
         if request.headers.get("HX-Target") == "enrichment-job"
         else "pages/utilities_enrichment_job.html",
-        _ctx(request, user, **await enrichment_jobs.job_view(session, job, page)),
+        _ctx(request, user, **await enrichment_jobs.job_view(session, job, page, result)),
         headers={"Cache-Control": "no-store", "Vary": "HX-Target"},
     )
 

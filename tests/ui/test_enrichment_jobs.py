@@ -1,5 +1,6 @@
 """Exercise the real queue on disposable catalogs, including interruption and review."""
 
+import json
 import re
 
 import pytest
@@ -14,7 +15,7 @@ from pullbox.schemas.metadata_sources import MetadataFetch, ProviderIssueRead, S
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from pullbox.utilities import router
 from pullbox.utilities.job_queue import JobQueueManager
-from pullbox.utilities.models import JobState, UtilityJob
+from pullbox.utilities.models import ItemState, JobState, UtilityJob, UtilityJobItem
 from tests.ui.test_utilities_enrichment import LINK, LOCAL, URL, catalog, seed  # noqa: F401
 
 pytest_plugins = ["conftest_security"]
@@ -99,6 +100,130 @@ async def publisher_library(sec_db, monkeypatch, catalog):  # noqa: F811
 
 
 LIBRARY_FORM = {"scope": "library", "owned_only": "false", "groups": "all", "catalog": "all"}
+
+
+def result_counts(response):
+    assert response.status_code == 200
+    nav = re.search(r'<nav [^>]*aria-label="Result filters".*?</nav>', response.text, re.S)
+    assert nav, "The run must summarize records across every page."
+    return " ".join(re.sub(r"<[^>]*>", " ", nav[0]).split())
+
+
+async def test_result_filters_page_before_display_but_never_narrow_apply(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    sid = await seed(sec_db, 31)
+    path = await post(client, URL + "/whole", series_id=sid, groups="pages")
+    await manager.dispatch_next()
+    calls = catalog.copy()
+    first = await client.get(path + "?result=suggestions")
+    counts = result_counts(first)
+    assert "All records 31" in counts and "Suggestions 26" in counts
+    assert "Needs attention 4" in counts and "No changes 1" in counts
+    assert "Skipped records and catalog notices (5 on this page)" in (await client.get(path)).text
+    assert "#30</th>" in first.text and "#31</th>" not in first.text
+    assert "No eligible gaps" not in first.text
+    assert f'data-page-url="{path}?result=suggestions&amp;page=2"' in first.text
+    last = await client.get(
+        path + "?result=suggestions&page=2", headers={"HX-Target": "enrichment-job"}
+    )
+    assert result_counts(last) == counts
+    assert "#31</th>" in last.text and "#30</th>" not in last.text
+    assert "Apply will recheck 26 of 31 records across all pages" in last.text
+    assert f'href="{path}?result=attention"' in last.text
+    attention = await client.get(path + "?result=attention")
+    assert "Review the provider issue number." in attention.text
+    assert "No eligible gaps" not in attention.text and 'name="preview_token"' not in attention.text
+    assert "Review all suggestions" in attention.text
+    unchanged = await client.get(path + "?result=unchanged")
+    assert "No eligible gaps." in unchanged.text and "Review the provider" not in unchanged.text
+    assert (await client.get(path + "?result=not-a-filter")).status_code == 422
+    assert catalog == calls
+    async with sec_db.begin() as db:
+        (await db.scalar(select(Issue).where(Issue.issue_number == 1))).page_count = 123
+    proof = re.search(r'name="preview_token" value="([^"]+)"', last.text)
+    assert proof
+    applied = await post(client, path + "/apply", preview_token=proof[1])
+    await manager.dispatch_next()
+    skipped = await client.get(applied + "?result=attention")
+    saved_counts = result_counts(skipped)
+    assert "All records 26" in saved_counts and "Updated 25" in saved_counts
+    assert "Needs attention 1" in saved_counts and "Suggestions" not in saved_counts
+    assert "Changed since preview" in skipped.text and "Saved metadata" not in skipped.text
+    async with sec_db() as db:
+        pages = list(await db.scalars(select(Issue.page_count).order_by(Issue.issue_number)))
+        assert pages[0] == 123 and pages[6:] == [37] * 25
+
+
+async def test_result_filters_keep_series_and_distinguish_record_counts_from_fields(
+    authenticated_client, publisher_library, manager
+):
+    _, _, _, _, empty = publisher_library
+    client = authenticated_client
+    path = await post(client, URL + "/library", **LIBRARY_FORM)
+    await manager.dispatch_next()
+    links = await client.get(path + "?result=links")
+    counts = result_counts(links)
+    assert "All records 7" in counts and "Suggestions 4" in counts and "Review links 2" in counts
+    assert "6 suggested values across the library" in links.text
+    assert f'href="/series/{empty}#link-provider=comicvine_local"' in links.text
+    assert "Missing link" in links.text and "Catalog overview" not in links.text
+    assert 'name="preview_token"' not in links.text
+    suggested = await client.get(path + "?result=suggestions")
+    assert "Gap Finder (2010)" in suggested.text and "Second (2024)" in suggested.text
+    assert "Missing link" not in suggested.text and "Apply 6 missing values" in suggested.text
+    no_matches = await client.get(path + "?result=unchanged")
+    assert "No records match this filter." in no_matches.text
+    assert "Apply 6 missing values" not in no_matches.text
+
+
+async def test_result_filters_include_saved_suggestions_with_link_options_and_failed_items(
+    authenticated_client, sec_db, manager
+):
+    client = authenticated_client
+    sid = await seed(sec_db, 2)
+    path = await post(client, URL + "/whole", series_id=sid, groups="pages")
+    await manager.dispatch_next()
+    async with sec_db.begin() as db:
+        first, failed = (
+            await db.scalars(select(UtilityJobItem).order_by(UtilityJobItem.item_index))
+        ).all()
+        receipt = json.loads(first.after_state)
+        receipt["link_options"] = [
+            {"source": "gcd_local", "label": "GCD Local", "issue_id": receipt["target"]}
+        ]
+        first.after_state = json.dumps(receipt)
+        failed.state, failed.after_state = ItemState.FAILED, None
+        job = await db.get(UtilityJob, first.job_id)
+        job.skipped_items, job.failed_items = 0, 1
+    links = await client.get(path + "?result=links")
+    counts = result_counts(links)
+    assert "All records 2" in counts and "Suggestions 1" in counts
+    assert "Review links 1" in counts and "Failed 1" in counts
+    assert "A record can appear in more than one filter." in links.text
+    assert "Review GCD Local" in links.text and "Metadata preview" not in links.text
+    assert "Catalog page count" in (await client.get(path + "?result=suggestions")).text
+    failures = await client.get(path + "?result=failed")
+    assert (
+        "Could not finish this record" in failures.text and "Review GCD Local" not in failures.text
+    )
+
+
+async def test_result_filters_cancelled_before_dispatch_are_not_successes(
+    authenticated_client, sec_db, manager
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    path = await whole(client, sid)
+    assert "Result filters" not in (await client.get(path)).text
+    await post(client, path + "/cancel")
+    stopped = await client.get(path + "?result=unfinished")
+    assert "Not processed 2" in result_counts(stopped)
+    assert "Not processed." in stopped.text and 'name="preview_token"' not in stopped.text
 
 
 async def test_entire_library_estimate_counts_unassigned_and_empty_series_without_catalogs(

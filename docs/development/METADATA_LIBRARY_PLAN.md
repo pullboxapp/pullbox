@@ -733,6 +733,16 @@ finished changes and requires a fresh preview for further work. Recent runs
 are available from the utility and background activity. Online or cached
 provider selection remains a separate checkpoint.
 
+**Run results** summarize saved records across the full background run. Filter
+before paginating: Suggestions (Updated after Apply), Review links, Needs
+attention, No changes, Failed and Not processed. A record with a suggestion
+and a link to review appears in both filters but only once in All records.
+Field totals are separate. No eligible gaps and no additional catalog values
+are normal outcomes, not errors. Filters do not query catalogs, create links
+or change the original selection. Only All records and Suggestions offer
+Apply, always for the entire signed preview after the usual per-record checks.
+Preview again retains the original scope, not the display filter.
+
 Let the operator select library, publisher, series or issues, optionally owned
 only, and field groups. Use configured priority, selected providers, or strictly
 local/cached data. Estimate work from local information before starting. Reuse
