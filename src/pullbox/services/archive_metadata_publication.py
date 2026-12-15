@@ -34,6 +34,7 @@ from pullbox.services.archive_metadata_rendering import (
 )
 from pullbox.services.archive_series_metadata import project_archive_series
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
+from pullbox.services.metadata_credits import check_archive_credits
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.utilities.executors.archive_metadata_staging import StagedArchiveMetadata
 
@@ -487,6 +488,11 @@ async def publish_archive_publication(
 
             await require_unowned_metadata_file(session, plan.target.binding.library_file_id)
         await revalidate_archive_metadata_target(session, plan.target)
+        if plan.propagation_fields is None and not plan.identity_only:
+            member = plan.target.binding.metadata.issues[0]
+            await check_archive_credits(
+                session, member.local_id, member.values.credits, plan.issue.values.credits
+            )
         if plan.legacy_series_title is not None:
             from pullbox.services.legacy_import_count import legacy_import_digest
 

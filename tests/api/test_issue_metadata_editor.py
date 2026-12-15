@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from pullbox.models import Issue, LibraryFile
+from pullbox.models.creator import Creator, IssueCreator
 from pullbox.models.library import LibraryFileStorageMode
 from pullbox.models.metadata_baseline import IssueMetadataBaseline
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
@@ -22,6 +23,66 @@ from tests.integration.metadata_identity.test_issue_tag_editor import source
 
 pytest_plugins = ["conftest_security"]
 sec_db = _sec_db
+
+
+@pytest.mark.parametrize("action", ["append", "append_file", "change_role", "change_file_role"])
+async def test_edit_does_not_merge_people_with_the_same_name(
+    authenticated_client, sec_db, tmp_path, action
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            for cv_id, role in [(101, "Writer"), (202, "inker")]:
+                person = Creator(name="Sam Doe", comicvine_id=cv_id)
+                session.add(person)
+                await session.flush()
+                session.add(IssueCreator(issue_id=iid, creator_id=person.id, role=role))
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        url = f"/api/v1/issues/{iid}/metadata-editor"
+        client = authenticated_client
+        current = (await client.get(url + "/library")).json()
+        credits = current["values"]["credits"]
+        assert credits == "Sam Doe | inker, writer"
+        appending = action.startswith("append")
+        if not appending:
+            credits = "Sam Doe | writer"
+        credit_edit = {"source": "custom", "value": credits + "\nRae Doe | editor"}
+        body = {
+            "library_revision": current["revision"],
+            "edits": {
+                "credits": {**credit_edit, "protect": False},
+                "title": {"source": "custom", "value": "Changed", "protect": False},
+            },
+        }
+        if action == "append_file":
+            assert await edit(sec_db, iid, {"credits": credit_edit}) == "written"
+            with ZipFile(path) as archive:
+                xml = ET.fromstring(archive.read("ComicInfo.xml"))
+                assert xml.findtext("Inker") == xml.findtext("Writer") == "Sam Doe"
+                assert xml.findtext("Editor") == "Rae Doe"
+        else:
+            if action == "change_file_role":
+                response = await client.post(url + "/preview", json=body, headers=csrf(client))
+            else:
+                response = await client.patch(url + "/library", json=body, headers=csrf(client))
+            if appending:
+                assert response.status_code == 200, response.text
+            else:
+                assert response.status_code == 409 and "same name" in response.text, response.text
+                assert (await client.get(url + "/library")).json() == current
+            assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        async with sec_db() as session:
+            rows = (
+                await session.execute(
+                    select(Creator.comicvine_id, IssueCreator.role)
+                    .join_from(IssueCreator, Creator)
+                    .where(IssueCreator.issue_id == iid)
+                )
+            ).all()
+            expected = {(101, "Writer"), (202, "inker")}
+            if appending:
+                expected.add((None, "editor"))
+            assert set(rows) == expected
 
 
 async def test_duplicate_comicinfo_requires_review_even_when_values_agree(

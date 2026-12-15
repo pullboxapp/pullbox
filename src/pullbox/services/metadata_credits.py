@@ -11,6 +11,38 @@ from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_
 _BATCH = 200
 
 
+class AmbiguousCreatorError(ValueError):
+    """The editor's descriptive credit cannot identify an individual creator."""
+
+
+def _credit_links(
+    rows: Sequence[tuple[int, int, str, str]],
+    changed: Mapping[int, tuple[MetadataCredit, ...]],
+) -> dict[tuple[int, str], list[tuple[int, str]]]:
+    links: dict[tuple[int, str], list[tuple[int, str]]] = {}
+    for issue_id, creator_id, name, role in rows:
+        if issue_id in changed:
+            links.setdefault((issue_id, name.strip()), []).append((creator_id, role))
+    # A single displayed credit can represent several distinct people. Only
+    # the original links tell us which roles belong to each of them.
+    sizes = {issue_id: len(credits) for issue_id, credits in changed.items()}
+    for (issue_id, name), people in links.items():
+        if len(people) < 2:
+            continue
+        original = parse_credits([MetadataCredit(name=name, role=role) for _, role in people])
+        if original[0] not in changed[issue_id]:
+            raise AmbiguousCreatorError(
+                f"Multiple creators have the same name ({name}). Keep their existing "
+                "roles or undo the creator credit change before saving."
+            )
+        sizes[issue_id] += len(people) - 1
+        if sizes[issue_id] > MAX_CREDITS:
+            raise AmbiguousCreatorError(
+                f"Keeping creators with the same name separate exceeds {MAX_CREDITS} credits."
+            )
+    return links
+
+
 async def _rows(session: AsyncSession, issue_ids: Sequence[int]) -> list[tuple[int, int, str, str]]:
     rows = list(
         (
@@ -46,6 +78,17 @@ async def read_issue_credits(
     return result
 
 
+async def check_archive_credits(
+    session: AsyncSession,
+    issue_id: int,
+    current: tuple[MetadataCredit, ...] | None,
+    proposed: tuple[MetadataCredit, ...] | None,
+) -> None:
+    """Reject ambiguous changes before writing bytes, not just during finalization."""
+    if current and proposed is not None and proposed != current:
+        _credit_links(await _rows(session, [issue_id]), {issue_id: proposed})
+
+
 async def write_issue_credits(
     session: AsyncSession, values: Mapping[int, tuple[MetadataCredit, ...] | None]
 ) -> None:
@@ -66,7 +109,7 @@ async def write_issue_credits(
     changed = {key: value for key, value in incoming.items() if current.get(key, ()) != value}
     if not changed:
         return
-    existing = {(issue_id, name): creator_id for issue_id, creator_id, name, _ in reversed(rows)}
+    existing = _credit_links(rows, changed)
     names = sorted({credit.name for credits in changed.values() for credit in credits})
     generic: dict[str, int] = {}
     for offset in range(0, len(names), _BATCH):
@@ -95,15 +138,15 @@ async def write_issue_credits(
     await session.flush()
     generic.update({name: creator.id for name, creator in pending.items()})
     await session.execute(delete(IssueCreator).where(IssueCreator.issue_id.in_(changed)))
-    session.add_all(
-        [
-            IssueCreator(
-                issue_id=issue_id,
-                creator_id=existing.get((issue_id, credit.name)) or generic[credit.name],
-                role=credit.role,
+    for issue_id, credits in changed.items():
+        for credit in credits:
+            people = existing.get((issue_id, credit.name))
+            if not people:
+                people = [(generic[credit.name], credit.role)]
+            elif len(people) == 1:
+                people = [(people[0][0], credit.role)]
+            session.add_all(
+                IssueCreator(issue_id=issue_id, creator_id=creator_id, role=role)
+                for creator_id, role in people
             )
-            for issue_id, credits in changed.items()
-            for credit in credits
-        ]
-    )
     await session.flush()

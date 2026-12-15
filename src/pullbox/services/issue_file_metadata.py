@@ -139,8 +139,9 @@ PROPAGATION_REVIEW_MESSAGE = (
 
 def file_metadata_error(exc: BaseException) -> str:
     from pullbox.services.issue_metadata_editor import IssueMetadataEditError
+    from pullbox.services.metadata_credits import AmbiguousCreatorError
 
-    if isinstance(exc, IssueMetadataEditError):
+    if isinstance(exc, (IssueMetadataEditError, AmbiguousCreatorError)):
         return str(exc)
     code = getattr(exc, "code", "")
     if code == "unsafe_comicinfo_archive":
@@ -748,6 +749,15 @@ async def prepare_file_metadata(
             raise exc from None
     except (ArchiveError, BadZipFile) as exc:
         raise ArchiveMetadataBindingError("archive_unreadable") from exc
+    if propagation_fields is None and prepared.preview.ready:
+        from pullbox.services.metadata_credits import check_archive_credits
+
+        await check_archive_credits(
+            session,
+            issue_id,
+            binding.metadata.issues[0].values.credits,
+            prepared.issue.values.credits,
+        )
     await asyncio.to_thread(target.check_unchanged)
     return prepared
 

@@ -158,6 +158,33 @@ async def test_credit_read_and_write_queries_are_batched_and_reuse_descriptive_r
         assert await session.scalar(select(func.count()).select_from(Creator)) == 1
 
 
+async def test_ambiguous_credit_is_checked_before_mutating_any_issue_in_a_batch(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        await adopt_source_series_bundle(session, bundle(numbers=("1", "2")), monitored=True)
+        first, second = await session.scalars(select(Issue.id).order_by(Issue.id))
+        for cv_id in (101, 202):
+            person = Creator(name="Sam Doe", comicvine_id=cv_id)
+            session.add(person)
+            await session.flush()
+            session.add(IssueCreator(issue_id=second, creator_id=person.id, role="writer"))
+
+    extra = parse_credits([{"name": "Rae Doe", "role": "editor"}])
+    async with factory() as session:
+        credits = await read_issue_credits(session, [second])
+        with pytest.raises(ValueError, match="same name"):
+            await write_issue_credits(session, {first: extra, second: ()})
+        assert await session.scalar(select(func.count()).select_from(Creator)) == 2
+        await write_issue_credits(
+            session, {first: extra, second: parse_credits([*credits[second], *extra])}
+        )
+        assert await session.scalar(select(func.count()).select_from(IssueCreator)) == 4
+        await session.rollback()
+    async with factory() as session:
+        assert await read_issue_credits(session, [first, second]) == credits
+        assert await session.scalar(select(func.count()).select_from(IssueCreator)) == 2
+
+
 async def test_credit_write_limits_fail_before_any_mutation(identity_probe_db):
     _, factory, _ = identity_probe_db
     async with factory.begin() as session:
