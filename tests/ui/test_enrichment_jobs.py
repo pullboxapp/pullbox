@@ -73,6 +73,102 @@ async def apply(client, path):
     return await post(client, path + "/apply", preview_token=proof[1])
 
 
+async def test_run_history_pages_owned_runs_before_rendering_and_filters_by_saved_mode(
+    authenticated_client,
+    sec_user,
+    sec_db,
+    catalog,  # noqa: F811
+    monkeypatch,
+):
+    client = authenticated_client
+    stamp = "2026-12-12T19:15:00+00:00"
+    monkeypatch.setattr(
+        "pullbox.ui.utilities_routes._utility_history_timestamp_label",
+        lambda value: "Local time" if value == stamp else "Wrong time",
+    )
+    async with sec_db.begin() as db:
+        for index in range(13):
+            config = {"owner": sec_user.id, "mode": "apply" if index == 10 else "preview"}
+            if index in (9, 10):
+                config["recheck"] = {"job_id": "original"}
+            if index == 11:
+                config["owner"] += 1
+            db.add(
+                UtilityJob(
+                    id=f"job{index:02d}",
+                    display_name=f"Saved run {index:02d}",
+                    created_at=stamp,
+                    created_by=sec_user.username,
+                    total_items=index + 1,
+                    state=JobState.PAUSED if index == 6 else JobState.COMPLETED,
+                    job_type="metadata_enrichment" if index != 12 else "file_convert",
+                    config=json.dumps(config),
+                )
+            )
+    first = await client.get(URL)
+    assert first.status_code == 200
+    assert "Saved run 11" not in first.text and "Saved run 12" not in first.text
+    assert re.findall(r"Saved run (\d\d)", first.text) == [
+        "10",
+        "09",
+        "08",
+        "07",
+        "06",
+        "05",
+        "04",
+        "03",
+    ]
+    assert "Local time" in first.text and "11 records" in first.text and "Paused" in first.text
+    counts = " ".join(re.sub(r"<[^>]*>", " ", first.text).split())
+    assert "All runs 11" in counts and "Previews 9" in counts
+    assert "Rechecks 1" in counts and "Apply 1" in counts
+    for kind, names in [("all", ["02", "01", "00"]), ("preview", ["00"])]:
+        second = await client.get(URL, params={"runs": kind, "page": 2})
+        assert re.findall(r"Saved run (\d\d)", second.text) == names
+        assert f'href="{URL}/jobs/job00"' in second.text
+        assert 'data-page-url="' in second.text and f"runs={kind}&amp;page=1" in second.text
+    for kind, expected in [("recheck", "09"), ("apply", "10")]:
+        subset = await client.get(URL, params={"runs": kind})
+        assert re.findall(r"Saved run (\d\d)", subset.text) == [expected]
+    assert (await client.get(URL + "?runs=anything")).status_code == 422
+    assert not catalog
+    async with sec_db() as db:
+        assert len((await db.scalars(select(UtilityJob))).all()) == 13
+
+
+async def test_run_history_is_hidden_for_api_key_requests(
+    authenticated_client, unauthenticated_client, sec_api_key, sec_db, manager
+):
+    path = await whole(authenticated_client, await seed(sec_db))
+    assert path in (await authenticated_client.get(URL)).text
+    response = await unauthenticated_client.get(URL, headers={"X-API-Key": sec_api_key})
+    assert response.status_code == 200
+    assert path not in response.text and 'id="enrichment-runs"' not in response.text
+
+
+async def test_run_history_opens_older_saved_results_without_another_preview(
+    authenticated_client,
+    sec_db,
+    manager,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    sid = await seed(sec_db)
+    path = await whole(client, sid)
+    await manager.dispatch_next()
+    before = catalog.copy()
+    for _ in range(8):
+        await whole(client, sid)
+    assert path not in (await client.get(URL)).text
+    older = await client.get(URL + "?runs=preview&page=2")
+    assert f'href="{path}"' in older.text
+    assert "Catalog overview" in (await client.get(path)).text
+    assert catalog == before
+    empty = await client.get(URL + "?runs=recheck")
+    assert "No rechecks yet" in empty.text and "All runs" in empty.text
+    assert "Preview metadata: Gap Finder" not in empty.text
+
+
 @pytest.fixture
 async def publisher_library(sec_db, monkeypatch, catalog):  # noqa: F811
     first = await seed(sec_db)

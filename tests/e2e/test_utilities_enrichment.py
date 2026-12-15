@@ -2,6 +2,8 @@
 
 import asyncio
 import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime
 
 import pytest
 from playwright.sync_api import expect
@@ -20,6 +22,17 @@ from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.pages.utilities import UtilitiesPage
 
 pytestmark = pytest.mark.e2e
+
+
+@contextmanager
+def _slow_settle(page):
+    """Expose controls that paint before HTMX binds their first activation."""
+    previous = page.evaluate("htmx.config.defaultSettleDelay")
+    page.evaluate("htmx.config.defaultSettleDelay = 30000")
+    try:
+        yield
+    finally:
+        page.evaluate("delay => { htmx.config.defaultSettleDelay = delay; }", previous)
 
 
 async def _seed(browser: str, *, linked: bool = True) -> tuple[str, int, int]:
@@ -389,12 +402,16 @@ def test_deferred_lookup_reopens_only_after_operator_retry(
     expect(job).to_contain_text("No automatic retries")
     assert_no_axe_violations(page, name="enrichment-deferred", include=["#enrichment-job"])
     seeded_server.run_on_server(expire_hold())
-    check.click()
     retry = page.get_by_role("button", name="Retry 1 ComicVine API lookup", exact=True)
-    expect(retry).to_be_visible()
+    with _slow_settle(page):
+        check.click()
+        expect(retry).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     adapter.issue.assert_awaited_once()
-    retry.click()
+    with page.expect_request("**/retry-deferred") as sent:
+        retry.click()
+    assert sent.value.resource_type == "xhr"
+    assert bool(sent.value.headers.get("x-csrf-token"))
     expect(job).to_contain_text("1 suggested value")
     expect(job.get_by_role("table")).to_contain_text("37")
     assert adapter.issue.await_count == 2
@@ -909,6 +926,74 @@ def test_result_filters_review_saved_run_without_repeating_preview(
     expect(job.get_by_role("table", name="Saved metadata")).to_contain_text("32")
 
 
+def test_run_history_filters_and_reopens_saved_results(authed_page, seeded_server, browser_name):
+    from pullbox.utilities.models import UtilityJob
+
+    name = f"History {browser_name}"
+    seeded_server.run_on_server(_seed(name, linked=False))
+    page = authed_page
+    base = f"{seeded_server}/utilities/enrich-metadata"
+    page.goto(f"{base}?q={name}&groups=pages")
+    page.get_by_role("button", name="Preview whole series", exact=True).click()
+    job = page.locator("#enrichment-job")
+    job.get_by_role("button", name="Recheck #1", exact=True).click()
+    expect(job).to_contain_text("This issue only")
+    expect(job).to_contain_text("Preview · Completed")
+    saved = page.url
+
+    async def newer_runs():
+        async with get_session_factory().begin() as db:
+            original = await db.get(UtilityJob, saved.rsplit("/", 1)[1])
+            for i in range(8):
+                db.add(
+                    UtilityJob(
+                        id=f"{browser_name}-later-{i}",
+                        created_by=original.created_by,
+                        job_type=original.job_type,
+                        state=original.state,
+                        config=original.config,
+                        created_at=datetime.now(UTC).isoformat(),
+                        total_items=1,
+                        display_name=f"Later recheck {i}",
+                    )
+                )
+
+    seeded_server.run_on_server(newer_runs())
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(base)
+    history = page.get_by_role("region", name="Enrichment runs")
+    expect(history).to_be_visible()
+    posts = []
+    page.on(
+        "request",
+        lambda req: (
+            posts.append(req.url)
+            if req.method == "POST" and "/enrich-metadata" in req.url
+            else None
+        ),
+    )
+    search = page.get_by_label("Series title", exact=True)
+    search.fill("Keep my search")
+    tab = history.get_by_role("link", name="Rechecks")
+    with _slow_settle(page):
+        tab.focus()
+        tab.press("Enter")
+        expect(history.locator('a[aria-current="page"]')).to_contain_text("Rechecks")
+    expect(history).to_contain_text("Later recheck")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert_no_axe_violations(page, name="enrichment-run-history", include=["#enrichment-runs"])
+    history.get_by_role("button", name="Next").click()
+    link = history.get_by_role("link", name=f"Recheck metadata: Example & Friends {name} #1")
+    expect(link).to_be_visible()
+    expect(search).to_have_value("Keep my search")
+    assert "runs=recheck" in page.url and "page=2" in page.url
+    page.reload()
+    link.click()
+    expect(page).to_have_url(saved)
+    expect(job).to_contain_text("This issue only")
+    assert not posts
+
+
 def test_page_recheck_returns_to_saved_match_results(authed_page, seeded_server, browser_name):
     name = f"Revisit page {browser_name}"
     _, sid, _ = seeded_server.run_on_server(_seed(name, linked=False))
@@ -923,15 +1008,21 @@ def test_page_recheck_returns_to_saved_match_results(authed_page, seeded_server,
     page.goto(f"{seeded_server}/utilities/enrich-metadata?q={name}&groups=pages")
     page.get_by_role("button", name="Preview whole series", exact=True).click()
     job = page.locator("#enrichment-job")
-    job.get_by_role("link", name="Unmatched 3", exact=True).click()
+    unmatched = job.get_by_role("link", name="Unmatched 3", exact=True)
+    expect(unmatched).to_be_visible()
     action = job.get_by_role("button", name="Recheck 3 records on this page", exact=True)
-    expect(action).to_be_visible()
+    with _slow_settle(page):
+        unmatched.click()
+        expect(action).to_be_visible()
     original = page.url
     expect(job.get_by_role("button", name="Recheck #2", exact=True)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert_no_axe_violations(page, name="enrichment-recheck-page", include=["#enrichment-job"])
     action.focus()
-    action.press("Enter")
+    with page.expect_request("**/recheck?*") as sent:
+        action.press("Enter")
+    assert sent.value.resource_type == "xhr"
+    assert bool(sent.value.headers.get("x-csrf-token"))
     expect(page).not_to_have_url(original)
     expect(job).to_contain_text("3 of 3 records processed")
     expect(job).to_contain_text("Rechecked records only")

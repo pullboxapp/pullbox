@@ -32,9 +32,10 @@
     <button class="{{ 'btn-primary' if primary else 'btn-ghost' }} btn-sm" type="submit">{{ label }}</button>
   </form>
 {% endmacro %}
+{# Bind the new controls in the swap itself, before a native POST can miss the CSRF header. #}
 <div id="enrichment-job" class="space-y-4"
      {% if not job.is_terminal and job.state != "PAUSED" %}
-       hx-get="{{ path }}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop"
+       hx-get="{{ path }}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML settle:0ms" hx-sync="this:drop"
      {% endif %}>
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -97,7 +98,7 @@
         {% endif %}
       {% endfor %}
       <nav aria-label="Result filters" hx-boost="true" hx-target="#enrichment-job"
-           hx-swap="outerHTML" hx-sync="#enrichment-job:replace">
+           hx-swap="outerHTML settle:0ms" hx-sync="#enrichment-job:replace">
         {{ workspace_tabs("enrichment-filters", tabs, classes="flex flex-wrap items-center gap-2") }}
       </nav>
       {% if overlapping %}
@@ -115,7 +116,7 @@
           {% elif retry.wait_until %}
             <p class="text-sm text-pb-text-sec">{{ online_label }} lookups paused until {{ retry.wait_until|localtime }}. No automatic retries.</p>
             <a class="btn-ghost btn-sm" href="{{ path }}?result=deferred&amp;page={{ page }}"
-               hx-boost="true" hx-target="#enrichment-job" hx-swap="outerHTML" hx-sync="#enrichment-job:replace">Check availability</a>
+               hx-boost="true" hx-target="#enrichment-job" hx-swap="outerHTML settle:0ms" hx-sync="#enrichment-job:replace">Check availability</a>
           {% else %}
             <p class="text-sm text-pb-text-sec">Start a new preview for only the deferred issues{% if multiple_pages %} across all pages{% endif %}. Uses provider quota.</p>
             {{ control("retry-deferred", "Retry " ~ n ~ " " ~ online_label ~ " lookup" ~ ("" if n == 1 else "s"), true) }}
@@ -140,7 +141,7 @@
       {% if total_pages > 1 %}
         <div class="overflow-x-auto">
           {{ pagination(page, total_pages, path if result == "all" else path ~ "?result=" ~ result,
-              hx_target="#enrichment-job", hx_select="", hx_swap="outerHTML show:#enrichment-job:top",
+              hx_target="#enrichment-job", hx_select="", hx_swap="outerHTML settle:0ms show:#enrichment-job:top",
               hx_sync="#enrichment-job:replace", id_prefix="enrichment-") }}
         </div>
       {% endif %}
@@ -171,7 +172,7 @@
           {{ control("apply", "Apply " ~ count ~ " missing " ~ ("value" if count == 1 else "values") ~ " " ~ scope, true) }}
         {% elif not applying and count and job.state == "COMPLETED" %}
           <a class="btn-primary btn-sm" href="{{ path }}?result=suggestions" hx-boost="true"
-             hx-target="#enrichment-job" hx-swap="outerHTML show:#enrichment-job:top">Review all suggestions</a>
+             hx-target="#enrichment-job" hx-swap="outerHTML settle:0ms show:#enrichment-job:top">Review all suggestions</a>
         {% endif %}
       </div>
     {% endif %}

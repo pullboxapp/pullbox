@@ -776,6 +776,7 @@ async def utilities_enrichment(
     session: DbSession,
     q: str = Query("", max_length=500),
     by: enrichment_jobs.EnrichmentScope = "series",
+    runs: enrichment_jobs.RunFilter = "all",
     series_id: int | None = Query(None, gt=0, le=2**63 - 1),
     page: int = Query(1, ge=1, le=2**31 - 1),
     owned_only: bool = Query(False),
@@ -785,7 +786,7 @@ async def utilities_enrichment(
     query = q.strip()
     by_publisher = by == "publisher"
     matches: list[Row[Any]] = []
-    recent: Sequence[UtilityJob] = ()
+    history = None
     preview = None
     error = None
     status = 200
@@ -877,18 +878,8 @@ async def utilities_enrichment(
                 .limit(PAGE_SIZE + 1)
             )
         )
-    else:
-        recent = (
-            await session.scalars(
-                select(UtilityJob)
-                .where(
-                    UtilityJob.job_type == JobType.METADATA_ENRICHMENT,
-                    UtilityJob.created_by == user.username,
-                )
-                .order_by(UtilityJob.created_at.desc())
-                .limit(8)
-            )
-        ).all()
+    elif getattr(request.state, "auth_method", None) != "api_key":
+        history = await enrichment_jobs.run_history(session, user.id, runs, page)
     return _templates().TemplateResponse(
         request,
         "pages/utilities_enrichment.html",
@@ -916,7 +907,8 @@ async def utilities_enrichment(
                 by=by,
             ),
             series_groups=[key for key in FIELD_GROUPS if EnrichmentFields((key,)).includes_series],
-            recent=recent,
+            run_history=history,
+            run_timestamp=_utility_history_timestamp_label,
             preview=preview,
             preview_token=preview.confirmation(user.id)
             if preview and preview.proposal_count

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import and_, func, literal, select
+from sqlalchemy import JSON, Text, and_, case, cast, func, literal, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.config_resolver import get_application_secret
@@ -37,8 +37,10 @@ from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, UtilityJobItem
 
 MAX_SELECTED_ISSUES = 100
+_RUN_PAGE_SIZE = 8
 _MATCH_FILTERS = {"links", "unmatched", "check_match"}
 EnrichmentScope = Literal["series", "publisher", "library"]
+RunFilter = Literal["all", "preview", "recheck", "apply"]
 ResultFilter = Literal[
     "all",
     "suggestions",
@@ -281,6 +283,42 @@ async def queue_preview(
         name,
         job_id=_retry_id(retry_of) if retry_of else None,
     )
+
+
+async def run_history(db: AsyncSession, owner: int, runs: RunFilter, page: int) -> dict[str, Any]:
+    """Page saved jobs without loading target lists or reading catalog results."""
+    document = JSON().with_variant(Text(), "sqlite")
+    config = type_coerce(cast(UtilityJob.config, document), JSON)
+    # Apply receipts keep the recheck origin for navigation, but are not previews.
+    kind = case(
+        (config["mode"].as_string() == "apply", "apply"),
+        (config[("recheck", "job_id")].as_string().is_not(None), "recheck"),
+        else_="preview",
+    )
+    filters = (
+        UtilityJob.job_type == JobType.METADATA_ENRICHMENT,
+        config["owner"].as_integer() == owner,
+    )
+    totals = await db.execute(select(kind, func.count()).where(*filters).group_by(kind))
+    counts = {key: count for key, count in totals}
+    counts["all"] = sum(counts.values())
+    pages = (counts.get(runs, 0) + _RUN_PAGE_SIZE - 1) // _RUN_PAGE_SIZE
+    page = min(page, max(1, pages))
+    query = select(
+        UtilityJob.id,
+        UtilityJob.display_name,
+        UtilityJob.created_at,
+        UtilityJob.state,
+        UtilityJob.total_items,
+    ).where(*filters)
+    if runs != "all":
+        query = query.where(kind == runs)
+    rows = await db.execute(
+        query.order_by(UtilityJob.created_at.desc(), UtilityJob.id.desc())
+        .offset((page - 1) * _RUN_PAGE_SIZE)
+        .limit(_RUN_PAGE_SIZE)
+    )
+    return {"rows": rows.all(), "counts": counts, "pages": pages, "page": page, "filter": runs}
 
 
 async def owned_job(db: AsyncSession, job_id: str, owner: int) -> UtilityJob | None:

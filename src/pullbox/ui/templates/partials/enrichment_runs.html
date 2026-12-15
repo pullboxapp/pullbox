@@ -1,0 +1,54 @@
+{% from "components/pagination.html" import pagination %}
+{% set run_url = url ~ "?" %}
+{% if owned_only %}{% set run_url = run_url ~ "owned_only=true&" %}{% endif %}
+{% if catalog.value != "all" %}{% set run_url = run_url ~ "catalog=" ~ catalog.value ~ "&" %}{% endif %}
+{% if fields.value != "all" %}{% set run_url = run_url ~ "groups=" ~ fields.value ~ "&" %}{% endif %}
+{% set run_url = run_url ~ "runs=" %}
+{% set labels = {"all": "All runs", "preview": "Previews", "recheck": "Rechecks", "apply": "Apply"} %}
+<section id="enrichment-runs" aria-labelledby="enrichment-runs-title">
+  {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+    <h2 id="enrichment-runs-title" class="section-title-plain">Enrichment runs</h2>
+    {% set tabs = [] %}
+    {% for key, label in labels.items() %}
+      {% set _ = tabs.append({
+        "href": run_url ~ key, "label": label, "count": run_history.counts.get(key, 0),
+        "active": run_history.filter == key, "base_class": "chip-btn chip-btn-sm",
+        "count_active_class": "count-badge-neutral"
+      }) %}
+    {% endfor %}
+    <nav aria-label="Filter enrichment runs" hx-boost="true" hx-target="#enrichment-runs"
+         hx-select="#enrichment-runs" hx-swap="outerHTML settle:0ms show:none" hx-sync="#enrichment-runs:replace">
+      {{ workspace_tabs("enrichment-run-filters", tabs, classes="flex flex-wrap items-center gap-2") }}
+    </nav>
+    {% if run_history.rows %}
+      <ul class="divide-y divide-pb-border">
+        {% for job in run_history.rows %}
+          <li class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <div class="min-w-0 break-words">
+              <a class="font-medium hover:underline" href="{{ url }}/jobs/{{ job.id }}">{{ job.display_name }}</a>
+              <p class="text-pb-text-sec">
+                {% if job.created_at %}<time datetime="{{ job.created_at }}">{{ run_timestamp(job.created_at) }}</time>{% endif %}
+                {% if job.total_items is not none %}
+                  {% if job.created_at %}&middot;{% endif %} {{ job.total_items }} record{{ "" if job.total_items == 1 else "s" }}
+                {% endif %}
+              </p>
+            </div>
+            <span class="text-pb-text-sec">{{ job.state|title }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+      {% if run_history.pages > 1 %}
+        <div class="overflow-x-auto">
+          {{ pagination(run_history.page, run_history.pages, run_url ~ run_history.filter,
+              hx_target="#enrichment-runs", hx_swap="outerHTML settle:0ms show:#enrichment-runs:top",
+              hx_sync="#enrichment-runs:replace", id_prefix="enrichment-runs-") }}
+        </div>
+      {% endif %}
+    {% else %}
+      <p role="status" class="text-sm text-pb-text-sec">
+        {% if run_history.filter == "apply" %}No Apply runs yet.{% else %}No {{ labels[run_history.filter]|lower }} yet.{% endif %}
+        Choose All runs to see your other results.
+      </p>
+    {% endif %}
+  {% endcall %}
+</section>

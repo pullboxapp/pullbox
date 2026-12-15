@@ -226,18 +226,8 @@
     {% endif %}
   {% endcall %}
 
-  {% if recent %}
-    {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
-      <h2 class="section-title-plain">Recent enrichment runs</h2>
-      <ul class="divide-y divide-pb-border">
-        {% for job in recent %}
-          <li class="flex flex-wrap items-center justify-between gap-2 py-2">
-            <a class="text-sm font-medium break-words hover:underline" href="{{ url }}/jobs/{{ job.id }}">{{ job.display_name }}</a>
-            <span class="text-sm text-pb-text-sec">{{ job.state|title }}</span>
-          </li>
-        {% endfor %}
-      </ul>
-    {% endcall %}
+  {% if run_history and run_history.counts.all %}
+    {% include "partials/enrichment_runs.html" %}
   {% endif %}
 
   {% if preview %}

@@ -772,6 +772,13 @@ finished changes and requires a fresh preview for further work. Recent runs
 are available from the utility and background activity. Whole-series and
 larger previews remain offline.
 
+**Enrichment runs** pages through the operator's saved jobs, eight at a time,
+newest first. Filter by Previews, Rechecks or Apply before paging. Count an
+Apply receipt as Apply even if it came from a recheck. Use the saved owner ID
+and job configuration, not a username or display name. Show the creation time
+using UI preferences, status and record count when known. Browsing history
+and reopening results never start a new run or perform provider lookups.
+
 **Run results** summarize saved records across the full background run. Filter
 before paginating: Suggestions (Updated after Apply), Review links, Unmatched,
 Check match, Needs attention, Deferred, No changes, Failed and Not processed.
