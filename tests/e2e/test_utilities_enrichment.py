@@ -869,7 +869,7 @@ def test_result_filters_review_saved_run_without_repeating_preview(
     authed_page, seeded_server, browser_name, monkeypatch, theme
 ):
     name = f"Filters {browser_name} {theme}"
-    parent, sid, _ = seeded_server.run_on_server(_seed(name))
+    parent, sid, iid = seeded_server.run_on_server(_seed(name))
 
     async def populate():
         async with get_session_factory().begin() as db:
@@ -921,9 +921,26 @@ def test_result_filters_review_saved_run_without_repeating_preview(
     job.get_by_role("link", name="Review all suggestions").click()
     expect(job.get_by_role("table", name="Metadata preview")).to_contain_text("Catalog page count")
     assert "result=suggestions" in page.url and "page=" not in page.url and not posts
+    results = page.url
+    record = job.get_by_role("link", name="Open issue #1 (opens in a new tab)", exact=True)
+    expect(record).to_have_attribute("rel", "noopener")
+    expect(record).to_have_attribute("hx-boost", "false")
+    assert_no_axe_violations(page, name="enrichment-record-links", include=["#enrichment-job"])
+    with page.expect_popup() as opened:
+        record.focus()
+        record.press("Enter")
+    detail = opened.value
+    try:
+        expect(detail).to_have_url(f"{seeded_server}/issues/{iid}")
+        expect(detail.get_by_test_id("issue-metadata-links")).to_be_visible()
+    finally:
+        detail.close()
+    expect(page).to_have_url(results)
+    assert not posts
     job.get_by_role("button", name="Apply 1 missing value across series").click()
     expect(filters.get_by_role("link", name="Updated 1", exact=True)).to_be_visible()
     expect(job.get_by_role("table", name="Saved metadata")).to_contain_text("32")
+    expect(record).to_have_attribute("href", f"/issues/{iid}")
 
 
 def test_run_history_filters_and_reopens_saved_results(authed_page, seeded_server, browser_name):

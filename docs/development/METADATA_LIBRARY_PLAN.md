@@ -790,6 +790,12 @@ or change the original selection. Only All records and Suggestions offer
 Apply, always for the entire signed preview after the usual per-record checks.
 Preview again retains the original scope, not the display filter.
 
+Record names in the suggested and saved fields tables and the notices list
+open the corresponding library issue or series in a new tab. Keep the current
+filter and page. For saved runs, check only the visible page's IDs against the
+library. A deleted record or an issue no longer in its original series keeps
+its historical label without a link. Never match by name or issue number.
+
 **Unmatched** identifies missing links and provider records not found in the
 selected sources. **Check match** separates unverified saved links and matches
 that could not be confirmed, including conflicting parent or issue numbers.

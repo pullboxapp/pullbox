@@ -549,6 +549,14 @@ async def test_preview_bounds_work_and_handles_missing_series(
     response = await authenticated_client.get(URL, params={"series_id": sid, "page": 2})
     assert response.status_code == 200 and "Catalog title 126" in response.text
     assert ("issue", "101") not in catalog
+    async with sec_db() as db:
+        iid = await db.scalar(select(Issue.id).where(Issue.issue_number == 26))
+    assert f'href="/series/{sid}"' in response.text and f'href="/issues/{iid}"' in response.text
+    assert 'aria-label="Open Series (opens in a new tab)"' in response.text
+    issues = await authenticated_client.get(
+        URL, params={"series_id": sid, "page": 2, "groups": "pages"}
+    )
+    assert f'href="/issues/{iid}"' in issues.text and f'href="/series/{sid}"' not in issues.text
     assert (await authenticated_client.get(URL, params={"series_id": sid + 1})).status_code == 404
 
 

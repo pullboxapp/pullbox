@@ -772,7 +772,8 @@ async def test_deferred_lookup_uses_only_saved_targets_across_pages(
     assert adapter.issue.await_count == 27
     page = await client.get(path + "?result=deferred&page=2")
     assert "Deferred 26" in result_counts(page) and "Suggestions 1" in result_counts(page)
-    assert "#27</dt>" in page.text and "#1</dt>" not in page.text
+    assert f'href="/issues/{form["issue_ids"][-1]}"' in page.text
+    assert ">#27</a></dt>" in page.text and "#1</" not in page.text
     assert "Retry 26 Metron lookups" in page.text and 'name="preview_token"' not in page.text
     retry = await post(
         client,
@@ -1315,18 +1316,21 @@ async def test_result_filters_page_before_display_but_never_narrow_apply(
     assert "All records 31" in counts and "Suggestions 26" in counts
     assert "Needs attention 4" in counts and "No changes 1" in counts
     assert "Skipped records and catalog notices (5 on this page)" in (await client.get(path)).text
-    assert "#30</th>" in first.text and "#31</th>" not in first.text
+    assert ">#30</a></th>" in first.text and "#31</" not in first.text
     assert "No eligible gaps" not in first.text
     assert f'data-page-url="{path}?result=suggestions&amp;page=2"' in first.text
     last = await client.get(
         path + "?result=suggestions&page=2", headers={"HX-Target": "enrichment-job"}
     )
     assert result_counts(last) == counts
-    assert "#31</th>" in last.text and "#30</th>" not in last.text
+    assert ">#31</a></th>" in last.text and "#30</" not in last.text
     assert "Apply will recheck 26 of 31 records across all pages" in last.text
     assert f'href="{path}?result=attention"' in last.text
     attention = await client.get(path + "?result=attention")
     assert "Review the provider issue number." in attention.text
+    async with sec_db() as db:
+        stale = await db.scalar(select(Issue.id).where(Issue.issue_number == 2))
+    assert f'href="/issues/{stale}"' in attention.text
     assert "No eligible gaps" not in attention.text and 'name="preview_token"' not in attention.text
     assert "Review all suggestions" in attention.text
     unchanged = await client.get(path + "?result=unchanged")
@@ -1344,9 +1348,48 @@ async def test_result_filters_page_before_display_but_never_narrow_apply(
     assert "All records 26" in saved_counts and "Updated 25" in saved_counts
     assert "Needs attention 1" in saved_counts and "Suggestions" not in saved_counts
     assert "Changed since preview" in skipped.text and "Saved metadata" not in skipped.text
+    assert "Open issue #1 (opens in a new tab)" in skipped.text
     async with sec_db() as db:
         pages = list(await db.scalars(select(Issue.page_count).order_by(Issue.issue_number)))
         assert pages[0] == 123 and pages[6:] == [37] * 25
+
+
+async def test_result_record_links_use_saved_parents_and_skip_moved_or_deleted_records(
+    authenticated_client,
+    sec_db,
+    publisher_library,
+    manager,
+    catalog,  # noqa: F811
+):
+    client = authenticated_client
+    _, _, first, second, empty = publisher_library
+    path = await post(client, URL + "/library", **LIBRARY_FORM)
+    await manager.dispatch_next()
+    async with sec_db() as db:
+        one = await db.scalar(select(Issue.id).where(Issue.series_id == first))
+        two = await db.scalar(select(Issue.id).where(Issue.series_id == second))
+    applied = await apply(client, path)
+    await manager.dispatch_next()
+    catalog.clear()
+    for url in (path + "?result=suggestions", applied + "?result=updated"):
+        page = await client.get(url)
+        for sid, iid, title in ((first, one, "Gap Finder (2010)"), (second, two, "Second (2024)")):
+            assert re.search(
+                rf'href="/issues/{iid}"[^>]*>{re.escape(title)} &middot; #1</a>', page.text
+            )
+            assert re.search(
+                rf'href="/series/{sid}"[^>]*>{re.escape(title)} &middot; Series</a>', page.text
+            )
+    async with sec_db.begin() as db:
+        (await db.get(Issue, one)).series_id = empty
+        await db.delete(await db.get(Issue, two))
+    saved = await client.get(applied + "?result=updated")
+    assert f'href="/issues/{one}"' not in saved.text and f'href="/issues/{two}"' not in saved.text
+    assert (
+        "Gap Finder (2010) &middot; #1" in saved.text and "Second (2024) &middot; #1" in saved.text
+    )
+    assert f'href="/series/{first}"' in saved.text and "Updated 4" in result_counts(saved)
+    assert not catalog
 
 
 async def test_result_filters_keep_series_and_distinguish_record_counts_from_fields(

@@ -385,8 +385,9 @@ class _Review:
                 if state == ItemState.FAILED
                 else "Not processed.",
             }
+        record["series_id"] = target.get("series_id", config.get("series_id"))
+        record["library_target"] = target["id"]
         if "series_titles" in config:
-            record["series_id"] = target["series_id"]
             record["series_title"] = config["series_titles"][str(target["series_id"])]
         if result in ("unmatched", "check_match"):
             record["review_issue_id"] = None if record["match_review"]["series"] else target["id"]
@@ -686,6 +687,25 @@ async def queue_deferred_preview(
     return queued
 
 
+async def _check_record_links(db: AsyncSession, records: list[dict[str, Any]]) -> None:
+    # Saved results outlive library records. Check just the visible page against
+    # its original parents; target zero is the series itself, not a missing issue.
+    targets = [(r["series_id"], r["library_target"]) for r in records]
+    if not targets:
+        return
+    series_ids = [sid for sid, iid in targets if iid == 0]
+    issue_ids = [iid for _, iid in targets if iid]
+    query = (
+        select(Series.id, literal(0))
+        .where(Series.id.in_(series_ids))
+        .union_all(select(Issue.series_id, Issue.id).where(Issue.id.in_(issue_ids)))
+    )
+    available = set((await db.execute(query)).tuples())
+    for record, pair in zip(records, targets, strict=True):
+        if pair not in available:
+            record["library_target"] = None
+
+
 def _recheck_summary(record: dict[str, Any]) -> str:
     count = len(record.get("proposals", []))
     parts = [f"{count} suggestion{'s' if count != 1 else ''}."] if count else []
@@ -772,6 +792,8 @@ async def job_view(
     review = _Review()
     if job.is_terminal:
         review = await _review(db, job, config, page=page, result=result)
+        if result not in _MATCH_FILTERS:
+            await _check_record_links(db, review.records)
         if not applying and (result == "all" or result in _MATCH_FILTERS):
             await _show_last_rechecks(db, job.id, config["owner"], review.records, result)
         if not applying and review.values and job.state == JobState.COMPLETED:

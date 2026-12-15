@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import batched
@@ -199,6 +199,7 @@ class RecordPreview:
     link_options: tuple[LinkOption, ...] = ()
     identity_conflict: bool = False
     match_review: MatchReview | None = None
+    library_target: int | None = None
 
 
 class IssueNoLongerOwnedError(ValueError):
@@ -655,21 +656,19 @@ async def preview_series_enrichment(
         allowed = allowed - {"content_rating"}
     records = []
     if include_parent and not target:
-        records.append(
-            await _preview_record(reader, parent, None, allowed=allowed, only_issue=False)
-        )
+        series = await _preview_record(reader, parent, None, allowed=allowed, only_issue=False)
+        records.append(replace(series, library_target=0))
     # Comic Vine Local admits only two reads. Leave a slot for normal browsing.
     for pk in selected.issue_ids:
-        records.append(
-            await _preview_record(
-                reader,
-                members[pk],
-                parent,
-                allowed=allowed,
-                only_issue=selected.total == 1,
-                classified=pk in selected.classified_ids,
-            )
+        issue = await _preview_record(
+            reader,
+            members[pk],
+            parent,
+            allowed=allowed,
+            only_issue=selected.total == 1,
+            classified=pk in selected.classified_ids,
         )
+        records.append(replace(issue, library_target=pk))
     return EnrichmentPreview(selected, tuple(records), fields, catalog)
 
 
