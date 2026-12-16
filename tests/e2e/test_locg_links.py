@@ -1,6 +1,7 @@
 """Existing series and issues use the shared provider picker, without live lookups."""
 
 import asyncio
+from datetime import date
 from threading import Event
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,70 @@ from pullbox.providers.metadata.locg import (
 )
 
 pytestmark = pytest.mark.e2e
+
+
+def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
+    authed_page, seeded_server, monkeypatch
+):
+    from sqlalchemy import update
+
+    from pullbox.database import get_session_factory
+    from pullbox.models import Issue
+    from pullbox.ui import series_routes
+
+    async def date_first_issue():
+        async with get_session_factory().begin() as db:
+            await db.execute(
+                update(Issue)
+                .where(Issue.series_id == 2, Issue.issue_number == 1)
+                .values(store_date=date(2024, 1, 1))
+            )
+
+    seeded_server.run_on_server(date_first_issue())
+    reader = AsyncMock()
+    parent = SeriesHit(id=43, title="Batman Beyond", year=2015, issue_count=2)
+    reader.series.return_value = reader.standard_series.return_value = SeriesPage(
+        items=(parent,), total=1
+    )
+    reader.catalog.return_value = CatalogPage(
+        series_id=43,
+        offset=0,
+        total=2,
+        items=(
+            Publication(
+                id=71, title="Batman Beyond #1", slug="batman-beyond-1", store_date=date(2024, 1, 1)
+            ),
+            Publication(id=72, title="Batman Beyond #2", slug="batman-beyond-2"),
+        ),
+    )
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(f"{seeded_server}/series/2")
+    card = page.get_by_test_id("series-metadata-links")
+    card.get_by_role("button", name="Link provider", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Link metadata provider", exact=True)
+    trigger = dialog.locator("#series-link-source-trigger")
+    if "LOCG" not in trigger.inner_text():
+        trigger.click()
+        page.get_by_role("option", name="LOCG (experimental)").click()
+    dialog.get_by_role("button", name="Search provider").click()
+    dialog.get_by_role("button", name="Review Batman Beyond").click()
+    reader.catalog.assert_not_awaited()
+    dialog.get_by_role("button", name="Link this series").click()
+    expect(card).to_contain_text("Linked 1 existing issue.")
+    card.get_by_role("button", name="Review unlinked issues (2)").click()
+    expect(card.get_by_role("link", name="Issue #1", exact=True)).to_have_count(0)
+    card.get_by_role("link", name="Issue #2", exact=True).click()
+    picker = page.get_by_role("dialog", name="Link issue metadata provider", exact=True)
+    expect(picker).to_be_visible()
+    expect(picker.locator("#issue-link-source-trigger")).to_contain_text("LOCG")
+    reader.catalog.assert_awaited_once_with(43, 0)
+    reader.issue_details.assert_not_awaited()
+    assert not errors
 
 
 def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):

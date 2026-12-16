@@ -255,7 +255,9 @@ class LinkChoice:
             hit,
         )
 
-    async def confirm(self, session: AsyncSession, reader: LocgDiscovery, fingerprint: str) -> None:
+    async def confirm(
+        self, session: AsyncSession, reader: LocgDiscovery, fingerprint: str
+    ) -> SeriesHit | None:
         async with metadata_write_scope(session):
             # Lock parent before child; no provider I/O inside this transaction.
             parent = None
@@ -293,3 +295,4 @@ class LinkChoice:
                 await confirm_locg_series_selection(session, request)
                 assert hit is not None
                 await remember_selection(session, self.local_id, hit)
+            return hit

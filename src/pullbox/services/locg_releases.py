@@ -66,10 +66,54 @@ def release_choices(item: dict[str, Any]) -> dict[str, str]:
     return choices
 
 
-async def release_candidate(
-    db: AsyncSession, issue: IssueLinksRead, parent: SeriesHit, number: str, now: datetime
-) -> tuple[dict[str, object], str] | None:
-    """Read the evidence again inside the confirming transaction, not from the client."""
+class ReleaseIndex:
+    """One bounded read of fresh releases, shared by manual and series-wide linking."""
+
+    def __init__(self, parent: SeriesHit, rows: list[dict[str, Any]]):
+        self.parent = parent
+        self.by_number: dict[str, list[dict[str, Any]]] = {}
+        self.by_id: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            self.by_id.setdefault(str(row.get("locg_issue_id")), []).append(row)
+            series = row.get("series")
+            nested = series.get("locg_series_id") if isinstance(series, dict) else None
+            if str(parent.id) not in (str(nested), str(row.get("locg_series_id"))):
+                continue
+            try:
+                number = normalize_issue_number_text(str(row.get("issue_number")))
+            except ValueError:
+                continue
+            self.by_number.setdefault(number, []).append(row)
+
+    def base(self, number: str) -> tuple[dict[str, Any], str] | None:
+        matches = self.by_number.get(number, [])
+        # Cover variants may precede the base in a release feed.
+        item = next((row for row in matches if "?" not in str(row.get("locg_url"))), None)
+        if item is None:
+            return None
+        external_id = str(item.get("locg_issue_id"))
+        if any(other != item for other in self.by_id[external_id]):
+            return None
+        hit = base_release(item, self.parent, number, external_id)
+        if not hit or not hit.slug:
+            return None
+        for row in matches:
+            if row == item:
+                continue
+            # Ignore only explicit variants pointing back to this exact base address.
+            variant = release_address(row, self.parent, number, external_id)
+            if not variant or variant.slug != hit.slug:
+                return None
+        title = item["series"].get("title")
+        if (
+            not isinstance(title, str)
+            or hit.title.partition("#")[0].strip().casefold() != title.strip().casefold()
+        ):
+            return None
+        return item, hit.slug
+
+
+async def release_index(db: AsyncSession, parent: SeriesHit, now: datetime) -> ReleaseIndex | None:
     payloads = (
         await db.scalars(
             select(WhatsNewReleaseCache.payload)
@@ -81,41 +125,18 @@ async def release_candidate(
     # Never pick a winner from a truncated set of releases.
     if len(payloads) > 8:
         return None
-    rows = [item for payload in payloads for item in release_rows(payload)]
-    matches = []
-    for row in rows:
-        series = row.get("series")
-        nested = series.get("locg_series_id") if isinstance(series, dict) else None
-        if str(parent.id) not in (str(nested), str(row.get("locg_series_id"))):
-            continue
-        try:
-            if normalize_issue_number_text(str(row.get("issue_number"))) == number:
-                matches.append(row)
-        except ValueError:
-            continue
-    # The feed lists cover variants as separate releases, often before the base issue.
-    item = next((row for row in matches if "?" not in str(row.get("locg_url"))), None)
-    if item is None:
+    return ReleaseIndex(parent, [item for payload in payloads for item in release_rows(payload)])
+
+
+async def release_candidate(
+    db: AsyncSession, issue: IssueLinksRead, parent: SeriesHit, number: str, now: datetime
+) -> tuple[dict[str, object], str] | None:
+    """Read the evidence again inside the confirming transaction, not from the client."""
+    index = await release_index(db, parent, now)
+    if index is None or not (base := index.base(number)):
         return None
-    external_id = str(item.get("locg_issue_id"))
-    if any(other != item for other in rows if str(other.get("locg_issue_id")) == external_id):
-        return None
-    hit = base_release(item, parent, number, external_id)
-    if not hit or not hit.slug:
-        return None
-    for row in matches:
-        if row == item:
-            continue
-        # Ignore only an explicit variant pointing back to this exact base address.
-        variant = release_address(row, parent, number, external_id)
-        if not variant or variant.slug != hit.slug:
-            return None
-    title = item["series"].get("title")
-    if (
-        not isinstance(title, str)
-        or hit.title.partition("#")[0].strip().casefold() != title.strip().casefold()
-    ):
-        return None
+    item, slug = base
+    external_id = str(item["locg_issue_id"])
     parents = await db.scalars(
         select(SeriesExternalIdentity).where(
             SeriesExternalIdentity.series_id == issue.current.series_id
@@ -135,9 +156,9 @@ async def release_candidate(
         source="locg",
         identity_namespace="locg",
         external_id=external_id,
-        title=hit.title,
+        title=item["title"],
         issue_number_text=number,
         store_date=values.get("store_date"),
         price=values.get("prices"),
         release_revision=hashlib.sha256(evidence).hexdigest(),
-    ), hit.slug
+    ), slug

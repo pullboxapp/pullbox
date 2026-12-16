@@ -1,0 +1,295 @@
+"""Only a complete LOCG catalog plus independent evidence may link existing issues."""
+
+import json
+from datetime import date
+from unittest.mock import call
+
+import pytest
+from sqlalchemy import select, update
+
+from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus, IssueType
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    IssueIdentityEvent,
+    SeriesExternalIdentity,
+)
+from pullbox.providers.metadata.locg import CatalogPage, LocgPausedError, Publication
+from tests.api.test_locg_links import post, release, search, seed_releases
+from tests.api.test_locg_links import target as target
+
+pytest_plugins = ["conftest_security"]
+
+DAY = date(2011, 2, 9)
+
+
+async def prepare(db):
+    async with db.begin() as session:
+        series = await session.scalar(select(Series).where(Series.title == "Existing"))
+        first = await session.scalar(select(Issue).where(Issue.series_id == series.id))
+        first.store_date = DAY
+        sibling = Issue(
+            series_id=series.id,
+            issue_number=1,
+            issue_number_text="1",
+            title="Keep me",
+            status=IssueStatus.SKIPPED,
+        )
+        session.add(sibling)
+        await session.flush()
+        return first.id, sibling.id
+
+
+async def test_series_confirm_checks_all_pages_once_and_links_only_exact_release(
+    target, authenticated_client, sec_db
+):
+    reader, series, _ = target
+    first, sibling = await prepare(sec_db)
+    await seed_releases(sec_db, release())
+    client = authenticated_client
+    choice = await search(client, series)
+    reader.catalog.assert_not_awaited()
+    response = await post(client, series, action="confirm", **choice)
+    assert response.status_code == 200, response.text
+    summary = response.json()["issue_links"]
+    assert (summary["linked"], summary["unmatched"], summary["examples"]) == (1, 1, ["1"])
+    assert response.json()["review_issues"] == [{"id": sibling, "number": "1"}]
+    assert (await post(client, series, action="confirm", **choice)).status_code == 409
+    assert reader.catalog.await_args_list == [call(42, 0), call(42, 2)]
+    reader.issue_details.assert_not_awaited()
+    reader.publications.assert_not_awaited()
+    async with sec_db() as db:
+        link = (await db.scalars(select(IssueExternalIdentity))).one()
+        assert (link.issue_id, link.external_id, link.verification_state) == (
+            first,
+            "74",
+            "verified",
+        )
+        assert link.resource_url == release()["locg_url"]
+        event = (await db.scalars(select(IssueIdentityEvent))).one()
+        evidence = json.loads(event.request_json)
+        assert evidence["action"] == "verify" and evidence["actor"] == "automation"
+        assert link.evidence_kind == "provider_result"
+        local = await db.get(Issue, sibling)
+        assert local.title == "Keep me" and local.status is IssueStatus.SKIPPED
+        assert (await db.get(Issue, first)).title == "My title"
+
+
+@pytest.mark.parametrize("problem", ["limit", "wrong_parent", "malformed", "changed"])
+async def test_incomplete_or_stale_catalog_never_links_a_subset(
+    target, authenticated_client, sec_db, problem
+):
+    reader, series, _ = target
+    _, sibling = await prepare(sec_db)
+    await seed_releases(sec_db, release())
+
+    async def pages(parent, offset):
+        if offset == 0:
+            return CatalogPage(
+                series_id=parent,
+                offset=0,
+                more=True,
+                total=2,
+                items=(Publication(id=74, title="Book #1A", slug="book-1a"),),
+            )
+        if problem == "limit":
+            raise LocgPausedError(60)
+        if problem == "changed":
+            async with sec_db.begin() as db:
+                await db.execute(update(Issue).where(Issue.id == sibling).values(title="Changed"))
+        return CatalogPage(
+            series_id=43 if problem == "wrong_parent" else parent,
+            offset=1,
+            total=2,
+            items=(Publication(id=74 if problem == "malformed" else 72, title="Book #1"),),
+        )
+
+    reader.catalog.side_effect = pages
+    client = authenticated_client
+    response = await post(client, series, action="confirm", **await search(client, series))
+    assert response.status_code == 200
+    assert response.json()["issue_links"]["unavailable"]
+    assert reader.catalog.await_count == 2
+    reader.issue_details.assert_not_awaited()
+    async with sec_db() as db:
+        assert await db.scalar(select(SeriesExternalIdentity.external_id)) == "42"
+        assert await db.scalar(select(IssueExternalIdentity)) is None
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "wrong_id",
+        "date",
+        "variant",
+        "different_parent",
+        "owner",
+        "duplicate",
+        "annual",
+        "rejected",
+        "stale",
+        "cover_only",
+    ],
+)
+async def test_conflict_is_not_outvoted_by_number_or_date(
+    target, authenticated_client, sec_db, problem
+):
+    reader, series, _ = target
+    first, sibling = await prepare(sec_db)
+    changes = {
+        "wrong_id": {
+            "locg_issue_id": 9,
+            "locg_url": "https://leagueofcomicgeeks.com/comic/9/book-1a",
+        },
+        "date": {"store_date": "2011-02-10"},
+        "variant": {"is_variant": True},
+        "different_parent": {"locg_series_id": 333},
+    }
+    await seed_releases(sec_db, release(**changes.get(problem, {})))
+    async with sec_db.begin() as db:
+        if problem == "owner":
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=sibling,
+                    identity_namespace="locg",
+                    external_id="74",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+        elif problem == "duplicate":
+            await db.execute(
+                update(Issue).where(Issue.id == sibling).values(issue_number_text="01A")
+            )
+        elif problem == "annual":
+            await db.execute(
+                update(Issue).where(Issue.id == first).values(issue_type=IssueType.ANNUAL)
+            )
+        elif problem == "cover_only":
+            await db.execute(
+                update(Issue).where(Issue.id == first).values(store_date=None, release_date=DAY)
+            )
+        elif problem == "rejected":
+            db.add(
+                IssueIdentityEvent(
+                    issue_id=first,
+                    identity_namespace="locg",
+                    external_id="74",
+                    verification_state="rejected",
+                    evidence_kind="user_selection",
+                    event_key="1" * 64,
+                    request_fingerprint="2" * 64,
+                    request_json="{}",
+                )
+            )
+        elif problem == "stale":
+            from datetime import UTC, datetime, timedelta
+
+            from pullbox.models.whats_new import WhatsNewReleaseCache
+
+            await db.execute(
+                update(WhatsNewReleaseCache).values(
+                    fetched_at=datetime.now(UTC) - timedelta(days=2)
+                )
+            )
+    response = await post(
+        authenticated_client, series, action="confirm", **await search(authenticated_client, series)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["issue_links"]["linked"] == 0
+    reader.issue_details.assert_not_awaited()
+    async with sec_db() as db:
+        assert (
+            await db.scalar(
+                select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == first)
+            )
+            is None
+        )
+
+
+@pytest.mark.parametrize("mode", ["verified", "other_parent", "wrong_issue", "contradictory_day"])
+async def test_confirmed_crosswalk_must_agree_with_both_claims_and_any_known_dates(
+    target, authenticated_client, sec_db, mode
+):
+    reader, series, issue = target
+    iid = int(issue.split("/")[4])
+    async with sec_db.begin() as db:
+        local = await db.get(Issue, iid)
+        if mode == "contradictory_day":
+            local.store_date = date(2011, 2, 8)
+        attrs = dict(
+            identity_namespace="metron",
+            verification_state="verified",
+            evidence_kind="user_selection",
+        )
+        db.add(SeriesExternalIdentity(series_id=local.series_id, external_id="87", **attrs))
+        db.add(IssueExternalIdentity(issue_id=iid, external_id="91", **attrs))
+    await seed_releases(
+        sec_db,
+        release(
+            series={
+                "title": "Book",
+                "locg_series_id": 42,
+                "metron_series_id": 88 if mode == "other_parent" else 87,
+            },
+            metron_issue_id=99 if mode == "wrong_issue" else 91,
+        ),
+    )
+    response = await post(
+        authenticated_client, series, action="confirm", **await search(authenticated_client, series)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["issue_links"]["linked"] == int(mode == "verified")
+    reader.issue_details.assert_not_awaited()
+
+
+async def test_catalog_dates_isolate_owned_and_ambiguous_matches(
+    target, authenticated_client, sec_db
+):
+    reader, series, _ = target
+    first, sibling = await prepare(sec_db)
+    async with sec_db.begin() as db:
+        await db.execute(update(Issue).where(Issue.id == sibling).values(store_date=DAY))
+        owner = Series(title="Unrelated", sort_title="Unrelated")
+        db.add(owner)
+        await db.flush()
+        owned = Issue(series_id=owner.id, issue_number=1)
+        db.add(owned)
+        await db.flush()
+        db.add(
+            IssueExternalIdentity(
+                issue_id=owned.id,
+                identity_namespace="locg",
+                external_id="72",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            total=3,
+            items=(
+                Publication(id=74, title="Book #1A", store_date=DAY, slug="book-1a"),
+                Publication(id=72, title="Book #1", store_date=DAY, slug="book-1"),
+                Publication(id=73, title="Book #1A", store_date=DAY, variant_of=74),
+            ),
+        )
+    ]
+    response = await post(
+        authenticated_client, series, action="confirm", **await search(authenticated_client, series)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["issue_links"]["linked"] == 1
+    assert response.json()["review_issues"] == [{"id": sibling, "number": "1"}]
+    async with sec_db() as db:
+        assert (
+            await db.scalar(
+                select(IssueExternalIdentity.issue_id).where(
+                    IssueExternalIdentity.external_id == "74"
+                )
+            )
+            == first
+        )
+    reader.issue_details.assert_not_awaited()

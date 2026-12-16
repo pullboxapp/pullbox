@@ -10,7 +10,7 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Annotated, Protocol
 
@@ -63,6 +63,7 @@ class IssueDetails(BaseModel):
 
 class Publication(_Row):
     variant_of: _Id | None = None
+    store_date: date | None = None
     slug: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,200}$", exclude=True)
 
     @property
@@ -387,7 +388,11 @@ class _Catalog:
         self.reviewed_count = len(issues)
         revision = hashlib.sha256(
             json.dumps(
-                [self.generation, series.model_dump(), [row.model_dump() for row in bases]],
+                [
+                    self.generation,
+                    series.model_dump(),
+                    [row.model_dump(mode="json") for row in bases],
+                ],
                 sort_keys=True,
             ).encode()
         ).hexdigest()
@@ -524,7 +529,7 @@ class _Entry:
             raise CatalogPreviewError("Unsupported annual number.") from exc
         revision = hashlib.sha256(
             json.dumps(
-                [self.generation, series.model_dump(), row.model_dump()], sort_keys=True
+                [self.generation, series.model_dump(), row.model_dump(mode="json")], sort_keys=True
             ).encode()
         ).hexdigest()
         return CatalogSelection(
@@ -688,6 +693,34 @@ class LocgDiscovery:
             await self._catalog_page(parent, page)
             current = self._catalogs[parent.id]
             return len(current.pages) + 1 if current.more else None
+
+    async def linking_publications(self, parent: SeriesHit) -> dict[str, Publication]:
+        """Finish the selected parent's raw pages, not a keyword or issue-detail search."""
+        page: int | None = 1
+        while page is not None:
+            page = await self.linked_catalog(parent, page)
+            current = self._catalogs[parent.id]
+            if len(current.ids) > 100_000 or len(current.pages) > 1000:
+                raise CatalogPreviewError("LOCG catalog exceeds the series link limit.")
+        if (
+            current.failure
+            or current.expires <= self._clock()
+            or not current.preview(parent, len(current.pages)).ready_for_review
+        ):
+            raise CatalogPreviewError("LOCG could not verify the complete issue list.")
+        # A duplicate designation cannot authorize either printing. Other unique
+        # siblings can still be linked, unlike Add Series which needs every row.
+        by_number: dict[str, Publication | None] = {}
+        for group in current.pages:
+            for row in group:
+                if row.format_label:
+                    continue
+                try:
+                    _, number = _designation(row)
+                except CatalogPreviewError:
+                    continue
+                by_number[number] = row if number not in by_number else None
+        return {number: row for number, row in by_number.items() if row is not None}
 
     def has_link_catalog(self, parent: SeriesHit) -> bool:
         current = self._catalogs.get(parent.id)

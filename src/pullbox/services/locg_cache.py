@@ -334,7 +334,7 @@ class LocgStore(LocgLedger):
             f"{parent}:{hit.id}",
             {
                 "parent": parent,
-                "row": {**hit.model_dump(mode="json"), "slug": hit.slug},
+                "row": {**hit.model_dump(mode="json", exclude={"store_date"}), "slug": hit.slug},
                 "detail": detail.model_dump(mode="json", exclude_none=True),
                 "binding": hashlib.sha256(repr(binding).encode()).hexdigest()
                 if binding is not None

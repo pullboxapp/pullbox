@@ -473,6 +473,28 @@ def lazy_catalog(offset, size, variants, more):
     return body
 
 
+async def test_catalog_keeps_precise_release_days_without_requesting_details(transport):
+    from datetime import date
+
+    _, get = transport
+    data = lazy_catalog(0, 3, 0, False)
+    for number, label in enumerate(
+        (
+            '<span class="date" data-date="1773187200"></span>',
+            '<time datetime="2026-03-12">Mar 12</time>',
+            '<span class="date">2026</span>',
+        ),
+        1,
+    ):
+        data["list"] = data["list"].replace(
+            f'book">Book #{number}</a>', f'book">Book #{number}</a>{label}'
+        )
+    get.side_effect = response(data)
+    page = await LocgPreviewReader().catalog(42, 0)
+    assert [row.store_date for row in page.items] == [date(2026, 3, 11), date(2026, 3, 12), None]
+    get.assert_awaited_once()
+
+
 async def catalog_preview(transport, monkeypatch):
     from pullbox.providers.metadata.locg import SeriesHit, SeriesPage
 

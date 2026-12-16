@@ -116,20 +116,21 @@ def _publication(node: Any) -> Publication:
         raise ValueError
     if is_variant and parent != str(base) and variants != [key]:
         raise ValueError
-    year = None
+    day = None
     if stamp := node.css_first(".date[data-date]"):
         epoch = int(stamp.attributes["data-date"])
         if epoch > 0:
-            year = datetime.fromtimestamp(epoch, tz=UTC).year
+            day = datetime.fromtimestamp(epoch, tz=UTC).date()
     elif stamp := node.css_first("time[datetime]"):
-        year = date.fromisoformat(stamp.attributes["datetime"][:10]).year
+        day = date.fromisoformat(stamp.attributes["datetime"][:10])
     cover = _cover_id(node)
     return Publication(
         id=int(key),
         title=title,
         variant_of=base if is_variant else None,
         slug=slug if not is_variant and not variants else None,
-        year=year,
+        year=day.year if day else None,
+        store_date=day,
         cover_id=cover if not is_variant and cover == base else None,
     )
 

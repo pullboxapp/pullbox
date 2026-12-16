@@ -114,6 +114,7 @@ function metadataEntityLinks(kind, localId) {
     busy: false, error: "", message: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
     locgHints: {}, locgPending: false, locgVersion: 0,
+    locgReview: [], locgReviewOpen: false, locgReviewStart: 0,
     locgPage: 0, results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
     origins: [], canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
@@ -121,7 +122,7 @@ function metadataEntityLinks(kind, localId) {
       await this.load();
       if (this.disposed || this.linksUnavailable || this.loading || this.open ||
           location.pathname !== "/" + kind + "/" + localId) return;
-      const review = /^#link-provider=(comicvine_local|gcd_local)$/.exec(location.hash);
+      const review = /^#link-provider=(comicvine_local|gcd_local|locg)$/.exec(location.hash);
       if (!review) return;
       history.replaceState(history.state, "", location.pathname + location.search);
       if (!this.sources.some(item => item.source === review[1])) {
@@ -408,16 +409,18 @@ function metadataEntityLinks(kind, localId) {
       return "";
     },
     linkOutcome: function (result) {
-      if (result.source === "locg") return issueMode
-        ? "LOCG issue linked. No metadata or files changed."
-        : "LOCG series linked. Open an issue and choose Link provider to review its LOCG match.";
-      const message = ["Provider linked."];
+      const locg = result.source === "locg";
+      if (locg && issueMode) return "LOCG issue linked. No metadata or files changed.";
+      const message = [locg ? "LOCG series linked." : "Provider linked."];
       const issues = result.issue_links;
       if (issues?.unavailable) {
         message.push("Pullbox could not check the issue catalog. No issue links changed.");
+        if (locg) return message.join(" ") + " Open an issue and choose Link provider to review it individually.";
       } else if (issues) {
         if (issues.linked) message.push("Linked " + issues.linked + " existing " + (issues.linked === 1 ? "issue." : "issues."));
-        if (issues.unmatched) {
+        if (locg && issues.unmatched) {
+          message.push(issues.unmatched + (issues.unmatched === 1 ? " issue needs review." : " issues need review."));
+        } else if (issues.unmatched) {
           const examples = issues.examples.map(number => "#" + number).join(", ");
           const more = issues.unmatched > issues.examples.length ? " and " + (issues.unmatched - issues.examples.length) + " more" : "";
           message.push("Not linked: " + examples + more + ". Open each issue and choose Link provider to review it.");
@@ -455,6 +458,9 @@ function metadataEntityLinks(kind, localId) {
         this.results = [];
         this.searched = false;
         const reviewFile = issueMode && this.comparing && this.open;
+        this.locgReview = result.review_issues || [];
+        this.locgReviewOpen = false;
+        this.locgReviewStart = 0;
         this.message = this.linkOutcome(result);
         this.clearLocgHints();
         this.closeLink();

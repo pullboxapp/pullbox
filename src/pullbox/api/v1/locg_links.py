@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.core.exceptions import ValidationError
 from pullbox.providers.metadata.locg import CatalogPreviewError, LocgDiscovery, LocgPausedError
+from pullbox.services.locg_issue_linking import check_series_issues
 from pullbox.services.locg_links import (
     LinkChoice,
     available_series,
@@ -202,11 +203,16 @@ async def confirm(
     body: Confirmation,
     session: DbSession,
     user: InteractiveOperatorUser,
-) -> dict[str, str]:
+) -> dict[str, object]:
     reader = discovery(request)
     try:
-        await body.choice(kind, local_id, user.id).confirm(session, reader, body.fingerprint)
+        parent = await body.choice(kind, local_id, user.id).confirm(
+            session, reader, body.fingerprint
+        )
         await session.commit()
-        return {"source": "locg", "external_id": body.external_id}
     except (CatalogPreviewError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
+    result: dict[str, object] = {"source": "locg", "external_id": body.external_id}
+    if parent:
+        result.update(await check_series_issues(session, reader, local_id, parent))
+    return result

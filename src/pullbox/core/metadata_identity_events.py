@@ -34,6 +34,7 @@ class IdentityEvidenceRecordKind(enum.StrEnum):
     LIBRARY_FILE = "library_file"
     RELEASE_WATCH = "release_watch"
     LOCG_RELEASE = "locg_release"
+    LOCG_CATALOG = "locg_catalog"
 
 
 class IdentityEventActor(enum.StrEnum):
@@ -103,6 +104,20 @@ class IdentityEventEvidence:
         }
         source = self.claim.source_instance
         if source is None:
+            if (
+                isinstance(self.locator, IdentityEvidenceLocator)
+                and self.locator.record_kind is IdentityEvidenceRecordKind.LOCG_CATALOG
+            ):
+                # The experimental catalog is not a scheduled metadata source.
+                if (
+                    self.claim.evidence_kind is IdentityEvidenceKind.PROVIDER_RESULT
+                    and self.claim.identity.namespace is IdentityNamespace.LOCG
+                    and self.parent_identity is not None
+                    and self.parent_identity.external_id == str(self.locator.record_id)
+                    and self.source_identity is None
+                ):
+                    return
+                raise ValueError("Invalid LOCG catalog provenance")
             if (
                 isinstance(self.locator, IdentityEvidenceLocator)
                 and self.locator.record_kind is IdentityEvidenceRecordKind.RELEASE_WATCH

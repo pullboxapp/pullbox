@@ -1,6 +1,12 @@
 {% from "components/provider_link_dialog.html" import picker_fields %}
 <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
-<p class="text-sm text-pb-text-sec" role="status" x-show="busy" x-text="linking && source === 'locg' ? 'Linking the LOCG series...' : linking ? 'Linking the series and checking existing issues...' : 'Loading provider metadata...'"></p>
+<p class="flex items-center gap-2 text-sm text-pb-text-sec" role="status" x-show="busy">
+  <svg x-show="linking" class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+  </svg>
+  <span x-text="linking ? 'Linking the series and checking existing issues...' : 'Loading provider metadata...'"></span>
+</p>
 <div x-show="!candidate" class="space-y-4">
   {% if series_link_offer %}
   <p x-show="!loading && !sources.length" role="status">No eligible provider is available to link. Cancel to return to this item.</p>

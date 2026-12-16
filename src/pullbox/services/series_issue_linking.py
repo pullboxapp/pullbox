@@ -21,6 +21,7 @@ from pullbox.core.metadata_identity_state import (
     IdentityVerificationState,
 )
 from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.series import IssueCatalogState
 from pullbox.schemas.metadata_sources import ProviderIssueRead
@@ -37,20 +38,23 @@ from pullbox.services.metadata_series_adoption import (
     fetch_source_series_bundle,
 )
 
-_LIMIT = 10_000
+ISSUE_CHECK_LIMIT = 10_000
 
 
 @dataclass(frozen=True)
-class _Member:
+class LibraryMember:
     id: int
     number: str
     comicvine_id: int | None
     title: str | None
     cover: date | None
     sale: date | None
+    issue_type: IssueType
 
 
-async def _members(session: AsyncSession, series_id: int, *, lock: bool = False) -> list[_Member]:
+async def library_members(
+    session: AsyncSession, series_id: int, *, lock: bool = False
+) -> list[LibraryMember]:
     query = (
         select(
             Issue.id,
@@ -60,22 +64,23 @@ async def _members(session: AsyncSession, series_id: int, *, lock: bool = False)
             Issue.title,
             Issue.release_date,
             Issue.store_date,
+            Issue.issue_type,
         )
         .where(Issue.series_id == series_id)
         .order_by(Issue.id)
-        .limit(_LIMIT + 1)
+        .limit(ISSUE_CHECK_LIMIT + 1)
     )
     if lock:
         query = query.with_for_update()
     return [
-        _Member(pk, normalize_issue_number_text(text or number), cv, title, cover, sale)
-        for pk, text, number, cv, title, cover, sale in await session.execute(query)
+        LibraryMember(pk, normalize_issue_number_text(text or number), cv, title, cover, sale, kind)
+        for pk, text, number, cv, title, cover, sale, kind in await session.execute(query)
     ]
 
 
 @dataclass(frozen=True)
 class SeriesIssueCheck:
-    before: list[_Member]
+    before: list[LibraryMember]
     catalog: SourceSeriesBundle | None
 
 
@@ -87,10 +92,10 @@ async def prepare_issue_check(
     external_id: str,
     revision: int,
 ) -> SeriesIssueCheck | None:
-    before = await _members(session, series_id)
+    before = await library_members(session, series_id)
     if not before:
         return None
-    if len(before) > _LIMIT:
+    if len(before) > ISSUE_CHECK_LIMIT:
         return SeriesIssueCheck(before, None)
     # Never keep a database transaction open across provider pagination.
     await session.rollback()
@@ -114,7 +119,7 @@ async def prepare_issue_check(
     return SeriesIssueCheck(before, bundle)
 
 
-def _corroborated(member: _Member, row: ProviderIssueRead) -> bool:
+def _corroborated(member: LibraryMember, row: ProviderIssueRead) -> bool:
     if (
         member.cover
         and row.cover_date
@@ -133,7 +138,7 @@ def _corroborated(member: _Member, row: ProviderIssueRead) -> bool:
 
 
 def _matches(
-    member: _Member,
+    member: LibraryMember,
     row: ProviderIssueRead,
     parents: set[IdentityNamespace],
     claims: dict[IdentityNamespace, IssueExternalIdentity],
@@ -155,7 +160,9 @@ def _matches(
     return exact or _corroborated(member, row)
 
 
-async def _attach(session: AsyncSession, groups: list[list[IdentityEventRequest]]) -> set[int]:
+async def attach_issue_groups(
+    session: AsyncSession, groups: list[list[IdentityEventRequest]]
+) -> set[int]:
     if not groups:
         return set()
     try:
@@ -170,7 +177,9 @@ async def _attach(session: AsyncSession, groups: list[list[IdentityEventRequest]
         if len(groups) == 1:
             return set()
         mid = len(groups) // 2
-        return await _attach(session, groups[:mid]) | await _attach(session, groups[mid:])
+        return await attach_issue_groups(session, groups[:mid]) | await attach_issue_groups(
+            session, groups[mid:]
+        )
     return {group[0].local_id for group in groups}
 
 
@@ -183,7 +192,7 @@ async def link_existing_issues(
     status = await session.scalar(select(Series.issue_catalog_state).where(Series.id == series_id))
     if status is not IssueCatalogState.COMPLETE:
         return IssueLinkSummary(unavailable=True), {}
-    members = await _members(session, series_id, lock=True)
+    members = await library_members(session, series_id, lock=True)
     if members != check.before:
         return IssueLinkSummary(unavailable=True), {}
     profile = bundle.series
@@ -252,7 +261,7 @@ async def link_existing_issues(
         ]
         if additions:
             groups.append(additions)
-    linked = await _attach(session, groups)
+    linked = await attach_issue_groups(session, groups)
     unmatched = []
     matches = {}
     for member in members:

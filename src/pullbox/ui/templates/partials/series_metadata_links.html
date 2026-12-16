@@ -51,10 +51,30 @@
     <button type="button" class="btn-ghost btn-sm" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>
   </div>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
+  <div x-cloak x-show="locgReview.length" class="space-y-2">
+    <button type="button" class="btn-ghost btn-sm" :aria-expanded="locgReviewOpen"
+            aria-controls="locg-review-issues" @click="locgReviewOpen = !locgReviewOpen">
+      <span x-text="'Review unlinked issues (' + locgReview.length + ')'"></span>
+      <svg class="h-4 w-4" :class="locgReviewOpen && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div id="locg-review-issues" x-show="locgReviewOpen" class="space-y-2">
+      <p class="text-sm text-pb-text-sec">Pullbox couldn't confirm these matches. Choose an issue to review its LOCG link.</p>
+      <div class="flex flex-wrap gap-2" hx-boost="false">
+        <template x-for="issue in locgReview.slice(locgReviewStart, locgReviewStart + 10)" :key="issue.id">
+          <a class="btn-ghost btn-sm" :href="'/issues/' + issue.id + '#link-provider=locg'" x-text="'Issue #' + issue.number"></a>
+        </template>
+      </div>
+      <div class="flex items-center gap-3" x-show="locgReview.length > 10">
+        <button type="button" class="btn-ghost btn-sm" @click="locgReviewStart -= 10" :disabled="locgReviewStart === 0">Previous</button>
+        <span class="text-sm text-pb-text-sec" x-text="'Page ' + (1 + locgReviewStart / 10) + ' of ' + Math.ceil(locgReview.length / 10)"></span>
+        <button type="button" class="btn-ghost btn-sm" @click="locgReviewStart += 10" :disabled="locgReviewStart + 10 >= locgReview.length">Next</button>
+      </div>
+    </div>
+  </div>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
   {% call entity_link_dialog("series-link-title", "Link metadata provider", "Link this series") %}
     <p class="text-sm text-pb-text-sec" x-show="source !== 'locg'">Link another provider to fill missing library fields. Existing values, protected blanks and files stay unchanged.</p>
-    <p class="text-sm text-pb-text-sec" x-show="source === 'locg'">Link an existing series to LOCG. Review individual issues separately. No metadata or files will change.</p>
+    <p class="text-sm text-pb-text-sec" x-show="source === 'locg'">Linking checks existing issues against the LOCG catalog. Only confirmed matches will be linked. A number alone is not enough. No metadata or files will change.</p>
     {% include "partials/series_link_picker_fields.html" %}
   {% endcall %}
 </section>
