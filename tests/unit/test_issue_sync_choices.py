@@ -23,7 +23,8 @@ from pullbox.services.issue_file_metadata import _only_verified_id_additions
 from pullbox.services.issue_sync_choices import suggest_sync_choices
 
 
-def test_id_additions_require_intact_primary_and_exact_source_value_pairs():
+@pytest.mark.parametrize("linked_locg", [False, True])
+def test_id_additions_require_intact_primary_and_exact_source_value_pairs(linked_locg):
     mi = fromstring(
         '<MetronInfo><IDS><ID source="Comic Vine" primary="true">10</ID></IDS></MetronInfo>'
     )
@@ -36,6 +37,9 @@ def test_id_additions_require_intact_primary_and_exact_source_value_pairs():
         )
     )
 
+    if linked_locg:
+        verified += (ExternalIdentityRef(IdentityNamespace.LOCG, MetadataEntityKind.ISSUE, "40"),)
+
     def addition(index, value, source):
         path = f"MetronInfo/IDS[1]/ID[{index}]"
         return [
@@ -47,6 +51,7 @@ def test_id_additions_require_intact_primary_and_exact_source_value_pairs():
     metron = addition(3, "30", "Metron")
     assert _only_verified_id_additions(mi, verified, gcd + metron)
     for invalid in (
+        gcd + metron + addition(4, "40", "League of Comic Geeks"),
         gcd + metron[:1],
         gcd + addition(3, "20", "Metron"),
         gcd + addition(3, "30", "Grand Comics Database"),

@@ -10,6 +10,7 @@ from pullbox.core.archive_metadata_fields import (
 )
 from pullbox.core.archive_metadata_fields import (
     COMICINFO_ROLES,
+    archive_issue_identities,
     archive_issue_title,
     archive_language_code,
     comicinfo_credits,
@@ -169,7 +170,8 @@ def render_archive_metadata(
             projection["page_count"] = pages
         issue = issue.model_copy(update={"values": issue.values.model_copy(update=projection)})
     ci, mi = preserved_roots(files, allow_price_review="prices" in reviewed_xml_fields)
-    primary = _primary(issue, archive, primary_identity)
+    issue_ids = archive_issue_identities(issue.identities)
+    primary = _primary(issue_ids, archive, primary_identity)
     _namespace_guard(mi, archive, primary)
     _guard_values(series, issue, archive, previous_series, previous_issue, replace_managed)
     for field, tag in (("series_type", "Format"), ("issue_count", "Count")):
@@ -208,7 +210,7 @@ def render_archive_metadata(
             raise ArchiveMetadataRenderError("approval_changed")
         del publisher.attrib["id"]
     _render_core(series, issue, ci, mi, keep_stories=keep_stories)
-    _render_ids(series, issue, ci, mi, primary)
+    _render_ids(series, issue_ids, ci, mi, primary)
     protected = {o.field for o in issue.origins if o.user_override}
     if not reviewed_xml_fields <= protected:
         raise ArchiveMetadataRenderError("invalid_choice")
@@ -449,24 +451,24 @@ def _identities(
 
 
 def _primary(
-    issue: MetadataSnapshot,
+    identities: tuple[ExternalIdentityRef, ...],
     archive: ArchiveMetadataReconciliation,
     requested: ExternalIdentityRef | None,
 ) -> ExternalIdentityRef | None:
-    if any(identity.namespace not in _SOURCES for identity in issue.identities):
+    if any(identity.namespace not in _SOURCES for identity in identities):
         raise ArchiveMetadataRenderError("unsupported_identity")
     if requested is not None:
-        if requested not in issue.identities:
+        if requested not in identities:
             raise ArchiveMetadataRenderError("invalid_primary_identity")
         return requested
     data = archive.metroninfo.metron
     if data is not None:
         for item in data.identities:
-            if item.primary and item.evidence.identity in issue.identities:
+            if item.primary and item.evidence.identity in identities:
                 return item.evidence.identity
-    if len(issue.identities) > 1:
+    if len(identities) > 1:
         raise ArchiveMetadataRenderError("primary_identity_required")
-    return next(iter(issue.identities), None)
+    return next(iter(identities), None)
 
 
 def _namespace_guard(
@@ -720,13 +722,13 @@ def _render_core(
 
 def _render_ids(
     series: MetadataSnapshot,
-    issue: MetadataSnapshot,
+    issue_ids: tuple[ExternalIdentityRef, ...],
     ci: ET.Element,
     mi: ET.Element,
     primary: ExternalIdentityRef | None,
 ) -> None:
     ids = mi.find("IDS")
-    if ids is None and issue.identities:
+    if ids is None and issue_ids:
         ids = ET.SubElement(mi, "IDS")
     if ids is not None:
         for child in ids:
@@ -734,9 +736,7 @@ def _render_ids(
                 child.set("source", "League of Comic Geeks")
                 if primary is not None:
                     child.attrib.pop("primary", None)
-        for identity in sorted(
-            issue.identities, key=lambda item: (item.namespace, item.external_id)
-        ):
+        for identity in sorted(issue_ids, key=lambda item: (item.namespace, item.external_id)):
             nodes = [
                 node
                 for node in ids.findall("ID")
@@ -757,8 +757,8 @@ def _render_ids(
             if identity.namespace == primary.namespace:
                 parent.set("id", identity.external_id)
     notes = ci.findtext("Notes") or ""
-    for snapshot, marker in ((series, "cv_vol_id"), (issue, "cv_issue_id")):
-        for identity in snapshot.identities:
+    for identities, marker in ((series.identities, "cv_vol_id"), (issue_ids, "cv_issue_id")):
+        for identity in identities:
             if identity.namespace is IdentityNamespace.COMICVINE:
                 token = f"[{marker}:{identity.external_id}]"
                 if token not in notes:

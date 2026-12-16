@@ -11,6 +11,7 @@ from pathlib import Path
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.archive_metadata_fields import archive_issue_identities
 from pullbox.core.exceptions import NotFoundError
 from pullbox.core.library_file_ownership import (
     ReferencedFileMutationError,
@@ -72,7 +73,7 @@ def select_archive_primary_identity(
     metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation
 ) -> ExternalIdentityRef | None:
     """Use the same verified primary selection inside a conversion's single pass."""
-    identities = metadata.issues[0].identities
+    identities = archive_issue_identities(metadata.issues[0].identities)
     if archive.metroninfo.metron is not None:
         for item in archive.metroninfo.metron.identities:
             if item.primary and item.evidence.identity in identities:

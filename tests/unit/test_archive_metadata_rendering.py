@@ -17,6 +17,7 @@ from pullbox.core.metadata_identity import (
 from pullbox.core.metadata_identity import (
     MetadataEntityKind as Kind,
 )
+from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metroninfo import parse_metroninfo
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.schemas.metadata_snapshot import (
@@ -26,16 +27,20 @@ from pullbox.schemas.metadata_snapshot import (
     PassiveReleaseOrigin,
 )
 from pullbox.schemas.metadata_sources import MetadataDomain
+from pullbox.services.archive_metadata_binding import select_archive_primary_identity
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.archive_metadata_rendering import (
     ArchiveMetadataRenderError,
     render_archive_metadata,
 )
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 
 CV_SERIES = ExternalIdentityRef(Namespace.COMICVINE, Kind.SERIES, "42")
 CV_ISSUE = ExternalIdentityRef(Namespace.COMICVINE, Kind.ISSUE, "7")
 METRON_SERIES = ExternalIdentityRef(Namespace.METRON, Kind.SERIES, "88")
 METRON_ISSUE = ExternalIdentityRef(Namespace.METRON, Kind.ISSUE, "9")
+LOCG_SERIES = ExternalIdentityRef(Namespace.LOCG, Kind.SERIES, "198526")
+LOCG_ISSUE = ExternalIdentityRef(Namespace.LOCG, Kind.ISSUE, "1730586")
 
 
 def snapshots(**issue_values):
@@ -705,7 +710,12 @@ def test_metadata_comments_are_preserved_but_still_bounded():
         )
 
 
-def test_locg_release_references_are_preserved_not_emitted_as_canonical_issue_ids():
+@pytest.mark.parametrize("linked", [False, True])
+def test_locg_release_references_are_preserved_not_emitted_as_canonical_issue_ids(linked):
+    series, issue = snapshots()
+    if linked:
+        series = series.model_copy(update={"identities": (CV_SERIES, LOCG_SERIES)})
+        issue = issue.model_copy(update={"identities": (CV_ISSUE, LOCG_ISSUE)})
     incoming = files(
         mi=metron(
             '<IDS><ID source="Comic Vine" primary="true">7</ID>'
@@ -713,11 +723,44 @@ def test_locg_release_references_are_preserved_not_emitted_as_canonical_issue_id
             '<ID source="League of Comic Geeks">456</ID></IDS>'
         )
     )
-    result = render_archive_metadata(*snapshots(), incoming)
-    assert {ref.external_id for ref in parse_metroninfo(result.metroninfo).release_references} == {
-        "123",
-        "456",
-    }
+    result = render_archive_metadata(series, issue, incoming)
+    parsed = parse_metroninfo(result.metroninfo)
+    assert parsed.primary_source == Namespace.COMICVINE
+    assert {ref.external_id for ref in parsed.release_references} == {"123", "456"}
+
+
+@pytest.mark.parametrize("other,expected", [((), None), ((METRON_ISSUE,), METRON_ISSUE)])
+def test_verified_locg_link_is_not_an_xml_issue_id(other, expected):
+    series, issue = snapshots(description="Chosen summary")
+    series = series.model_copy(update={"identities": (LOCG_SERIES, METRON_SERIES)})
+    issue = issue.model_copy(update={"identities": (LOCG_ISSUE, *other)})
+
+    def state(snapshot):
+        claims = tuple((ref, IdentityVerificationState.VERIFIED, 1) for ref in snapshot.identities)
+        return RefreshEntityState(1, snapshot.values, snapshot, 1, claims, 1, None)
+
+    metadata = SeriesRefreshState(state(series), (state(issue),), ())
+    primary = select_archive_primary_identity(metadata, reconcile_archive_metadata(files()))
+    assert primary == expected
+    result = render_archive_metadata(series, issue, files(), primary_identity=primary)
+    root = ET.fromstring(result.metroninfo)
+    assert root.findtext("Summary") == "Chosen summary"
+    assert ET.fromstring(result.comicinfo).findtext("Summary") == "Chosen summary"
+    assert [node.text for node in root.findall("IDS/ID")] == [ref.external_id for ref in other]
+    assert (root.find("IDS") is None) == (expected is None)
+    assert root.find("Series").get("id") == ("88" if expected else None)
+    assert LOCG_ISSUE in issue.identities
+    with pytest.raises(ArchiveMetadataRenderError, match="invalid_primary_identity"):
+        render_archive_metadata(series, issue, files(), primary_identity=LOCG_ISSUE)
+
+
+def test_verified_locg_link_does_not_hide_a_conflicting_comicvine_id():
+    series, issue = snapshots()
+    series = series.model_copy(update={"identities": (CV_SERIES, LOCG_SERIES)})
+    issue = issue.model_copy(update={"identities": (CV_ISSUE, LOCG_ISSUE)})
+    incoming = files(mi=metron('<IDS><ID source="Comic Vine" primary="true">8</ID></IDS>'))
+    with pytest.raises(ArchiveMetadataRenderError, match="identity_conflict"):
+        render_archive_metadata(series, issue, incoming)
 
 
 @pytest.mark.parametrize(

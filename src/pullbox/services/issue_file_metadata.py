@@ -27,6 +27,7 @@ from pullbox.core.archive_metadata_fields import (
     COMICINFO_FORMAT_ALIASES,
     COMICINFO_ROLES,
     archive_format_label,
+    archive_issue_identities,
     archive_language_code,
 )
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
@@ -1256,6 +1257,7 @@ def _only_verified_id_additions(
     existing = mi.findall("IDS/ID")
     if not any(node.get("primary") == "true" for node in existing):
         return False
+    verified = archive_issue_identities(verified)
     missing = {_SOURCES[ref.namespace]: ref.external_id for ref in verified}
     for node in existing:
         if missing.pop(node.get("source", ""), None) != (node.text or "").strip():

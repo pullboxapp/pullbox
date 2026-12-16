@@ -2,6 +2,7 @@
 
 from xml.etree import ElementTree as ET
 
+from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace
 from pullbox.schemas.metadata_credits import MetadataCredit, parse_credits
 
 COMICINFO_ALIASES = {"Issue": "Number", "writer": "Writer"}
@@ -29,6 +30,13 @@ ARCHIVE_FORMATS = {
 COMICINFO_ONLY_FORMATS = frozenset({"special", "compendium", "deluxe", "volume"})
 # Historical ComicInfo spellings are not Metron labels or library classifications.
 COMICINFO_FORMAT_ALIASES = {"TPB": "tpb", "Trade Paper Back": "tpb", "One Shot": "one_shot"}
+
+
+def archive_issue_identities(
+    identities: tuple[ExternalIdentityRef, ...],
+) -> tuple[ExternalIdentityRef, ...]:
+    """MetronInfo treats LOCG IDs as release references, not canonical issue IDs."""
+    return tuple(ref for ref in identities if ref.namespace is not IdentityNamespace.LOCG)
 
 
 def archive_issue_title(value: str | None) -> str | None:
