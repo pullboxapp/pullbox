@@ -53,6 +53,7 @@ from pullbox.models.user import User
 from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelection
 from pullbox.services.cover_cache_service import cache_added_series_thumbnail
 from pullbox.services.library_root_management import available_add_series_roots
+from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
     confirm_locg_catalog,
@@ -307,6 +308,13 @@ async def _adopt(
             locg_confirmation(user_id, selection.revision, issue.id, item.id, parent)
             for issue, item in zip(issues, selection.issues, strict=True)
         ],
+    )
+    await remember_addresses(
+        session,
+        (
+            (issue.id, item.id, item.slug)
+            for issue, item in zip(issues, selection.issues, strict=True)
+        ),
     )
     await MetadataService.classify_and_link_series(session, series)
     await _associate_editions(session, series, selection)

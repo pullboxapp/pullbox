@@ -51,7 +51,7 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
             lazy=True,
             more=True,
             items=(
-                Publication(id=602, title="Thor variant #1", variant_of=601),
+                Publication(id=602, title="Thor variant #1", variant_of=601, slug="thor-variant"),
                 Publication(id=603, title="Thor #-1"),
                 Publication(id=604, title="Thor Annual #1"),
             ),
@@ -61,7 +61,7 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
             offset=3,
             lazy=True,
             items=(
-                Publication(id=601, title="Thor #1"),
+                Publication(id=601, title="Thor #1", slug="thor-1"),
                 Publication(id=605, title="Thor Vol. 1 TP"),
                 Publication(id=606, title="Thor #1000"),
             ),
@@ -101,6 +101,16 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
             )
         ).all()
         assert dict(rows) == {"-1": "603", "1": "601", "1000": "606"}
+        addresses = (
+            await session.execute(
+                select(IssueExternalIdentity.external_id, IssueExternalIdentity.resource_url)
+            )
+        ).all()
+        assert dict(addresses) == {
+            "603": None,
+            "601": "https://leagueofcomicgeeks.com/comic/601/thor-1",
+            "606": None,
+        }
     assert len(list(managed.iterdir())) == 1
     assert [call[0] for call in reader.mock_calls] == [
         "series",

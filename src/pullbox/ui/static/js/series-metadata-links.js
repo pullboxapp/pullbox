@@ -492,7 +492,7 @@ function metadataEntityLinks(kind, localId) {
       finally { if (!this.disposed) this.refreshingIssue = false; }
     },
     originLabel: function (origin) {
-      var labels = { comicvine_local: "ComicVine Local", comicvine_api: "ComicVine API", metron_api: "Metron", gcd_local: "GCD Local", gcd_api_v2: "GCD API" };
+      var labels = { locg: "LOCG", comicvine_local: "ComicVine Local", comicvine_api: "ComicVine API", metron_api: "Metron", gcd_local: "GCD Local", gcd_api_v2: "GCD API" };
       if (origin.copied_from) return labels[origin.copied_from] || origin.copied_from;
       if (origin.user_override) return "Your edit";
       if (origin.passive_release) return "LOCG release context";

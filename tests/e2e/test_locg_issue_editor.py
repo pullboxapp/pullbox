@@ -1,0 +1,273 @@
+"""An explicit LOCG lookup supplies the shared Issue editor without changing other fields."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+from playwright.sync_api import expect
+
+from pullbox.api.v1 import locg_links
+from pullbox.database import get_session_factory
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.providers.metadata.locg import CatalogPage, IssueDetails, LocgDiscovery, Publication
+
+
+@pytest.mark.e2e
+def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monkeypatch):
+    async def links():
+        async with get_session_factory().begin() as db:
+            attrs = dict(
+                identity_namespace="locg",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+            db.add(SeriesExternalIdentity(series_id=1, external_id="42", **attrs))
+            db.add(IssueExternalIdentity(issue_id=2, external_id="4", **attrs))
+
+    seeded_server.run_on_server(links())
+    reader = AsyncMock()
+    # Match the eight raw catalog pages on 8585. Variant rows count toward
+    # offsets but must never trigger their own detail requests.
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=i,
+            more=True,
+            lazy=True,
+            items=(Publication(id=10 + i, title="Batman #2", variant_of=4),),
+        )
+        for i in range(7)
+    ] + [
+        CatalogPage(
+            series_id=42,
+            offset=7,
+            lazy=True,
+            items=(Publication(id=4, title="Batman #2", slug="batman-2"),),
+        )
+    ]
+    reader.issue_details.return_value = IssueDetails(
+        page_count=28, price="$4.99", description="Another summary"
+    )
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    fetch = dialog.get_by_role("button", name="Fetch provider values")
+    expect(fetch).to_be_enabled()
+    reader.catalog.assert_not_awaited()
+    posts = []
+    page.on(
+        "request",
+        lambda req: (
+            posts.append(req.post_data_json)
+            if req.url.endswith("/metadata-editor/sources") and req.method == "POST"
+            else None
+        ),
+    )
+    fetch.click()
+    expect(dialog.get_by_text("Provider comparison finished.", exact=True)).to_be_visible(
+        timeout=8000
+    )
+    compare = dialog.get_by_role("button", name="Compare Catalog page count sources")
+    compare.click(timeout=6000)
+    dialog.get_by_role("menuitem", name="LOCG: 28").click(timeout=5000)
+    field = dialog.get_by_label("New Catalog page count", exact=True)
+    expect(field).to_have_value("28")
+    expect(dialog.get_by_text("1 unsaved change", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).to_be_hidden()
+    page.reload()
+    edit.click()
+    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_be_visible()
+    expect(field).to_have_value("28")
+    assert [call.args[1] for call in reader.catalog.await_args_list] == list(range(8))
+    assert posts[0] == {} and len(posts) == 8 and all(p.get("locg_cursor") for p in posts[1:])
+    reader.issue_details.assert_awaited_once()
+    fetch.click()
+    expect(dialog.get_by_text("Using cached issue details.", exact=False)).to_be_visible()
+    reader.issue_details.assert_awaited_once()
+    dialog.get_by_role("button", name="Refresh LOCG", exact=True).click()
+    expect(fetch).to_be_enabled()
+    assert posts[-1] == {"locg_refresh": True}
+    assert reader.issue_details.await_count == 2
+    assert not errors
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("close_early", [False, True])
+def test_locg_progress_is_bounded_and_keeps_other_choices(authed_page, seeded_server, close_early):
+    page = authed_page
+    calls = []
+    pending = []
+
+    def reply(route):
+        if route.request.method == "GET":
+            route.fulfill(json={"sources": [], "can_fetch": True})
+            return
+        calls.append(route.request.post_data_json)
+        step = len(calls)
+        rows = []
+        if step == 1:
+            rows.append({"source": "metron_api", "label": "Metron", "values": {"page_count": "32"}})
+        if step == 2 and close_early:
+            pending.append(route)
+            return
+        if step <= 8:
+            rows.append(
+                {
+                    "source": "locg",
+                    "label": "LOCG",
+                    "values": {},
+                    "locg_cursor": str(step) * 64,
+                    "notice": f"Checked {step * 50} catalog entries.",
+                }
+            )
+        elif step == 9:
+            rows.append(
+                {"source": "locg", "label": "LOCG", "status": "ok", "values": {"page_count": "28"}}
+            )
+        route.fulfill(json={"sources": rows, "can_fetch": True})
+
+    page.route("**/issues/2/metadata-editor/sources", reply)
+    page.goto(f"{seeded_server}/issues/2")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    edit.click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    fetch = dialog.get_by_role("button", name="Fetch provider values")
+    fetch.click()
+    if close_early:
+        expect(dialog.get_by_text("LOCG: Checked 50 catalog entries.")).to_be_visible()
+        expect(fetch).to_be_disabled()
+        expect(dialog.get_by_text("Checking the next LOCG catalog page…")).to_be_visible()
+        dialog.get_by_role("button", name="Close editor").click()
+        expect(dialog).to_be_hidden()
+        pending[0].fulfill(
+            json={
+                "sources": [
+                    {"source": "locg", "label": "LOCG", "values": {}, "locg_cursor": "2" * 64}
+                ],
+                "can_fetch": True,
+            }
+        )
+        edit.click()
+        expect(fetch).to_be_enabled()
+        assert len(calls) == 2
+        return
+    more = dialog.get_by_role("button", name="Continue LOCG lookup")
+    expect(more).to_be_enabled()
+    expect(dialog.get_by_text("LOCG: Checked 400 catalog entries.")).to_be_visible()
+    assert len(calls) == 8
+    more.click()
+    expect(fetch).to_be_enabled()
+    assert calls == [{}] + [{"locg_cursor": str(i) * 64} for i in range(1, 9)]
+    dialog.get_by_role("button", name="Compare Catalog page count sources").click()
+    for name in ("Metron: 32", "LOCG: 28"):
+        expect(dialog.get_by_role("menuitem", name=name)).to_be_visible()
+
+
+@pytest.mark.e2e
+def test_cached_release_and_explicit_full_detail(authed_page, seeded_server, monkeypatch):
+    from datetime import UTC, datetime
+
+    from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
+    from pullbox.services.locg_cache import LocgStore
+
+    async def prepare():
+        factory = get_session_factory()
+        async with factory.begin() as db:
+            attrs = dict(
+                identity_namespace="locg",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+            db.add(SeriesExternalIdentity(series_id=2, external_id="43", **attrs))
+            db.add(IssueExternalIdentity(issue_id=5, external_id="5", **attrs))
+            now = datetime.now(UTC)
+            db.add(
+                WhatsNewReleaseCache(
+                    cache_kind=WhatsNewCacheKind.CURRENT_WEEK,
+                    cache_key="release:editor",
+                    fetched_at=now,
+                    last_successful_refresh_at=now,
+                    payload={
+                        "issues": [
+                            {
+                                "locg_issue_id": 5,
+                                "issue_number": "2",
+                                "series": {"title": "Saga", "locg_series_id": 43},
+                                "title": "Saga #2",
+                                "locg_url": "https://leagueofcomicgeeks.com/comic/5/saga-2",
+                                "store_date": "2026-03-11",
+                                "price": "4.99",
+                                "currency": "USD",
+                                "community_rating": 4.4,
+                            }
+                        ]
+                    },
+                )
+            )
+        return LocgStore(factory)
+
+    store = seeded_server.run_on_server(prepare())
+    reader = AsyncMock()
+    reader.issue_details.return_value = IssueDetails(page_count=28)
+    discovery = LocgDiscovery(reader, store=store)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/5")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    expect(
+        dialog.get_by_text("Using cached What's New release values only.", exact=False)
+    ).to_be_visible()
+    dialog.get_by_role("button", name="Fetch provider values").click()
+    expect(dialog.get_by_text("Provider comparison finished.", exact=True)).to_be_visible()
+    assert not reader.mock_calls
+    for label, value in (("Store date", "2026-03-11"), ("Cover prices", "4.99 USD")):
+        dialog.get_by_role("button", name=f"Compare {label} sources").click()
+        dialog.get_by_role("menuitem", name=f"LOCG (What's New): {value}").click()
+        expect(dialog.get_by_label(f"New {label}", exact=True)).to_have_value(value)
+    dialog.get_by_role("button", name="Additional file fields", exact=True).click()
+    dialog.get_by_role("button", name="Compare Community rating sources").click()
+    dialog.get_by_role("menuitem", name="LOCG (What's New): 4.4").click()
+    field = dialog.get_by_label("New Community rating", exact=True)
+    expect(field).to_have_value("4.4")
+    dialog.get_by_role("button", name="Refresh LOCG", exact=True).click()
+    expect(dialog.get_by_role("button", name="Compare Catalog page count sources")).to_be_visible()
+    expect(field).to_have_value("4.4")
+    reader.catalog.assert_not_awaited()
+    reader.issue_details.assert_awaited_once()
+
+
+@pytest.mark.e2e
+def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch):
+    from pullbox.services.locg_cache import LocgStore
+
+    async def denied():
+        store = LocgStore(get_session_factory())
+        started = await store.reserve("Issue details")
+        await store.finish(started, 403, hold=True, challenge_confirmed=True)
+        return store
+
+    store = seeded_server.run_on_server(denied())
+    reader = AsyncMock()
+    discovery = LocgDiscovery(reader, store=store)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    page = authed_page
+    page.goto(f"{seeded_server}/settings?tab=metadata")
+    card = page.get_by_test_id("locg-diagnostics")
+    expect(card).to_contain_text("1 of 60")
+    expect(card).to_contain_text("HTTP 403")
+    expect(card).to_contain_text("Cloudflare confirmed a browser challenge")
+    button = card.get_by_role("button", name="Resume LOCG")
+    expect(button).to_be_disabled()
+    card.get_by_role("checkbox", name="I confirmed access is restored").check()
+    button.click()
+    expect(card.get_by_text("Live lookups resumed", exact=False)).to_be_visible()
+    usage = seeded_server.run_on_server(store.diagnostics())
+    assert not usage.hold and usage.used == 1
+    assert not reader.mock_calls

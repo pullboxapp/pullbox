@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import structlog
 
 from pullbox.core.metadata_proxy import ProxySettings, require_shared_proxy
 from pullbox.core.provider_cooldown import retry_after_seconds
@@ -22,29 +23,38 @@ from pullbox.providers.metadata.locg import (
     CatalogPage,
     CatalogPreviewError,
     IssueDetails,
+    LinkedPublication,
+    LocgDeniedError,
     LocgDiscovery,
     LocgPausedError,
     Publication,
     PublicationPage,
     SeriesHit,
     SeriesPage,
+    denial_message,
 )
 from pullbox.providers.metadata.search_thumbnail import ThumbnailCache, read_thumbnail
+from pullbox.services.locg_budget import HOURLY_LIMIT as _HOURLY_LIMIT
+from pullbox.services.locg_budget import MIN_INTERVAL as _MIN_INTERVAL
+from pullbox.services.locg_budget import Operation
+from pullbox.services.locg_cache import LocgStore
+
+logger = structlog.get_logger(__name__)
 
 _ORIGIN = "https://leagueofcomicgeeks.com"
 _BYTE_LIMIT = 2 * 1024 * 1024
-_HOURLY_LIMIT = 60
-_MIN_INTERVAL = 7.5
 _THROTTLE_SECONDS = 15 * 60
 _OUTAGE_SECONDS = 5 * 60
 _COVER_ROOT = "https://s3.amazonaws.com/comicgeeks/comics/covers/medium-"
 
 
-def build_preview(*, browser_profile: bool) -> LocgDiscovery:
+def build_preview(*, browser_profile: bool, store: LocgStore) -> LocgDiscovery:
     """Check optional packages once before advertising the source. No network I/O."""
     import_module("selectolax.parser")
     import_module("curl_cffi.requests")
-    return LocgDiscovery(LocgPreviewReader(browser_profile=browser_profile))
+    return LocgDiscovery(
+        LocgPreviewReader(browser_profile=browser_profile, store=store), store=store
+    )
 
 
 def _title(node: Any, path: str) -> tuple[str, int, str, str | None]:
@@ -234,17 +244,49 @@ def _detail_date(value: str) -> str | None:
     return None
 
 
+def _description(tree: Any) -> str | None:
+    node = tree.css_first(".listing-description")
+    if not node:
+        return None
+    for unsafe in node.css("script, style, noscript"):
+        unsafe.decompose()
+    for br in node.css("br"):
+        br.replace_with("\n")
+    paragraphs = [
+        "\n".join(" ".join(line.split()) for line in block.text().splitlines() if line.strip())
+        for block in node.css("p") or [node]
+    ]
+    text = "\n\n".join(filter(None, paragraphs))
+    return text if 0 < len(text) <= 16000 else None
+
+
+def _extra_fields(tree: Any) -> dict[str, str]:
+    values: dict[str, set[str]] = {}
+    for variants in tree.css(".variants"):
+        variants.decompose()
+    for block in tree.css(".details-addtl-block"):
+        key = block.css_first(".name")
+        value = block.css_first(".value")
+        if key and value:
+            name = key.text().strip().rstrip(":").casefold()
+            values.setdefault(name, set()).add(value.text().strip())
+    return {key: next(iter(items)) for key, items in values.items() if len(items) == 1}
+
+
 def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> IssueDetails | None:
     tree = import_module("selectolax.parser").HTMLParser(bytes(raw))
     headings = tree.css("h1")
-    if (
-        len(headings) != 1
-        or " ".join(headings[0].text().split()).casefold() != row.title.casefold()
-    ):
+    if len(headings) != 1:
         return None
+    heading = " ".join(headings[0].text().split()).casefold()
     # Check the selected publication and its series, not links to related comics.
-    for link in tree.css('link[rel="canonical"], meta[property="og:url"]'):
+    addresses = tree.css('link[rel="canonical"], meta[property="og:url"]')
+    for link in addresses:
         url = link.attributes.get("href") or link.attributes.get("content") or ""
+        if isinstance(row, LinkedPublication) and not re.fullmatch(
+            rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comic/{row.id}/{row.slug}/?", url
+        ):
+            return None
         if not re.fullmatch(
             rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comic/{row.id}(?:/[\w-]+)?/?", url
         ):
@@ -261,26 +303,105 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     ):
         return None
 
+    if heading != row.title.casefold():
+        # A custom library title is not authority to relax a catalog match. A
+        # saved address must be corroborated by the page and its parent link.
+        if not isinstance(row, LinkedPublication) or not addresses:
+            return None
+        names = {" ".join(link.text().split()).casefold() for link in parents}
+        if (
+            len(names) != 1
+            or not (name := names.pop())
+            or heading != f"{name} #{row.expected_number}".casefold()
+        ):
+            return None
+
     pages = None
     price = None
     line = tree.css_first(".font-italic")
-    if line:
-        for part in line.text().split("\N{MIDDLE DOT}"):
-            part = part.strip()
+    parts = [part.strip() for part in line.text().split("\N{MIDDLE DOT}")] if line else []
+    if parts:
+        for part in parts[1:]:
             if count := re.fullmatch(r"([1-9][0-9]{0,4})\s+pages?", part, flags=re.I):
                 pages = int(count[1])
             elif re.fullmatch(r"\$[0-9]{1,5}(?:\.[0-9]{2})?", part):
                 price = part
     stamp = tree.css_first(".release-date")
     released = _detail_date(" ".join(stamp.text().split())) if stamp else None
-    return IssueDetails(page_count=pages, release_date=released, price=price)
+    extra = _extra_fields(tree)
+    return IssueDetails(
+        page_count=pages,
+        release_date=released,
+        price=price,
+        description=_description(tree),
+        edition_format=parts[0] if parts and pages and parts[0] else None,
+        cover_type=parts[3] if len(parts) == 4 and price and pages and parts[3] else None,
+        foc_date=_detail_date(extra["final order cutoff"])
+        if extra.get("final order cutoff")
+        else None,
+        distributor_sku=extra.get("distributor sku"),
+        upc=extra.get("upc"),
+        isbn=extra.get("isbn"),
+    )
+
+
+class _LocgSession:
+    """One in-memory HTTP session for the serialized reader, never shared with artwork."""
+
+    def __init__(self, browser_profile: bool) -> None:
+        self._browser_profile = browser_profile
+        self._client: Any = None
+        self._proxy: ProxySettings | None = None
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        self._proxy = None
+        if client is not None:
+            try:
+                await client.close()
+            except Exception:
+                # Preserve the original denial or cancellation, never log transport details.
+                logger.warning("locg_session_close_failed")
+
+    async def active_proxy(self) -> ProxySettings:
+        try:
+            proxy = require_shared_proxy()
+        except RuntimeError:
+            await self.aclose()
+            raise
+        # The frozen settings object is replaced on activation, including credential changes.
+        if self._proxy is not None and self._proxy is not proxy:
+            await self.aclose()
+            proxy = require_shared_proxy()
+        return proxy
+
+    def client(self, proxy: ProxySettings) -> Any:
+        if self._client is not None:
+            return self._client
+        curl = import_module("curl_cffi")
+        requests = import_module("curl_cffi.requests")
+        scheme, host, port = proxy.endpoint
+        route = httpx.URL(scheme="socks5h" if scheme == "socks5" else scheme, host=host, port=port)
+        # Explicit NOPROXY prevents host environment exclusions from enabling direct traffic.
+        self._client = requests.AsyncSession(
+            proxy=str(route),
+            proxy_auth=proxy.auth if proxy.username else None,
+            trust_env=False,
+            curl_options={curl.CurlOpt.NOPROXY: b""},
+            retry=0,
+            allow_redirects=False,
+            timeout=20,
+            impersonate="chrome" if self._browser_profile else None,
+        )
+        self._proxy = proxy
+        return self._client
 
 
 async def _fetch(
     query: str,
     series_id: int | None,
     proxy: ProxySettings,
-    browser_profile: bool,
+    session: _LocgSession,
     offset: int | None = None,
     *,
     standard: bool = False,
@@ -312,20 +433,21 @@ async def _fetch(
             *(("format[]", str(i)) for i in formats),
         ]
     )
-    return await _download(proxy, browser_profile, params=params)
+    return await _download(proxy, session, params=params)
+
+
+class _MissingIssueError(Exception):
+    def __init__(self, status: int) -> None:
+        self.status = status
 
 
 async def _download(
     proxy: ProxySettings,
-    browser_profile: bool,
+    session: _LocgSession,
     *,
     params: list[tuple[str, str]] | None = None,
     publication: Publication | None = None,
 ) -> bytearray:
-    curl = import_module("curl_cffi")
-    requests = import_module("curl_cffi.requests")
-    scheme, host, port = proxy.endpoint
-    route = httpx.URL(scheme="socks5h" if scheme == "socks5" else scheme, host=host, port=port)
     buf = bytearray()
 
     def receive(chunk: bytes) -> int:
@@ -334,44 +456,44 @@ async def _download(
         buf.extend(chunk)
         return len(chunk)
 
-    # Explicit NOPROXY prevents host environment exclusions from enabling direct traffic.
-    async with requests.AsyncSession(
-        proxy=str(route),
-        proxy_auth=proxy.auth if proxy.username else None,
-        trust_env=False,
-        curl_options={curl.CurlOpt.NOPROXY: b""},
-        retry=0,
-        allow_redirects=False,
-        timeout=20,
-        impersonate="chrome" if browser_profile else None,
-    ) as client:
-        if publication is not None:
-            response = await client.get(
-                f"{_ORIGIN}/comic/{publication.id}/{publication.slug}",
-                content_callback=receive,
-                headers={"Accept": "text/html"},
+    client = session.client(proxy)
+    if publication is not None:
+        response = await client.get(
+            f"{_ORIGIN}/comic/{publication.id}/{publication.slug}",
+            content_callback=receive,
+            headers={"Accept": "text/html"},
+        )
+        if response.status_code in (404, 410):
+            raise _MissingIssueError(response.status_code)
+    else:
+        response = await client.get(
+            _ORIGIN + "/comic/get_comics",
+            params=params,
+            content_callback=receive,
+            headers={
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "X-Requested-With": "XMLHttpRequest",
+                "Referer": _ORIGIN + "/",
+            },
+        )
+    if response.status_code == 429 or 500 <= response.status_code < 600:
+        minimum = _THROTTLE_SECONDS if response.status_code == 429 else _OUTAGE_SECONDS
+        requested = retry_after_seconds(
+            response.headers.get("Retry-After") or response.headers.get("retry-after"),
+            default=minimum,
+        )
+        raise LocgPausedError(max(requested, minimum), status=response.status_code)
+    if response.status_code != 200:
+        status = response.status_code
+        confirmed = None
+        if status == 403:
+            confirmed = any(
+                key.casefold() == "cf-mitigated" and value.strip().casefold() == "challenge"
+                for key, value in response.headers.items()
             )
-            if response.status_code in (404, 410):
-                return bytearray()
-        else:
-            response = await client.get(
-                _ORIGIN + "/comic/get_comics",
-                params=params,
-                content_callback=receive,
-                headers={
-                    "Accept": "application/json, text/javascript, */*; q=0.01",
-                    "X-Requested-With": "XMLHttpRequest",
-                    "Referer": _ORIGIN + "/",
-                },
-            )
-        if response.status_code == 429 or 500 <= response.status_code < 600:
-            minimum = _THROTTLE_SECONDS if response.status_code == 429 else _OUTAGE_SECONDS
-            requested = retry_after_seconds(response.headers.get("Retry-After"), default=minimum)
-            raise LocgPausedError(max(requested, minimum))
-        if response.status_code != 200:
-            raise CatalogPreviewError(
-                f"LOCG returned HTTP {response.status_code}. Live lookups stopped."
-            )
+        raise LocgDeniedError(
+            status, denial_message(status, confirmed), challenge_confirmed=confirmed
+        )
     return buf
 
 
@@ -379,9 +501,14 @@ class LocgPreviewReader:
     """One paced reader per app, shared by all queries, users and edition lookups."""
 
     def __init__(
-        self, *, browser_profile: bool = False, clock: Callable[[], float] = time.monotonic
+        self,
+        *,
+        browser_profile: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+        store: LocgStore | None = None,
     ) -> None:
-        self._browser_profile = browser_profile
+        self._store = store
+        self._session = _LocgSession(browser_profile)
         self._clock = clock
         self._attempts: deque[float] = deque()
         self._paused_until = 0.0
@@ -390,6 +517,10 @@ class LocgPreviewReader:
         self._lock = asyncio.Lock()
         self._covers = ThumbnailCache()
         self._covers_paused_until = 0.0
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            await self._session.aclose()
 
     def cached_thumbnail(self, cover_id: int) -> bytes | None:
         return self._covers.peek(("locg", cover_id, "medium"))
@@ -401,6 +532,10 @@ class LocgPreviewReader:
             if self._stopped or self._clock() < max(self._paused_until, self._covers_paused_until):
                 return None
             try:
+                if self._store:
+                    state = await self._store.diagnostics()
+                    if state.hold or state.paused_until:
+                        return None
                 transport = httpx.AsyncHTTPTransport(
                     proxy=require_shared_proxy().proxy(), trust_env=False
                 )
@@ -449,11 +584,12 @@ class LocgPreviewReader:
     async def issue_details(self, series_id: int, row: Publication) -> IssueDetails | None:
         if not row.slug or row.variant_of or row.format_label:
             return None
-        async with self._paced() as proxy:
-            raw = await _download(proxy, self._browser_profile, publication=row)
-            if not raw:
-                return None
-            return _parse_detail(raw, series_id, row)
+        try:
+            async with self._paced("Issue details") as proxy:
+                raw = await _download(proxy, self._session, publication=row)
+                return _parse_detail(raw, series_id, row)
+        except _MissingIssueError:
+            return None
 
     async def _read(
         self,
@@ -463,17 +599,26 @@ class LocgPreviewReader:
         *,
         standard: bool = False,
     ) -> SeriesPage | PublicationPage | CatalogPage:
-        async with self._paced() as proxy:
-            raw = await _fetch(
-                query, series_id, proxy, self._browser_profile, offset, standard=standard
-            )
+        operation: Operation = (
+            "Catalog"
+            if offset is not None
+            else "Editions"
+            if series_id is not None
+            else "Issue counts"
+            if standard
+            else "Search"
+        )
+        async with self._paced(operation) as proxy:
+            raw = await _fetch(query, series_id, proxy, self._session, offset, standard=standard)
             return _parse(raw, series_id, offset, standard=standard)
 
     @asynccontextmanager
-    async def _paced(self) -> AsyncIterator[ProxySettings]:
+    async def _paced(self, operation: Operation) -> AsyncIterator[ProxySettings]:
         async with self._lock:
             if self._stopped:
-                raise CatalogPreviewError("Live LOCG lookups stopped after an unverified response.")
+                raise LocgDeniedError(
+                    None, "Live LOCG lookups stopped after an unverified response."
+                )
             now = self._clock()
             while self._attempts and self._attempts[0] <= now - 3600:
                 self._attempts.popleft()
@@ -481,20 +626,38 @@ class LocgPreviewReader:
                 raise LocgPausedError(self._paused_until - now)
             if len(self._attempts) >= _HOURLY_LIMIT:
                 raise LocgPausedError(self._attempts[0] + 3600 - now, hourly=True)
-            if (delay := self._next - now) > 0:
+            if not self._store and (delay := self._next - now) > 0:
                 await asyncio.sleep(delay)
-            proxy = require_shared_proxy()
-            # Charge every attempt, including failed and cancelled network requests.
-            self._attempts.append(self._clock())
+            proxy = await self._session.active_proxy()
+            # Commit admission before I/O. The local guard is also used by offline readers.
+            started = await self._store.reserve(operation) if self._store else None
+            if not self._store:
+                self._attempts.append(self._clock())
+            status = None
+            confirmed = None
+            pause = 0.0
             try:
+                # Reserving a slot can wait; never send over a superseded route.
+                if self._store:
+                    proxy = await self._session.active_proxy()
                 yield proxy
+                status = 200
+            except _MissingIssueError as exc:
+                status = exc.status
+                raise
             except LocgPausedError as exc:
+                status = exc.status
+                pause = exc.seconds
                 self._paused_until = self._clock() + exc.seconds
                 raise
-            except CatalogPreviewError:
+            except CatalogPreviewError as exc:
+                if isinstance(exc, LocgDeniedError):
+                    status = exc.status
+                    confirmed = exc.challenge_confirmed
                 self._stopped = True
                 raise
             except OSError:
+                pause = _OUTAGE_SECONDS
                 self._paused_until = self._clock() + _OUTAGE_SECONDS
                 raise LocgPausedError(_OUTAGE_SECONDS) from None
             except Exception:
@@ -505,3 +668,20 @@ class LocgPreviewReader:
                 ) from None
             finally:
                 self._next = self._clock() + _MIN_INTERVAL
+                try:
+                    if self._store and started:
+                        await self._store.finish(
+                            started,
+                            status,
+                            pause=pause,
+                            hold=self._stopped,
+                            challenge_confirmed=confirmed,
+                        )
+                        # The shared hold now gates every reader until operator acknowledgement.
+                        self._stopped = False
+                except CatalogPreviewError:
+                    self._stopped = True
+                    raise
+                finally:
+                    if status not in (200, 404, 410) or self._stopped:
+                        await self._session.aclose()

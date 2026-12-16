@@ -27,6 +27,7 @@ from pullbox.providers.metadata.locg import CatalogPreviewError, LocgDiscovery, 
 from pullbox.schemas.issue_metadata_links import IssueLinkCurrent, IssueLinksRead
 from pullbox.schemas.series_metadata_links import SeriesLinksRead
 from pullbox.services.issue_metadata_links import read_issue_links
+from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.locg_series_add import locg_confirmation
 from pullbox.services.metadata_identity_review import (
     confirm_locg_issue_selection,
@@ -88,19 +89,23 @@ def issue_designation(current: IssueLinkCurrent) -> str:
 
 def issue_result(
     reader: LocgDiscovery, parent: SeriesHit, current: IssueLinkCurrent
-) -> tuple[dict[str, object] | None, str]:
+) -> tuple[dict[str, object] | None, str, str | None]:
     number = issue_designation(current)
     hit, revision = reader.link_issue(parent, number)
     if not hit:
-        return None, revision
-    return dict(
-        source="locg",
-        identity_namespace="locg",
-        external_id=str(hit.id),
-        title=hit.title,
-        year=hit.year,
-        issue_number_text=number,
-    ), revision
+        return None, revision, None
+    return (
+        dict(
+            source="locg",
+            identity_namespace="locg",
+            external_id=str(hit.id),
+            title=hit.title,
+            year=hit.year,
+            issue_number_text=number,
+        ),
+        revision,
+        hit.slug,
+    )
 
 
 class Decision(TypedDict):
@@ -124,12 +129,19 @@ class LinkChoice:
     parent_id: str | None = None
 
     async def review(self, session: AsyncSession, reader: LocgDiscovery) -> LinkPreview:
+        preview, _ = await self._review(session, reader)
+        return preview
+
+    async def _review(
+        self, session: AsyncSession, reader: LocgDiscovery
+    ) -> tuple[LinkPreview, str | None]:
+        slug = None
         parent_revision = None
         if self.parent_id:
             issue, parent, parent_revision = await linked_parent(
                 session, self.local_id, self.parent_id
             )
-            result, revision = issue_result(reader, parent, issue.current)
+            result, revision, slug = issue_result(reader, parent, issue.current)
             if not result or result["external_id"] != self.external_id:
                 raise CatalogPreviewError("Browse LOCG again to review the exact numbered issue.")
             current = issue.current.model_dump(mode="json")
@@ -196,7 +208,7 @@ class LinkChoice:
             review=Decision(
                 owner_local_id=owner, external_id=self.external_id, fingerprint=fingerprint
             ),
-        )
+        ), slug
 
     async def confirm(self, session: AsyncSession, reader: LocgDiscovery, fingerprint: str) -> None:
         async with metadata_write_scope(session):
@@ -218,7 +230,7 @@ class LinkChoice:
                 await session.scalar(
                     select(Issue.id).where(Issue.id == self.local_id).with_for_update()
                 )
-            data = await self.review(session, reader)
+            data, slug = await self._review(session, reader)
             review = data["review"]
             if review["owner_local_id"] is not None or not hmac.compare_digest(
                 review["fingerprint"], fingerprint
@@ -231,5 +243,6 @@ class LinkChoice:
             )
             if parent:
                 await confirm_locg_issue_selection(session, request)
+                await remember_addresses(session, [(self.local_id, int(self.external_id), slug)])
             else:
                 await confirm_locg_series_selection(session, request)

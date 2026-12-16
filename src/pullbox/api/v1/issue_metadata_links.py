@@ -32,6 +32,7 @@ from pullbox.schemas.issue_metadata_links import (
 )
 from pullbox.schemas.metadata_sources import (
     Comparison,
+    IssueComparisonRequest,
     MetadataFetch,
     MetadataPage,
     ProviderIssueRead,
@@ -279,11 +280,19 @@ async def update_editor_library(
 
 @router.get("/{issue_id}/metadata-editor/sources")
 async def read_editor_sources(
-    issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+    request: Request,
+    issue_id: LocalId,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
 ) -> Comparison:
     try:
         return await compare_issue_sources(
-            session, issue_id, remote=False, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            issue_id,
+            remote=False,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            locg=locg_links.get_discovery(request),
         )
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -291,11 +300,22 @@ async def read_editor_sources(
 
 @router.post("/{issue_id}/metadata-editor/sources")
 async def fetch_editor_sources(
-    issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+    request: Request,
+    issue_id: LocalId,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
+    body: IssueComparisonRequest | None = None,
 ) -> Comparison:
     try:
         return await compare_issue_sources(
-            session, issue_id, remote=True, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            issue_id,
+            remote=True,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            locg=locg_links.get_discovery(request),
+            locg_cursor=body.locg_cursor if body else None,
+            locg_refresh=body.locg_refresh if body else False,
         )
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc

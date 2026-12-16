@@ -1,0 +1,67 @@
+"""Address hints owned by existing, verified LOCG issue identities."""
+
+import re
+from collections.abc import Iterable
+
+from sqlalchemy import bindparam, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.metadata_identity import IdentityNamespace
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.providers.metadata.locg import LinkedPublication, Publication, SeriesHit
+
+_ROOT = "https://leagueofcomicgeeks.com/comic/"
+_SLUG = r"[a-zA-Z0-9_-]{1,200}"
+
+
+def linked_address(
+    url: str | None, parent: SeriesHit, number: str, external_id: str
+) -> Publication | None:
+    # Rebuild the request from the confirmed ID and a single path component.
+    # Never pass a stored URL, query string or alternative host to the reader.
+    if not url:
+        return None
+    prefix = f"{_ROOT}{external_id}/"
+    if not url.startswith(prefix):
+        return None
+    slug = url[len(prefix) :]
+    if not re.fullmatch(_SLUG, slug):
+        return None
+    try:
+        hit = LinkedPublication(
+            expected_number=number,
+            id=int(external_id),
+            title=f"{parent.title} #{number}",
+            slug=slug,
+        )
+    except ValueError:
+        return None
+    return hit if hit.matches_issue(number) else None
+
+
+async def remember_addresses(
+    session: AsyncSession, rows: Iterable[tuple[int, int, str | None]]
+) -> None:
+    """Fill missing addresses only, inside the caller's confirmed-link transaction."""
+    values = [
+        {"local": local_id, "external": str(external_id), "address": f"{_ROOT}{external_id}/{slug}"}
+        for local_id, external_id, slug in rows
+        if slug and re.fullmatch(_SLUG, slug)
+    ]
+    if not values:
+        return
+    # A large series uses one executemany, not a query for each issue.
+    table = IssueExternalIdentity.metadata.tables[IssueExternalIdentity.__tablename__]
+    await session.execute(
+        update(table)
+        .where(
+            table.c.issue_id == bindparam("local"),
+            table.c.external_id == bindparam("external"),
+            table.c.identity_namespace == IdentityNamespace.LOCG,
+            table.c.verification_state == IdentityVerificationState.VERIFIED,
+            table.c.resource_url.is_(None),
+        )
+        .values(resource_url=bindparam("address")),
+        values,
+    )

@@ -139,7 +139,16 @@ def test_missing_optional_packages_leave_the_app_available(monkeypatch):
     assert not getattr(app.state, "locg_discovery", None)
 
 
-async def test_startup_is_idle_until_explicit_search(transport, monkeypatch):
+async def test_startup_is_idle_until_explicit_search(transport, monkeypatch, async_engine):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from pullbox import app as app_module
+
+    monkeypatch.setattr(
+        app_module,
+        "get_session_factory",
+        lambda: async_sessionmaker(async_engine, expire_on_commit=False),
+    )
     factory, get = transport
     app = configure_experiment(monkeypatch)
     source = app.state.locg_discovery
@@ -251,6 +260,11 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
     params = get.await_args_list[1].kwargs["params"]
     assert dict(params)["title"] == ""
     assert [value for key, value in params if key == "format[]"] == ["3", "4", "6"]
+    factory.assert_called_once()
+    factory.return_value.close.assert_not_awaited()
+    await discovery.aclose()
+    await discovery.aclose()
+    factory.return_value.close.assert_awaited_once()
     for call in factory.call_args_list:
         assert call.kwargs["proxy"] == "socks5h://proxy.test:1080"
         assert call.kwargs["proxy_auth"] == proxy.auth
@@ -268,7 +282,7 @@ async def test_missing_or_disabled_proxy_never_connects(monkeypatch, route):
 
 
 async def test_proxy_is_rechecked_after_wait(monkeypatch, transport):
-    _, get = transport
+    factory, get = transport
     get.side_effect = response(titles())
     reader = LocgPreviewReader()
     await reader.series("Book")
@@ -280,6 +294,52 @@ async def test_proxy_is_rechecked_after_wait(monkeypatch, transport):
     with pytest.raises(RuntimeError, match="proxy"):
         await reader.publications("Book", 42)
     assert get.await_count == 1
+    factory.return_value.close.assert_awaited_once()
+
+
+async def test_session_does_not_cross_proxy_credentials(transport, proxy, monkeypatch):
+    factory, get = transport
+    get.side_effect = response(titles())
+    first = factory.return_value
+    reader = LocgPreviewReader(browser_profile=True)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    await reader.series("Book")
+    updated = proxy.model_copy(update={"password": SecretStr("new-test-password")})
+    monkeypatch.setattr(metadata_proxy, "_active", updated)
+    second = AsyncMock()
+    second.__aenter__.return_value = second
+    second.get.side_effect = response(titles())
+    factory.return_value = second
+    await reader.series("Other")
+    first.close.assert_awaited_once()
+    get.assert_awaited_once()
+    second.get.assert_awaited_once()
+    assert factory.call_count == 2
+    assert factory.call_args.kwargs["proxy_auth"] == updated.auth
+    assert factory.call_args.kwargs["impersonate"] == "chrome"
+    await reader.aclose()
+    second.close.assert_awaited_once()
+
+
+async def test_close_error_cannot_replace_denial(transport):
+    from pullbox.providers.metadata.locg import LocgDeniedError
+
+    factory, get = transport
+    factory.return_value.close.side_effect = RuntimeError("private proxy details")
+    get.side_effect = response({}, 403)
+    with pytest.raises(LocgDeniedError, match="HTTP 403") as denied:
+        await LocgPreviewReader().series("Book")
+    assert "private" not in str(denied.value)
+    factory.return_value.close.assert_awaited_once()
+
+
+async def test_cancelled_lookup_retires_session(transport):
+    factory, get = transport
+    get.side_effect = asyncio.CancelledError
+    reader = LocgPreviewReader()
+    with pytest.raises(asyncio.CancelledError):
+        await reader.series("Book")
+    factory.return_value.close.assert_awaited_once()
 
 
 @pytest.mark.parametrize("status", [302, 401, 403, 429, 503])
@@ -771,6 +831,7 @@ async def test_detail_reuses_catalog_identity_and_pacing(transport, proxy, monke
     assert (info.page_count, info.release_date, info.price) == (28, "2026-03-11", "$4.99")
     assert get.await_count == 2
     assert 7 < wait.await_args.args[0] <= 7.5
+    factory.assert_called_once()
     assert factory.call_args.kwargs["proxy_auth"] == proxy.auth
     assert not factory.call_args.kwargs["allow_redirects"]
     assert not factory.call_args.kwargs["retry"]
@@ -826,3 +887,32 @@ async def test_untrusted_or_variant_slug_never_fetched(transport):
         )
         assert await reader.issue_details(42, row) is None
     get.assert_not_awaited()
+
+
+def test_direct_address_with_custom_library_title_requires_provider_identity():
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata.locg import SeriesHit
+    from pullbox.providers.metadata.locg_reader import _parse_detail
+    from pullbox.services.locg_addresses import linked_address
+
+    hit = linked_address(
+        "https://leagueofcomicgeeks.com/comic/321/book-1",
+        SeriesHit(id=42, title="My custom title"),
+        "1",
+        "321",
+    )
+    assert hit is not None
+    markup = detail_html()
+    assert _parse_detail(markup.encode(), 42, hit).page_count == 28
+    for bad in (
+        markup.replace("Book #1", "Other #1"),
+        markup.replace("Book #1", "Book #1A"),
+        markup.replace("Book #1", "Book #1 2nd Printing"),
+        markup.replace("/42/", "/77/"),
+        markup.replace("/321/", "/322/"),
+        markup.replace("book-1", "book-1?variant=322"),
+        markup.replace("book-1", "another"),
+        markup.replace('rel="canonical"', 'rel="alternate"'),
+        markup.replace(">Book</a>", ">Unrelated</a>"),
+    ):
+        assert _parse_detail(bad.encode(), 42, hit) is None

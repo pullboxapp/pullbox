@@ -1,0 +1,350 @@
+"""Bounded LOCG catalog and verified issue-address cache, never provider HTML."""
+
+import hashlib
+import json
+import re
+from collections.abc import Hashable
+from datetime import datetime, timedelta
+from typing import Any
+
+import structlog
+from sqlalchemy import Text, cast, delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
+
+from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
+from pullbox.models.whats_new import WhatsNewReleaseCache
+from pullbox.providers.metadata.locg import (
+    CatalogPage,
+    CatalogPreviewError,
+    IssueDetails,
+    Publication,
+    PublicationPage,
+    SeriesHit,
+    SeriesPage,
+)
+from pullbox.services.locg_budget import LocgLedger
+from pullbox.services.whats_new_cache_service import DEFAULT_STALE_AFTER
+
+logger = structlog.get_logger(__name__)
+_PAGE = "locg-catalog-v1"
+_SEARCH = "locg-search-v1"
+_DETAIL = "locg-detail-v1"
+DETAIL_TTL = timedelta(days=30)
+CATALOG_TTL = timedelta(minutes=30)
+
+
+def _matches(hit: Publication, number: str, external_id: str) -> bool:
+    return bool(hit.slug and str(hit.id) == external_id and hit.matches_issue(number))
+
+
+def release_address(
+    item: dict[str, Any], parent: SeriesHit, number: str, external_id: str
+) -> Publication | None:
+    """A variant may identify a base URL, never its title, format or metadata."""
+    series = item.get("series")
+    if not isinstance(series, dict):
+        return None
+    ids = [
+        str(value)
+        for value in (series.get("locg_series_id"), item.get("locg_series_id"))
+        if value is not None
+    ]
+    if set(ids) != {str(parent.id)}:
+        return None
+    match = re.fullmatch(
+        r"https://leagueofcomicgeeks\.com/comic/([1-9][0-9]*)/([a-zA-Z0-9_-]{1,200})"
+        r"(?:\?variant=([1-9][0-9]*))?",
+        str(item.get("locg_url", "")),
+    )
+    if (
+        not match
+        or match[1] != external_id
+        or (match[3] or external_id) != str(item.get("locg_issue_id"))
+        or match[3] == external_id
+    ):
+        return None
+    try:
+        if normalize_issue_number_text(str(item.get("issue_number"))) != number:
+            return None
+        title = series.get("title") or parent.title
+        if not isinstance(title, str) or not title.strip():
+            return None
+        hit = Publication(id=int(external_id), title=f"{title.strip()} #{number}", slug=match[2])
+        return hit if _matches(hit, number, external_id) else None
+    except ValueError:
+        return None
+
+
+class LocgStore(LocgLedger):
+    async def _save(self, kind: str, key: str, payload: dict[str, Any], stamp: datetime) -> None:
+        try:
+            async with self.factory.begin() as db:
+                insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+                expires = stamp + (CATALOG_TTL if kind == _SEARCH else timedelta(days=90))
+                fields = dict(payload=payload, fetched_at=stamp, expires_at=expires)
+                stmt = insert(Entry).values(
+                    provider_name="locg", cache_kind=kind, cache_key=key, request={}, **fields
+                )
+                await db.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=[Entry.provider_name, Entry.cache_kind, Entry.cache_key],
+                        set_=fields,
+                        where=Entry.fetched_at <= stamp,
+                    )
+                )
+                oldest = (
+                    select(Entry.id)
+                    .where(Entry.provider_name == "locg", Entry.cache_kind == kind)
+                    .order_by(Entry.fetched_at.desc(), Entry.id.desc())
+                    .offset({_PAGE: 512, _DETAIL: 2048, _SEARCH: 96}[kind])
+                )
+                await db.execute(delete(Entry).where(Entry.id.in_(oldest)))
+        except SQLAlchemyError:
+            logger.warning("locg_cache_store_failed", kind=kind)
+
+    @staticmethod
+    def _search_key(query: str, standard: bool) -> str:
+        key = hashlib.sha256(query.casefold().encode()).hexdigest()
+        return ("counts:" if standard else "series:") + key
+
+    async def _recent[T: (SeriesPage, PublicationPage)](
+        self, key: str, model: type[T]
+    ) -> tuple[T, float] | None:
+        try:
+            async with self.factory() as db:
+                row = await db.scalar(
+                    select(Entry).where(
+                        Entry.provider_name == "locg",
+                        Entry.cache_kind == _SEARCH,
+                        Entry.cache_key == key,
+                    )
+                )
+                if not row:
+                    return None
+                left = (row.expires_at - self.now()).total_seconds()
+                if not 0 < left <= CATALOG_TTL.total_seconds():
+                    return None
+                result = model.model_validate_json(json.dumps(row.payload))
+            await self.hit()
+            return result, left
+        except (ValueError, TypeError, SQLAlchemyError):
+            logger.warning("locg_cached_search_unavailable")
+            return None
+
+    async def search(
+        self, query: str, *, standard: bool = False
+    ) -> tuple[SeriesPage, float] | None:
+        return await self._recent(self._search_key(query, standard), SeriesPage)
+
+    async def save_search(self, query: str, page: SeriesPage, *, standard: bool = False) -> None:
+        data = page.model_dump(mode="json")
+        for row, item in zip(data["items"], page.items, strict=True):
+            row.update(cover_id=item.cover_id, issue_count=item.issue_count)
+        await self._save(_SEARCH, self._search_key(query, standard), data, self.now())
+
+    async def editions(self, series_id: int) -> tuple[PublicationPage, float] | None:
+        return await self._recent(f"editions:{series_id}", PublicationPage)
+
+    async def save_editions(self, page: PublicationPage) -> None:
+        data = page.model_dump(mode="json")
+        for row, item in zip(data["items"], page.items, strict=True):
+            row.update(cover_id=item.cover_id, slug=item.slug)
+        await self._save(_SEARCH, f"editions:{page.series_id}", data, self.now())
+
+    async def save_page(self, page: CatalogPage, generation: str) -> None:
+        data = page.model_dump(mode="json")
+        for row, item in zip(data["items"], page.items, strict=True):
+            row.update(slug=item.slug, cover_id=item.cover_id)
+        await self._save(
+            _PAGE,
+            f"{page.series_id}:{page.offset}",
+            {"page": data, "generation": generation},
+            self.now(),
+        )
+
+    async def page(
+        self, parent: int, offset: int, generation: str
+    ) -> tuple[CatalogPage, str, float] | None:
+        try:
+            async with self.factory() as db:
+                row = await db.scalar(
+                    select(Entry).where(
+                        Entry.provider_name == "locg",
+                        Entry.cache_kind == _PAGE,
+                        Entry.cache_key == f"{parent}:{offset}",
+                        Entry.fetched_at > self.now() - CATALOG_TTL,
+                    )
+                )
+            if not row:
+                return None
+            left = (row.fetched_at + CATALOG_TTL - self.now()).total_seconds()
+            if not 0 < left <= CATALOG_TTL.total_seconds():
+                return None
+            value = row.payload
+            if not value or (offset and value["generation"] != generation):
+                return None
+            page = CatalogPage.model_validate_json(json.dumps(value["page"]))
+            if (
+                page.series_id == parent
+                and page.offset == offset
+                and isinstance(value["generation"], str)
+            ):
+                await self.hit()
+                return page, value["generation"], left
+        except (ValueError, KeyError, TypeError, SQLAlchemyError, CatalogPreviewError):
+            logger.warning("locg_cached_page_unavailable")
+        return None
+
+    async def release_items(self, external_id: str) -> list[tuple[datetime, dict[str, Any]]]:
+        """Only fresh What's New rows. A URL match alone is not edition evidence."""
+        now = self.now()
+        try:
+            async with self.factory() as db:
+                rows = (
+                    await db.execute(
+                        select(WhatsNewReleaseCache.fetched_at, WhatsNewReleaseCache.payload)
+                        .where(
+                            WhatsNewReleaseCache.fetched_at.between(now - DEFAULT_STALE_AFTER, now),
+                            cast(WhatsNewReleaseCache.payload, Text).contains(
+                                f"/comic/{external_id}/"
+                            ),
+                        )
+                        .order_by(WhatsNewReleaseCache.fetched_at.desc())
+                        .limit(4)
+                    )
+                ).all()
+        except SQLAlchemyError:
+            logger.warning("locg_cached_release_unavailable")
+            return []
+        # Do not silently choose one conflicting result from a truncated set.
+        if len(rows) > 3:
+            return []
+        matches = []
+        for checked, payload in rows:
+            if not isinstance(payload, dict):
+                continue
+            weeks = payload.get("weeks", [])
+            if not isinstance(weeks, list) or len(weeks) > 100:
+                continue
+            for group in (payload, *weeks):
+                items = group.get("issues") if isinstance(group, dict) else None
+                if not isinstance(items, list) or len(items) > 10000:
+                    continue
+                for item in items:
+                    if isinstance(item, dict) and str(item.get("locg_issue_id")) == external_id:
+                        matches.append((checked, item))
+        return matches
+
+    async def locator(
+        self, parent: SeriesHit, number: str, external_id: str, linked: Publication | None = None
+    ) -> Publication | None:
+        # Only this exact, already verified ID under this parent. Never fetch an
+        # address from storage; reconstruct the URL from the fixed origin and slug.
+        try:
+            async with self.factory() as db:
+                pages = await db.scalars(
+                    select(Entry.payload)
+                    .where(
+                        Entry.provider_name == "locg",
+                        Entry.cache_kind == _PAGE,
+                        Entry.cache_key.startswith(f"{parent.id}:"),
+                        Entry.expires_at > self.now(),
+                        cast(Entry.payload, Text).contains(external_id),
+                    )
+                    .order_by(Entry.fetched_at.desc())
+                    .limit(8)
+                )
+                for payload in pages:
+                    page = CatalogPage.model_validate_json(json.dumps(payload["page"]))
+                    if page.series_id != parent.id:
+                        continue
+                    for row in page.items:
+                        if str(row.id) == external_id:
+                            return row if _matches(row, number, external_id) else None
+                if linked and _matches(linked, number, external_id):
+                    return linked
+                # The last confirmed URL remains useful after its values expire.
+                saved = await db.scalar(
+                    select(Entry.payload).where(
+                        Entry.provider_name == "locg",
+                        Entry.cache_kind == _DETAIL,
+                        Entry.cache_key == f"{parent.id}:{external_id}",
+                        Entry.expires_at > self.now(),
+                    )
+                )
+                if saved and saved["parent"] == parent.id:
+                    address = Publication.model_validate(saved["row"])
+                    return address if _matches(address, number, external_id) else None
+                payloads = await db.scalars(
+                    select(WhatsNewReleaseCache.payload)
+                    .where(
+                        cast(WhatsNewReleaseCache.payload, Text).contains(f"/comic/{external_id}/")
+                    )
+                    .order_by(WhatsNewReleaseCache.fetched_at.desc())
+                    .limit(3)
+                )
+                hits = {
+                    hit
+                    for payload in payloads
+                    for item in payload.get("issues", [])
+                    if isinstance(item, dict)
+                    and (hit := release_address(item, parent, number, external_id))
+                }
+                return hits.pop() if len(hits) == 1 else None
+        except (ValueError, KeyError, TypeError, SQLAlchemyError, CatalogPreviewError):
+            logger.warning("locg_address_cache_unavailable")
+            return None
+
+    async def save_detail(
+        self,
+        parent: int,
+        hit: Publication,
+        detail: IssueDetails,
+        checked: datetime,
+        binding: Hashable | None = None,
+    ) -> None:
+        await self._save(
+            _DETAIL,
+            f"{parent}:{hit.id}",
+            {
+                "parent": parent,
+                "row": {**hit.model_dump(mode="json"), "slug": hit.slug},
+                "detail": detail.model_dump(mode="json", exclude_none=True),
+                "binding": hashlib.sha256(repr(binding).encode()).hexdigest()
+                if binding is not None
+                else None,
+            },
+            checked,
+        )
+
+    async def detail(
+        self, parent: int, number: str, external_id: str, binding: Hashable | None = None
+    ) -> tuple[datetime, IssueDetails] | None:
+        try:
+            async with self.factory() as db:
+                row = await db.scalar(
+                    select(Entry).where(
+                        Entry.provider_name == "locg",
+                        Entry.cache_kind == _DETAIL,
+                        Entry.cache_key == f"{parent}:{external_id}",
+                        Entry.expires_at > self.now(),
+                        Entry.fetched_at > self.now() - DETAIL_TTL,
+                        Entry.fetched_at <= self.now(),
+                    )
+                )
+                if (
+                    row
+                    and row.payload["parent"] == parent
+                    and row.payload["binding"]
+                    in (None, hashlib.sha256(repr(binding).encode()).hexdigest())
+                    and _matches(
+                        Publication.model_validate(row.payload["row"]), number, external_id
+                    )
+                ):
+                    return row.fetched_at, IssueDetails.model_validate(row.payload["detail"])
+        except (ValueError, KeyError, TypeError, SQLAlchemyError, CatalogPreviewError):
+            logger.warning("locg_cached_detail_unavailable")
+        return None

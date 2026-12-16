@@ -381,6 +381,18 @@ async def test_lifespan_starts_background_services_and_shuts_down_cleanly(
 
 
 @pytest.mark.asyncio
+async def test_lifespan_closes_locg_reader(patched_lifespan) -> None:
+    from unittest.mock import AsyncMock
+
+    app = FastAPI()
+    discovery = AsyncMock()
+    app.state.locg_discovery = discovery
+    async with patched_lifespan.app.lifespan(app):
+        discovery.aclose.assert_not_awaited()
+    discovery.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("files_fail", [False, True])
 async def test_catalog_recovery_does_not_wait_for_all_comicinfo_files(
     patched_lifespan,

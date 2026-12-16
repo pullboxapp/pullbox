@@ -59,7 +59,9 @@ class SourceStatus(enum.StrEnum):
     NOT_MODIFIED = "not_modified"
 
 
-type EditorSource = MetadataSource | Literal["series.json", "ComicInfo.xml", "MetronInfo.xml"]
+type EditorSource = (
+    MetadataSource | Literal["locg", "series.json", "ComicInfo.xml", "MetronInfo.xml"]
+)
 type RatingCount = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
 type AppearanceIds = Annotated[
     tuple[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,31}$")] | None, ...],
@@ -82,8 +84,7 @@ class FeaturedChoice(BaseModel):
     selection: EditorSelection
 
 
-class ComparisonSource(BaseModel):
-    source: MetadataSource
+class _ComparisonFields(BaseModel):
     label: str
     status: SourceStatus
     notice: str | None = None
@@ -95,8 +96,24 @@ class ComparisonSource(BaseModel):
     featured_choices: tuple[FeaturedChoice, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
+class ComparisonSource(_ComparisonFields):
+    source: MetadataSource
+
+
+class IssueComparisonRequest(BaseModel):
+    locg_refresh: bool = Field(default=False, strict=True)
+    model_config = ConfigDict(extra="forbid")
+    locg_cursor: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class LocgComparisonSource(_ComparisonFields):
+    # Not a refresh, scheduler or Story Arc provider.
+    source: Literal["locg"] = "locg"
+    locg_cursor: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class Comparison(BaseModel):
-    sources: list[ComparisonSource]
+    sources: list[ComparisonSource | LocgComparisonSource]
     can_fetch: bool
 
 

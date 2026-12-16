@@ -1,0 +1,65 @@
+{% macro timestamp(value) -%}
+  <time datetime="{{ value.isoformat() }}" x-text="_pb.formatFull($el.dateTime)">{{ value.isoformat() }}</time>
+{%- endmacro %}
+{% call section_card(title="LOCG (experimental)", eyebrow="On-demand metadata", title_style="plain", body_class="p-0") %}
+  <div class="settings-rows settings-rows-align-end" data-testid="locg-diagnostics"
+       x-data="{ confirmed: false, busy: false, resumed: false, error: '' }">
+    {% if locg_error is defined %}
+      <div class="p-5">{% call inline_alert(tone="warning") %}{{ locg_error }}{% endcall %}</div>
+    {% else %}
+      {% call settings_row(label="Request usage", help="At least 7.5 seconds between lookups. Opening the issue editor reads saved data only.") %}
+        <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
+          <p class="font-medium text-pb-text">{{ locg_usage.used }} of 60 requests in the last hour</p>
+          <p>{{ locg_usage.total }} requests and {{ locg_usage.cache_hits }} cache hits since tracking began.</p>
+          {% if locg_usage.next_available %}
+            <p>Next request no earlier than {{ timestamp(locg_usage.next_available) }}.</p>
+          {% endif %}
+        </div>
+      {% endcall %}
+      {% call settings_row(label="Last lookup", help="Fetch provider values reuses verified issue details for 30 days. Refresh LOCG requests fresh details.") %}
+        <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
+          {% if locg_usage.last_attempt %}
+            <p>{{ locg_usage.operation }}: {{ timestamp(locg_usage.last_attempt) }}</p>
+            <p>{% if locg_usage.last_status %}HTTP {{ locg_usage.last_status }}{% elif locg_usage.active_until %}Request in progress{% else %}No verified response{% endif %}</p>
+            {% if locg_usage.last_denial %}<p>{{ locg_usage.last_denial }}</p>{% endif %}
+            {% if locg_usage.last_success %}<p>Last success: {{ timestamp(locg_usage.last_success) }}</p>{% endif %}
+          {% else %}
+            <p>No requests recorded yet.</p>
+          {% endif %}
+        </div>
+      {% endcall %}
+      {% if locg_usage.hold %}
+        <div class="space-y-3 p-5" x-show="!resumed">
+          {% call inline_alert(tone="warning") %}
+            {% if locg_usage.last_denial %}
+              Live lookups stopped. Verify access before resuming.
+            {% else %}
+              {{ locg_usage.message }}
+            {% endif %}
+            Saved comparisons remain available. Resuming does not contact LOCG or reset the request limit.
+          {% endcall %}
+          <div class="flex flex-wrap items-center justify-end gap-3">
+            <label class="flex items-center gap-2 text-sm">
+              <input type="checkbox" class="checkbox-pb" x-model="confirmed" :disabled="busy">
+              I confirmed access is restored
+            </label>
+            <button type="button" class="btn-secondary" :disabled="!confirmed || busy"
+                    @click="busy = true; error = '';
+                      try {
+                        const result = await fetch('/api/v1/metadata/locg/resume', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },
+                          body: JSON.stringify({ confirmed, hold: '{{ locg_usage.hold }}' })
+                        });
+                        if (!result.ok || !(await result.json()).resumed) throw new Error();
+                        resumed = true;
+                      } catch { error = 'Could not resume LOCG. Reload Metadata settings and check the current pause.'; }
+                      finally { busy = false; }">Resume LOCG</button>
+          </div>
+          <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error"></p>
+        </div>
+        <p class="p-5 text-sm text-pb-success" x-cloak x-show="resumed" role="status">Live lookups resumed. Existing request limits still apply.</p>
+      {% endif %}
+    {% endif %}
+  </div>
+{% endcall %}

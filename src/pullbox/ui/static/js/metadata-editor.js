@@ -3,7 +3,7 @@ function metadataEditorControls(endpoint, entity) {
   return {
     open: false, screen: "editor", busy: false, error: "", drafts: {},
     compared: [], expandedField: null, canFetch: false,
-    loadingSources: false, sourceGeneration: 0, sourceMessage: "",
+    loadingSources: false, sourceGeneration: 0, sourceMessage: "", locgCursor: null,
     confirmingDiscard: false, discardTrigger: null, trigger: null,
     generation: 0, disposed: false,
     async request(url, body, method = "POST") {
@@ -59,22 +59,45 @@ function metadataEditorControls(endpoint, entity) {
     dismissEditor() {
       this.open = false;
       this.screen = "editor";
-      this.sourceGeneration++; this.loadingSources = false; this.expandedField = null;
+      this.sourceGeneration++; this.locgCursor = null; this.loadingSources = false; this.expandedField = null;
       this.generation += 1;
       if (this.trigger && this.trigger.isConnected) this.trigger.focus({ preventScroll: true });
     },
-    async loadSources(remote = false) {
+    async loadSources(remote = false, refreshLocg = false) {
       if (remote && (this.loadingSources || !this.canFetch)) return;
       const generation = ++this.sourceGeneration;
+      let cursor = remote ? this.locgCursor : null;
+      this.locgCursor = null;
       this.loadingSources = true; this.sourceMessage = "";
       if (!remote) { this.compared = []; this.canFetch = false; }
       try {
-        const result = await this.request(endpoint + "/sources", remote ? {} : undefined);
-        if (this.disposed || generation !== this.sourceGeneration) return;
-        this.compared = remote ? this.compared.filter(row => row.source.endsWith("_local")).concat(result.sources) : result.sources;
-        this.canFetch = result.can_fetch;
-        this.sourceMessage = remote ? "Provider comparison finished." :
-          !result.can_fetch ? "No enabled API is available for a verified " + entity + " link." : "";
+        // Bound the work per click. Only the initial comparison contacts other providers.
+        const pageLimit = 8;
+        for (let page = 0; page < pageLimit; page++) {
+          const body = cursor ? {locg_cursor: cursor} : refreshLocg ? {locg_refresh: true} : remote ? {} : undefined;
+          const result = await this.request(endpoint + "/sources", body);
+          if (this.disposed || generation !== this.sourceGeneration) return;
+          if (cursor || refreshLocg) {
+            this.compared = this.compared.filter(row => row.source !== "locg").concat(result.sources);
+          } else {
+            this.compared = remote ? this.compared.filter(row => row.source.endsWith("_local")).concat(result.sources) : result.sources;
+            this.canFetch = result.can_fetch;
+          }
+          if (!remote) {
+            if (!this.canFetch) this.sourceMessage = "No enabled API is available for a verified " + entity + " link.";
+            return;
+          }
+          const locg = result.sources.find(row => row.source === "locg");
+          cursor = locg?.locg_cursor;
+          if (!cursor) {
+            this.sourceMessage = locg && locg.status !== "ok" ? "" : "Provider comparison finished.";
+            return;
+          }
+          if (this.screen !== "editor" || this.confirmingDiscard || this.busy) break;
+          this.sourceMessage = "Checking the next LOCG catalog page…";
+        }
+        this.locgCursor = cursor;
+        this.sourceMessage = "More catalog pages are available. Continue the LOCG lookup to check the next group.";
       } catch (error) {
         if (!this.disposed && generation === this.sourceGeneration) this.sourceMessage = error.message;
       } finally {

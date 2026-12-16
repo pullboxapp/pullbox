@@ -86,6 +86,7 @@ from pullbox.services.metadata_editions import EDITION_LABELS
 from pullbox.services.metadata_editor_origins import (
     choice_proof,
     featured_choices,
+    locg_links,
     retained_source,
     saved_field_sources,
     verified_selection,
@@ -342,6 +343,7 @@ def issue_edit_source(
                 _choice_value(edit.value),
                 member.identities,
                 state.series.identities,
+                series_links=locg_links(state) if edit.selection.source == "locg" else (),
             )
         except ValueError as exc:
             raise IssueMetadataEditError(str(exc)) from exc

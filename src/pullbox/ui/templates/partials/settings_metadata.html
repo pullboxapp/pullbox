@@ -13,6 +13,9 @@
   </div>
   {% include "partials/settings_gcd_api.html" %}
   {% include "partials/settings_gcd_local.html" %}
+  {% if locg_usage is defined or locg_error is defined %}
+    {% include "partials/settings_locg.html" %}
+  {% endif %}
 
   {% call section_card(
     title="Refresh policy",

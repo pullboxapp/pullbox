@@ -8,14 +8,18 @@ import re
 import secrets
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from itertools import batched
-from typing import Annotated, Protocol
+from typing import TYPE_CHECKING, Annotated, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from pullbox.core.issue_numbers import parse_issue_number_text
+
+if TYPE_CHECKING:
+    from pullbox.services.locg_cache import LocgStore
 
 SEARCH_ROW_LIMIT = 200
 CATALOG_ROW_LIMIT = 1000
@@ -47,6 +51,13 @@ class IssueDetails(BaseModel):
     page_count: int | None = Field(default=None, gt=0, le=100000)
     release_date: str | None = None
     price: str | None = None
+    description: str | None = Field(default=None, max_length=16000)
+    foc_date: str | None = None
+    edition_format: str | None = None
+    cover_type: str | None = None
+    distributor_sku: str | None = None
+    upc: str | None = None
+    isbn: str | None = None
 
 
 class Publication(_Row):
@@ -75,6 +86,20 @@ class Publication(_Row):
         if re.search(r"\b(?:hc(?: premiere(?: hardcover)?)?|hardcover)$", title):
             return "Hardcover"
         return None
+
+    def matches_issue(self, number: str) -> bool:
+        if self.variant_of or self.format_label:
+            return False
+        try:
+            return _designation(self)[1] == number
+        except CatalogPreviewError:
+            return False
+
+
+class LinkedPublication(Publication):
+    """A saved address, where the local series title may differ from LOCG's."""
+
+    expected_number: _Text = Field(exclude=True)
 
 
 class _Page[T: _Row](BaseModel):
@@ -106,6 +131,41 @@ class PublicationPage(_Page[Publication]):
 
 class CatalogPreviewError(RuntimeError):
     """A safe explanation for an unavailable selection or continuation."""
+
+
+def denial_detail(confirmed: bool | None) -> str:
+    if confirmed is None:
+        return "No challenge information was recorded for this request."
+    if confirmed:
+        return "Cloudflare confirmed a browser challenge."
+    return "No challenge was confirmed. The reason for the denial is unknown."
+
+
+def denial_message(status: int, confirmed: bool | None) -> str:
+    detail = f" {denial_detail(confirmed)}" if status == 403 else ""
+    return (
+        f"LOCG returned HTTP {status}.{detail} Live lookups stopped. "
+        "Verify access before resuming in Settings > Metadata."
+    )
+
+
+class LocgDeniedError(CatalogPreviewError):
+    def __init__(
+        self, status: int | None, message: str, *, challenge_confirmed: bool | None = None
+    ):
+        self.status = status
+        self.challenge_confirmed = challenge_confirmed
+        super().__init__(message)
+
+
+class StaleCatalogCursorError(ValueError):
+    """A continuation cannot be used for another issue, link version or catalog."""
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogProgress:
+    checked: int
+    cursor: str
 
 
 class CatalogPage(BaseModel):
@@ -166,6 +226,13 @@ class CatalogIssue:
     id: int
     number: float
     text: str
+    slug: str | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedIssue:
+    observation: tuple[datetime, IssueDetails]
+    slug: str | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,10 +252,31 @@ class CatalogSelection:
         return self.publication.year if self.publication else self.series.year
 
 
+def _designation(row: Publication) -> tuple[float, str]:
+    match = re.fullmatch(r"[^#]*#\s*([+-]?\d+(?:\.\d+)?(?:-?[a-zA-Z]+)?)", row.title)
+    if not match:
+        raise CatalogPreviewError(
+            "LOCG returned an unrecognized issue designation. No issues were added."
+        )
+    try:
+        return parse_issue_number_text(match[1])
+    except ValueError as exc:
+        raise CatalogPreviewError("LOCG returned an unsupported issue number.") from exc
+
+
+@dataclass(slots=True)
+class _Detail:
+    checked: datetime
+    value: IssueDetails | None
+    # A preview predates its link. Once used by the editor, scope it to that link version.
+    binding: Hashable | None = None
+
+
 @dataclass(slots=True)
 class _Catalog:
     expires: float
     generation: str = field(default_factory=lambda: secrets.token_hex(16))
+    cache_generation: str = field(default_factory=lambda: secrets.token_hex(16))
     pages: list[tuple[Publication, ...]] = field(default_factory=list)
     ids: set[int] = field(default_factory=set)
     variant_parents: set[int] = field(default_factory=set)
@@ -197,7 +285,19 @@ class _Catalog:
     total: int | None = None
     failure: str = ""
     reviewed_count: int | None = None
-    details: dict[int, IssueDetails | None] = field(default_factory=dict)
+    details: dict[int, _Detail] = field(default_factory=dict)
+
+    def editor_cursor(self, external_id: str, number: str, binding: Hashable) -> str:
+        # Never accept a raw page offset from the editor. The random generation is
+        # unique per parent catalog, and every successful page advances len(ids).
+        key = (self.generation, len(self.ids), external_id, number, binding)
+        return hashlib.sha256(repr(key).encode()).hexdigest()
+
+    def exact_issue(self, external_id: str, number: str) -> Publication | None:
+        # Unlike discovery, both IDs are already confirmed. Never substitute another
+        # record by number, or confuse a catalog row's variant with its base issue.
+        hit = next((row for page in self.pages for row in page if str(row.id) == external_id), None)
+        return hit if hit and hit.matches_issue(number) else None
 
     def append(self, page: CatalogPage, series_id: int) -> None:
         total = self.total if self.total is not None else page.total
@@ -270,20 +370,12 @@ class _Catalog:
         for row in bases:
             if row.format_label:
                 continue
-            match = re.fullmatch(r"[^#]*#\s*([+-]?\d+(?:\.\d+)?(?:-?[a-zA-Z]+)?)", row.title)
-            if not match:
-                raise CatalogPreviewError(
-                    "LOCG returned an unrecognized issue designation. No issues were added."
-                )
-            try:
-                number, text = parse_issue_number_text(match[1])
-            except ValueError as exc:
-                raise CatalogPreviewError("LOCG returned an unsupported issue number.") from exc
+            number, text = _designation(row)
             if text in seen:
                 raise CatalogPreviewError(
                     f"LOCG lists more than one primary issue #{text}. No issues were added."
                 )
-            issues.append(CatalogIssue(row.id, number, text))
+            issues.append(CatalogIssue(row.id, number, text, row.slug))
             seen.add(text)
         if not 1 <= len(issues) <= 10000:
             raise CatalogPreviewError("Select a series with 1 to 10,000 numbered issues.")
@@ -305,6 +397,8 @@ class _Catalog:
 class LocgReader(Protocol):
     """One grouped search or one query scoped to an explicitly identified parent."""
 
+    async def aclose(self) -> None: ...
+
     async def series(self, query: str) -> SeriesPage: ...
 
     async def standard_series(self, query: str) -> SeriesPage: ...
@@ -323,7 +417,8 @@ class LocgReader(Protocol):
 class LocgPausedError(RuntimeError):
     """A temporary local limit or provider pause, never a rejected identity."""
 
-    def __init__(self, seconds: float, *, hourly: bool = False):
+    def __init__(self, seconds: float, *, hourly: bool = False, status: int | None = None):
+        self.status = status
         self.seconds = seconds
         reason = " at the hourly request limit" if hourly else ""
         minutes = max(1, math.ceil(seconds / 60))
@@ -435,12 +530,22 @@ class _Entry:
 class LocgDiscovery:
     """One instance per configured reader. No credentials, markup or ownership in cache."""
 
-    def __init__(self, reader: LocgReader, *, clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        reader: LocgReader,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        store: "LocgStore | None" = None,
+    ):
+        self.store = store
         self._reader = reader
         self._clock = clock
         self._cache: OrderedDict[str, _Entry] = OrderedDict()
         self._catalogs: OrderedDict[int, _Catalog] = OrderedDict()
         self._lock = asyncio.Lock()
+
+    async def aclose(self) -> None:
+        await self._reader.aclose()
 
     def _current(self, key: str) -> _Entry | None:
         entry = self._cache.get(key)
@@ -500,7 +605,14 @@ class LocgDiscovery:
             if entry.counts is None and query:
                 entry.counts = {}
                 try:
-                    page = await self._reader.standard_series(query)
+                    cached = await self.store.search(query, standard=True) if self.store else None
+                    if cached:
+                        page, left = cached
+                        entry.expires = min(entry.expires, self._clock() + left)
+                    else:
+                        page = await self._reader.standard_series(query)
+                        if self.store:
+                            await self.store.save_search(query, page, standard=True)
                 except (OSError, ValueError, RuntimeError):
                     return self._counts(entry)
                 by_id = {hit.id: hit for hit in page.items}
@@ -607,11 +719,110 @@ class LocgDiscovery:
                 return None
             if hit.id not in catalog.details:
                 try:
-                    catalog.details[hit.id] = await self._reader.issue_details(parent.id, hit)
+                    last = (
+                        await self.store.detail(parent.id, number, expected_id)
+                        if self.store
+                        else None
+                    )
+                    if last and self.store:
+                        await self.store.hit()
+                        catalog.details[hit.id] = _Detail(*last)
+                    else:
+                        checked = datetime.now(UTC)
+                        detail = await self._reader.issue_details(parent.id, hit)
+                        catalog.details[hit.id] = _Detail(checked, detail)
+                        if self.store and detail:
+                            await self.store.save_detail(parent.id, hit, detail, checked)
                 except (OSError, ValueError, RuntimeError):
                     # A missing detail is not a failed match. Don't retry on every click.
-                    catalog.details[hit.id] = None
-            return catalog.details[hit.id]
+                    catalog.details[hit.id] = _Detail(datetime.now(UTC), None)
+            return catalog.details[hit.id].value
+
+    def cached_editor_issue(
+        self, parent: SeriesHit, number: str, external_id: str, binding: Hashable
+    ) -> tuple[datetime, IssueDetails] | None:
+        catalog = self._catalogs.get(parent.id)
+        if not catalog or self._clock() >= catalog.expires or catalog.failure:
+            return None
+        cached = catalog.details.get(int(external_id))
+        if (
+            not cached
+            or not cached.value
+            or (cached.binding is not None and cached.binding != binding)
+            or not catalog.exact_issue(external_id, number)
+        ):
+            return None
+        cached.binding = binding
+        return cached.checked, cached.value
+
+    async def editor_issue(
+        self,
+        parent: SeriesHit,
+        number: str,
+        external_id: str,
+        binding: Hashable,
+        *,
+        revalidate: bool = False,
+        cursor: str | None = None,
+        linked: Publication | None = None,
+    ) -> CheckedIssue | CatalogProgress | None:
+        """An explicit fetch may read one missing catalog page and one exact issue."""
+        async with self._lock:
+            catalog = self._catalogs.get(parent.id)
+            if catalog and self._clock() >= catalog.expires:
+                catalog = None
+            if cursor is not None and (
+                not catalog
+                or not catalog.more
+                or catalog.failure
+                or cursor != catalog.editor_cursor(external_id, number, binding)
+            ):
+                raise StaleCatalogCursorError(
+                    "The LOCG catalog or link changed. Fetch provider values again."
+                )
+            if not revalidate and (
+                cached := self.cached_editor_issue(parent, number, external_id, binding)
+            ):
+                return CheckedIssue(cached)
+            hit = (
+                catalog.exact_issue(external_id, number)
+                if catalog and not catalog.failure
+                else None
+            )
+            if not hit and catalog and int(external_id) in catalog.ids:
+                return None
+            if self.store and not revalidate:
+                # A concurrent tab may have completed this comparison while we waited.
+                same = await self.store.detail(parent.id, number, external_id, binding)
+                if same:
+                    await self.store.hit()
+                    return CheckedIssue(same)
+            if not hit and not cursor and not (catalog and catalog.failure):
+                if self.store:
+                    hit = await self.store.locator(parent, number, external_id, linked)
+                elif linked and str(linked.id) == external_id and linked.matches_issue(number):
+                    hit = linked
+            if not hit and catalog and catalog.failure:
+                raise CatalogPreviewError("Check the LOCG series link and try again later.")
+            if not hit and (not catalog or catalog.more):
+                await self._catalog_page(parent, len(catalog.pages) + 1 if catalog else 1)
+                catalog = self._catalogs[parent.id]
+                hit = catalog.exact_issue(external_id, number)
+            if not hit and catalog and catalog.more and int(external_id) not in catalog.ids:
+                return CatalogProgress(
+                    len(catalog.ids), catalog.editor_cursor(external_id, number, binding)
+                )
+            if not hit or not hit.slug:
+                return None
+            checked = self.store.now() if self.store else datetime.now(UTC)
+            detail = await self._reader.issue_details(parent.id, hit)
+            if not detail:
+                return None
+            if self.store:
+                await self.store.save_detail(parent.id, hit, detail, checked, binding)
+            if catalog and hit.id in catalog.ids:
+                catalog.details[hit.id] = _Detail(checked, detail, binding)
+            return CheckedIssue((checked, detail), hit.slug)
 
     async def _catalog_page(self, series: SeriesHit, page: int) -> CatalogPreview:
         series_id = series.id
@@ -631,9 +842,21 @@ class LocgDiscovery:
                 raise CatalogPreviewError("There are no more pages for this series.")
             if not current.failure:
                 try:
-                    chunk = await self._reader.catalog(series_id, len(current.ids))
+                    offset = len(current.ids)
+                    saved = (
+                        await self.store.page(series_id, offset, current.cache_generation)
+                        if self.store
+                        else None
+                    )
+                    if saved:
+                        chunk, current.cache_generation, left = saved
+                        current.expires = min(current.expires, self._clock() + left)
+                    else:
+                        chunk = await self._reader.catalog(series_id, offset)
                     current.append(chunk, series_id)
-                except LocgPausedError:
+                    if not saved and self.store:
+                        await self.store.save_page(chunk, current.cache_generation)
+                except (LocgPausedError, LocgDeniedError):
                     raise
                 except CatalogPreviewError as exc:
                     current.failure = str(exc)
@@ -670,14 +893,21 @@ class LocgDiscovery:
                 return Discovery(notice="Search again before choosing a series for LOCG editions.")
             if entry is None:
                 try:
-                    page = await self._reader.series(query)
-                except LocgPausedError as exc:
+                    cached = await self.store.search(query) if self.store else None
+                    if cached:
+                        page, left = cached
+                    else:
+                        page = await self._reader.series(query)
+                        left = 1800.0
+                        if self.store:
+                            await self.store.save_search(query, page)
+                except (LocgPausedError, CatalogPreviewError) as exc:
                     return Discovery(notice=str(exc))
                 except (OSError, ValueError, RuntimeError):
                     return Discovery(
                         notice="LOCG search is unavailable. Other sources are unaffected."
                     )
-                entry = _Entry(query, page, self._clock() + 1800)
+                entry = _Entry(query, page, self._clock() + left)
                 if len(self._cache) >= 32:
                     self._cache.popitem(last=False)
                 self._cache[key] = entry
@@ -686,14 +916,21 @@ class LocgDiscovery:
             target = selected if selected is not None else entry.target(year)
             if target is not None and target not in entry.editions and target not in entry.failed:
                 try:
-                    matches = await self._reader.publications("", target)
+                    saved = await self.store.editions(target) if self.store else None
+                    if saved:
+                        matches, ttl = saved
+                        entry.expires = min(entry.expires, self._clock() + ttl)
+                    else:
+                        matches = await self._reader.publications("", target)
                     if matches.series_id != target:
                         raise ValueError("LOCG returned a different parent")
                     known = {r.id for p in entry.editions.values() for r in p.items}
                     if any(row.id in known for row in matches.items):
                         raise ValueError("LOCG publication appears under different series")
                     entry.editions[target] = matches
-                except LocgPausedError as exc:
+                    if not saved and self.store:
+                        await self.store.save_editions(matches)
+                except (LocgPausedError, LocgDeniedError) as exc:
                     # Keep the series and its Show editions action; no automatic retry.
                     result = self._result(entry, selected)
                     return Discovery(result.groups, f"{result.notice} {exc}".strip())

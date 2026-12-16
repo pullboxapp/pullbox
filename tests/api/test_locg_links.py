@@ -133,6 +133,7 @@ async def test_review_both_links_without_enrichment(target, authenticated_client
             "74",
             "verified",
         )
+        assert link.resource_url == "https://leagueofcomicgeeks.com/comic/74/book-1a"
         event = (await session.scalars(select(IssueIdentityEvent))).one()
         assert json.loads(event.request_json)["actor_user_id"]
         local = await session.get(Issue, link.issue_id)

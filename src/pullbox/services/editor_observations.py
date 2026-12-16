@@ -157,15 +157,26 @@ async def remember(
             "also_from",
         },
     )
+    await store(session, table, link, detail.source.value, values, started)
+
+
+async def store(
+    session: AsyncSession,
+    table: type[IssueProviderObservation] | type[StoryArcProviderObservation],
+    link: Binding,
+    source: str,
+    values: dict[str, object],
+    started: datetime,
+) -> None:
     fields: dict[str, object] = {
         "identity_revision": link.revision,
         "values_json": values,
         "checked_at": started,
     }
-    if isinstance(detail, ProviderIssueRead):
+    if table is IssueProviderObservation:
         fields.update(parent_id=link.parent_id, parent_revision=link.parent_revision)
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
-    stmt = insert(table).values(identity_id=link.id, source=detail.source.value, **fields)
+    stmt = insert(table).values(identity_id=link.id, source=source, **fields)
     await session.execute(
         stmt.on_conflict_do_update(
             index_elements=[table.identity_id, table.source],

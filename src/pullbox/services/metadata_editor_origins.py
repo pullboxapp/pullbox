@@ -17,9 +17,10 @@ from pullbox.schemas.metadata_sources import (
     EditorSelection,
     EditorSource,
     FeaturedChoice,
+    LocgComparisonSource,
 )
 from pullbox.services.metadata_assembly import missing_metadata_value
-from pullbox.services.metadata_series_refresh_state import RefreshEntityState
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 type SeriesLinks = tuple[tuple[IdentityNamespace, str, int], ...]
@@ -100,8 +101,18 @@ def featured_choices(
     )
 
 
+def locg_links(state: SeriesRefreshState) -> SeriesLinks:
+    """Bind an issue choice to both verified link revisions, even after a same-ID relink."""
+    return tuple(
+        (ref.namespace, f"{role}:{ref.external_id}", revision)
+        for role, entity in (("series", state.series), ("issue", state.issues[0]))
+        for ref, _, revision in entity.claims
+        if ref.namespace == IdentityNamespace.LOCG and ref in entity.identities
+    )
+
+
 def sign_comparison(
-    row: ComparisonSource,
+    row: ComparisonSource | LocgComparisonSource,
     kind: MetadataEntityKind,
     local_id: int,
     external_id: str,
@@ -139,8 +150,14 @@ def verified_selection(
 ) -> EditorSource:
     source = selection.source
     external_id = parent_id = ""
-    if isinstance(source, MetadataSource):
-        namespace = source.identity_namespace
+    if source == "locg" and (kind != MetadataEntityKind.ISSUE or len(series_links) != 2):
+        raise ValueError("The LOCG link changed. Reopen the issue editor and choose again.")
+    if isinstance(source, MetadataSource) or source == "locg":
+        namespace = (
+            source.identity_namespace
+            if isinstance(source, MetadataSource)
+            else IdentityNamespace.LOCG
+        )
         external_id = next(
             (ref.external_id for ref in identities if ref.namespace == namespace), ""
         )
@@ -160,7 +177,7 @@ def verified_selection(
         parent_id,
         selection.resource_ids,
         rating_count=selection.rating_count,
-        series_links=series_links if isinstance(source, MetadataSource) else (),
+        series_links=series_links if isinstance(source, MetadataSource) or source == "locg" else (),
     )
     if not value or not hmac.compare_digest(expected, selection.proof):
         if kind == MetadataEntityKind.SERIES and isinstance(source, MetadataSource):
@@ -185,6 +202,8 @@ def retained_source(origin: FieldOrigin | None) -> EditorSource | None:
 def origin_label(origin: FieldOrigin) -> str | None:
     if origin.copied_from is not None:
         source = origin.copied_from
+        if source == "locg":
+            return "LOCG"
         return SOURCE_LABELS[source] if isinstance(source, MetadataSource) else source
     if origin.source is not None:
         return SOURCE_LABELS[origin.source]

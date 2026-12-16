@@ -70,6 +70,29 @@ def discovery(request: Request) -> LocgDiscovery:
     return reader
 
 
+class ResumeAccess(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    hold: str = Field(pattern=r"^[a-f0-9]{32}$")
+    confirmed: bool
+
+
+@router.post("/metadata/locg/resume")
+async def resume_access(
+    request: Request, body: ResumeAccess, _user: InteractiveOperatorUser
+) -> dict[str, bool]:
+    if not body.confirmed:
+        raise HTTPException(422, "Confirm access is restored before resuming LOCG.")
+    store = discovery(request).store
+    if not store:
+        raise HTTPException(409, "LOCG request history is unavailable.")
+    try:
+        if not await store.resume(body.hold):
+            raise HTTPException(409, "The LOCG pause changed. Reload Metadata settings.")
+    except CatalogPreviewError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {"resumed": True}
+
+
 @router.post("/series/{local_id}/metadata-links/locg/search")
 async def search(
     request: Request,
@@ -110,7 +133,7 @@ async def candidates(
         next_page = await reader.linked_catalog(parent, body.page)
         if next_page is not None:
             return dict(next_page=next_page, results=[])
-        candidate, _ = issue_result(reader, parent, issue.current)
+        candidate, _, _ = issue_result(reader, parent, issue.current)
         return dict(next_page=None, results=[candidate] if candidate else [])
     except LocgPausedError as exc:
         raise HTTPException(429, str(exc)) from exc
@@ -132,7 +155,11 @@ async def issue_details(
         number = issue_designation(issue.current)
         await session.rollback()
         details = await reader.linked_details(parent, number, body.external_id)
-        return details.model_dump(exclude_none=True) if details else {}
+        return (
+            details.model_dump(exclude_none=True, include={"price", "page_count", "release_date"})
+            if details
+            else {}
+        )
     except (CatalogPreviewError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
 

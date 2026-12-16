@@ -288,7 +288,16 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         active_key = await get_comicvine_api_key(session)
         ctx["has_comicvine_key"] = bool(active_key)
         ctx["obfuscated_key"] = obfuscate_api_key(active_key)
+        from pullbox.api.v1.locg_links import get_discovery
+        from pullbox.providers.metadata.locg import CatalogPreviewError
         from pullbox.services.metadata_source_status import source_status
+
+        discovery = get_discovery(request) if getattr(request, "scope", {}).get("app") else None
+        if discovery and discovery.store:
+            try:
+                ctx["locg_usage"] = await discovery.store.diagnostics()
+            except CatalogPreviewError as exc:
+                ctx["locg_error"] = str(exc)
 
         ctx["metadata_source_seed"] = [
             policy.model_dump(mode="json")

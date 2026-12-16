@@ -2,16 +2,19 @@
 
 import asyncio
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.featured_names import APPEARANCE_FIELDS, MAX_NAMES
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
 from pullbox.schemas.metadata_sources import (
     Comparison,
     ComparisonSource,
+    LocgComparisonSource,
     MetadataDomain,
     ProviderIssueRead,
     SourceCapability,
@@ -19,6 +22,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services import editor_observations as observations
+from pullbox.services import locg_issue_editor
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
 from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
@@ -29,6 +33,9 @@ from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.series_metadata_links import SOURCE_LABELS
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
 
 
 def _values(profile: ProviderIssueRead) -> dict[str, str]:
@@ -132,13 +139,41 @@ def _apply_choices(row: ComparisonSource, profile: ProviderIssueRead, issue_id: 
 
 
 async def compare_issue_sources(
-    session: AsyncSession, issue_id: int, *, remote: bool, gcd_api_enabled: bool
+    session: AsyncSession,
+    issue_id: int,
+    *,
+    remote: bool,
+    gcd_api_enabled: bool,
+    locg: LocgDiscovery | None = None,
+    locg_cursor: str | None = None,
+    locg_refresh: bool = False,
 ) -> Comparison:
     before = await issue_editor_state(session, issue_id)
     member = before.issues[0]
     links = {ref.namespace: ref.external_id for ref in member.identities}
     parents = {ref.namespace: ref.external_id for ref in before.series.identities}
     bindings = await observations.issue_bindings(session, issue_id, before.series.local_id)
+    experimental = await locg_issue_editor.prepare(session, locg, before, bindings)
+
+    async def recheck() -> None:
+        if before != await issue_editor_state(
+            session, issue_id
+        ) or bindings != await observations.issue_bindings(
+            session, issue_id, before.series.local_id
+        ):
+            raise ValueError("This issue changed. Reopen the editor before comparing.")
+
+    if locg_cursor is not None or locg_refresh:
+        if not remote or not experimental:
+            raise ValueError("The LOCG link is no longer available. Reopen the editor.")
+        await session.rollback()
+        page = await experimental.compare(
+            before, remote=True, cursor=locg_cursor, force=locg_refresh
+        )
+        await recheck()
+        await experimental.remember(session)
+        return Comparison(sources=[page], can_fetch=True)
+
     retained = await observations.retained(session, bindings, ProviderIssueRead)
     reader = MetadataSourceRegistry(
         await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled),
@@ -246,18 +281,21 @@ async def compare_issue_sources(
         )
         return row
 
-    rows = await asyncio.gather(
-        *(compare(source) for source in sources if not remote or source not in local)
-    )
-    if before != await issue_editor_state(
-        session, issue_id
-    ) or bindings != await observations.issue_bindings(session, issue_id, before.series.local_id):
-        raise ValueError("This issue changed. Reopen the editor before comparing.")
+    lookups: list[Awaitable[ComparisonSource | LocgComparisonSource]] = [
+        compare(source) for source in sources if not remote or source not in local
+    ]
+    if experimental:
+        lookups.append(experimental.compare(before, remote=remote))
+    rows = await asyncio.gather(*lookups)
+    await recheck()
     for profile in fetched:
         await observations.remember(session, bindings, profile, started)
+    if experimental:
+        await experimental.remember(session)
     return Comparison(
         sources=list(rows),
-        can_fetch=any(
+        can_fetch=experimental is not None
+        or any(
             source not in local and reader.source_availability(source, capability) is None
             for source in sources
         ),
