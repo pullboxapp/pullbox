@@ -26,7 +26,8 @@ if TYPE_CHECKING:
 
 SEARCH_ROW_LIMIT = 200
 CATALOG_ROW_LIMIT = 1000
-CATALOG_TTL = timedelta(minutes=30)
+CATALOG_TTL = timedelta(hours=24)
+MIN_INTERVAL = 30
 _PREVIEW_PAGE_SIZE = 200
 
 _Id = Annotated[int, Field(gt=0, lt=2**63)]
@@ -139,6 +140,20 @@ class PublicationPage(_Page[Publication]):
 
 class CatalogPreviewError(RuntimeError):
     """A safe explanation for an unavailable selection or continuation."""
+
+
+class CatalogPendingError(Exception):
+    """One live page finished. No partial selection may leave discovery."""
+
+    def __init__(self, parent_id: int, checked: int, total: int | None, next_page: int):
+        super().__init__("LOCG catalog in progress")
+        self.progress = {
+            "parent_id": str(parent_id),
+            "checked": checked,
+            "total": total,
+            "next_page": next_page,
+            "wait_seconds": MIN_INTERVAL,
+        }
 
 
 class LocgProxyError(CatalogPreviewError):
@@ -692,7 +707,9 @@ class LocgDiscovery:
         )
         return Discovery(groups, " ".join(notices), entry.generation if needs_counts else "")
 
-    async def catalog(self, query: str, series_id: int, page: int) -> CatalogPreview:
+    async def catalog(
+        self, query: str, series_id: int, page: int, *, stepwise: bool = False
+    ) -> CatalogPreview:
         """Read one requested page; only the server may advance the raw offset."""
         async with self._lock:
             entry = self._current(" ".join(query.split()).casefold())
@@ -703,23 +720,27 @@ class LocgDiscovery:
             )
             if series is None:
                 raise CatalogPreviewError("Search again before previewing this series.")
-            return await self._catalog_page(series, page)
+            return await self._catalog_page(series, page, stepwise=stepwise)
 
-    async def linked_catalog(self, parent: SeriesHit, page: int) -> int | None:
+    async def linked_catalog(
+        self, parent: SeriesHit, page: int, *, stepwise: bool = False
+    ) -> int | None:
         """Check one page, skipping all cached display pages for this verified parent."""
         async with self._lock:
-            await self._catalog_page(parent, page)
+            await self._catalog_page(parent, page, stepwise=stepwise)
             current = self._catalogs[parent.id]
             return len(current.pages) + 1 if current.more else None
 
-    async def _complete_catalog(self, parent: SeriesHit) -> _Catalog:
+    async def _complete_catalog(self, parent: SeriesHit, *, stepwise: bool) -> _Catalog:
         """Finish the selected parent's raw pages, not a keyword or issue-detail search."""
-        page: int | None = 1
-        while page is not None:
-            page = await self.linked_catalog(parent, page)
-            current = self._catalogs[parent.id]
-            if len(current.ids) > 100_000 or len(current.pages) > 1000:
-                raise CatalogPreviewError("LOCG catalog exceeds the series link limit.")
+        async with self._lock:
+            page = 1
+            while True:
+                await self._catalog_page(parent, page, stepwise=stepwise)
+                current = self._catalogs[parent.id]
+                if not current.more:
+                    break
+                page = len(current.pages) + 1
         if (
             current.failure
             or current.expires <= self._clock()
@@ -728,12 +749,16 @@ class LocgDiscovery:
             raise CatalogPreviewError("LOCG could not verify the complete issue list.")
         return current
 
-    async def refresh_catalog(self, parent: SeriesHit) -> CatalogSelection:
+    async def refresh_catalog(
+        self, parent: SeriesHit, *, stepwise: bool = False
+    ) -> CatalogSelection:
         """As with Add Series, ambiguous or unsupported primary issues block additions."""
-        return (await self._complete_catalog(parent)).selection(parent)
+        return (await self._complete_catalog(parent, stepwise=stepwise)).selection(parent)
 
-    async def linking_publications(self, parent: SeriesHit) -> dict[str, Publication]:
-        current = await self._complete_catalog(parent)
+    async def linking_publications(
+        self, parent: SeriesHit, *, stepwise: bool = False
+    ) -> dict[str, Publication]:
+        current = await self._complete_catalog(parent, stepwise=stepwise)
         # A duplicate designation cannot authorize either printing. Other unique
         # siblings can still be linked, unlike Add Series which needs every row.
         by_number: dict[str, Publication | None] = {}
@@ -896,7 +921,9 @@ class LocgDiscovery:
                 catalog.details[hit.id] = _Detail(checked, detail, binding)
             return CheckedIssue((checked, detail), hit.slug)
 
-    async def _catalog_page(self, series: SeriesHit, page: int) -> CatalogPreview:
+    async def _catalog_page(
+        self, series: SeriesHit, page: int, *, stepwise: bool = False
+    ) -> CatalogPreview:
         series_id = series.id
         current = self._catalogs.get(series_id)
         if current is None or self._clock() >= current.expires:
@@ -927,8 +954,14 @@ class LocgDiscovery:
                         await self._check_access_hold()
                         chunk = await self._reader.catalog(series_id, offset)
                     current.append(chunk, series_id)
+                    if len(current.ids) > 100_000 or len(current.pages) > 1000:
+                        raise CatalogPreviewError("LOCG catalog exceeds the series link limit.")
                     if not saved and self.store:
                         await self.store.save_page(chunk, current.cache_generation)
+                    if not saved and stepwise and current.more:
+                        raise CatalogPendingError(
+                            series_id, len(current.ids), current.total, len(current.pages) + 1
+                        )
                 except (LocgPausedError, LocgDeniedError, LocgProxyError):
                     raise
                 except CatalogPreviewError as exc:

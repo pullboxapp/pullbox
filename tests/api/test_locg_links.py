@@ -536,7 +536,7 @@ async def test_expired_catalog_cannot_fetch_details(target, authenticated_client
         assert (
             await post(client, issue, action="candidates", parent_id="42", page=page)
         ).status_code == 200
-    now = 1800
+    now = 86400
     assert (
         await post(client, issue, action="details", parent_id="42", external_id="74")
     ).status_code == 409

@@ -27,6 +27,7 @@ from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
 from pullbox.models.user import User
 from pullbox.providers.metadata.locg import (
+    CatalogPendingError,
     CatalogPreviewError,
     Discovery,
     LocgDiscovery,
@@ -1012,7 +1013,13 @@ async def preview_locg_issues(
                 },
                 headers=headers,
             )
-        preview = await reader.catalog(q, series_id, page)
+        preview = await reader.catalog(
+            q, series_id, page, stepwise=request.headers.get("X-Pullbox-Catalog-Steps") == "1"
+        )
+    except CatalogPendingError as pending:
+        return JSONResponse(
+            {"catalog_progress": pending.progress}, status_code=202, headers=headers
+        )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return JSONResponse(
             {"notice": str(exc)},

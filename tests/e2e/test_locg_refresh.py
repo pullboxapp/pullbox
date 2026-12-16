@@ -41,15 +41,28 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
 
     sid, iid = seeded_server.run_on_server(seed())
     reader = AsyncMock()
-    reader.catalog.return_value = CatalogPage(
-        series_id=42,
-        offset=0,
-        total=2,
-        items=(
-            Publication(id=51, title="Test Monthly #1", slug="test-monthly-1"),
-            Publication(id=52, title="Test Monthly #2", slug="test-monthly-2"),
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            total=3,
+            more=True,
+            items=(Publication(id=51, title="Test Monthly #1", slug="test-monthly-1"),),
         ),
-    )
+        CatalogPage(
+            series_id=42,
+            offset=1,
+            total=3,
+            more=True,
+            items=(Publication(id=52, title="Test Monthly #2", slug="test-monthly-2"),),
+        ),
+        CatalogPage(
+            series_id=42,
+            offset=2,
+            total=3,
+            items=(Publication(id=53, title="Test Monthly #2 variant", variant_of=52),),
+        ),
+    ]
     reader.series.return_value = SeriesPage(
         items=(SeriesHit(id=42, title="Test Monthly", year=2025, publisher="Test Press"),),
         total=1,
@@ -58,11 +71,21 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
     discovery = LocgDiscovery(reader)
     monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
     page = authed_page
+    page.clock.install()
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.goto(f"{seeded_server}/series/{sid}")
+    page.get_by_test_id("series-action-refresh").click()
+    card = page.get_by_test_id("series-metadata-links")
+    expect(card).to_contain_text("1 of 3 catalog entries")
+    page.clock.fast_forward(31_000)
+    expect(card).to_contain_text("2 of 3 catalog entries")
+    reader.series.assert_not_awaited()
+    card.get_by_role("button", name="Pause catalog").click()
+    page.clock.fast_forward(31_000)
+    assert reader.catalog.await_count == 2
     with page.expect_response(f"**/series/{sid}/refresh") as refreshed:
-        page.get_by_test_id("series-action-refresh").click()
+        card.get_by_role("button", name="Resume catalog").click()
     assert refreshed.value.ok, refreshed.value.text()
     assert refreshed.value.json()["issue_count"] == 2
     expect(page.get_by_text("Test Press", exact=True).first).to_be_visible()
@@ -79,5 +102,5 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
     )
     expect(summary).to_contain_text("LOCG")
     reader.issue_details.assert_awaited_once()
-    reader.catalog.assert_awaited_once()
+    assert [c.args for c in reader.catalog.await_args_list] == [(42, 0), (42, 1), (42, 2)]
     assert not errors

@@ -20776,7 +20776,7 @@ function seriesDetailPage(config) {
         });
     },
 
-    refreshMetadata: function () {
+    refreshMetadata: function (onCatalog) {
       var self = this;
       if (self.refreshing) return;
       self.refreshing = true;
@@ -20786,7 +20786,10 @@ function seriesDetailPage(config) {
       var failureMessage = "Failed to refresh metadata";
       fetch(cfg.refreshUrl, {
         method: "POST",
-        headers: { "X-CSRF-Token": self.csrfToken() },
+        headers: {
+          "X-CSRF-Token": self.csrfToken(),
+          ...(onCatalog ? { "X-Pullbox-Catalog-Steps": "1" } : {}),
+        },
       })
         .then(async function (response) {
           if (!response.ok) {
@@ -20797,6 +20800,12 @@ function seriesDetailPage(config) {
             throw new Error(failureMessage);
           }
           var body = await _readJsonBody(response);
+          if (response.status === 202 && body?.catalog_progress && onCatalog) {
+            self.refreshing = false;
+            onCatalog(body.catalog_progress);
+            return;
+          }
+          if (onCatalog) onCatalog(null, false);
           var notices = body && Array.isArray(body.notices) ? body.notices : [];
           var destination = new URL(self.currentDetailUrl(), window.location.origin);
           var sidecars = response.headers.get("X-Pullbox-Series-Json");
@@ -20820,6 +20829,7 @@ function seriesDetailPage(config) {
         .catch(function () {
           self.dispatchToast(failureMessage, "error");
           self.refreshing = false;
+          if (onCatalog) onCatalog(null, true);
         });
     },
 

@@ -17,6 +17,7 @@ from pullbox.models.metadata_identity import (
 from pullbox.providers.metadata.locg import CatalogPage, LocgPausedError, Publication
 from tests.api.test_locg_links import post, release, search, seed_releases
 from tests.api.test_locg_links import target as target
+from tests.api.test_metadata_sources_api import csrf
 
 pytest_plugins = ["conftest_security"]
 
@@ -38,6 +39,44 @@ async def prepare(db):
         session.add(sibling)
         await session.flush()
         return first.id, sibling.id
+
+
+async def test_series_link_pauses_and_resumes_after_restart_without_partial_matches(
+    target, authenticated_client, sec_db, sec_app
+):
+    from pullbox.providers.metadata.locg import LocgDiscovery
+    from pullbox.services.locg_cache import LocgStore
+
+    reader, series, _ = target
+    first, _ = await prepare(sec_db)
+    await seed_releases(sec_db, release())
+    client = authenticated_client
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=LocgStore(sec_db))
+    choice = await search(client, series)
+    result = await client.post(
+        series + "/locg/confirm",
+        json=choice,
+        headers={**csrf(client), "X-Pullbox-Catalog-Steps": "1"},
+    )
+    assert result.status_code == 200
+    progress = result.json()["catalog_progress"]
+    assert (progress["checked"], progress["total"], progress["parent_id"]) == (2, 3, "42")
+    reader.catalog.assert_awaited_once_with(42, 0)
+    async with sec_db() as db:
+        assert await db.scalar(select(SeriesExternalIdentity.external_id)) == "42"
+        assert await db.scalar(select(IssueExternalIdentity)) is None
+
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=LocgStore(sec_db))
+    wrong = await post(client, series, action="continue", parent_id="43")
+    assert wrong.status_code == 409
+    reader.catalog.assert_awaited_once()
+    result = await post(client, series, action="continue", parent_id="42")
+    assert result.status_code == 200
+    assert result.json()["issue_links"]["linked"] == 1
+    assert reader.catalog.await_args_list == [call(42, 0), call(42, 2)]
+    reader.issue_details.assert_not_awaited()
+    async with sec_db() as db:
+        assert await db.scalar(select(IssueExternalIdentity.issue_id)) == first
 
 
 async def test_series_confirm_checks_all_pages_once_and_links_only_exact_release(

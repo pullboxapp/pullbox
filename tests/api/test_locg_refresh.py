@@ -78,6 +78,29 @@ def pages(reader):
     ]
 
 
+async def test_refresh_resumes_catalog_before_refreshing_metadata(
+    book, authenticated_client, sec_db
+):
+    reader, sid, iid = book
+    pages(reader)
+    url = f"/api/v1/series/{sid}/refresh"
+    headers = {**csrf(authenticated_client), "X-Pullbox-Catalog-Steps": "1"}
+    result = await authenticated_client.post(url, headers=headers)
+    assert result.status_code == 202
+    progress = result.json()["catalog_progress"]
+    assert (progress["checked"], progress["total"], progress["parent_id"]) == (2, 4, "178012")
+    reader.catalog.assert_awaited_once_with(178012, 0)
+    reader.series.assert_not_awaited()
+    async with sec_db() as db:
+        assert (await db.get(Series, sid)).issue_count == 1
+        assert (await db.get(Issue, iid)).store_date is None
+    result = await authenticated_client.post(url, headers=headers)
+    assert result.status_code == 200 and result.json()["issue_count"] == 2
+    assert reader.catalog.await_args_list == [call(178012, 0), call(178012, 2)]
+    reader.series.assert_awaited_once()
+    reader.issue_details.assert_not_awaited()
+
+
 async def test_refresh_complete_catalog_is_idempotent_without_issue_requests(
     book, authenticated_client, sec_db
 ):

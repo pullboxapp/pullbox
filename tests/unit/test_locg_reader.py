@@ -62,6 +62,28 @@ async def test_card_covers_reject_foreign_paths_and_unrelated_editions(transport
     assert [item.cover_id for item in (await reader.publications("", 42)).items] == [3, None, None]
 
 
+async def test_locg_covers_load_one_at_a_time_without_losing_the_second(proxy, monkeypatch):
+    active = peak = calls = 0
+    buf = io.BytesIO()
+    Image.new("RGB", (100, 150)).save(buf, "JPEG")
+
+    async def cdn(request):
+        nonlocal active, peak, calls
+        active += 1
+        calls += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0)
+        active -= 1
+        return httpx.Response(
+            200, stream=httpx.ByteStream(buf.getvalue()), headers={"content-type": "image/jpeg"}
+        )
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(cdn))
+    reader = LocgPreviewReader()
+    assert all(await asyncio.gather(reader.thumbnail(1), reader.thumbnail(2), reader.thumbnail(1)))
+    assert (peak, calls) == (1, 2)
+
+
 async def test_locg_thumbnail_is_proxy_only_bounded_and_cached(proxy, monkeypatch):
     buf = io.BytesIO()
     Image.new("RGB", (170, 264)).save(buf, "JPEG")
@@ -247,7 +269,7 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
     get.side_effect = response(titles())
 
     async def switch(delay):
-        assert 7 < delay <= 7.5
+        assert 29 < delay <= 30
         get.side_effect = response(editions())
 
     wait.side_effect = switch
@@ -409,7 +431,7 @@ async def test_series_catalog_is_unfiltered_paced_and_not_a_search(monkeypatch, 
     await reader.series("Book Annual")
     get.side_effect = response(body)
     page = await reader.catalog(42, 75)
-    wait.assert_awaited_once_with(7.5)
+    wait.assert_awaited_once_with(30)
     assert page.offset == 75 and not page.more and page.total == 78
     assert page.items[-1].variant_of == 3
     params = dict(get.await_args.kwargs["params"])
@@ -748,7 +770,7 @@ async def test_rolling_limit_is_shared_across_queries_and_recovers(monkeypatch, 
     reader = LocgPreviewReader(clock=lambda: now)
     for i in range(60):
         await reader.series(f"Book {i}")
-        now += 10
+        now += 30
     now = 3599
     with pytest.raises(RuntimeError, match="hourly"):
         await reader.series("More")
@@ -788,14 +810,8 @@ async def test_cooldown_keeps_the_parent_and_allows_explicit_retry(
     assert get.await_count == 2
     now += 1
     get.side_effect = response(editions())
-    if delay < 1800:
-        retry = await source.search("Book", selected=42)
-        assert retry.groups[0].publications.total == 50
-    else:
-        expired = await source.search("Book", selected=42)
-        assert "Search again" in expired.notice and get.await_count == 2
-        get.side_effect = response(titles())
-        await reader.series("Book")
+    retry = await source.search("Book", selected=42)
+    assert retry.groups[0].publications.total == 50
     assert get.await_count == 3
 
 
@@ -893,7 +909,7 @@ async def test_detail_reuses_catalog_identity_and_pacing(transport, proxy, monke
     info = await reader.issue_details(42, row)
     assert (info.page_count, info.release_date, info.price) == (28, "2026-03-11", "$4.99")
     assert get.await_count == 2
-    assert 7 < wait.await_args.args[0] <= 7.5
+    assert 29 < wait.await_args.args[0] <= 30
     factory.assert_called_once()
     assert factory.call_args.kwargs["proxy_auth"] == proxy.auth
     assert not factory.call_args.kwargs["allow_redirects"]

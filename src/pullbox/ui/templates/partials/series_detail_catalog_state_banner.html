@@ -26,7 +26,7 @@
         data-testid="series-detail-catalog-refresh"
         class="btn-warning btn-sm mt-3 inline-flex items-center gap-2"
         :disabled="refreshing"
-        @click="refreshMetadata()"
+        @click="$dispatch('refresh-series-catalog')"
       >
         <svg x-show="refreshing" x-cloak class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>

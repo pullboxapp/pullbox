@@ -590,6 +590,7 @@ class TestSeriesDetailRouteContracts:
         assert "issue list and release metadata" in response.text
         if catalog_state in {"partial", "failed"}:
             assert 'data-testid="series-detail-catalog-refresh"' in response.text
+            assert "$dispatch('refresh-series-catalog')" in response.text
             assert "Refresh metadata" in response.text
         else:
             assert 'data-testid="series-detail-catalog-refresh"' not in response.text
@@ -597,12 +598,16 @@ class TestSeriesDetailRouteContracts:
         refresh_start = response.text.index('data-testid="series-action-refresh"')
         refresh_end = response.text.index("</button>", refresh_start)
         refresh_html = response.text[refresh_start:refresh_end]
+        assert '@refresh-series-catalog.window="$el.click()"' in refresh_html
         if catalog_state == "hydrating":
             assert "disabled" in refresh_html
             assert 'aria-disabled="true"' in refresh_html
             assert "Metadata syncing" in refresh_html
             assert "metadataSyncing: true" in response.text
-            assert ':disabled="refreshing || metadataSyncing"' in refresh_html
+            assert (
+                ':disabled="refreshing || metadataSyncing || !!catalogStep'
+                ' || continuingLinks || linking"' in refresh_html
+            )
             assert "metadataSyncing ? 'Metadata syncing...' : 'Refresh metadata'" in refresh_html
         else:
             assert 'aria-disabled="true"' not in refresh_html

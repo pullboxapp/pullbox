@@ -25,6 +25,7 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_budget import MIN_INTERVAL
 from pullbox.services.locg_issue_linking import catalog_request
 from pullbox.services.locg_refresh import eligible, supplement
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -60,7 +61,7 @@ class Catalog:
 
 
 async def read_catalog(
-    reader: LocgDiscovery | None, state: SeriesRefreshState, snapshot: MetadataSnapshot
+    reader: LocgDiscovery | None, state: SeriesRefreshState, *, stepwise: bool = False
 ) -> tuple[Catalog | None, str | None]:
     parent_id = linked_series(reader, state)
     if not reader or not parent_id:
@@ -78,7 +79,7 @@ async def read_catalog(
     try:
         parent = SeriesHit(id=int(parent_id), title=state.series.values.title or "LOCG")
         async with asyncio.timeout(75):
-            selection = await reader.refresh_catalog(parent)
+            selection = await reader.refresh_catalog(parent, stepwise=stepwise)
     except (CatalogPreviewError, LocgPausedError) as exc:
         return None, str(exc)
     except (OSError, RuntimeError, ValueError):
@@ -86,23 +87,32 @@ async def read_catalog(
     offered = {str(row.id): row.text for row in selection.issues}
     if any(offered.get(key) != number for key, number in linked.items()):
         return None, "LOCG: a verified issue is missing or renumbered. Review the issue links."
+    return Catalog(selection, None), None
+
+
+async def read_profile(
+    reader: LocgDiscovery, catalog: Catalog, snapshot: MetadataSnapshot
+) -> tuple[Catalog, str | None]:
     # A title search is not catalog evidence. Only request descriptive values
     # when there is a field that this lower-priority provider can supply.
     if not any(eligible(snapshot, key) for key in ("title", "publisher", "year_start")):
-        return Catalog(selection, None), None
+        return catalog, None
+    parent = catalog.selection.series
     try:
-        async with asyncio.timeout(20):
-            hit = await reader.editor_series(parent.title, parent_id, remote=True, revalidate=False)
+        async with asyncio.timeout(MIN_INTERVAL + 20):
+            hit = await reader.editor_series(
+                parent.title, str(parent.id), remote=True, revalidate=False
+            )
     except (CatalogPreviewError, LocgPausedError) as exc:
-        return Catalog(selection, None), str(exc)
+        return catalog, str(exc)
     except (OSError, RuntimeError, ValueError):
         hit = None
     if not hit or len(hit[1].title) > 500 or len(hit[1].publisher or "") > 255:
         return (
-            Catalog(selection, None),
+            catalog,
             "LOCG series details were unavailable. The catalog was verified separately.",
         )
-    return Catalog(selection, hit), None
+    return Catalog(catalog.selection, hit), None
 
 
 async def apply_catalog(

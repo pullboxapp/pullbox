@@ -43,17 +43,28 @@ def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
     reader.series.return_value = reader.standard_series.return_value = SeriesPage(
         items=(parent,), total=1
     )
-    reader.catalog.return_value = CatalogPage(
-        series_id=43,
-        offset=0,
-        total=2,
-        items=(
-            Publication(
-                id=71, title="Batman Beyond #1", slug="batman-beyond-1", store_date=date(2024, 1, 1)
+    reader.catalog.side_effect = [
+        CatalogPage(
+            series_id=43,
+            offset=0,
+            total=2,
+            more=True,
+            items=(
+                Publication(
+                    id=71,
+                    title="Batman Beyond #1",
+                    slug="batman-beyond-1",
+                    store_date=date(2024, 1, 1),
+                ),
             ),
-            Publication(id=72, title="Batman Beyond #2", slug="batman-beyond-2"),
         ),
-    )
+        CatalogPage(
+            series_id=43,
+            offset=1,
+            total=2,
+            items=(Publication(id=72, title="Batman Beyond #2", slug="batman-beyond-2"),),
+        ),
+    ]
     discovery = LocgDiscovery(reader)
     monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
     monkeypatch.setattr(series_routes, "locg_reader", lambda request, source: discovery)
@@ -72,6 +83,12 @@ def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
     dialog.get_by_role("button", name="Review Batman Beyond").click()
     reader.catalog.assert_not_awaited()
     dialog.get_by_role("button", name="Link this series").click()
+    expect(card).to_contain_text("1 of 2 catalog entries")
+    card.get_by_role("button", name="Pause catalog").click()
+    page.reload()
+    expect(card).to_contain_text("Catalog paused")
+    reader.catalog.assert_awaited_once_with(43, 0)
+    card.get_by_role("button", name="Resume catalog").click()
     expect(card).to_contain_text("Linked 1 existing issue.")
     card.get_by_role("button", name="Review unlinked issues (2)").click()
     expect(card.get_by_role("link", name="Issue #1", exact=True)).to_have_count(0)
@@ -79,7 +96,7 @@ def test_series_link_reports_matches_and_opens_unlinked_issue_without_details(
     picker = page.get_by_role("dialog", name="Link issue metadata provider", exact=True)
     expect(picker).to_be_visible()
     expect(picker.locator("#issue-link-source-trigger")).to_contain_text("LOCG")
-    reader.catalog.assert_awaited_once_with(43, 0)
+    assert [c.args for c in reader.catalog.await_args_list] == [(43, 0), (43, 1)]
     reader.issue_details.assert_not_awaited()
     assert not errors
 
@@ -107,14 +124,21 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
             series_id=42,
             offset=0,
             items=(Publication(id=2, title="Batman #2"),),
-            total=2,
+            total=3,
             more=True,
         ),
         CatalogPage(
             series_id=42,
             offset=1,
+            items=(Publication(id=3, title="Batman #3"),),
+            total=3,
+            more=True,
+        ),
+        CatalogPage(
+            series_id=42,
+            offset=2,
             items=(Publication(id=1, title="Batman #1", year=2016, slug="batman-1"),),
-            total=2,
+            total=3,
         ),
     ]
     discovery = LocgDiscovery(reader)
@@ -147,6 +171,9 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
         summary = "265 issues" if kind == "series" else "28 pages"
         if kind == "issue":
             page.evaluate("window._pb.config.dateFormat = 'YYYY-MM-DD'")
+            expect(dialog).to_contain_text("2 of 3 catalog entries")
+            dialog.get_by_role("button", name="Pause catalog").click()
+            dialog.get_by_role("button", name="Resume catalog").click()
             expect(dialog.get_by_test_id("issue-link-results")).to_contain_text(
                 "Loading details..."
             )
@@ -163,11 +190,13 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
         dialog.get_by_role("button", name="Link this " + kind, exact=True).click()
         expect(dialog).not_to_be_visible()
         expect(card).to_contain_text("LOCG " + kind + " linked")
+        if kind == "series":
+            reader.catalog.assert_awaited_once_with(42, 0)
         page.reload()
         expect(card).to_contain_text("LOCG " + external_id)
     reader.series.assert_awaited_once()
     reader.standard_series.assert_awaited_once()
     reader.issue_details.assert_awaited_once()
-    assert reader.catalog.await_count == 2
+    assert [c.args for c in reader.catalog.await_args_list] == [(42, 0), (42, 1), (42, 2)]
     reader.publications.assert_not_awaited()
     assert not errors

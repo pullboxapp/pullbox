@@ -125,6 +125,14 @@ standalone edition and records LOCG as its source. A year alone is not a date.
 This does not set Cover date or Publication date, use variant dates or request
 individual issue pages.
 
+LOCG uses one shared metadata request at a time, at least 30 seconds after
+the previous response, and a rolling limit of 60 attempts per hour. Cover
+thumbnails use a separate single download slot. Add Series, Link provider
+and series refresh can pause between catalog pages. Reuse cached pages of
+the same generation, and stop on errors or a provider hold. Only complete,
+validated catalogs can authorize an add, issue matching or a series update.
+Page progress counts raw entries, including variants, not library issues.
+
 When adding, linking or explicitly refreshing from Metron, accept its explicit
 Comic Vine and GCD IDs as verified links when ownership and prior review
 decisions permit. Issue IDs require a matching series ID from Metron for the
@@ -209,7 +217,7 @@ providers. A matching cached series can supply publisher and start year.
 An exact linked issue can supply its store date from the active catalog or
 summary, store date, catalog page count, creator credits, characters and universes from
 cached issue details that include those fields.
-Catalog and search evidence expires after 30 minutes; issue details after
+Catalog and search evidence expires after 24 hours; issue details after
 30 days. Retained addresses and old editor comparisons are not evidence.
 Preview and Apply never request LOCG pages, link records or write files.
 Apply rechecks the reviewed values before saving them to the library.

@@ -16,6 +16,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import (
+    MIN_INTERVAL as MIN_INTERVAL,
+)
+from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     LocgDeniedError,
     LocgPausedError,
@@ -29,7 +32,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 HOURLY_LIMIT = 60
-MIN_INTERVAL = 7.5
 _LEDGER = "locg-budget-v1"
 type Operation = Literal["Search", "Catalog", "Issue details", "Editions", "Issue counts"]
 

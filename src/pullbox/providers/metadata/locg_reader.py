@@ -630,6 +630,7 @@ class LocgPreviewReader:
         self._next = 0.0
         self._lock = asyncio.Lock()
         self._covers = ThumbnailCache()
+        self._cover_lock = asyncio.Lock()
         self._covers_paused_until = 0.0
 
     async def aclose(self) -> None:
@@ -643,6 +644,10 @@ class LocgPreviewReader:
         """Read only static cover assets, never an issue detail page or a supplied URL."""
 
         async def load() -> bytes | None:
+            async with self._cover_lock:
+                return await download()
+
+        async def download() -> bytes | None:
             if self._stopped or self._clock() < max(self._paused_until, self._covers_paused_until):
                 return None
             try:

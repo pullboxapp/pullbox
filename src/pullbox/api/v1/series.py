@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import case, func, inspect, select, update
 from sqlalchemy.orm import contains_eager
 
@@ -19,6 +20,7 @@ from pullbox.core.metadata_identity_state import IdentityReviewRequiredError
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus
+from pullbox.providers.metadata.locg import CatalogPendingError
 from pullbox.schemas.issue import IssueListResponse
 from pullbox.schemas.metadata_sources import SourceOutcome, SourceStatus
 from pullbox.schemas.pagination import PaginatedResponse
@@ -676,7 +678,7 @@ async def refresh_series(
     response: Response,
     _user: AuthenticatedUser,
     session: DbSession,
-) -> SeriesRefreshResponse:
+) -> SeriesRefreshResponse | JSONResponse:
     """Refresh metadata and the issue catalog from configured, verified sources."""
     from pullbox.api.v1 import locg_links
     from pullbox.services.metadata_series_refresh import (
@@ -701,13 +703,20 @@ async def refresh_series(
     queued = False
     locg = locg_links.get_discovery(request) if interactive and "app" in request.scope else None
     try:
-        async with source_series_refresh_transaction(session, series_id, locg=locg) as notices:
+        async with source_series_refresh_transaction(
+            session,
+            series_id,
+            locg=locg,
+            stepwise=bool(locg and request.headers.get("X-Pullbox-Catalog-Steps") == "1"),
+        ) as notices:
             record = await _load_series_response(session, series_id)
             refreshed = SeriesRefreshResponse(**record.model_dump(), notices=notices)
             if before is not None and (after := await before_sync(session, series_id)) is not None:
                 queued = await queue_series_sync(
                     session, _get_manager(), username, before, after, check_existing=True
                 )
+    except CatalogPendingError as pending:
+        return JSONResponse({"catalog_progress": pending.progress}, status_code=202)
     except SeriesRefreshError as exc:
         detail = " ".join((str(exc), *exc.notices))
         raise HTTPException(status_code=409, detail=detail) from exc

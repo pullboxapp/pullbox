@@ -7,7 +7,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.core.exceptions import ValidationError
-from pullbox.providers.metadata.locg import CatalogPreviewError, LocgDiscovery, LocgPausedError
+from pullbox.providers.metadata.locg import (
+    CatalogPendingError,
+    CatalogPreviewError,
+    LocgDiscovery,
+    LocgPausedError,
+    SeriesHit,
+)
 from pullbox.services.locg_issue_linking import check_series_issues
 from pullbox.services.locg_links import (
     LinkChoice,
@@ -32,9 +38,12 @@ class Search(BaseModel):
     offset: int = Field(default=0, ge=0, le=10000)
 
 
-class Browse(BaseModel):
+class LinkedSeries(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     parent_id: ProviderId
+
+
+class Browse(LinkedSeries):
     page: int = Field(default=1, ge=1, le=10000)
 
 
@@ -145,11 +154,15 @@ async def candidates(
                 await reader.store.hit()
                 return dict(next_page=None, results=[cached[0]])
         await session.rollback()
-        next_page = await reader.linked_catalog(parent, body.page)
+        next_page = await reader.linked_catalog(
+            parent, body.page, stepwise=request.headers.get("X-Pullbox-Catalog-Steps") == "1"
+        )
         if next_page is not None:
             return dict(next_page=next_page, results=[])
         candidate, _, _ = issue_result(reader, parent, issue.current)
         return dict(next_page=None, results=[candidate] if candidate else [])
+    except CatalogPendingError as pending:
+        return {"catalog_progress": pending.progress}
     except LocgPausedError as exc:
         raise HTTPException(429, str(exc)) from exc
     except (CatalogPreviewError, ValidationError) as exc:
@@ -214,5 +227,40 @@ async def confirm(
         raise HTTPException(409, str(exc)) from exc
     result: dict[str, object] = {"source": "locg", "external_id": body.external_id}
     if parent:
-        result.update(await check_series_issues(session, reader, local_id, parent))
+        result.update(
+            await check_series_issues(
+                session,
+                reader,
+                local_id,
+                parent,
+                stepwise=request.headers.get("X-Pullbox-Catalog-Steps") == "1",
+            )
+        )
     return result
+
+
+@router.post("/series/{local_id}/metadata-links/locg/continue")
+async def continue_issue_links(
+    request: Request,
+    local_id: LocalId,
+    body: LinkedSeries,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+) -> dict[str, object]:
+    """Recheck current ownership and eligibility before resuming a confirmed series."""
+    from pullbox.models import Series
+
+    reader = discovery(request)
+    series = await session.get(Series, local_id)
+    if series is None or int(body.parent_id) >= 2**63:
+        raise HTTPException(409, "Check the linked LOCG series before continuing.")
+    parent = SeriesHit(id=int(body.parent_id), title=series.title)
+    try:
+        result = await check_series_issues(
+            session, reader, local_id, parent, stepwise=True, resuming=True
+        )
+    except LocgPausedError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except CatalogPreviewError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"source": "locg", "external_id": body.parent_id, **result}

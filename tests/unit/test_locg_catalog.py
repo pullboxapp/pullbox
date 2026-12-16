@@ -116,7 +116,7 @@ async def test_url_cannot_probe_a_different_or_expired_selection_or_skip_pages()
             await source.catalog(query, key, page)
     reader.catalog.assert_not_awaited()
     await source.catalog("Book annual", 42, 1)
-    now += 1801
+    now += 86401
     with pytest.raises(CatalogPreviewError, match="Search again"):
         await source.catalog("Book annual", 42, 2)
     reader.catalog.assert_awaited_once()

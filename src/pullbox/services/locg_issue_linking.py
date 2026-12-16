@@ -36,6 +36,7 @@ from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.series import IssueCatalogState
 from pullbox.providers.metadata.locg import (
+    CatalogPendingError,
     CatalogPreviewError,
     LocgDiscovery,
     LocgPausedError,
@@ -217,7 +218,13 @@ async def _apply(
 
 
 async def check_series_issues(
-    db: AsyncSession, reader: LocgDiscovery, series_id: int, parent: SeriesHit
+    db: AsyncSession,
+    reader: LocgDiscovery,
+    series_id: int,
+    parent: SeriesHit,
+    *,
+    stepwise: bool = False,
+    resuming: bool = False,
 ) -> dict[str, object]:
     """The series is already committed. An unavailable check must never undo that choice."""
     try:
@@ -234,7 +241,7 @@ async def check_series_issues(
             for m in pending
         ):
             async with asyncio.timeout(75):
-                catalog = await reader.linking_publications(parent)
+                catalog = await reader.linking_publications(parent, stepwise=stepwise)
             async with metadata_write_scope(db):
                 if before != await _library(db, series_id, parent, lock=True):
                     raise CatalogPreviewError("The library changed during the check.")
@@ -249,6 +256,8 @@ async def check_series_issues(
             "issue_links": summary.model_dump(),
             "review_issues": [{"id": m.id, "number": m.number} for m in review],
         }
+    except CatalogPendingError as pending_page:
+        return {"catalog_progress": pending_page.progress}
     except (
         CatalogPreviewError,
         LocgPausedError,
@@ -258,6 +267,8 @@ async def check_series_issues(
         SQLAlchemyError,
     ) as exc:
         await db.rollback()
+        if resuming and isinstance(exc, (CatalogPreviewError, LocgPausedError)):
+            raise
         logger.warning(
             "locg_series_issue_check_unavailable", series_id=series_id, reason=type(exc).__name__
         )

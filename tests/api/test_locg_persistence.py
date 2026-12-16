@@ -465,7 +465,7 @@ async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatc
 
     async def advance(seconds):
         nonlocal now
-        assert 7.49 <= seconds <= 7.51
+        assert 29.99 <= seconds <= 30.01
         now += timedelta(seconds=seconds)
 
     monkeypatch.setattr(asyncio, "sleep", advance)
@@ -478,7 +478,7 @@ async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatc
     start = now
     for _ in range(60):
         await reader().series("Book")
-    assert now - start == timedelta(seconds=59 * 7.5)
+    assert now - start == timedelta(seconds=59 * 30)
     with pytest.raises(LocgPausedError, match="hourly"):
         await reader().series("Book")
     assert get.await_count == 60
@@ -542,6 +542,8 @@ async def test_manual_resume_is_bound_to_current_hold_and_preserves_quota(
     assert (await acknowledge(state.hold, True)).status_code == 409
     get.assert_awaited_once()
     assert (await store.diagnostics()).used == 1
+    assert (await store.diagnostics()).next_available == now + timedelta(seconds=20)
+    now += timedelta(seconds=20)
     get.side_effect = response(titles())
     await reader.series("Book")
     after = await store.diagnostics()
@@ -582,13 +584,20 @@ async def test_search_counts_and_editions_survive_restart_without_storing_query(
         assert result.groups[0].series.cover_id == 45
         assert result.groups[0].publications.items[0].cover_id == 24
         assert await source.series_counts(result.count_ticket) == {12: 17}
-        now += timedelta(minutes=20)
+        now += timedelta(seconds=86399 if query == "Example" else 1)
     reader.series.assert_awaited_once()
     reader.standard_series.assert_awaited_once()
     reader.publications.assert_awaited_once()
     assert not (await start().search("Example", cached_only=True)).groups
-    await start().search("Example")
-    assert reader.series.await_count == 2
+    fresh = start()
+    result = await fresh.search("Example")
+    assert await fresh.series_counts(result.count_ticket) == {12: 17}
+    assert (
+        reader.series.await_count
+        == reader.standard_series.await_count
+        == reader.publications.await_count
+        == 2
+    )
     async with sec_db() as db:
         rows = (await db.scalars(select(Entry).where(Entry.provider_name == "locg"))).all()
         assert rows and all(
@@ -648,11 +657,11 @@ async def test_catalog_reuse_does_not_extend_the_original_window(linked, sec_db)
 
     parent = SeriesHit(id=178012, title="Absolute Batman")
     await restart().linked_catalog(parent, 1)
-    seconds = 1799
+    seconds = 86399
     second = restart()
     await second.linked_catalog(parent, 1)
     reader.catalog.assert_awaited_once()
-    seconds = 1801
+    seconds = 86400
     await second.linked_catalog(parent, 1)
     assert reader.catalog.await_count == 2
 

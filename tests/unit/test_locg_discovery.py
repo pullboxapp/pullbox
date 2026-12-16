@@ -61,7 +61,7 @@ async def test_counts_drop_issue_filter_and_match_standard_series_by_id_not_posi
     cached = await discovery.search(query, cached_only=True)
     assert [g.series.issue_count for g in cached.groups] == [265, 23, None]
     reader.catalog.assert_not_awaited()
-    now = 1800
+    now = 86400
     assert await discovery.series_counts(result.count_ticket) == {}
     assert await discovery.thumbnail(123) is None
     reader.thumbnail.assert_awaited_once_with(123)
@@ -116,7 +116,7 @@ async def test_cache_is_shared_among_tabs_until_expiry_then_rechecks_group_first
     reader.series.assert_awaited_once_with("Example series")
     reader.publications.assert_awaited_once_with("", 33)
     assert first.groups[0].publications.items[0].format_label == "Annual"
-    now += 1799
+    now += 86399
     assert await source.search("Example series", cached_only=True) == first
     now += 1
     assert not (await source.search("Example series", cached_only=True)).groups

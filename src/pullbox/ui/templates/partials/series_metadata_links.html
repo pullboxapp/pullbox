@@ -12,12 +12,13 @@
       </div>
     {% else %}
       {% include "partials/series_metadata_editor.html" %}
-      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable">Link provider</button>
+      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable || !!catalogStep || continuingLinks || refreshing">Link provider</button>
       <button
     data-testid="series-action-refresh"
-    @click="refreshMetadata()"
-    :disabled="refreshing || metadataSyncing"
-    :aria-disabled="metadataSyncing ? 'true' : 'false'"
+    @refresh-series-catalog.window="$el.click()"
+    @click="startSeriesRefresh()"
+    :disabled="refreshing || metadataSyncing || !!catalogStep || continuingLinks || linking"
+    :aria-disabled="refreshing || metadataSyncing || catalogStep || continuingLinks || linking ? 'true' : 'false'"
     :title="metadataSyncing ? 'Initial metadata sync is in progress' : ''"
     {% if metadata_syncing %}disabled aria-disabled="true" title="Initial metadata sync is in progress"{% endif %}
     type="button" class="btn-primary btn-sm"
@@ -51,6 +52,8 @@
     <button type="button" class="btn-ghost btn-sm" @click="$dispatch('review-series-sidecar')">Review series.json folders</button>
   </div>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
+  {% with dismiss_catalog=true %}{% include "partials/locg_catalog_progress.html" %}{% endwith %}
+  <p x-show="continuingLinks" x-cloak class="text-sm text-pb-text-sec" role="status">Checking the next LOCG catalog page...</p>
   <div x-cloak x-show="locgReview.length" class="space-y-2">
     <button type="button" class="btn-ghost btn-sm" :aria-expanded="locgReviewOpen"
             aria-controls="locg-review-issues" @click="locgReviewOpen = !locgReviewOpen">

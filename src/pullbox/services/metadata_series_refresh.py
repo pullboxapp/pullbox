@@ -157,7 +157,11 @@ def _previous_sources(state: SeriesRefreshState) -> frozenset[MetadataSource]:
 
 @asynccontextmanager
 async def source_series_refresh_transaction(
-    session: AsyncSession, series_id: int, *, locg: LocgDiscovery | None = None
+    session: AsyncSession,
+    series_id: int,
+    *,
+    locg: LocgDiscovery | None = None,
+    stepwise: bool = False,
 ) -> AsyncIterator[tuple[str, ...]]:
     """Serialize the response before commit, then refresh artwork outside the write."""
     if session.new or session.dirty or session.deleted:
@@ -165,7 +169,12 @@ async def source_series_refresh_transaction(
     covers = await resolve_covers_dir(session)
     try:
         result = await refresh_series_catalog_from_sources(
-            session, series_id, defer_unverified=True, link_metron_ids=True, locg=locg
+            session,
+            series_id,
+            defer_unverified=True,
+            link_metron_ids=True,
+            locg=locg,
+            stepwise=stepwise,
         )
         cover_url = result.series.cover_url
         yield result.notices
@@ -236,6 +245,7 @@ async def refresh_series_catalog_from_sources(
     defer_unverified: bool = False,
     link_metron_ids: bool = False,
     locg: LocgDiscovery | None = None,
+    stepwise: bool = False,
 ) -> SeriesCatalogRefresh:
     """Release only a clean read transaction; leave the atomic write to the caller.
 
@@ -276,6 +286,13 @@ async def refresh_series_catalog_from_sources(
                 concurrency=registry.concurrency,
             )
         await session.rollback()
+        # Return a catalog checkpoint before contacting other providers. Each
+        # continuation re-reads the library and only the final step can write.
+        prepared = (
+            await locg_catalog_refresh.read_catalog(locg, before, stepwise=True)
+            if stepwise and locg
+            else None
+        )
         now = datetime.now(UTC)
         async with asyncio.timeout(120) as budget:
             fetched = await fetch_metadata_snapshot(
@@ -327,13 +344,17 @@ async def refresh_series_catalog_from_sources(
         )
         # Optional lookups may spend only the remaining interactive fetch budget.
         # A timeout here must not discard a complete primary catalog.
+        supplemental, notice = prepared or (None, None)
         try:
             async with asyncio.timeout_at(budget.when()):
-                supplemental, notice = await locg_catalog_refresh.read_catalog(
-                    locg, before, snapshot
-                )
+                if prepared is None:
+                    supplemental, notice = await locg_catalog_refresh.read_catalog(locg, before)
+                if supplemental and locg:
+                    supplemental, notice = await locg_catalog_refresh.read_profile(
+                        locg, supplemental, snapshot
+                    )
         except TimeoutError:
-            supplemental, notice = None, "LOCG catalog check timed out. Try again later."
+            notice = "LOCG metadata check timed out. Try again later."
         if unavailable and not supplemental:
             if notice:
                 raise SeriesRefreshError(

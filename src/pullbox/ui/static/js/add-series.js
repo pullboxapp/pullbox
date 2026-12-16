@@ -149,6 +149,7 @@ function pendingLocalMatches(formId, localPath) {
 
 function addSeries(config = {}) {
   return {
+    ...locgCatalogControls(),
     showModal: false,
     adding: false,
     previewLoading: false,
@@ -219,10 +220,16 @@ function addSeries(config = {}) {
           ? 'Checking edition...' : 'Loading issue catalog, page ' + page + '...';
         const response = await fetch('/htmx/series/locg-issues?' + params, {
           signal, cache: 'no-store', redirect: 'error', mode: 'same-origin',
+          headers: { 'X-Pullbox-Catalog-Steps': '1' },
         });
         const data = await response.json();
         if (sequence !== this.previewSequence || this.disposed || !this.showModal) return;
         if (!response.ok) throw new Error(data.notice || 'Could not verify LOCG results. Search again.');
+        if (data.catalog_progress) {
+          if (!await this.waitForCatalog(data.catalog_progress) || signal.aborted) return;
+          page = data.catalog_progress.next_page - 1;
+          continue;
+        }
         if (data.has_next && data.page === page && !selection.publication_id) continue;
         if (!data.add || data.title !== this.selectedTitle || data.add.root_id !== Number(this.libraryRootId)) {
           throw new Error(data.notice || 'The result or library destination changed. Search again.');
@@ -266,6 +273,7 @@ function addSeries(config = {}) {
 
     destroy() {
       this.disposed = true;
+      this.endCatalogWait();
       this.coverQueue = [];
       this.previewSequence++;
       this.previewController?.abort();
@@ -274,6 +282,7 @@ function addSeries(config = {}) {
     closeModal() {
       if (!this.showModal || this.adding) return;
       const refreshAfterReview = !!this.sidecarReviewId;
+      this.endCatalogWait();
       this.showModal = false;
       this.locg = null;
       this.existingReleaseSeriesId = null;

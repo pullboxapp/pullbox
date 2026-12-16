@@ -1,6 +1,106 @@
 /* Explicit provider linking; searches and previews never add a library series. */
+// Wait between successful pages in the UI, not inside a long-lived HTTP request.
+// The server enforces the shared budget again even after an immediate Resume.
+function locgCatalogControls() {
+  let timer, finish;
+  return {
+    catalogStep: null, catalogPaused: false, catalogSeconds: 0,
+    catalogSummary() {
+      const page = this.catalogStep;
+      if (!page) return "";
+      const count = page.total ? page.checked + " of " + page.total : page.checked;
+      return "LOCG: " + count + " catalog entries checked, including variants.";
+    },
+    endCatalogWait(proceed = false) {
+      clearInterval(timer);
+      this.catalogStep = null;
+      this.catalogPaused = false;
+      if (finish) finish(proceed);
+      finish = null;
+    },
+    toggleCatalog() {
+      if (this.catalogPaused) this.endCatalogWait(true);
+      else {
+        clearInterval(timer);
+        this.catalogPaused = true;
+      }
+    },
+    waitForCatalog(page, paused = false) {
+      this.endCatalogWait();
+      this.catalogStep = page;
+      this.catalogPaused = paused;
+      this.catalogSeconds = page.wait_seconds;
+      return new Promise(resolve => {
+        finish = resolve;
+        if (paused) return;
+        const due = Date.now() + page.wait_seconds * 1000;
+        timer = setInterval(() => {
+          this.catalogSeconds = Math.max(0, Math.ceil((due - Date.now()) / 1000));
+          if (!this.catalogSeconds) this.endCatalogWait(true);
+        }, 1000);
+      });
+    },
+  };
+}
+
 function seriesMetadataLinks(seriesId) {
-  return metadataEntityLinks("series", seriesId);
+  const key = "pullbox.locg.catalog." + seriesId;
+  return {
+    ...metadataEntityLinks("series", seriesId),
+    continuingLinks: false,
+    saveCatalogStep(value) {
+      // Store only the UI's intent. Offsets and ownership come from the server.
+      try {
+        if (value) sessionStorage.setItem(key, JSON.stringify(value));
+        else sessionStorage.removeItem(key);
+      } catch { /* Private browsing may disable storage. */ }
+    },
+    restoreCatalogStep() {
+      let saved;
+      try { saved = JSON.parse(sessionStorage.getItem(key)); } catch { return; }
+      if (!saved || this.catalogStep || this.refreshing || this.continuingLinks) return;
+      if (!this.identities.some(i => i.namespace === "locg" && i.external_id === saved.page?.parent_id)) {
+        this.saveCatalogStep(null);
+        return;
+      }
+      void this.nextCatalogStep(saved.page, saved.link, true);
+    },
+    async nextCatalogStep(page, link, paused = false) {
+      this.saveCatalogStep({ page, link });
+      if (!await this.waitForCatalog(page, paused) || this.disposed) return;
+      if (!link) return this.startSeriesRefresh(page);
+      this.continuingLinks = true;
+      this.error = "";
+      try {
+        const result = await this.request("/api/v1/series/" + seriesId + "/metadata-links/locg/continue", {
+          parent_id: page.parent_id,
+        });
+        if (this.disposed) return;
+        if (result.catalog_progress) {
+          void this.nextCatalogStep(result.catalog_progress, true);
+        } else {
+          this.saveCatalogStep(null);
+          this.locgReview = result.review_issues || [];
+          this.locgReviewStart = 0;
+          this.locgReviewOpen = false;
+          this.message = this.linkOutcome(result);
+        }
+      } catch (error) {
+        if (!this.disposed) {
+          this.error = error.message;
+          void this.nextCatalogStep(page, true, true);
+        }
+      } finally { this.continuingLinks = false; }
+    },
+    startSeriesRefresh(previous = null) {
+      this.refreshMetadata((page, failed) => {
+        if (this.disposed) return;
+        if (page) void this.nextCatalogStep(page, false);
+        else if (failed && previous) void this.nextCatalogStep(previous, false, true);
+        else this.saveCatalogStep(null);
+      });
+    },
+  };
 }
 
 function interventionSeriesLink(seriesId, eligibleSources, editionQuery) {
@@ -110,6 +210,7 @@ function metadataEntityLinks(kind, localId) {
   var issueMode = kind === "issues";
   var endpoint = "/api/v1/" + kind + "/" + localId + "/metadata-links";
   return {
+    ...locgCatalogControls(),
     open: false, loading: true, linksUnavailable: false, readGeneration: 0,
     busy: false, error: "", message: "", trigger: null, retryTarget: null,
     current: {}, identities: [], sources: [], source: "", query: "",
@@ -123,6 +224,7 @@ function metadataEntityLinks(kind, localId) {
       if (this.disposed || this.linksUnavailable || this.loading || this.open ||
           location.pathname !== "/" + kind + "/" + localId) return;
       const review = /^#link-provider=(comicvine_local|gcd_local|locg)$/.exec(location.hash);
+      if (!issueMode && !review) this.restoreCatalogStep();
       if (!review) return;
       history.replaceState(history.state, "", location.pathname + location.search);
       if (!this.sources.some(item => item.source === review[1])) {
@@ -133,10 +235,13 @@ function metadataEntityLinks(kind, localId) {
       this.source = review[1];
       this.openLink();
     },
-    destroy: function () { this.disposed = true; this.generation += 1; },
+    destroy: function () { this.disposed = true; this.generation += 1; this.endCatalogWait(); },
     request: async function (url, body) {
       var response = await fetch(url, body === undefined ? { cache: "no-store" } : {
-        method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody() },
+        method: "POST", headers: {
+          "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody(),
+          ...(url.includes("/locg/") ? { "X-Pullbox-Catalog-Steps": "1" } : {}),
+        },
         body: JSON.stringify(body),
       });
       var data = await response.json();
@@ -251,6 +356,7 @@ function metadataEntityLinks(kind, localId) {
       }));
     },
     resetSearch: function () {
+      if (issueMode) this.endCatalogWait();
       this.clearLocgHints();
       this.generation += 1;
       this.busy = false;
@@ -318,6 +424,11 @@ function metadataEntityLinks(kind, localId) {
         while (!this.disposed && generation === this.generation) {
           const data = await this.request(endpoint + "/locg/candidates", { parent_id, page: this.locgPage });
           if (this.disposed || generation !== this.generation) return;
+          if (data.catalog_progress) {
+            if (!await this.waitForCatalog(data.catalog_progress)) return;
+            this.locgPage = data.catalog_progress.next_page;
+            continue;
+          }
           if (!data.next_page) {
             this.results = data.results;
             this.searched = true;
@@ -411,6 +522,7 @@ function metadataEntityLinks(kind, localId) {
     linkOutcome: function (result) {
       const locg = result.source === "locg";
       if (locg && issueMode) return "LOCG issue linked. No metadata or files changed.";
+      if (result.catalog_progress) return "LOCG series linked. Checking existing issues.";
       const message = [locg ? "LOCG series linked." : "Provider linked."];
       const issues = result.issue_links;
       if (issues?.unavailable) {
@@ -464,6 +576,7 @@ function metadataEntityLinks(kind, localId) {
         this.message = this.linkOutcome(result);
         this.clearLocgHints();
         this.closeLink();
+        if (result.catalog_progress) void this.nextCatalogStep(result.catalog_progress, true);
         if (!issueMode && result.filled_fields) {
           window.dispatchEvent(new CustomEvent("series-link-enriched", { detail: localId }));
         }

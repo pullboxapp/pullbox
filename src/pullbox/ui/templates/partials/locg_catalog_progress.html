@@ -1,0 +1,13 @@
+<div x-cloak x-show="catalogStep" class="flex flex-wrap items-center gap-2 text-sm text-pb-text-sec">
+  <span role="status">
+    <span x-text="catalogSummary()"></span>
+    <span x-show="catalogPaused">Catalog paused.</span>
+  </span>
+  <span x-show="!catalogPaused" x-text="'Next page in ' + catalogSeconds + 's.'"></span>
+  <button type="button" class="btn-ghost btn-sm" @click="toggleCatalog()"
+          x-text="catalogPaused ? 'Resume catalog' : 'Pause catalog'"></button>
+  {% if dismiss_catalog|default(false) %}
+  <button type="button" class="btn-ghost btn-sm" x-show="catalogPaused"
+          @click="endCatalogWait(); saveCatalogStep(null); message = ''; error = ''">Dismiss</button>
+  {% endif %}
+</div>

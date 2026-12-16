@@ -23,7 +23,7 @@
           <a href="/settings?tab=general#metadata-proxy" class="btn-ghost">Configure proxy</a>
         </div>
       {% endcall %}
-      {% call settings_row(label="Request usage", help="At least " ~ locg_min_interval ~ " seconds between lookups. Changing the proxy does not reset limits or clear a pause.") %}
+      {% call settings_row(label="Request usage", help="One metadata request at a time. Pullbox waits at least " ~ locg_min_interval ~ " seconds after each response. Changing the proxy does not reset limits or clear a pause.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           <p class="font-medium text-pb-text">{{ locg_usage.used }} of {{ locg_hourly_limit }} requests in the last hour</p>
           <p>{{ locg_usage.total }} requests and {{ locg_usage.cache_hits }} cache hits since tracking began.</p>
@@ -32,7 +32,7 @@
           {% endif %}
         </div>
       {% endcall %}
-      {% call settings_row(label="Last lookup", help="Refresh metadata and Fetch provider values reuse series results for 30 minutes and verified issue details for 30 days. Use Refresh LOCG in the issue editor to request fresh details.") %}
+      {% call settings_row(label="Last lookup", help="Pullbox reuses search results and issue catalogs for 24 hours and verified issue details for 30 days. Use Refresh LOCG in the issue editor to request fresh details.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           {% if locg_usage.last_attempt %}
             <p>{{ locg_usage.operation }}: {{ timestamp(locg_usage.last_attempt) }}</p>
