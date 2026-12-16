@@ -178,7 +178,7 @@ function metadataEntityLinks(kind, localId) {
     },
     loadLocgHints: async function (ticket) {
       this.clearLocgHints();
-      if (!this.results.length || (!issueMode && !ticket)) return;
+      if (!this.results.length || this.results[0].release_revision || (!issueMode && !ticket)) return;
       const version = this.locgVersion;
       this.locgPending = true;
       try {
@@ -206,6 +206,10 @@ function metadataEntityLinks(kind, localId) {
       if (series.source === "locg") {
         const hints = this.locgHints[series.external_id] || {};
         if (issueMode) {
+          if (series.release_revision) {
+            return ["Cached from What's New", series.store_date && window._pb.formatCalendarDate(series.store_date),
+              series.price].filter(Boolean).join(" · ");
+          }
           const released = hints.release_date ? window._pb.formatCalendarDate(hints.release_date)
             : series.year ? "Published " + series.year : "Publication year unknown";
           const pages = hints.page_count ? hints.page_count + (hints.page_count === 1 ? " page" : " pages")
@@ -382,6 +386,7 @@ function metadataEntityLinks(kind, localId) {
       try {
         const choice = result.source === "locg" ? {
           external_id: result.external_id,
+          ...(result.release_revision ? { release_revision: result.release_revision } : {}),
           ...(issueMode ? { parent_id: this.locgParent() } : { query: this.query.trim() }),
         } : null;
         var data = choice ? await this.request(endpoint + "/locg/preview", choice)

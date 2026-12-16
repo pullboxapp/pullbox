@@ -28,6 +28,7 @@ from pullbox.schemas.issue_metadata_links import IssueLinkCurrent, IssueLinksRea
 from pullbox.schemas.series_metadata_links import SeriesLinksRead
 from pullbox.services.issue_metadata_links import read_issue_links
 from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_releases import release_candidate
 from pullbox.services.locg_series_add import locg_confirmation
 from pullbox.services.metadata_identity_review import (
     confirm_locg_issue_selection,
@@ -108,6 +109,33 @@ def issue_result(
     )
 
 
+async def cached_release_result(
+    session: AsyncSession,
+    reader: LocgDiscovery,
+    parent: SeriesHit,
+    issue: IssueLinksRead,
+    *,
+    browsing: bool = False,
+) -> tuple[dict[str, object], str] | None:
+    store = reader.store
+    # A partial, duplicate or disputed catalog must never be bypassed using the feed.
+    if (
+        not store
+        or reader.has_link_catalog(parent)
+        or await store.has_link_catalog(session, parent.id)
+    ):
+        return None
+    result = await release_candidate(
+        session, issue, parent, issue_designation(issue.current), store.now()
+    )
+    if browsing and not result and (await store.diagnostics()).hold:
+        raise CatalogPreviewError(
+            "Live LOCG lookups are paused. No matching release could be verified "
+            "in the What's New cache. Check Settings > Metadata."
+        )
+    return result
+
+
 class Decision(TypedDict):
     owner_local_id: int | None
     external_id: str
@@ -127,6 +155,7 @@ class LinkChoice:
     external_id: str
     query: str | None = None
     parent_id: str | None = None
+    release_revision: str | None = None
 
     async def review(self, session: AsyncSession, reader: LocgDiscovery) -> LinkPreview:
         preview, _ = await self._review(session, reader)
@@ -137,11 +166,21 @@ class LinkChoice:
     ) -> tuple[LinkPreview, str | None]:
         slug = None
         parent_revision = None
+        result: dict[str, object] | None
         if self.parent_id:
             issue, parent, parent_revision = await linked_parent(
                 session, self.local_id, self.parent_id
             )
-            result, revision, slug = issue_result(reader, parent, issue.current)
+            if self.release_revision:
+                cached = await cached_release_result(session, reader, parent, issue)
+                if not cached or cached[0]["release_revision"] != self.release_revision:
+                    raise CatalogPreviewError(
+                        "The cached release changed or expired. Browse provider issues again."
+                    )
+                result, slug = cached
+                revision = self.release_revision
+            else:
+                result, revision, slug = issue_result(reader, parent, issue.current)
             if not result or result["external_id"] != self.external_id:
                 raise CatalogPreviewError("Browse LOCG again to review the exact numbered issue.")
             current = issue.current.model_dump(mode="json")

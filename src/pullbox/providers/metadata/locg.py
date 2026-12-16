@@ -684,6 +684,13 @@ class LocgDiscovery:
             current = self._catalogs[parent.id]
             return len(current.pages) + 1 if current.more else None
 
+    def has_link_catalog(self, parent: SeriesHit) -> bool:
+        current = self._catalogs.get(parent.id)
+        # An empty entry left by a denied first request is not catalog evidence.
+        return bool(
+            current and current.expires > self._clock() and (current.pages or current.failure)
+        )
+
     def link_series(self, query: str, series_id: int) -> tuple[SeriesHit, str]:
         entry = self._current(" ".join(query.split()).casefold())
         if entry:

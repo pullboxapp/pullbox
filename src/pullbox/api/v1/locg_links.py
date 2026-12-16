@@ -11,6 +11,7 @@ from pullbox.providers.metadata.locg import CatalogPreviewError, LocgDiscovery, 
 from pullbox.services.locg_links import (
     LinkChoice,
     available_series,
+    cached_release_result,
     issue_designation,
     issue_result,
     linked_parent,
@@ -47,11 +48,18 @@ class Selection(BaseModel):
     external_id: ProviderId
     query: Title | None = None
     parent_id: ProviderId | None = None
+    release_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     def choice(self, kind: Kind, local_id: int, user_id: int) -> LinkChoice:
-        if (kind == "issues") != bool(self.parent_id) or (kind == "series") != bool(self.query):
+        if (
+            (kind == "issues") != bool(self.parent_id)
+            or (kind == "series") != bool(self.query)
+            or (kind == "series" and self.release_revision)
+        ):
             raise HTTPException(422, "Select a result for this library record.")
-        return LinkChoice(local_id, user_id, self.external_id, self.query, self.parent_id)
+        return LinkChoice(
+            local_id, user_id, self.external_id, self.query, self.parent_id, self.release_revision
+        )
 
 
 class Confirmation(Selection):
@@ -129,6 +137,12 @@ async def candidates(
     reader = discovery(request)
     try:
         issue, parent, _ = await linked_parent(session, local_id, body.parent_id)
+        if body.page == 1 and reader.store:
+            cached = await cached_release_result(session, reader, parent, issue, browsing=True)
+            if cached:
+                await session.rollback()
+                await reader.store.hit()
+                return dict(next_page=None, results=[cached[0]])
         await session.rollback()
         next_page = await reader.linked_catalog(parent, body.page)
         if next_page is not None:

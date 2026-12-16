@@ -3,10 +3,11 @@
 import json
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, call
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueStatus
@@ -16,6 +17,7 @@ from pullbox.models.metadata_identity import (
     SeriesExternalIdentity,
 )
 from pullbox.models.series import SeriesType
+from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
 from pullbox.providers.metadata.locg import (
     CatalogPage,
     LocgDiscovery,
@@ -24,6 +26,7 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
     SeriesPage,
 )
+from pullbox.services.locg_cache import LocgStore
 from tests.api.test_metadata_sources_api import csrf
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -93,6 +96,215 @@ async def available(client, url):
     response = await client.get(url)
     assert response.status_code == 200, response.text
     return "locg" in {r["source"] for r in response.json()["sources"]}
+
+
+def release(**changes):
+    return {
+        "locg_series_id": 42,
+        "series": {"locg_series_id": 42, "title": "Book"},
+        "locg_issue_id": 74,
+        "locg_url": "https://leagueofcomicgeeks.com/comic/74/book-1a",
+        "title": "Book #1A",
+        "issue_number": "1A",
+        "store_date": "2011-02-09",
+        "price": "3.99",
+        "currency": "USD",
+        **changes,
+    }
+
+
+@pytest.fixture
+async def paused(target, sec_app, sec_db, authenticated_client):
+    reader, series, issue = target
+    choice = await search(authenticated_client, series)
+    assert (await post(authenticated_client, series, action="confirm", **choice)).status_code == 200
+    store = LocgStore(sec_db)
+    started = await store.reserve("Issue details")
+    await store.finish(started, 403, hold=True, challenge_confirmed=True)
+    reader.reset_mock()
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=store)
+    return reader, issue, store
+
+
+async def seed_releases(db, *items, upcoming=False):
+    now = datetime.now(UTC)
+    group = {"issues": list(items)}
+    async with db.begin() as session:
+        session.add(
+            WhatsNewReleaseCache(
+                cache_kind=WhatsNewCacheKind.UPCOMING
+                if upcoming
+                else WhatsNewCacheKind.CURRENT_WEEK,
+                cache_key="upcoming:all" if upcoming else "week:one",
+                payload={"weeks": [group]} if upcoming else group,
+                fetched_at=now,
+                last_successful_refresh_at=now,
+            )
+        )
+
+
+@pytest.mark.parametrize("upcoming", [False, True])
+async def test_cached_release_link_requires_review_without_live_access(
+    paused, authenticated_client, sec_db, upcoming
+):
+    reader, issue, store = paused
+    client = authenticated_client
+    variant = release(
+        locg_issue_id=75,
+        locg_url=release()["locg_url"] + "?variant=75",
+        title="Book #1A Cover B Variant",
+        price="9.99",
+    )
+    await seed_releases(sec_db, variant, release(), upcoming=upcoming)
+    before = await store.diagnostics()
+    response = await post(client, issue, action="candidates", parent_id="42")
+    assert response.status_code == 200, response.text
+    assert response.json()["next_page"] is None
+    (row,) = response.json()["results"]
+    assert row["external_id"] == "74" and row["title"] == "Book #1A"
+    assert row["store_date"] == "2011-02-09" and row["price"] == "3.99 USD"
+    choice = dict(parent_id="42", external_id="74", release_revision=row["release_revision"])
+    assert (
+        await post(client, issue, action="preview", **{**choice, "external_id": "73"})
+    ).status_code == 409
+    assert (
+        await post(client, issue, action="preview", **{**choice, "parent_id": "43"})
+    ).status_code == 409
+    checked = await reviewed(client, issue, **choice)
+    async with sec_db() as session:
+        assert await session.scalar(select(IssueExternalIdentity)) is None
+    assert (await post(client, issue, action="confirm", **checked)).status_code == 200
+    async with sec_db() as session:
+        link = (await session.scalars(select(IssueExternalIdentity))).one()
+        assert link.verification_state == "verified" and link.external_id == "74"
+        assert link.resource_url == release()["locg_url"]
+        local = await session.get(Issue, link.issue_id)
+        assert local.title == "My title" and local.store_date is None
+        assert (await session.scalars(select(IssueIdentityEvent))).one()
+    after = await store.diagnostics()
+    assert (before.hold, before.total) == (after.hold, after.total)
+    assert not reader.mock_calls
+
+
+@pytest.mark.parametrize("change", ["expired", "slug", "conflict", "owner"])
+async def test_recheck_cached_release_on_confirm(paused, authenticated_client, sec_db, change):
+    reader, issue, _ = paused
+    client = authenticated_client
+    await seed_releases(sec_db, release())
+    found = await post(client, issue, action="candidates", parent_id="42")
+    (row,) = found.json()["results"]
+    checked = await reviewed(
+        client, issue, parent_id="42", external_id="74", release_revision=row["release_revision"]
+    )
+    async with sec_db.begin() as db:
+        if change == "expired":
+            await db.execute(
+                update(WhatsNewReleaseCache).values(
+                    fetched_at=datetime.now(UTC) - timedelta(hours=7)
+                )
+            )
+        elif change == "owner":
+            sid = await db.scalar(select(Series.id).where(Series.title == "Existing"))
+            other = Issue(
+                series_id=sid, issue_number=2, issue_number_text="2", status=IssueStatus.OWNED
+            )
+            db.add(other)
+            await db.flush()
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=other.id,
+                    identity_namespace="locg",
+                    external_id="74",
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+        elif change == "slug":
+            item = release(locg_url="https://leagueofcomicgeeks.com/comic/74/changed")
+            await db.execute(update(WhatsNewReleaseCache).values(payload={"issues": [item]}))
+        else:
+            await seed_releases(
+                sec_db,
+                release(
+                    locg_issue_id=75, locg_url="https://leagueofcomicgeeks.com/comic/75/book-1a"
+                ),
+                upcoming=True,
+            )
+    assert (await post(client, issue, action="confirm", **checked)).status_code == 409
+    assert await available(client, issue)
+    assert not reader.mock_calls
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"locg_series_id": 43},
+        {"issue_number": "1"},
+        {"title": "Book Annual #1A"},
+        {"title": "Another Book #1A"},
+        {"title": "Book #1A Second Printing"},
+        {"is_variant": True},
+        {"locg_url": "https://leagueofcomicgeeks.com/comic/70/book-1a?variant=74"},
+        {"locg_url": "https://example.com/comic/74/book-1a"},
+        {"locg_issue_id": 75},
+    ],
+)
+async def test_held_link_rejects_non_base_or_mismatched_release(
+    paused, authenticated_client, sec_db, bad
+):
+    reader, issue, _ = paused
+    await seed_releases(sec_db, release(**bad))
+    response = await post(authenticated_client, issue, action="candidates", parent_id="42")
+    assert response.status_code == 409
+    assert "paused" in response.json()["detail"]
+    assert not reader.mock_calls
+
+
+async def test_link_rejects_disagreement_with_existing_ids(paused, authenticated_client, sec_db):
+    reader, issue, _ = paused
+    async with sec_db.begin() as db:
+        local = await db.scalar(select(Issue).where(Issue.title == "My title"))
+        db.add(
+            IssueExternalIdentity(
+                issue_id=local.id,
+                identity_namespace="metron",
+                external_id="88",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    await seed_releases(sec_db, release(metron_issue_id=87))
+    response = await post(authenticated_client, issue, action="candidates", parent_id="42")
+    assert response.status_code == 409
+    assert not reader.mock_calls
+
+
+async def test_cached_catalog_precedes_feed_and_invalidates_old_review(
+    paused, authenticated_client, sec_db
+):
+    reader, issue, store = paused
+    client = authenticated_client
+    await seed_releases(sec_db, release())
+    response = await post(client, issue, action="candidates", parent_id="42")
+    (row,) = response.json()["results"]
+    checked = await reviewed(
+        client, issue, parent_id="42", external_id="74", release_revision=row["release_revision"]
+    )
+    await store.save_page(
+        CatalogPage(
+            series_id=42,
+            offset=0,
+            total=1,
+            items=(Publication(id=98, title="Book #1A", slug="book-1a"),),
+        ),
+        "generation-one",
+    )
+    assert (await post(client, issue, action="confirm", **checked)).status_code == 409
+    catalog = await post(client, issue, action="candidates", parent_id="42")
+    (hit,) = catalog.json()["results"]
+    assert hit["external_id"] == "98" and "release_revision" not in hit
+    assert await available(client, issue)
+    assert not reader.mock_calls
 
 
 async def test_review_both_links_without_enrichment(target, authenticated_client, sec_db):

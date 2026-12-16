@@ -12,6 +12,7 @@ from sqlalchemy import Text, cast, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
@@ -78,7 +79,35 @@ def release_address(
         return None
 
 
+def release_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Both current-week and upcoming caches can carry issue records."""
+    if not isinstance(payload, dict):
+        return []
+    weeks = payload.get("weeks", [])
+    if not isinstance(weeks, list) or len(weeks) > 100:
+        return []
+    rows: list[dict[str, Any]] = []
+    for group in (payload, *weeks):
+        items = group.get("issues") if isinstance(group, dict) else None
+        if isinstance(items, list) and len(items) <= 10000:
+            rows.extend(item for item in items if isinstance(item, dict))
+    return rows
+
+
 class LocgStore(LocgLedger):
+    async def has_link_catalog(self, db: AsyncSession, parent: int) -> bool:
+        return (
+            await db.scalar(
+                select(Entry.id).where(
+                    Entry.provider_name == "locg",
+                    Entry.cache_kind == _PAGE,
+                    Entry.cache_key == f"{parent}:0",
+                    Entry.fetched_at > self.now() - CATALOG_TTL,
+                )
+            )
+            is not None
+        )
+
     async def _save(self, kind: str, key: str, payload: dict[str, Any], stamp: datetime) -> None:
         try:
             async with self.factory.begin() as db:
@@ -222,21 +251,12 @@ class LocgStore(LocgLedger):
         # Do not silently choose one conflicting result from a truncated set.
         if len(rows) > 3:
             return []
-        matches = []
-        for checked, payload in rows:
-            if not isinstance(payload, dict):
-                continue
-            weeks = payload.get("weeks", [])
-            if not isinstance(weeks, list) or len(weeks) > 100:
-                continue
-            for group in (payload, *weeks):
-                items = group.get("issues") if isinstance(group, dict) else None
-                if not isinstance(items, list) or len(items) > 10000:
-                    continue
-                for item in items:
-                    if isinstance(item, dict) and str(item.get("locg_issue_id")) == external_id:
-                        matches.append((checked, item))
-        return matches
+        return [
+            (checked, item)
+            for checked, payload in rows
+            for item in release_rows(payload)
+            if str(item.get("locg_issue_id")) == external_id
+        ]
 
     async def locator(
         self, parent: SeriesHit, number: str, external_id: str, linked: Publication | None = None

@@ -4,13 +4,11 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.issue_community_rating import shared_score
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
 from pullbox.models.metadata_identity import IssueExternalIdentity, IssueProviderObservation
@@ -29,7 +27,8 @@ from pullbox.schemas.metadata_sources import LocgComparisonSource, SourceStatus
 from pullbox.services import editor_observations as observations
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.locg_addresses import linked_address, remember_addresses
-from pullbox.services.locg_cache import DETAIL_TTL, release_address
+from pullbox.services.locg_cache import DETAIL_TTL
+from pullbox.services.locg_releases import base_release, release_choices
 from pullbox.services.metadata_editor_origins import locg_links, sign_comparison
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
@@ -56,31 +55,6 @@ def locg_choices(detail: IssueDetails) -> dict[str, str]:
             if text:
                 values[field] = text
     return values
-
-
-def _release_choices(item: dict[str, Any]) -> dict[str, str]:
-    # Display titles include issue numbers and variant names, not story titles.
-    fields: dict[str, str] = {}
-    day = item.get("store_date")
-    if isinstance(day, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
-        fields["store_date"] = day
-    amount, currency = str(item.get("price")), item.get("currency")
-    if (
-        isinstance(currency, str)
-        and re.fullmatch("[A-Z]{3}", currency)
-        and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,2})?", amount)
-    ):
-        fields["prices"] = f"{amount} {currency}"
-    score = shared_score(str(item.get("community_rating")))
-    if score and score != "0":
-        fields["community_rating"] = score
-    choices = {}
-    for field, raw in fields.items():
-        try:
-            choices[field] = display_editor_value(custom_issue_value(field, raw))
-        except ValueError:
-            continue
-    return choices
 
 
 class _Facts(BaseModel):
@@ -118,20 +92,8 @@ class LocgEditor:
             return None
         found = None
         for checked, item in await store.release_items(self.external_id):
-            # A variant can point to the base issue's address, but its metadata
-            # belongs to a different edition. Check the raw title as well as the ID.
-            hit = release_address(item, self.parent, self.number, self.external_id)
-            if (
-                not hit
-                or item.get("is_variant")
-                or item.get("variant_of")
-                or item.get("variant_parent_issue_id")
-                or item.get("variant_id")
-                or not isinstance(item.get("title"), str)
-                or len(item["title"]) > 512
-                or not hit.model_copy(update={"title": item["title"]}).matches_issue(self.number)
-                or (self.linked and hit.slug != self.linked.slug)
-            ):
+            hit = base_release(item, self.parent, self.number, self.external_id)
+            if not hit or (self.linked and hit.slug != self.linked.slug):
                 return None
             for entity, raw, kind in (
                 (state.series, item["series"], "series"),
@@ -141,7 +103,7 @@ class LocgEditor:
                     other = raw.get(f"{ref.namespace.value}_{kind}_id")
                     if other is not None and str(other) != ref.external_id:
                         return None
-            values = _release_choices(item)
+            values = release_choices(item)
             if not values or (found and found[1] != values):
                 return None
             if not found:
