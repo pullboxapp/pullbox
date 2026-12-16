@@ -21,6 +21,7 @@ from pullbox.providers.metadata.locg import (
 from pullbox.services.editor_observations import issue_bindings
 from pullbox.services.locg_cache import LocgStore
 from pullbox.services.metadata_baselines import load_metadata_baseline
+from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
     EnrichmentFields,
@@ -193,6 +194,50 @@ async def test_cached_locg_appearances_are_explicit_lists_and_apply_offline(cach
         assert (await db.get(Issue, iid)).page_count is None
 
 
+async def test_cached_locg_credits_recheck_before_apply_and_never_extend(cached, sec_db):
+    sid, iid = cached
+    fields = EnrichmentFields.parse("credits")
+    store = LocgStore(sec_db)
+
+    async def stash(role):
+        detail = IssueDetails(credits=[{"name": "Lee", "role": role}], page_count=28)
+        await store.save_detail(178012, PAGE, detail, datetime.now(UTC))
+
+    await stash("Artist")
+    async with sec_db() as db:
+        assert not (await preview_series_enrichment(db, sid, fields=fields)).proposal_count
+        page = await preview_series_enrichment(db, sid, catalog=CACHED, fields=fields)
+        assert [(p.key, p.value, p.source) for p in page.records[0].proposals] == [
+            ("credits", "Lee (artist)", "LOCG (cached)"),
+        ]
+        assert not await read_issue_credits(db, [iid])
+    await stash("Writer")
+    async with sec_db() as db:
+        with pytest.raises(ValueError, match="suggestions changed"):
+            await apply_series_enrichment(
+                db, sid, 1, 8, page.confirmation(8), catalog=CACHED, fields=fields
+            )
+        page = await preview_series_enrichment(db, sid, catalog=CACHED, fields=fields)
+        await apply_series_enrichment(
+            db, sid, 1, 8, page.confirmation(8), catalog=CACHED, fields=fields
+        )
+        await db.commit()
+
+    await stash("Writer, Artist")
+    async with sec_db() as db:
+        assert not (
+            await preview_series_enrichment(db, sid, catalog=CACHED, fields=fields)
+        ).proposal_count
+        credits = (await read_issue_credits(db, [iid]))[iid]
+        assert [(c.name, c.role) for c in credits] == [("Lee", "writer")]
+        saved = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, iid)
+        (source,) = saved.snapshot.origins
+        assert (
+            source.field == "credits" and source.copied_from == "locg" and source.provider_managed
+        )
+        assert (await db.get(Issue, iid)).catalog_pages is None
+
+
 async def test_catalog_date_requires_active_generation_and_exact_issue(cached, sec_db):
     sid, iid = cached
     async with sec_db.begin() as db:
@@ -238,7 +283,12 @@ async def test_configured_catalog_wins_and_cleared_fields_stay_empty(cached, sec
         await LocgStore(sec_db).save_detail(
             321,
             Publication(id=600 + number, title=f"Gap Finder #{number}", slug=f"gap-{number}"),
-            IssueDetails(description="Fallback", page_count=88, release_date=DATE.isoformat()),
+            IssueDetails(
+                description="Fallback",
+                page_count=88,
+                release_date=DATE.isoformat(),
+                credits=[{"name": "LOCG writer", "role": "Writer"}] if number == 5 else None,
+            ),
             datetime.now(UTC),
         )
     async with sec_db() as db:

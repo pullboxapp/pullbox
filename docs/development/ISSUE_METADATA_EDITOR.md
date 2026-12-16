@@ -423,11 +423,19 @@ Explicitly typed provider lists are suggestions only. Pullbox does not
 turn unclassified appearances into a replacement character or team list.
 
 With experimental LOCG enabled, a verified issue and series can offer
-**Characters** and **Universes** from the same issue details. Each choice
+**Creator credits**, **Characters** and **Universes** from the same issue details. Each choice
 copies the complete list for that field. Universe names are kept as supplied;
 Pullbox does not guess a designation from a name or treat LOCG links as
 Metron IDs. Older cached results may not include these fields. **Refresh LOCG**
 requests fresh details; opening the editor does not.
+
+Pullbox uses the LOCG issue overview for credits when available. Without
+an overview, it requires one unambiguous contributor list. It never combines
+separate story lists or offers incomplete credits. Roles for the same person
+are grouped, but Artist stays distinct from Penciller and Inker, and Cover
+Colorist stays distinct from Colorist. Only the selected edition's cover
+credits are included. Choosing the list copies names and roles, not LOCG
+person IDs.
 
 When syncing the comic, **Save changes** takes additional edits and regular
 edits through one preview. **Back** keeps the draft. Only **Apply selected changes** starts

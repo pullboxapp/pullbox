@@ -36,6 +36,7 @@ from pullbox.providers.metadata.locg import (
     denial_message,
 )
 from pullbox.providers.metadata.search_thumbnail import ThumbnailCache, read_thumbnail
+from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
 from pullbox.services.locg_budget import HOURLY_LIMIT as _HOURLY_LIMIT
 from pullbox.services.locg_budget import MIN_INTERVAL as _MIN_INTERVAL
@@ -266,8 +267,6 @@ def _description(tree: Any) -> str | None:
 
 def _extra_fields(tree: Any) -> dict[str, str]:
     values: dict[str, set[str]] = {}
-    for variants in tree.css(".variants"):
-        variants.decompose()
     for block in tree.css(".details-addtl-block"):
         key = block.css_first(".name")
         value = block.css_first(".value")
@@ -278,7 +277,12 @@ def _extra_fields(tree: Any) -> dict[str, str]:
 
 
 def _appearances(tree: Any) -> tuple[tuple[str, ...] | None, IssueUniverseList | None]:
-    cards = tree.css('section[id^="characters-"] .col-auto')
+    # The overview includes a heading column and an avatar column inside each card.
+    cards = [
+        card
+        for card in tree.css('section[id^="characters-"] .col-auto:not(.avatar)')
+        if card.css_first('.name, .avatar, .character-type, .universe, a[href*="/character/"]')
+    ]
     if not 0 < len(cards) <= MAX_NAMES:
         return None, None
     characters: dict[str, str] = {}
@@ -302,6 +306,52 @@ def _appearances(tree: Any) -> tuple[tuple[str, ...] | None, IssueUniverseList |
     if not choices:
         return None, None
     return choices["characters"], universe_choices([{"name": name} for name in worlds.values()])
+
+
+def _credits(grids: list[Any]) -> MetadataCredits | None:
+    """One descriptive list for the verified edition, never a partial or variant roster."""
+    stories, covers = [], []
+    for grid in grids:
+        stories.extend(grid.css('section[id^="creators-"]'))
+        covers.extend(grid.css("section#top-level-credits #cover-artists"))
+    # Separate stories must not be flattened to a single issue-wide billing.
+    if len(stories) != 1 or len(covers) > 1:
+        return None
+    main = stories[0].css(".col-auto:not(.avatar)")
+    jacket = covers[0].css(".col-auto:not(.avatar)") if covers else []
+    if not main or len(main) + len(jacket) > MAX_CREDITS:
+        return None
+    credits = []
+    people: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for index, card in enumerate([*main, *jacket]):
+        links, roles = card.css(".name a"), card.css(".role")
+        if len(links) != 1 or len(roles) != 1:
+            return None
+        match = re.fullmatch(
+            r"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/people/([1-9][0-9]{0,31})/[\w-]+/?",
+            links[0].attributes.get("href") or "",
+        )
+        name = " ".join(links[0].text().split())
+        role = " ".join(roles[0].text().split()).casefold()
+        if not match or any(
+            text.casefold() in {"", "-", "?", "unknown", "n/a"} or "|" in text
+            for text in (name, role)
+        ):
+            return None
+        # The library groups roles by name. Never merge two people with the same billing.
+        if (
+            people.setdefault(match[1], name) != name
+            or names.setdefault(name.casefold(), match[1]) != match[1]
+        ):
+            return None
+        if index >= len(main) and role not in {"cover artist", "cover", "cover colorist"}:
+            return None
+        credits.append({"name": name, "role": "cover" if role == "cover artist" else role})
+    try:
+        return parse_credits(credits)
+    except ValueError:
+        return None
 
 
 def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> IssueDetails | None:
@@ -364,9 +414,25 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
                 price = part
     stamp = tree.css_first(".release-date")
     released = _detail_date(" ".join(stamp.text().split())) if stamp else None
+    # Exclude alternate editions before reading any of the selected issue's lists.
+    for variants in tree.css(".variants"):
+        variants.decompose()
     extra = _extra_fields(tree)
-    characters, universes = _appearances(tree)
+    # An explicit overview is the issue-level roster. Never combine it with
+    # its individual story panels or fall through to them on a malformed overview.
+    overviews = tree.css("#stories details.story-item-overview")
+    credits = characters = universes = None
+    if len(overviews) <= 1:
+        scope = overviews[0] if overviews else tree
+        grids = scope.css(
+            ".inner-grid"
+            if overviews
+            else ".contributors .inner-grid, #stories details.story-item .inner-grid"
+        )
+        credits = _credits(grids)
+        characters, universes = _appearances(scope)
     return IssueDetails(
+        credits=credits,
         characters=characters,
         universes=universes,
         page_count=pages,

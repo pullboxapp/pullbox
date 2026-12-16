@@ -93,15 +93,27 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
     fetch.click()
     expect(dialog.get_by_text("Using cached issue details.", exact=False)).to_be_visible()
     reader.issue_details.assert_awaited_once()
+    credits = dialog.get_by_role("button", name="Compare Creator credits sources")
+    expect(credits).not_to_be_visible()
+    reader.issue_details.return_value = IssueDetails(
+        page_count=28, credits=[{"name": "Jo", "role": "Cover Colorist"}]
+    )
     dialog.get_by_role("button", name="Refresh LOCG", exact=True).click()
     expect(fetch).to_be_enabled()
     assert posts[-1] == {"locg_refresh": True}
     assert reader.issue_details.await_count == 2
+    credits.click(timeout=5000)
+    dialog.get_by_role("menuitem", name="LOCG: Jo").click()
+    expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
+        "Jo | cover colorist"
+    )
     assert not errors
 
 
 @pytest.mark.e2e
-def test_cached_locg_appearances_save_and_reopen(authed_page, seeded_server, monkeypatch):
+def test_cached_locg_appearances_and_credits_save_and_reopen(
+    authed_page, seeded_server, monkeypatch
+):
     async def seed():
         factory = get_session_factory()
         async with factory.begin() as db:
@@ -125,6 +137,10 @@ def test_cached_locg_appearances_save_and_reopen(authed_page, seeded_server, mon
             Publication(id=1000 + iid, title="Cached appearances #2", slug="cached-appearances-2"),
             IssueDetails(
                 characters=("Batman", "Robin"),
+                credits=[
+                    {"name": "Jo", "role": "Writer"},
+                    {"name": "Kai", "role": "Artist, Cover"},
+                ],
                 universes=[{"name": "Earth", "designation": "001"}, {"name": "Earth-Prime"}],
             ),
             datetime.now(UTC),
@@ -141,12 +157,17 @@ def test_cached_locg_appearances_save_and_reopen(authed_page, seeded_server, mon
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
     edit.click()
+    dialog.get_by_role("button", name="Compare Creator credits sources").click(timeout=5000)
+    dialog.get_by_role("menuitem", name="LOCG: Jo").click()
     extra.click()
     for label in ("Characters", "Universes"):
         dialog.get_by_role("button", name=f"Compare {label} sources").click(timeout=5000)
         dialog.get_by_role("menuitem", name="LOCG:").click()
 
     def check_values():
+        expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
+            "Jo | writer\nKai | artist, cover"
+        )
         expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Batman\nRobin")
         expect(dialog.get_by_label("Universe name 1", exact=True)).to_have_value("Earth")
         expect(dialog.get_by_label("Universe designation 1", exact=True)).to_have_value("001")
@@ -160,7 +181,7 @@ def test_cached_locg_appearances_save_and_reopen(authed_page, seeded_server, mon
     edit.click()
     extra.click()
     check_values()
-    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(2)
+    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(3)
     assert not reader.mock_calls
 
 

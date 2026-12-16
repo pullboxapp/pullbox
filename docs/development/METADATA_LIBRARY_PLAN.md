@@ -202,12 +202,16 @@ unchanged. With experimental LOCG enabled, **Local catalogs + cached API
 results** can fill remaining gaps from verified LOCG links after configured
 providers. A matching cached series can supply publisher and start year.
 An exact linked issue can supply its store date from the active catalog or
-summary, store date, catalog page count, characters and universes from
+summary, store date, catalog page count, creator credits, characters and universes from
 cached issue details that include those fields.
 Catalog and search evidence expires after 30 minutes; issue details after
 30 days. Retained addresses and old editor comparisons are not evidence.
 Preview and Apply never request LOCG pages, link records or write files.
 Apply rechecks the reviewed values before saving them to the library.
+Creator credits are one field. Never append to or replace an existing
+list or repopulate a deliberate clear. Only use a single verified issue
+roster, excluding variant billing and ambiguous names. No person pages
+are requested and no story records are created.
 
 ## Delivery checkpoints
 

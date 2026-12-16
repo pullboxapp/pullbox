@@ -8,6 +8,7 @@ from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import CatalogPage, IssueDetails, Publication
 from pullbox.services.locg_cache import LocgStore
+from pullbox.services.metadata_credits import read_issue_credits
 from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
     preview_series_enrichment,
@@ -50,13 +51,14 @@ async def test_cached_siblings_during_hold(identity_probe_db, monkeypatch):
     )
     await store.save_page(CatalogPage(series_id=70, offset=0, total=3, items=rows), "active")
     for n, row in enumerate(rows, 1):
-        await store.save_detail(70, row, IssueDetails(page_count=20 + n), datetime.now(UTC))
+        detail = IssueDetails(page_count=20 + n, credits=[{"name": "A. Writer", "role": "Writer"}])
+        await store.save_detail(70, row, detail, datetime.now(UTC))
     await store.finish(await store.reserve("Catalog"), 403, hold=True)
     before = await store.diagnostics()
     assert before.hold
     async with factory() as db:
         preview = await preview_series_enrichment(db, sid, catalog=EnrichmentCatalog.LOCAL_CACHED)
-        assert preview.proposal_count == 4
+        assert preview.proposal_count == 6
         await save_reviewed_enrichment(db, preview)
         await db.commit()
     async with factory() as db:
@@ -66,4 +68,11 @@ async def test_cached_siblings_during_hold(identity_probe_db, monkeypatch):
             .order_by(Issue.issue_number)
         )
         assert saved.all() == [(21, date(2025, 1, 1)), (22, date(2025, 2, 1)), (None, None)]
+        ids = list(
+            await db.scalars(
+                select(Issue.id).where(Issue.series_id == sid).order_by(Issue.issue_number)
+            )
+        )
+        credits = await read_issue_credits(db, ids)
+        assert credits == {pk: detail.credits for pk in ids[:2]}
     assert await store.diagnostics() == before

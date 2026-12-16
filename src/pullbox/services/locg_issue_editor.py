@@ -41,6 +41,8 @@ from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 def locg_choices(detail: IssueDetails) -> dict[str, str]:
     """Validate each choice independently. A bare dollar sign is not a currency code."""
     values = {}
+    if detail.credits:
+        values["credits"] = display_editor_value(detail.credits)
     if detail.characters:
         values["characters"] = display_editor_value(detail.characters)
     if detail.universes:

@@ -54,7 +54,7 @@ async def read_cached(
         if (identifier := _verified(issue))
         and issue.values.issue_number_text
         and gaps[issue.local_id]
-        & {"description", "page_count", "store_date", "characters", "universes"}
+        & {"description", "page_count", "store_date", "credits", "characters", "universes"}
     }
     if not members:
         return results
@@ -73,10 +73,9 @@ async def read_cached(
             results[pk] = {
                 key: (checked, value) for key, value in locg_refresh.detail_values(detail).items()
             }
-            if detail.characters:
-                results[pk]["characters"] = checked, detail.characters
-            if detail.universes:
-                results[pk]["universes"] = checked, detail.universes
+            for field in ("credits", "characters", "universes"):
+                if value := getattr(detail, field):
+                    results[pk][field] = checked, value
         if "store_date" in gaps[pk] and "store_date" not in results.get(pk, {}):
             dates[identifier] = number
     for identifier, observation in (await locg_cache.peek_dates(db, parent, dates, now)).items():

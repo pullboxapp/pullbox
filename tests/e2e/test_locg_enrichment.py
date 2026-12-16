@@ -33,18 +33,21 @@ async def _seed():
     await LocgStore(factory).save_detail(
         sid,
         Publication(id=iid, title="Cache only #18", slug="cache-only-18"),
-        IssueDetails(page_count=28),
+        IssueDetails(page_count=28, credits=[{"name": "Lee", "role": "Writer"}]),
         datetime.now(UTC),
     )
     return sid
 
 
-def test_review_and_fill_cached_locg_page_count(authed_page, seeded_server, monkeypatch):
+@pytest.mark.parametrize(("group", "expected"), [("pages", "28"), ("credits", "Lee (writer)")])
+def test_review_and_fill_cached_locg_field(
+    authed_page, seeded_server, monkeypatch, group, expected
+):
     settings = get_settings().model_copy(update={"metadata_locg_experimental_enabled": True})
     monkeypatch.setattr("pullbox.services.metadata_enrichment.get_settings", lambda: settings)
     sid = seeded_server.run_on_server(_seed())
     page = authed_page
-    page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}&groups=pages")
+    page.goto(f"{seeded_server}/utilities/enrich-metadata?series_id={sid}&groups={group}")
     tool = page.get_by_test_id("utilities-enrichment-page")
     expect(tool).to_contain_text("0 suggested values")
     page.get_by_label("Local catalog", exact=True).click()
@@ -53,7 +56,7 @@ def test_review_and_fill_cached_locg_page_count(authed_page, seeded_server, monk
     page.get_by_role("button", name="Update preview").click()
     table = page.get_by_role("table", name="Metadata preview")
     expect(table).to_contain_text("LOCG (cached)")
-    expect(table).to_contain_text("28")
+    expect(table).to_contain_text(expected)
     page.get_by_role("button", name="Apply 1 missing value", exact=True).click()
     expect(tool).to_contain_text("Filled 1 missing value")
     page.reload()
