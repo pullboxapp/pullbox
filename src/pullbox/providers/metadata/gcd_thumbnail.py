@@ -27,7 +27,7 @@ def cover_transport() -> httpx.AsyncBaseTransport:
     return MetadataTransport(trust_env=False)
 
 
-async def fetch_thumbnail(ticket: SecretStr) -> bytes | None:
+async def fetch_thumbnail(ticket: SecretStr, *, full: bool = False) -> bytes | None:
     url = ticket.get_secret_value()
     if not cover_ticket(url):
         return None
@@ -46,7 +46,7 @@ async def fetch_thumbnail(ticket: SecretStr) -> bytes | None:
         async with asyncio.timeout(5), cover_transport() as transport:
             response = await transport.handle_async_request(req)
             try:
-                return await read_thumbnail(response)
+                return await read_thumbnail(response, full=full)
             finally:
                 await response.aclose()
     except (TimeoutError, httpx.HTTPError):

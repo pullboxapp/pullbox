@@ -1,0 +1,10 @@
+<div role="status" class="flex flex-wrap items-center gap-3 text-sm text-pb-text-sec"
+     {% if status.pending %}hx-get="{{ url }}/progress?series_id={{ series_id }}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
+  <strong class="text-pb-text">{{ 'Rebuilding' if status.pending else 'Cancelled' if status.cancelled else 'Last rebuild' }}</strong>
+  <span>{{ status.saved }} saved</span>
+  {% if status.skipped %}<span class="text-pb-warning">{{ status.skipped }} skipped</span>{% endif %}
+  {% if status.pending %}
+    <progress value="{{ status.total - status.pending }}" max="{{ status.total }}" aria-label="Covers processed"></progress>
+    <span>{{ status.pending }} remaining</span>
+  {% endif %}
+</div>

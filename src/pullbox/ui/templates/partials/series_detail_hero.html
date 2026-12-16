@@ -11,11 +11,11 @@
       <div data-testid="series-detail-cover-frame" class="series-domain-cover-frame">
         {% if cover_src %}
         <img
-          src="{{ cover_src }}"
+          src="{{ thumbnail_url(cover_src) }}"
           alt="{{ series.title }}"
           data-testid="series-detail-cover-link"
           class="series-domain-cover-image"
-          @click="coverModalUrl = {{ cover_src|tojson|forceescape }}; coverModalOpen = true"
+          @click="coverModalUrl = {{ enlarged_cover_url(cover_src)|tojson|forceescape }}; coverModalOpen = true"
         >
         {% elif series.cover_url %}
         <img

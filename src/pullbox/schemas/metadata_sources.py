@@ -210,10 +210,11 @@ class SourcePriorityWrite(BaseModel):
             raise ValueError("Include every metadata source exactly once with its saved revision")
         for domain, order in self.domain_orders.items():
             allowed = sources - (
-                {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}
-                if domain is MetadataDomain.ARTWORK
-                else set()
+                {MetadataSource.GCD_LOCAL} if domain is MetadataDomain.ARTWORK else set()
             )
+            # Clients predating signed artwork did not offer GCD API in this domain.
+            if domain is MetadataDomain.ARTWORK and MetadataSource.GCD_API_V2 not in order:
+                allowed.discard(MetadataSource.GCD_API_V2)
             if len(order) != len(allowed) or set(order) != allowed:
                 raise ValueError("Include every eligible source exactly once in each domain order")
         return self

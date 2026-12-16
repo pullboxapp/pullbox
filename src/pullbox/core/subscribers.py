@@ -159,6 +159,15 @@ async def _download_covers_for_series(event: SeriesAdded) -> None:
     await asyncio.sleep(1.0)
 
     factory = get_session_factory()
+    from pullbox.services.library_artwork import active_queue
+
+    queue = active_queue(getattr(factory, "kw", {}).get("bind"))
+    if queue:
+        try:
+            await queue.queue_added(event.series_id)
+        except Exception as exc:
+            log.warning("subscriber_cover_queue_failed", error_type=type(exc).__name__)
+        return
 
     # Load series info and build a work list in one session, then close it
     try:

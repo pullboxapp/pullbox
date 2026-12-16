@@ -877,6 +877,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         ),
         flush=True,
     )
+    from pullbox.services.library_artwork import CoverQueue
+
+    discovery = getattr(_app.state, "locg_discovery", None)
+    artwork = CoverQueue(get_session_factory(), discovery.library_cover if discovery else None)
+    _app.state.cover_queue = artwork
+    artwork.start()
     logger.info(
         "application_ready",
         instance_name=instance_name_for_summary,
@@ -889,6 +895,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
+        await artwork.close()
         if (locg := getattr(_app.state, "locg_discovery", None)) is not None:
             try:
                 await locg.aclose()

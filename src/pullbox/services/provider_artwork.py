@@ -8,7 +8,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -24,10 +24,10 @@ MAX_ARTWORK_BYTES = 16 * 1024 * 1024
 MAX_ARTWORK_PIXELS = 20_000_000
 
 # Only URLs issued by the server can be fetched. Never accept a target URL from the browser.
-_tickets: OrderedDict[str, tuple[float, str]] = OrderedDict()
+_tickets: OrderedDict[str, tuple[float, str, bool, bool]] = OrderedDict()
 
 
-def browser_cover(url: str) -> str:
+def browser_cover(url: str, *, search: bool = False) -> str:
     if not url:
         return url
     if url.lstrip().startswith("//") or "\\" in url:
@@ -38,12 +38,13 @@ def browser_cover(url: str) -> str:
         host = urlsplit(url).hostname or ""
     except ValueError:
         return ""
-    if not requires_proxy(host):
+    proxied = requires_proxy(host)
+    if not proxied and not search:
         return url
     if not allowed_artwork_url(url):
         return ""
     ticket = uuid4().hex
-    _tickets[ticket] = (monotonic() + 900, url)
+    _tickets[ticket] = (monotonic() + 900, url, proxied, search)
     if len(_tickets) > 1024:
         _tickets.popitem(last=False)
     return f"/api/v1/metadata/artwork/{ticket}"
@@ -54,11 +55,26 @@ async def ticket_artwork(ticket: str) -> bytes | None:
     if (
         not entry
         or entry[0] <= monotonic()
-        or not requires_proxy(urlsplit(entry[1]).hostname or "")
+        or entry[2] != requires_proxy(urlsplit(entry[1]).hostname or "")
     ):
         return None
+    _, url, proxy, search = entry
+    if not search:
+        async with ProviderArtworkClient() as client:
+            return await client.fetch_cover(url, require_proxy=proxy)
+    from pullbox.config import get_settings
+    from pullbox.services import cover_files
+
+    path = cover_files.search_cache_file(get_settings().data_dir, "search", url)
+    if cached := await asyncio.to_thread(cover_files.search_hit, path, time()):
+        return cached
     async with ProviderArtworkClient() as client:
-        return await client.fetch_cover(entry[1], require_proxy=True)
+        payload = await client.fetch_cover(url, require_proxy=proxy)
+    if not payload:
+        return None
+    pixels = await asyncio.to_thread(cover_files.preview_bytes, payload)
+    await asyncio.to_thread(cover_files.store_search, path, pixels)
+    return pixels
 
 
 def allowed_artwork_url(url: str) -> bool:

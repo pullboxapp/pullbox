@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import structlog
 
+from pullbox.config import get_settings
 from pullbox.core.featured_names import MAX_NAMES, list_choices
 from pullbox.core.metadata_proxy import ProxySettings, locg_proxy
 from pullbox.core.provider_cooldown import retry_after_seconds
@@ -629,7 +630,8 @@ class LocgPreviewReader:
         self._stopped = False
         self._next = 0.0
         self._lock = asyncio.Lock()
-        self._covers = ThumbnailCache()
+        self._covers = ThumbnailCache(get_settings().data_dir if store else None)
+        self._cover_next = 0.0
         self._cover_lock = asyncio.Lock()
         self._covers_paused_until = 0.0
 
@@ -643,11 +645,22 @@ class LocgPreviewReader:
     async def thumbnail(self, cover_id: int) -> bytes | None:
         """Read only static cover assets, never an issue detail page or a supplied URL."""
 
-        async def load() -> bytes | None:
-            async with self._cover_lock:
-                return await download()
+        return await self._covers.get(
+            ("locg", cover_id, "medium"), lambda: self._artwork(cover_id, full=False)
+        )
 
-        async def download() -> bytes | None:
+    async def library_cover(self, cover_id: int) -> bytes | None:
+        return await self._artwork(cover_id, full=True)
+
+    async def _artwork(self, cover_id: int, *, full: bool) -> bytes | None:
+        if not 0 < cover_id < 10**18:
+            return None
+        root = _COVER_ROOT.removesuffix("medium-") if full else _COVER_ROOT
+        if full:
+            root += "large-"
+        async with self._cover_lock:
+            if (delay := self._cover_next - self._clock()) > 0:
+                await asyncio.sleep(delay)
             if self._stopped or self._clock() < max(self._paused_until, self._covers_paused_until):
                 return None
             try:
@@ -665,7 +678,7 @@ class LocgPreviewReader:
                     ) as client,
                     client.stream(
                         "GET",
-                        f"{_COVER_ROOT}{cover_id}.jpg",
+                        f"{root}{cover_id}.jpg",
                         headers={"Accept": "image/jpeg", "Accept-Encoding": "identity"},
                     ) as response,
                 ):
@@ -674,11 +687,11 @@ class LocgPreviewReader:
                             response.headers.get("Retry-After"), default=_THROTTLE_SECONDS
                         )
                         self._covers_paused_until = self._clock() + max(_THROTTLE_SECONDS, pause)
-                    return await read_thumbnail(response, allow_jpg=True)
+                    return await read_thumbnail(response, allow_jpg=True, full=full)
             except (httpx.HTTPError, OSError, RuntimeError, ImportError, ValueError):
                 return None
-
-        return await self._covers.get(("locg", cover_id, "medium"), load)
+            finally:
+                self._cover_next = self._clock() + 2
 
     async def series(self, query: str) -> SeriesPage:
         page = await self._read(query, None)

@@ -1,6 +1,6 @@
 {#- Series card — grid card for series list page. Expects: s, owned_count, wanted_count -#}
 {% from "components/status_badge.html" import status_badge %}
-{% set cover_src = series_cover_url(s) %}
+{% set cover_src = thumbnail_url(series_cover_url(s)) %}
 
 <a
   href="/series/{{ s.id }}"

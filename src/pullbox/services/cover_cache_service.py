@@ -46,6 +46,19 @@ class ImportedSeriesCoverCacheResult:
     artifact_signature: dict[str, int | str] | None
 
 
+def thumbnail_url(url: str | None) -> str | None:
+    if not url or not url.startswith(("/api/v1/series/", "/api/v1/issues/")):
+        return url
+    return url + ("&" if "?" in url else "?") + "thumbnail=1"
+
+
+def enlarged_cover_url(url: str) -> str:
+    """Distinguish an explicit enlargement from old immutable thumbnail responses."""
+    if not url.startswith(("/api/v1/series/", "/api/v1/issues/")):
+        return url
+    return url + ("&" if "?" in url else "?") + "full=1"
+
+
 def find_cover_file(directory: Path, stem: str) -> Path | None:
     """Look for a cover file with any common image extension."""
     for ext in (".jpg", ".jpeg", ".png", ".webp"):

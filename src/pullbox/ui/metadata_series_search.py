@@ -255,7 +255,7 @@ async def format_source_series_results(
                 "dom_id": f"metadata-result-{row.identity_namespace.value}-{row.external_id}",
                 "publisher_name": row.publisher,
                 "resource_url": _resource_url(row),
-                "cover_url": browser_cover(row.image_url)
+                "cover_url": browser_cover(row.image_url, search=True)
                 if row.image_url and allowed_artwork_url(row.image_url)
                 else None,
                 "already_added": bool(owner and owner[1]),

@@ -220,6 +220,11 @@ def patched_lifespan(monkeypatch: pytest.MonkeyPatch, tmp_path):
     def session_factory() -> _FakeSession:
         return _FakeSession()
 
+    # Cover jobs are scoped to the database engine. Keep their real lifecycle
+    # but do not poll a database from this in-memory service fixture.
+    monkeypatch.setattr(session_factory, "kw", {"bind": object()}, raising=False)
+    monkeypatch.setattr("pullbox.services.library_artwork.CoverQueue.drain", no_op_async)
+
     async def load_config_values(_session: object, keys: tuple[str, ...]) -> dict[str, str]:
         defaults = {
             "base_url": "http://configured.test",
@@ -384,11 +389,17 @@ async def test_lifespan_starts_background_services_and_shuts_down_cleanly(
 async def test_lifespan_closes_locg_reader(patched_lifespan) -> None:
     from unittest.mock import AsyncMock
 
+    from pullbox.services.library_artwork import active_queue
+
     app = FastAPI()
     discovery = AsyncMock()
     app.state.locg_discovery = discovery
     async with patched_lifespan.app.lifespan(app):
+        binding = patched_lifespan.app.get_session_factory().kw["bind"]
+        assert active_queue(binding) is app.state.cover_queue
+        assert app.state.cover_queue.locg is discovery.library_cover
         discovery.aclose.assert_not_awaited()
+    assert active_queue(binding) is None
     discovery.aclose.assert_awaited_once()
 
 

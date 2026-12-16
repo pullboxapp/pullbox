@@ -140,13 +140,14 @@ Only visible GCD API result cards request artwork. The authenticated Pullbox
 route checks the source revision and looks up one non-variant issue belonging
 to that series. It uses the signed cover URL server-side without sending the
 API token to the image host or following redirects. The client receives a
-resized JPEG, never the signed URL. Only thumbnail bytes are cached briefly in
-memory. Missing artwork leaves the placeholder; it does not affect preview,
-Add, the library, or GCD Local.
+resized JPEG, never the signed URL. Search thumbnails may be reused for up
+to 30 days on disk. Missing artwork leaves a placeholder. Library artwork
+uses a separate, verified issue or representative series lookup. Only the
+validated image and its local derivative are saved, never a signed ticket.
 
 ## Deliberately Incomplete
 
-This milestone does not add persistent GCD cover ingestion, conditional refresh,
+This milestone does not add conditional refresh,
 recent-issue discovery, or automatic identity matching. The authenticated
 qualification below covers series search, preview, Add, repeat Add, a multi-page
 issue catalog, and series refresh. It does not qualify Story Arc membership.

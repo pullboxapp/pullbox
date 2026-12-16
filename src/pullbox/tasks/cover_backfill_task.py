@@ -11,6 +11,7 @@ from pullbox.core.scheduler import scheduled_task
 from pullbox.database import get_session_factory
 from pullbox.models.series import Series
 from pullbox.services.cover_cache_service import cache_series_cover, resolve_series_cover_file
+from pullbox.services.library_artwork import active_queue
 
 logger = structlog.get_logger(__name__)
 
@@ -22,6 +23,7 @@ class CoverBackfillStats:
     processed: int = 0
     downloaded: int = 0
     linked_existing: int = 0
+    queued: int = 0
     failed: int = 0
 
 
@@ -29,6 +31,8 @@ async def backfill_series_covers(limit: int | None = None) -> CoverBackfillStats
     """Warm local series covers for records that still rely on remote URLs."""
     factory = get_session_factory()
     stats = CoverBackfillStats()
+    queue = active_queue(factory.kw.get("bind"))
+    missing: list[int] = []
 
     async with factory() as session:
         query = (
@@ -57,6 +61,9 @@ async def backfill_series_covers(limit: int | None = None) -> CoverBackfillStats
                         stats.linked_existing += 1
                     continue
 
+                if queue:
+                    missing.append(series.id)
+                    continue
                 cached_cover = await cache_series_cover(session, series)
                 if cached_cover:
                     stats.downloaded += 1
@@ -72,10 +79,21 @@ async def backfill_series_covers(limit: int | None = None) -> CoverBackfillStats
 
         await session.commit()
 
+    # Release the transaction before the worker opens its own write session.
+    if queue:
+        for sid in missing:
+            try:
+                if await queue.queue_series_cover(sid):
+                    stats.queued += 1
+            except Exception as exc:
+                stats.failed += 1
+                logger.warning("series_cover_queue_failed", series_id=sid, error=type(exc).__name__)
+
     logger.info(
         "series_cover_backfill_complete",
         processed=stats.processed,
         downloaded=stats.downloaded,
+        queued=stats.queued,
         linked_existing=stats.linked_existing,
         failed=stats.failed,
         limit=limit,

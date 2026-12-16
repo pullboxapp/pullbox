@@ -1,0 +1,192 @@
+"""Local library artwork. Only managed, unchanged cache entries can be replaced."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import tempfile
+from pathlib import Path
+
+from PIL import Image
+
+from pullbox.services.provider_artwork import MAX_ARTWORK_BYTES, MAX_ARTWORK_PIXELS
+
+EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def fingerprint(path: Path) -> str:
+    if path.is_symlink():
+        return "protected"
+    try:
+        s = path.stat()
+    except FileNotFoundError:
+        return "missing"
+    if not path.is_file() or s.st_nlink != 1:
+        return "protected"
+    return f"{s.st_dev}:{s.st_ino}:{s.st_mtime_ns}:{s.st_size}"
+
+
+def safe_dir(path: Path) -> bool:
+    return not any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (path, *path.parents))
+
+
+def _decode(data: bytes) -> Image.Image:
+    with Image.open(io.BytesIO(data), formats=("JPEG", "WEBP", "PNG")) as im:
+        if im.width * im.height > MAX_ARTWORK_PIXELS:
+            raise ValueError("Oversized cover")
+        im.load()
+        return im.convert("RGB")
+
+
+def read(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ARTWORK_BYTES:
+        raise ValueError("Unsafe cover")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_ARTWORK_BYTES + 1)
+    if len(data) > MAX_ARTWORK_BYTES:
+        raise ValueError("Oversized cover")
+    return data
+
+
+def clean_jpeg(data: bytes) -> bytes | None:
+    try:
+        if len(data) > MAX_ARTWORK_BYTES:
+            return None
+        with _decode(data) as image:
+            image.info.clear()
+            buf = io.BytesIO()
+            image.save(buf, "JPEG", quality=92)
+            return buf.getvalue() if buf.tell() <= MAX_ARTWORK_BYTES else None
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+
+
+def _size(data: bytes) -> tuple[int, int]:
+    with _decode(data) as im:
+        return im.size
+
+
+def thumbnail_only(path: Path) -> bool:
+    """Cheap header check; the repair planner revalidates ownership and pixels."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ARTWORK_BYTES:
+            return False
+        with Image.open(path, formats=("JPEG",)) as image:
+            return image.width <= 160 and image.height <= 240
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+def preview_bytes(data: bytes) -> bytes:
+    with _decode(data) as image:
+        image.thumbnail((320, 480), Image.Resampling.LANCZOS)
+        image.info.clear()
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=85)
+        return buf.getvalue()
+
+
+def _atomic(path: Path, content: bytes, expected: str) -> None:
+    if not safe_dir(path.parent) or expected == "protected":
+        raise ValueError("Unsafe artwork directory")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(content)
+            out.close()
+            if not safe_dir(path.parent) or fingerprint(path) != expected:
+                raise ValueError("Artwork changed during download")
+            if expected == "missing":
+                os.link(tmp, path)
+            else:
+                tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def grid_file(source: Path, folder: Path, stem: str) -> Path:
+    """Provide a local derivative on first use; fall back to original on read-only mounts."""
+    target = folder / "thumbnails" / f"{stem}.jpg"
+    try:
+        if source.is_symlink() or not safe_dir(target.parent):
+            return source
+        state = fingerprint(target)
+        if state == "protected":
+            return source
+        if state != "missing" and target.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+            return target
+        _atomic(target, preview_bytes(read(source)), state)
+        return target
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return source
+
+
+def audit(
+    folder: Path, stem: str, manual: Path | None, legacy: Path | None, managed: bool
+) -> tuple[str, str]:
+    try:
+        if not safe_dir(folder):
+            return "Protected", "protected"
+        for root, key in ((manual, "cover" if stem == "series" else stem), (legacy, stem)):
+            if root and any((root / f"{key}{suffix}").exists() for suffix in EXTENSIONS):
+                return "Local cover", "protected"
+        path = folder / f"{stem}.jpg"
+        state = fingerprint(path)
+        if state == "protected" or any(
+            (folder / f"{stem}{ext}").exists() for ext in EXTENSIONS[1:]
+        ):
+            return "Protected", "protected"
+        if state == "missing":
+            return "Missing", state
+        if not managed:
+            return "Local cover", "protected"
+        try:
+            w, h = _size(read(path))
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return "Damaged", state
+        return ("Thumbnail only" if w <= 160 and h <= 240 else "Ready"), state
+    except OSError:
+        return "Protected", "protected"
+
+
+def install(path: Path, data: bytes, expected: str) -> None:
+    w, h = _size(data)
+    if w <= 160 and h <= 240:
+        raise ValueError("Only a thumbnail was available")
+    _atomic(path, data, expected)
+    grid_file(path, path.parent, path.stem)
+
+
+def search_cache_file(root: Path, provider: str, key: str) -> Path:
+    digest = hashlib.sha256(f"{provider}:{key}".encode()).hexdigest()
+    return root / "search-covers" / digest[:2] / (digest + ".jpg")
+
+
+def search_hit(path: Path, now: float) -> bytes | None:
+    try:
+        if (
+            not safe_dir(path.parent)
+            or not path.exists()
+            or not 0 <= now - path.stat().st_mtime < 30 * 86400
+        ):
+            return None
+        data = read(path)
+        if not data.startswith(b"\xff\xd8"):
+            return None
+        _size(data)
+        return data
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+
+
+def store_search(path: Path, data: bytes) -> None:
+    try:
+        _atomic(path, data, fingerprint(path))
+        # Keep each hash bucket bounded even when searches continually change.
+        entries = sorted(path.parent.glob("*.jpg"), key=lambda p: p.lstat().st_mtime_ns)
+        for old in entries[:-32]:
+            old.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass

@@ -516,7 +516,7 @@ function metadataSourceSettings(seed, csrf) {
       this.refreshHealth();
     },
     eligible(domain) {
-      return this.order.filter(source => domain !== 'artwork' || !source.startsWith('gcd_'));
+      return this.order.filter(source => domain !== 'artwork' || source !== 'gcd_local');
     },
     accept(data) {
       this.sources = clone(data);

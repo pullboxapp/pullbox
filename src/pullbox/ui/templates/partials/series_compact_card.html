@@ -2,7 +2,7 @@
     Expects: s, owned_count -#}
 {% from "components/status_badge.html" import status_badge %}
 {% set total_issues = s.issues|length %}
-{% set cover_src = series_cover_url(s) %}
+{% set cover_src = thumbnail_url(series_cover_url(s)) %}
 <article
   id="series-compact-card-{{ s.id }}"
   data-testid="series-compact-card"

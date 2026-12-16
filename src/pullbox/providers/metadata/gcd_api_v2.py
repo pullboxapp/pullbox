@@ -323,6 +323,25 @@ class GcdApiV2Source:
         except (ValueError, TypeError, ArithmeticError):
             raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE) from None
 
+    async def issue_cover(self, parent: str, external_id: str) -> MetadataFetch[SecretStr]:
+        identifier = normalize.external_id(external_id)
+        status, payload = await self._get(f"issues/{identifier}/")
+        if status is not SourceStatus.OK:
+            return MetadataFetch(status=status)
+        raw = normalize.object_row(payload)
+        row = normalize.issue(raw)
+        if (
+            row.external_id != identifier
+            or row.series_external_id != normalize.external_id(parent)
+            or "variant_of" not in raw
+            or raw["variant_of"] is not None
+        ):
+            return MetadataFetch(status=SourceStatus.INCOMPATIBLE_RESPONSE)
+        ticket = cover_ticket(raw.get("cover_url"))
+        if not ticket:
+            return MetadataFetch(status=SourceStatus.NOT_FOUND)
+        return MetadataFetch(status=SourceStatus.OK, data=ticket)
+
     async def representative_cover(self, external_id: str) -> MetadataFetch[SecretStr]:
         identifier = normalize.external_id(external_id)
         params = {"series": identifier, "variant_of": "false", "page_size": "1", "page": "1"}

@@ -84,6 +84,31 @@ async def test_locg_covers_load_one_at_a_time_without_losing_the_second(proxy, m
     assert (peak, calls) == (1, 2)
 
 
+async def test_locg_full_cover_uses_only_the_large_static_asset(proxy, monkeypatch):
+    buf = io.BytesIO()
+    Image.new("RGB", (700, 1050)).save(buf, "JPEG")
+
+    def cdn(request):
+        assert (
+            str(request.url)
+            == "https://s3.amazonaws.com/comicgeeks/comics/covers/large-1436227.jpg"
+        )
+        assert "cookie" not in request.headers and "authorization" not in request.headers
+        return httpx.Response(
+            200, stream=httpx.ByteStream(buf.getvalue()), headers={"content-type": "image/jpeg"}
+        )
+
+    factory = Mock(side_effect=lambda **kw: httpx.MockTransport(cdn))
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", factory)
+    reader = LocgPreviewReader()
+    assert await reader.library_cover(0) is None
+    pixels = await reader.library_cover(1436227)
+    with Image.open(io.BytesIO(pixels)) as image:
+        assert image.size == (700, 1050)
+    factory.assert_called_once()
+    assert factory.call_args.kwargs["proxy"].url == proxy.proxy().url
+
+
 async def test_locg_thumbnail_is_proxy_only_bounded_and_cached(proxy, monkeypatch):
     buf = io.BytesIO()
     Image.new("RGB", (170, 264)).save(buf, "JPEG")

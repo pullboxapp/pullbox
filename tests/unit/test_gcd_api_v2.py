@@ -80,6 +80,22 @@ def source(handler):
     )
 
 
+async def test_library_cover_requires_the_exact_nonvariant_issue_and_parent():
+    url = "https://files1.comics.org/img/gcd/covers_by_id/100/w400/100001.jpg?verify=123-a%2Fb%3D"
+    row = {**issue_row(), "cover_url": url}
+    client = source(lambda request: httpx.Response(200, json=row))
+    try:
+        result = await client.issue_cover("50494", "765609")
+        assert result.data.get_secret_value() == url
+        assert url not in repr(result)
+        assert (await client.issue_cover("50495", "765609")).data is None
+        assert (await client.issue_cover("50494", "765610")).data is None
+        row["variant_of"] = 765608
+        assert (await client.issue_cover("50494", "765609")).data is None
+    finally:
+        await client.close()
+
+
 async def test_exact_series_normalizes_real_shape_without_cover_or_crosswalk_claims():
     requests = []
 

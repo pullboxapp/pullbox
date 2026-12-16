@@ -3,10 +3,14 @@
 import asyncio
 import io
 from collections.abc import Awaitable, Callable
-from time import monotonic
+from pathlib import Path
+from time import monotonic, time
 
 import httpx
 from PIL import Image
+
+from pullbox.services import cover_files
+from pullbox.services.provider_artwork import MAX_ARTWORK_BYTES
 
 _MAX_BYTES = 2 * 1024 * 1024
 
@@ -26,7 +30,9 @@ def _thumbnail(data: bytearray) -> bytes | None:
         return None
 
 
-async def read_thumbnail(response: httpx.Response, *, allow_jpg: bool = False) -> bytes | None:
+async def read_thumbnail(
+    response: httpx.Response, *, allow_jpg: bool = False, full: bool = False
+) -> bytes | None:
     """Require an unencoded, bounded JPEG and return only re-encoded pixels."""
     content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
     if (
@@ -35,16 +41,19 @@ async def read_thumbnail(response: httpx.Response, *, allow_jpg: bool = False) -
         or response.headers.get("content-encoding", "identity").lower() != "identity"
     ):
         return None
+    limit = MAX_ARTWORK_BYTES if full else _MAX_BYTES
     length = response.headers.get("content-length")
     if length is not None and not (
-        length.isascii() and length.isdecimal() and len(length) <= 8 and int(length) <= _MAX_BYTES
+        length.isascii() and length.isdecimal() and len(length) <= 8 and int(length) <= limit
     ):
         return None
     data = bytearray()
     async for chunk in response.aiter_raw():
-        if len(data) + len(chunk) > _MAX_BYTES:
+        if len(data) + len(chunk) > limit:
             return None
         data.extend(chunk)
+    if full:
+        return await asyncio.to_thread(cover_files.clean_jpeg, bytes(data))
     return await asyncio.to_thread(_thumbnail, data)
 
 
@@ -54,7 +63,8 @@ type CacheKey = tuple[str, int, str]
 class ThumbnailCache:
     """Cache only derived pixels. Visible rows in different tabs can share an in-flight read."""
 
-    def __init__(self) -> None:
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = root
         self.entries: dict[CacheKey, tuple[float, bytes]] = {}
         self.pending: dict[CacheKey, asyncio.Future[bytes | None]] = {}
 
@@ -73,7 +83,15 @@ class ThumbnailCache:
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         pixels = None
         try:
-            pixels = await load()
+            path = (
+                cover_files.search_cache_file(self.root, "search", str(key)) if self.root else None
+            )
+            if path:
+                pixels = await asyncio.to_thread(cover_files.search_hit, path, time())
+            if pixels is None:
+                pixels = await load()
+                if pixels and path:
+                    await asyncio.to_thread(cover_files.store_search, path, pixels)
             if pixels is not None:
                 self.entries.pop(key, None)
                 if len(self.entries) >= 64:

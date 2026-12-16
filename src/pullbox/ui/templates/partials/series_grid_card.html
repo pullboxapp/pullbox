@@ -1,5 +1,5 @@
 {#- Collector's Wall card for the series registry. Expects: item, s, owned_count. -#}
-{% set cover_src = item.cover_src %}
+{% set cover_src = thumbnail_url(item.cover_src) %}
 {% set cover_loading = item.cover_loading %}
 {% set cover_fetchpriority = item.cover_fetchpriority %}
 {% set cover_decoding = item.cover_decoding %}

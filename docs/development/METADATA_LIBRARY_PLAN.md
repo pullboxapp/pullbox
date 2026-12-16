@@ -126,8 +126,9 @@ This does not set Cover date or Publication date, use variant dates or request
 individual issue pages.
 
 LOCG uses one shared metadata request at a time, at least 30 seconds after
-the previous response, and a rolling limit of 60 attempts per hour. Cover
-thumbnails use a separate single download slot. Add Series, Link provider
+the previous response, and a rolling limit of 60 attempts per hour. Static
+covers and search thumbnails share one separate download slot with at least
+two seconds between responses and new requests. Add Series, Link provider
 and series refresh can pause between catalog pages. Reuse cached pages of
 the same generation, and stop on errors or a provider hold. Only complete,
 validated catalogs can authorize an add, issue matching or a series update.
@@ -141,6 +142,27 @@ links in the link preview and recheck ownership before applying them together.
 Do not fetch every issue to fill a sparse catalog, initiate a second refresh
 or rewrite comics just because a provider was linked. Scheduled refresh and
 missing-value enrichment do not opt into this automatic linking step.
+
+### Series and issue artwork
+
+Store the full available image under the configured covers root by series
+ID, with grid derivatives in its `thumbnails/` subdirectory. Search
+thumbnails have a separate bounded 30-day cache and are not full covers.
+Keep custom covers and healthy cached files. Prefer the first page of an
+owned comic, then enabled sources with artwork in Artwork priority order
+(otherwise metadata priority). Use an exact LOCG issue only as a fallback
+when enabled. GCD Local is not an image service.
+
+Opening a cover at full size can upgrade an older managed thumbnail without
+running a series rebuild. A series and its first issue can share that fetch
+only if both resolve to the same single artwork source. Browsing thumbnails
+alone does not trigger an upgrade. Failed attempts preserve existing artwork.
+
+Utilities > Rebuild cover cache previews one series locally. Confirmation
+queues only missing, damaged, thumbnail-only or disconnected covers with
+an available source. Recheck the file and source before publishing. Jobs
+resume after restart; cancellation leaves completed repairs in place.
+No comic files, provider links or metadata preferences are changed.
 
 ### Linking a provider to an existing series
 

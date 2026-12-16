@@ -60,7 +60,7 @@ function metadataSeriesCover(config = {}) {
         }
         const response = await fetch('/api/v1/metadata/series/issues', {
           method: 'POST', signal: controller.signal,
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody() },
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody(), 'X-Pullbox-Thumbnail': '1' },
           body: JSON.stringify({
             source: 'metron_api', external_id: config.externalId || this.$el.dataset.coverSeriesId,
             source_revision: config.sourceRevision ?? Number(this.$el.dataset.coverSourceRevision), page: 1,

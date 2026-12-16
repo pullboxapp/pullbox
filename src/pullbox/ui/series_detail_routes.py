@@ -260,6 +260,22 @@ async def _load_issue_detail_record(session: DbSession, issue_id: int) -> Issue 
     return result.unique().scalar_one_or_none()
 
 
+async def _issue_cover_fallback(session: DbSession, issue: Issue) -> bool:
+    """A verified link can supply an issue image even without a stored CDN URL."""
+    if issue.cover_path or issue.cover_url or not issue.series or not issue.series.cover_path:
+        return False
+    return bool(
+        await session.scalar(
+            select(IssueExternalIdentity.id)
+            .where(
+                IssueExternalIdentity.issue_id == issue.id,
+                IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+            )
+            .limit(1)
+        )
+    )
+
+
 async def _issue_reading_view(
     session: DbSession,
     *,
@@ -524,6 +540,7 @@ async def issue_detail(
             request,
             user,
             issue=issue,
+            issue_cover_fallback=await _issue_cover_fallback(session, issue),
             metadata_sync=await sync_settings(session),
             paired_import_metadata_enabled=paired_import_metadata_enabled,
             issue_source_field_labels=_ISSUE_SOURCE_FIELD_LABELS,
@@ -606,6 +623,7 @@ async def htmx_issue_reading_hero(
             request,
             user,
             issue=issue,
+            issue_cover_fallback=await _issue_cover_fallback(session, issue),
             reader_enabled=reader_enabled,
             issue_reading=issue_reading,
         ),

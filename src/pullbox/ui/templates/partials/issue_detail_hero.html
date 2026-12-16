@@ -16,20 +16,20 @@
       <div data-testid="issue-detail-cover-frame" class="series-domain-cover-frame issue-domain-cover-frame">
         {% if issue.cover_path %}
         <img
-          src="{{ issue.cover_path }}"
+          src="{{ thumbnail_url(issue.cover_path) }}"
           alt="#{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}"
           data-testid="issue-detail-cover-link"
           class="series-domain-cover-image"
-          @click="coverModalUrl = {{ issue.cover_path|tojson|forceescape }}; coverModalOpen = true"
+          @click="coverModalUrl = {{ enlarged_cover_url(issue.cover_path)|tojson|forceescape }}; coverModalOpen = true"
         >
-        {% elif issue.cover_url %}
-        {% set remote_cover = browser_cover(issue.cover_url) %}
+        {% elif issue.cover_url or issue_cover_fallback|default(false) %}
+        {% set remote_cover = "/api/v1/issues/" ~ issue.id ~ "/cover" if issue.series_id else browser_cover(issue.cover_url) %}
         <img
-          src="{{ remote_cover }}"
+          src="{{ thumbnail_url(remote_cover) }}"
           alt="#{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}"
           data-testid="issue-detail-cover-link"
           class="series-domain-cover-image"
-          @click="coverModalUrl = {{ remote_cover|tojson|forceescape }}; coverModalOpen = true"
+          @click="coverModalUrl = {{ enlarged_cover_url(remote_cover)|tojson|forceescape }}; coverModalOpen = true"
         >
         {% else %}
         <div data-testid="issue-detail-cover-placeholder" class="series-domain-cover-placeholder">

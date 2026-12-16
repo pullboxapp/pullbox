@@ -22,6 +22,7 @@ from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
 from pullbox.services import enrichment_jobs
+from pullbox.services.library_artwork import CoverQueue
 from pullbox.services.metadata_enrichment import (
     FIELD_GROUPS,
     PAGE_SIZE,
@@ -927,6 +928,106 @@ async def utilities_enrichment(
         status_code=status,
         headers={"Cache-Control": "no-store"},
     )
+
+
+_ARTWORK = "/utilities/rebuild-cover-cache"
+
+
+def _cover_queue(request: Request) -> CoverQueue:
+    worker = getattr(request.app.state, "cover_queue", None)
+    if not isinstance(worker, CoverQueue):
+        raise HTTPException(503, "Cover worker unavailable. Try again after startup.")
+    return worker
+
+
+@page_router.get(_ARTWORK, response_class=HTMLResponse, include_in_schema=False)
+async def rebuild_covers(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    q: str = Query("", max_length=500),
+    series_id: int | None = Query(None, gt=0, lt=2**63),
+    page: int = Query(1, gt=0, lt=2**31),
+    changed: bool = False,
+) -> Response:
+    worker = _cover_queue(request)
+    plan = None
+    status = None
+    matches: Sequence[Row[int, str, int | None]] = []
+    if series_id:
+        try:
+            plan = await worker.preview(series_id)
+        except LookupError as exc:
+            raise HTTPException(404, "Series no longer available.") from exc
+        status = await worker.status(series_id)
+    else:
+        matches = (
+            await session.execute(
+                select(Series.id, Series.title, Series.year_start)
+                .where(Series.title.icontains(q.strip(), autoescape=True))
+                .order_by(Series.sort_title, Series.id)
+                .limit(21)
+                .offset((page - 1) * 20)
+            )
+        ).all()
+    return _templates().TemplateResponse(
+        request,
+        "pages/rebuild_covers.html",
+        _ctx(
+            request,
+            user,
+            plan=plan,
+            status=status,
+            matches=matches[:20],
+            has_next=len(matches) > 20,
+            query=q,
+            page=page,
+            changed=changed,
+            url=_ARTWORK,
+        ),
+    )
+
+
+@page_router.get(_ARTWORK + "/progress", response_class=HTMLResponse, include_in_schema=False)
+async def cover_progress(
+    request: Request, user: InteractiveOperatorUser, series_id: int = Query(gt=0, lt=2**63)
+) -> Response:
+    status = await _cover_queue(request).status(series_id)
+    if not status or not status["pending"]:
+        return Response(headers={"HX-Refresh": "true"})
+    return _templates().TemplateResponse(
+        request,
+        "partials/cover_progress.html",
+        _ctx(request, user, status=status, series_id=series_id, url=_ARTWORK),
+    )
+
+
+@page_router.post(_ARTWORK, include_in_schema=False)
+async def repair_covers(
+    request: Request,
+    user: InteractiveOperatorUser,
+    series_id: Annotated[int, Form(gt=0, lt=2**63)],
+    preview_token: Annotated[str, Form(max_length=64)] = "",
+    action: Annotated[str, Form()] = "repair",
+) -> Response:
+    worker = _cover_queue(request)
+    url = f"{_ARTWORK}?series_id={series_id}"
+    if action == "cancel":
+        await worker.cancel(series_id)
+    elif action == "repair":
+        try:
+            plan = await worker.preview(series_id)
+        except LookupError as exc:
+            raise HTTPException(404, "Series no longer available.") from exc
+        if plan.token != preview_token or not plan.repairs:
+            url += "&changed=true"
+        else:
+            await worker.enqueue(plan)
+    else:
+        raise HTTPException(422, "Unknown cover action.")
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
 
 
 _ENRICHMENT = "/utilities/enrich-metadata"

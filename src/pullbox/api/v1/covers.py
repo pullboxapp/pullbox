@@ -6,6 +6,7 @@ Returns proper image responses with caching headers, or 404 if no cover exists.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import structlog
@@ -27,7 +28,9 @@ from pullbox.services.cover_cache_service import (
     resolve_series_cover_file,
     resolve_story_arc_cover_file,
 )
+from pullbox.services.cover_files import grid_file, thumbnail_only
 from pullbox.services.cover_url_service import story_arc_provider_cover_url
+from pullbox.services.library_artwork import active_queue
 
 logger = structlog.get_logger(__name__)
 
@@ -89,6 +92,8 @@ async def get_series_cover(
     series_id: int,
     _user: AuthenticatedUser,
     session: DbSession,
+    thumbnail: bool = False,
+    full: bool = False,
 ) -> Response:
     """Serve the series cover image.
 
@@ -101,20 +106,49 @@ async def get_series_cover(
     if series is None:
         raise NotFoundError("Series", series_id)
 
+    from pullbox.services.cover_resolver import resolve_covers_dir
+
+    async def respond(path: Path) -> Response:
+        if thumbnail:
+            directory = await resolve_covers_dir(session) / str(series_id)
+            path = await asyncio.to_thread(grid_file, path, directory, "series")
+        return _serve_image(path)
+
     # 1-3. Try any existing local cover location
     cover = await resolve_series_cover_file(session, series)
     if cover:
+        if (
+            full
+            and not thumbnail
+            and series.cover_path == f"/api/v1/series/{series_id}/cover"
+            and cover == await resolve_covers_dir(session) / str(series_id) / "series.jpg"
+            and (queue := active_queue(session.bind))
+            and await asyncio.to_thread(thumbnail_only, cover)
+        ):
+            await session.rollback()
+            if not await queue.ensure(series_id, 0) or await asyncio.to_thread(
+                thumbnail_only, cover
+            ):
+                return Response(status_code=404, headers={"Cache-Control": "no-store"})
+            return _serve_image(cover, cache_headers=_REVALIDATING_CACHE_HEADERS)
         if not series.cover_path:
             series.cover_path = f"/api/v1/series/{series.id}/cover"
             await session.commit()
-        return _serve_image(cover)
+        return await respond(cover)
 
     # 4. Download and cache a remote cover on demand
-    if series.cover_url:
+    if series.cover_url or (full and not thumbnail):
+        if queue := active_queue(session.bind):
+            await session.rollback()
+            if await queue.ensure(series_id, 0):
+                series = await session.get(Series, series_id)
+                if series and (existing := await resolve_series_cover_file(session, series)):
+                    return await respond(existing)
+            return Response(status_code=404, headers={"Cache-Control": "no-store"})
         cover = await cache_series_cover(session, series)
         if cover:
             await session.commit()
-            return _serve_image(cover)
+            return await respond(cover)
 
     # 5. No cover found
     return Response(status_code=404)
@@ -158,6 +192,8 @@ async def get_issue_cover(
     issue_id: int,
     _user: AuthenticatedUser,
     session: DbSession,
+    thumbnail: bool = False,
+    full: bool = False,
 ) -> Response:
     """Serve an issue cover image.
 
@@ -177,23 +213,42 @@ async def get_issue_cover(
     from pullbox.services.provider_artwork import issue_cover_stem
 
     stem = issue_cover_stem(issue.issue_number, issue.issue_number_text)
+    from pullbox.services.cover_resolver import resolve_covers_dir
+
+    covers_base = await resolve_covers_dir(session)
+    sid = issue.series_id
+
+    async def respond(path: Path) -> Response:
+        if thumbnail:
+            path = await asyncio.to_thread(grid_file, path, covers_base / str(sid), stem)
+        return _serve_issue_image(path)
 
     # 1. Try series folder (by issue number — human-readable, survives DB rebuilds)
     if issue.series and issue.series.path:
         series_path = Path(issue.series.path)
         cover = _find_cover_file(series_path, stem)
         if cover:
-            return _serve_issue_image(cover)
+            return await respond(cover)
 
     # 2. Try .covers/ directory (by issue number)
-    from pullbox.services.cover_resolver import resolve_covers_dir
-
-    covers_base = await resolve_covers_dir(session)
     if issue.series:
         covers_dir = covers_base / str(issue.series_id)
         cover = _find_cover_file(covers_dir, stem)
         if cover:
-            return _serve_issue_image(cover)
+            if (
+                full
+                and not thumbnail
+                and issue.cover_path == f"/api/v1/issues/{issue_id}/cover"
+                and cover == covers_dir / f"{stem}.jpg"
+                and (queue := active_queue(session.bind))
+                and await asyncio.to_thread(thumbnail_only, cover)
+            ):
+                await session.rollback()
+                if not await queue.ensure(sid, issue_id) or await asyncio.to_thread(
+                    thumbnail_only, cover
+                ):
+                    return Response(status_code=404, headers={"Cache-Control": "no-store"})
+            return await respond(cover)
 
     # 3. Try legacy location (by DB ID)
     settings = get_settings()
@@ -201,7 +256,15 @@ async def get_issue_cover(
         legacy_dir = settings.covers_dir / str(issue.series_id)
         cover = _find_cover_file(legacy_dir, f"issue_{issue_id}")
         if cover:
-            return _serve_issue_image(cover)
+            return await respond(cover)
+
+    if (issue.cover_url or (full and not thumbnail)) and (queue := active_queue(session.bind)):
+        await session.rollback()
+        if await queue.ensure(sid, issue_id):
+            existing = _find_cover_file(covers_base / str(sid), stem)
+            if existing:
+                return await respond(existing)
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
 
     # 4. Fall back to series cover
     if issue.series:

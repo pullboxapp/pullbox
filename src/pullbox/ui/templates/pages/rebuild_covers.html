@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "components/utility_workflow.html" import utility_workflow_header %}
+{% from "components/settings_shell.html" import section_card %}
+{% block title %}Rebuild cover cache | {{ instance_name() }}{% endblock %}
+{% block page_title %}Utilities{% endblock %}
+{% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
+{% block content %}
+<div id="cover-rebuild" class="space-y-4" hx-boost="false">
+  {{ utility_workflow_header("rebuild-covers-header", "rebuild-covers-back", "REBUILD",
+      "Repair series and issue artwork. Comic files and custom covers stay unchanged.",
+      "Preview first", "db-check", accent="COVER CACHE") }}
+  {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+  {% if not plan %}
+    <form action="{{ url }}" method="get" role="search">
+      <label class="utility-tool-section-label block" for="cover-title">Series title</label>
+      <div class="flex gap-2">
+        <input id="cover-title" name="q" type="search" class="input-pb min-w-0 flex-1" placeholder="Search your library" maxlength="500" value="{{ query }}">
+        <button class="btn-primary shrink-0" type="submit">Search</button>
+      </div>
+    </form>
+    <p class="text-sm text-pb-text-sec">Preview checks local files and saved provider links. It does not download artwork.</p>
+    {% for match in matches %}
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-pb-border py-2">
+      <span class="text-sm font-medium text-pb-text">{{ match.title }}{% if match.year_start %} ({{ match.year_start }}){% endif %}</span>
+      <a class="btn-ghost btn-sm" href="{{ url }}?series_id={{ match.id }}&amp;q={{ query|urlencode }}&amp;page={{ page }}">Preview</a>
+    </div>
+    {% else %}
+      <p role="status" class="text-sm text-pb-text-sec">No matching series. Try a different title.</p>
+    {% endfor %}
+    <nav aria-label="Series results" class="flex gap-2">
+      {% if page > 1 %}<a class="btn-ghost btn-sm" href="{{ url }}?q={{ query|urlencode }}&amp;page={{ page-1 }}">Previous</a>{% endif %}
+      {% if has_next %}<a class="btn-ghost btn-sm" href="{{ url }}?q={{ query|urlencode }}&amp;page={{ page+1 }}">Next</a>{% endif %}
+    </nav>
+  {% else %}
+    {% set series_id = plan.sid %}
+    {% set count = plan.repairs|length %}
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h2 class="section-title-plain">{{ plan.title }}</h2>
+      <a href="{{ url }}?q={{ query|urlencode }}&amp;page={{ page }}" class="btn-ghost btn-sm">Change series</a>
+    </div>
+    {% if changed %}<p role="alert" class="text-sm text-pb-warning">The preview changed. Nothing was queued. Review the current list below.</p>{% endif %}
+    {% if status %}{% include "partials/cover_progress.html" %}{% endif %}
+    {% if status and status.pending %}
+      <form hx-post="{{ url }}" method="post" action="{{ url }}" hx-disabled-elt="find button">
+        <input type="hidden" name="series_id" value="{{ series_id }}"><input type="hidden" name="action" value="cancel">
+        <button class="btn-ghost" type="submit">Cancel rebuild</button>
+      </form>
+      <p class="text-sm text-pb-text-sec">You can leave this page. Saved covers will be kept if you cancel.</p>
+    {% else %}
+      <div class="flex flex-wrap gap-3 text-sm text-pb-text-sec" role="status">
+        <span class="font-medium text-pb-text">{{ count }} to repair</span>
+        <span>{{ plan.items|length - count - plan.unavailable }} unchanged</span>
+        {% if plan.unavailable %}<span>{{ plan.unavailable }} unavailable</span>{% endif %}
+      </div>
+      {% if count %}
+      <p class="text-sm text-pb-text-sec">Pullbox uses owned comics first, then available artwork in Metadata priority order. Each cover is saved locally for future views.</p>
+      <form hx-post="{{ url }}" method="post" action="{{ url }}" hx-disabled-elt="find button">
+        <input type="hidden" name="series_id" value="{{ series_id }}">
+        <input type="hidden" name="preview_token" value="{{ plan.token }}">
+        <button class="btn-primary" type="submit">Rebuild {{ count }} cover{{ '' if count == 1 else 's' }}</button>
+      </form>
+      {% endif %}
+    {% endif %}
+    {% if status and status.skipped %}<p class="text-sm text-pb-text-sec">Some covers changed or could not be retrieved. Check provider access before retrying.</p>{% endif %}
+    <div class="table-shell">
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Cover preview">
+        <table class="table-base" aria-label="Cover cache">
+          <thead class="table-head"><tr class="table-head-row">
+            {% for text in ["Cover", "Current state", "Repair source"] %}<th class="table-head-cell" scope="col">{{ text }}</th>{% endfor %}
+          </tr></thead>
+          <tbody class="table-body table-row-hover">
+            {% for item in plan.items %}
+            <tr class="table-row">
+              <th scope="row" class="table-cell text-left"><a class="link" href="{{ '/issues/' ~ item.iid if item.iid else '/series/' ~ series_id }}">{{ item.label }}</a></th>
+              <td class="table-cell">{{ item.reason }}{% if status and item.iid in status.failures|default([]) %} (skipped){% endif %}</td>
+              <td class="table-cell">{{ 'Local file' if item.reason == 'Reconnect' else item.sources[0].label if item.eligible else 'No matching source' if item.reason in ['Thumbnail only','Damaged','Missing'] else 'Keep current' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% endif %}
+  {% endcall %}
+</div>
+{% endblock %}

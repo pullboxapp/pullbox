@@ -303,7 +303,7 @@ def test_metadata_priorities_save_reload_and_domain_reset(authed_page, seeded_se
     card.get_by_text("Advanced domain priorities", exact=True).click()
     card.get_by_label("Use a separate order for Artwork").check()
     artwork = card.get_by_test_id("metadata-order-artwork")
-    expect(artwork.locator("[data-source-row]")).to_have_count(3)
+    expect(artwork.locator("[data-source-row]")).to_have_count(4)
     artwork.locator('[data-order-direction="down"]').first.click()
     with page.expect_response("**/api/v1/metadata/priorities") as saved:
         card.get_by_role("button", name="Save metadata priority", exact=True).click()

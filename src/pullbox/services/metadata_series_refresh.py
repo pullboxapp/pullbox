@@ -191,9 +191,14 @@ async def refresh_series_artwork(
     session: AsyncSession, series_id: int, url: str, covers: Path
 ) -> None:
     """Best-effort optional cache work after the caller commits metadata."""
+    from pullbox.services.library_artwork import active_queue
+
     try:
+        if queue := active_queue(session.bind):
+            await queue.queue_series_cover(series_id)
+            return
         await _refresh_artwork(session, series_id, url, covers)
-    except (OSError, SQLAlchemyError) as exc:
+    except (LookupError, OSError, SQLAlchemyError) as exc:
         logger.warning(
             "metadata_series_artwork_refresh_failed",
             series_id=series_id,

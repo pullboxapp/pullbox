@@ -261,7 +261,7 @@ async def gcd_search_thumbnail(
         )
 
     if not hasattr(request.app.state, "gcd_search_thumbnails"):
-        request.app.state.gcd_search_thumbnails = ThumbnailCache()
+        request.app.state.gcd_search_thumbnails = ThumbnailCache(settings.data_dir)
     pixels = await request.app.state.gcd_search_thumbnails.get(
         (account_key(selected), revision, external_id), load
     )
@@ -275,7 +275,11 @@ async def gcd_search_thumbnail(
 
 @router.post("/series/issues", response_model=SeriesIssuePageRead)
 async def series_issues(
-    body: SeriesIssuePageQuery, session: DbSession, _user: AuthenticatedUser, settings: Settings
+    request: Request,
+    body: SeriesIssuePageQuery,
+    session: DbSession,
+    _user: AuthenticatedUser,
+    settings: Settings,
 ) -> SeriesIssuePageRead:
     runtime = await load_source_runtime(
         session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
@@ -296,7 +300,12 @@ async def series_issues(
     if body.page == 1 and result.status is SourceStatus.OK and result.data is not None:
         cover = representative_series_cover(body.source, body.external_id, result.data.results)
     return SeriesIssuePageRead(
-        **result.model_dump(), series_cover_url=browser_cover(cover) if cover else None
+        **result.model_dump(),
+        series_cover_url=browser_cover(
+            cover, search=request.headers.get("X-Pullbox-Thumbnail") == "1"
+        )
+        if cover
+        else None,
     )
 
 

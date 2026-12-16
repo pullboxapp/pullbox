@@ -168,10 +168,7 @@ def _validate(source: MetadataSource, body: SourcePolicyWrite, *, gcd_api_enable
         for value in body.domain_priorities.values()
     ):
         raise ValueError("Domain priorities must be integers between 0 and 1000")
-    if (
-        source in {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}
-        and MetadataDomain.ARTWORK in body.domain_priorities
-    ):
+    if source is MetadataSource.GCD_LOCAL and MetadataDomain.ARTWORK in body.domain_priorities:
         raise ValueError("This source does not provide artwork")
     path = body.settings.database_path
     if path is not None and (
