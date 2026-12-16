@@ -33,7 +33,7 @@
 </template>
 {% endmacro %}
 
-{% macro provider_comparison() %}
+{% macro provider_comparison(issue=false) %}
 <div class="flex items-start gap-3">
   <button type="button" class="btn-ghost btn-sm shrink-0" :disabled="loadingSources || !canFetch || busy"
           @click="loadSources(true)" x-text="locgCursor ? 'Continue LOCG lookup' : 'Fetch provider values'">Fetch provider values</button>
@@ -41,10 +41,12 @@
     <template x-for="row in compared.filter(r => r.checked_at || r.notice)" :key="row.source">
       <p x-text="row.label + ': ' + [row.notice, row.checked_at && ('Checked ' + window._pb.formatFull(row.checked_at))].filter(Boolean).join(' · ')"></p>
     </template>
+    {% if issue %}
     <template x-if="!locgCursor && compared.some(row => row.source === 'locg' && row.checked_at && row.status === 'ok')">
       <button type="button" class="btn-ghost btn-sm" :disabled="loadingSources || busy"
               @click="loadSources(true, true)" title="Request fresh LOCG details instead of using the 30-day cache">Refresh LOCG</button>
     </template>
+    {% endif %}
     <p x-show="loadingSources || sourceMessage" x-text="sourceMessage || (loadingSources ? 'Checking source values…' : '')"></p>
   </div>
 </div>

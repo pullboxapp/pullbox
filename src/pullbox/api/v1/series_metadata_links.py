@@ -135,11 +135,19 @@ async def propagation_job(
 
 @router.get("/{series_id}/metadata-editor/sources")
 async def editor_sources(
-    series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+    series_id: LocalId,
+    request: Request,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
 ) -> Comparison:
     try:
         return await compare_series_sources(
-            session, series_id, remote=False, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            series_id,
+            remote=False,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            locg=locg_links.get_discovery(request),
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
@@ -147,11 +155,19 @@ async def editor_sources(
 
 @router.post("/{series_id}/metadata-editor/sources")
 async def fetch_editor_sources(
-    series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+    series_id: LocalId,
+    request: Request,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
 ) -> Comparison:
     try:
         return await compare_series_sources(
-            session, series_id, remote=True, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            series_id,
+            remote=True,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            locg=locg_links.get_discovery(request),
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None

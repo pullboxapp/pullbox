@@ -83,7 +83,7 @@
         <p class="{{ helper_type }}">Library only. A managed CBZ is needed to write file metadata.</p>
         {% endif %}
         <div x-show="!comparingCopies()" class="space-y-4">
-        {{ provider_comparison() }}
+        {{ provider_comparison(issue=true) }}
         {% call(place) editor_fields("issue", "fields().filter(f => !f.additional && !f.xmlRating)") %}
           {% if place == "extras" %}
           <template x-if="field.key === 'gtin' && barcodeSources().length">

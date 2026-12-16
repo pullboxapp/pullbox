@@ -319,6 +319,10 @@ async def test_review_both_links_without_enrichment(target, authenticated_client
     assert (await post(client, series, action="confirm", **choice)).status_code == 200
     assert not await available(client, series)
     assert await available(client, issue)
+    sources = await client.get(series.replace("metadata-links", "metadata-editor/sources"))
+    saved = next(row for row in sources.json()["sources"] if row["source"] == "locg")
+    assert saved["values"] == {"title": "Book", "year_start": "2010"}
+    reader.series.assert_awaited_once()
     assert (await post(client, issue, action="candidates", parent_id="43")).status_code == 409
     first = await post(client, issue, action="candidates", parent_id="42", page=1)
     assert first.json() == {"next_page": 2, "results": []}

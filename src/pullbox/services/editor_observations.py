@@ -16,6 +16,7 @@ from pullbox.models.metadata_identity import (
 )
 from pullbox.models.metadata_identity import (
     IssueProviderObservation,
+    SeriesProviderObservation,
     StoryArcProviderObservation,
 )
 from pullbox.models.metadata_identity import (
@@ -40,6 +41,35 @@ class Binding:
 
 
 type Bindings = dict[IdentityNamespace, Binding]
+
+
+async def store_series(
+    session: AsyncSession,
+    identity_id: int,
+    external_id: str,
+    evidence: dict[str, object],
+    checked_at: datetime,
+) -> None:
+    """Keep the newest comparison for this exact link, inside the caller's transaction."""
+    insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(SeriesProviderObservation).values(
+        identity_id=identity_id,
+        external_id=external_id,
+        values_json=evidence,
+        checked_at=checked_at,
+    )
+    await session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[SeriesProviderObservation.identity_id],
+            set_={
+                "external_id": external_id,
+                "values_json": evidence,
+                "checked_at": checked_at,
+                "updated_at": func.now(),
+            },
+            where=SeriesProviderObservation.checked_at <= checked_at,
+        )
+    )
 
 
 async def issue_bindings(session: AsyncSession, issue_id: int, series_id: int) -> Bindings:

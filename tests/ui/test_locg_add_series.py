@@ -82,6 +82,10 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
     assert result.status_code == 201, result.text
     assert (await client.post(ADD, json=body, headers=headers)).status_code == 409
     assert (await client.get(f"/series/{result.json()['id']}")).status_code == 200
+    editor = await client.get(f"/api/v1/series/{result.json()['id']}/metadata-editor/sources")
+    row = next(r for r in editor.json()["sources"] if r["source"] == "locg")
+    assert row["values"] == {"title": "Thor", "year_start": "2007", "publisher": "Marvel Comics"}
+    reader.series.assert_awaited_once()
     async with sec_db() as session:
         series = (await session.scalars(select(Series))).one()
         assert (series.title, series.issue_count, series.year_start) == ("Thor", 3, 2007)

@@ -18,6 +18,7 @@ from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.models.whats_new import WhatsNewReleaseCache
 from pullbox.providers.metadata.locg import (
+    CATALOG_TTL,
     CatalogPage,
     CatalogPreviewError,
     IssueDetails,
@@ -34,7 +35,6 @@ _PAGE = "locg-catalog-v1"
 _SEARCH = "locg-search-v1"
 _DETAIL = "locg-detail-v1"
 DETAIL_TTL = timedelta(days=30)
-CATALOG_TTL = timedelta(minutes=30)
 
 
 def _matches(hit: Publication, number: str, external_id: str) -> bool:
@@ -140,7 +140,7 @@ class LocgStore(LocgLedger):
         return ("counts:" if standard else "series:") + key
 
     async def _recent[T: (SeriesPage, PublicationPage)](
-        self, key: str, model: type[T]
+        self, key: str, model: type[T], *, count_hit: bool = True
     ) -> tuple[T, float] | None:
         try:
             async with self.factory() as db:
@@ -157,16 +157,19 @@ class LocgStore(LocgLedger):
                 if not 0 < left <= CATALOG_TTL.total_seconds():
                     return None
                 result = model.model_validate_json(json.dumps(row.payload))
-            await self.hit()
+            if count_hit:
+                await self.hit()
             return result, left
         except (ValueError, TypeError, SQLAlchemyError):
             logger.warning("locg_cached_search_unavailable")
             return None
 
     async def search(
-        self, query: str, *, standard: bool = False
+        self, query: str, *, standard: bool = False, count_hit: bool = True
     ) -> tuple[SeriesPage, float] | None:
-        return await self._recent(self._search_key(query, standard), SeriesPage)
+        return await self._recent(
+            self._search_key(query, standard), SeriesPage, count_hit=count_hit
+        )
 
     async def save_search(self, query: str, page: SeriesPage, *, standard: bool = False) -> None:
         data = page.model_dump(mode="json")

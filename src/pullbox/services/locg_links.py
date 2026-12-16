@@ -30,6 +30,7 @@ from pullbox.services.issue_metadata_links import read_issue_links
 from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.locg_releases import release_candidate
 from pullbox.services.locg_series_add import locg_confirmation
+from pullbox.services.locg_series_editor import remember_selection
 from pullbox.services.metadata_identity_review import (
     confirm_locg_issue_selection,
     confirm_locg_series_selection,
@@ -158,13 +159,14 @@ class LinkChoice:
     release_revision: str | None = None
 
     async def review(self, session: AsyncSession, reader: LocgDiscovery) -> LinkPreview:
-        preview, _ = await self._review(session, reader)
+        preview, _, _ = await self._review(session, reader)
         return preview
 
     async def _review(
         self, session: AsyncSession, reader: LocgDiscovery
-    ) -> tuple[LinkPreview, str | None]:
+    ) -> tuple[LinkPreview, str | None, SeriesHit | None]:
         slug = None
+        hit = None
         parent_revision = None
         result: dict[str, object] | None
         if self.parent_id:
@@ -241,13 +243,17 @@ class LinkChoice:
                 sort_keys=True,
             ).encode()
         ).hexdigest()
-        return LinkPreview(
-            current=current,
-            candidate=result,
-            review=Decision(
-                owner_local_id=owner, external_id=self.external_id, fingerprint=fingerprint
+        return (
+            LinkPreview(
+                current=current,
+                candidate=result,
+                review=Decision(
+                    owner_local_id=owner, external_id=self.external_id, fingerprint=fingerprint
+                ),
             ),
-        ), slug
+            slug,
+            hit,
+        )
 
     async def confirm(self, session: AsyncSession, reader: LocgDiscovery, fingerprint: str) -> None:
         async with metadata_write_scope(session):
@@ -269,7 +275,7 @@ class LinkChoice:
                 await session.scalar(
                     select(Issue.id).where(Issue.id == self.local_id).with_for_update()
                 )
-            data, slug = await self._review(session, reader)
+            data, slug, hit = await self._review(session, reader)
             review = data["review"]
             if review["owner_local_id"] is not None or not hmac.compare_digest(
                 review["fingerprint"], fingerprint
@@ -285,3 +291,5 @@ class LinkChoice:
                 await remember_addresses(session, [(self.local_id, int(self.external_id), slug)])
             else:
                 await confirm_locg_series_selection(session, request)
+                assert hit is not None
+                await remember_selection(session, self.local_id, hit)

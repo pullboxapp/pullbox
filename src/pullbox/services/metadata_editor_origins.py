@@ -51,7 +51,7 @@ def choice_proof(
         raise ValueError("Only a MetronInfo community rating can include a vote count.")
     if (
         kind == MetadataEntityKind.SERIES
-        and isinstance(source, MetadataSource)
+        and (isinstance(source, MetadataSource) or source == "locg")
         and not series_links
     ):
         raise ValueError("Reopen the series editor and choose a verified source again.")
@@ -150,7 +150,11 @@ def verified_selection(
 ) -> EditorSource:
     source = selection.source
     external_id = parent_id = ""
-    if source == "locg" and (kind != MetadataEntityKind.ISSUE or len(series_links) != 2):
+    if (
+        source == "locg"
+        and kind != MetadataEntityKind.SERIES
+        and (kind != MetadataEntityKind.ISSUE or len(series_links) != 2)
+    ):
         raise ValueError("The LOCG link changed. Reopen the issue editor and choose again.")
     if isinstance(source, MetadataSource) or source == "locg":
         namespace = (
@@ -180,7 +184,9 @@ def verified_selection(
         series_links=series_links if isinstance(source, MetadataSource) or source == "locg" else (),
     )
     if not value or not hmac.compare_digest(expected, selection.proof):
-        if kind == MetadataEntityKind.SERIES and isinstance(source, MetadataSource):
+        if kind == MetadataEntityKind.SERIES and (
+            isinstance(source, MetadataSource) or source == "locg"
+        ):
             raise ValueError(
                 "The provider links or selected value changed. Reopen the editor and "
                 "choose a source again, or enter the value manually."

@@ -10,7 +10,7 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Annotated, Protocol
 
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 SEARCH_ROW_LIMIT = 200
 CATALOG_ROW_LIMIT = 1000
+CATALOG_TTL = timedelta(minutes=30)
 _PREVIEW_PAGE_SIZE = 200
 
 _Id = Annotated[int, Field(gt=0, lt=2**63)]
@@ -837,7 +838,7 @@ class LocgDiscovery:
         if current is None or self._clock() >= current.expires:
             if page != 1:
                 raise CatalogPreviewError("Reopen the preview to start with the first page.")
-            current = _Catalog(self._clock() + 1800)
+            current = _Catalog(self._clock() + CATALOG_TTL.total_seconds())
             self._catalogs[series_id] = current
             if len(self._catalogs) > 8:
                 self._catalogs.popitem(last=False)
@@ -873,6 +874,49 @@ class LocgDiscovery:
                 raise CatalogPreviewError(current.failure)
         return current.preview(series, page)
 
+    async def _series_entry(self, query: str, *, revalidate: bool = False) -> _Entry:
+        """Share one bounded search across Add, Link and the editor under the reader lock."""
+        key = query.casefold()
+        if not revalidate and (entry := self._current(key)):
+            return entry
+        cached = await self.store.search(query) if self.store and not revalidate else None
+        if cached:
+            page, left = cached
+        else:
+            page = await self._reader.series(query)
+            left = CATALOG_TTL.total_seconds()
+            if self.store:
+                await self.store.save_search(query, page)
+        entry = _Entry(query, page, self._clock() + left)
+        if len(self._cache) >= 32 and key not in self._cache:
+            self._cache.popitem(last=False)
+        self._cache[key] = entry
+        return entry
+
+    async def editor_series(
+        self, title: str, external_id: str, *, remote: bool, revalidate: bool
+    ) -> tuple[datetime, SeriesHit] | None:
+        """Use the title to find candidates, never to establish the series identity."""
+        query = " ".join(title.split())[:120].strip()
+        if len(query) < 2:
+            raise CatalogPreviewError("LOCG needs a series title with at least two characters.")
+        entry: _Entry | None
+        if remote:
+            async with self._lock:
+                entry = await self._series_entry(query, revalidate=revalidate)
+        else:
+            # Opening an editor never waits on the network lock or records a request.
+            entry = self._current(query.casefold())
+        if entry:
+            page, left = entry.page, entry.expires - self._clock()
+        elif self.store and (cached := await self.store.search(query, count_hit=False)):
+            page, left = cached
+        else:
+            return None
+        now = self.store.now() if self.store else datetime.now(UTC)
+        checked = now - CATALOG_TTL + timedelta(seconds=left)
+        return next(((checked, row) for row in page.items if str(row.id) == external_id), None)
+
     async def search(
         self,
         query: str,
@@ -900,24 +944,13 @@ class LocgDiscovery:
                 return Discovery(notice="Search again before choosing a series for LOCG editions.")
             if entry is None:
                 try:
-                    cached = await self.store.search(query) if self.store else None
-                    if cached:
-                        page, left = cached
-                    else:
-                        page = await self._reader.series(query)
-                        left = 1800.0
-                        if self.store:
-                            await self.store.save_search(query, page)
+                    entry = await self._series_entry(query)
                 except (LocgPausedError, CatalogPreviewError) as exc:
                     return Discovery(notice=str(exc))
                 except (OSError, ValueError, RuntimeError):
                     return Discovery(
                         notice="LOCG search is unavailable. Other sources are unaffected."
                     )
-                entry = _Entry(query, page, self._clock() + left)
-                if len(self._cache) >= 32:
-                    self._cache.popitem(last=False)
-                self._cache[key] = entry
             if series_only:
                 return self._result(entry, allow_counts=True)
             target = selected if selected is not None else entry.target(year)

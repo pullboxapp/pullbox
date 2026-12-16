@@ -54,6 +54,7 @@ from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelectio
 from pullbox.services.cover_cache_service import cache_added_series_thumbnail
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_series_editor import remember_selection
 from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
     confirm_locg_catalog,
@@ -309,6 +310,7 @@ async def _adopt(
             for issue, item in zip(issues, selection.issues, strict=True)
         ],
     )
+    await remember_selection(session, series.id, selection.series)
     await remember_addresses(
         session,
         (

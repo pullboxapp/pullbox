@@ -5,9 +5,7 @@ from datetime import UTC, datetime
 from html import unescape
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
@@ -21,6 +19,7 @@ from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Series
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesProviderObservation as Observation
+from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.metadata_sources import (
     Comparison,
     ComparisonSource,
@@ -29,6 +28,8 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.services import locg_series_editor
+from pullbox.services.editor_observations import store_series
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_editor_origins import sign_comparison
 from pullbox.services.metadata_read_cache import source_read_cache
@@ -122,9 +123,15 @@ async def _links(session: AsyncSession, series_id: int) -> Links:
 
 
 async def compare_series_sources(
-    session: AsyncSession, series_id: int, *, remote: bool, gcd_api_enabled: bool
+    session: AsyncSession,
+    series_id: int,
+    *,
+    remote: bool,
+    gcd_api_enabled: bool,
+    locg: LocgDiscovery | None = None,
 ) -> Comparison:
-    if await session.scalar(select(Series.id).where(Series.id == series_id)) is None:
+    title = await session.scalar(select(Series.title).where(Series.id == series_id))
+    if title is None:
         raise NotFoundError("Series", series_id)
     links = await _links(session, series_id)
     runtime = await load_source_runtime(session, gcd_api_enabled=gcd_api_enabled)
@@ -190,9 +197,21 @@ async def compare_series_sources(
         rows.append(row)
 
     started = datetime.now(UTC)
-    results = await asyncio.gather(
+    lookups = asyncio.gather(
         *(reader.series(row.source, external_id) for row, _, external_id in requests)
     )
+    locg_link = links.get(IdentityNamespace.LOCG)
+    experimental = None
+    if locg and locg_link:
+        pk, external_id, revision = locg_link
+        results, experimental = await asyncio.gather(
+            lookups,
+            locg_series_editor.compare(
+                locg, series_id, title, external_id, revision, retained.get(pk), remote=remote
+            ),
+        )
+    else:
+        results = await lookups
     if await _links(session, series_id) != links:
         raise ValueError("The linked series changed. Reopen the editor to compare its sources.")
     for (row, pk, external_id), result in zip(requests, results, strict=True):
@@ -205,11 +224,6 @@ async def compare_series_sources(
             else:
                 row.values, row.checked_at = _values(profile), started
                 if remote:
-                    insert = (
-                        pg_insert
-                        if session.get_bind().dialect.name == "postgresql"
-                        else sqlite_insert
-                    )
                     evidence = _SeriesComparison(
                         series_id=series_id,
                         source=row.source,
@@ -217,24 +231,7 @@ async def compare_series_sources(
                         cross_identities=profile.cross_identities,
                         values=row.values,
                     ).model_dump(mode="json")
-                    stmt = insert(Observation).values(
-                        identity_id=pk,
-                        external_id=external_id,
-                        values_json=evidence,
-                        checked_at=started,
-                    )
-                    await session.execute(
-                        stmt.on_conflict_do_update(
-                            index_elements=[Observation.identity_id],
-                            set_={
-                                "external_id": external_id,
-                                "values_json": evidence,
-                                "checked_at": started,
-                                "updated_at": func.now(),
-                            },
-                            where=Observation.checked_at <= started,
-                        )
-                    )
+                    await store_series(session, pk, external_id, evidence, started)
         if row.status is not SourceStatus.OK:
             row.notice = (
                 source_access_detail(
@@ -246,8 +243,6 @@ async def compare_series_sources(
                 )
                 or "No values returned for this series."
             )
-    if remote:
-        await session.commit()
     series_links = tuple((ns, key, rev) for ns, (_, key, rev) in links.items())
     for row in rows:
         sign_comparison(
@@ -257,4 +252,22 @@ async def compare_series_sources(
             links[row.source.identity_namespace][1],
             series_links=series_links,
         )
-    return Comparison(sources=rows, can_fetch=can_fetch)
+    comparison = Comparison(sources=rows, can_fetch=can_fetch)
+    if experimental and locg_link:
+        locg_row, facts = experimental
+        if facts and locg_row.checked_at:
+            await store_series(
+                session,
+                locg_link[0],
+                locg_link[1],
+                facts.model_dump(mode="json"),
+                locg_row.checked_at,
+            )
+        sign_comparison(
+            locg_row, MetadataEntityKind.SERIES, series_id, locg_link[1], series_links=series_links
+        )
+        comparison.sources.append(locg_row)
+        comparison.can_fetch = True
+    if remote:
+        await session.commit()
+    return comparison
