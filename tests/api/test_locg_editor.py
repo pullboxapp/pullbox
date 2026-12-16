@@ -131,6 +131,56 @@ async def test_locg_explicit_fetch_and_saved_origin(linked, authenticated_client
     assert (await client.get(editor + "/library")).json()["source_labels"]["page_count"] == "LOCG"
 
 
+async def test_locg_appearance_sources_bind_the_exact_lists(linked, authenticated_client, sec_app):
+    reader, editor = linked
+    client = authenticated_client
+    original = (await client.get(editor + "/library")).json()
+    worlds = [{"name": "Earth", "designation": "001"}, {"name": "Elsewhere", "designation": None}]
+    reader.issue_details.return_value = IssueDetails(
+        characters=("Batman", "Robin"),
+        universes=worlds,
+    )
+    row = await fetch(client, editor)
+    assert row["values"] == {
+        "characters": "Batman\nRobin",
+        "universes": "Earth (designation: 001)\nElsewhere",
+    }
+    assert row["structured"] == {"universes": worlds}
+    sec_app.state.locg_discovery = LocgDiscovery(reader)
+    cached = (await client.get(editor + "/sources")).json()["sources"][0]
+    assert cached["structured"] == row["structured"]
+    assert cached["values"] == row["values"]
+    assert (await client.get(editor + "/library")).json() == original
+
+    async def save(names, universes):
+        edits = {
+            key: dict(
+                source="custom",
+                value=value,
+                protect=False,
+                selection=dict(source="locg", proof=cached["proofs"][key]),
+            )
+            for key, value in (("characters", names), ("universes", universes))
+        }
+        return await client.patch(
+            editor + "/library",
+            headers=csrf(client),
+            json=dict(library_revision=original["revision"], edits=edits),
+        )
+
+    # A name containing the displayed qualifier is not the same structured value.
+    spoof = [{"name": "Earth (designation: 001)", "designation": None}, worlds[1]]
+    assert (await save(row["values"]["characters"], spoof)).status_code == 409
+    assert (await save("Robin\nBatman", worlds)).status_code == 409
+    result = await save(row["values"]["characters"], worlds)
+    assert result.status_code == 200, result.text
+    saved = (await client.get(editor + "/library")).json()
+    assert saved["structured"]["universes"] == worlds
+    assert saved["values"]["characters"] == "Batman\nRobin"
+    assert all(saved["source_labels"][key] == "LOCG" for key in row["values"])
+    reader.issue_details.assert_awaited_once()
+
+
 @pytest.mark.parametrize("model", [IssueExternalIdentity, SeriesExternalIdentity])
 async def test_changed_link_invalidates_choice_and_observation(
     linked, authenticated_client, sec_db, model

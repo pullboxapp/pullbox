@@ -15,7 +15,12 @@ from pullbox.schemas.metadata_issue_universes import (
     IssueUniverseList,
 )
 from pullbox.schemas.metadata_snapshot import AgeClassification, SharedAgeRating
-from pullbox.schemas.metadata_sources import EditorSelection, FeaturedChoice, RatingCount
+from pullbox.schemas.metadata_sources import (
+    EditorSelection,
+    FeaturedChoice,
+    RatingCount,
+    StructuredRows,
+)
 
 type EditorConflictField = Literal[
     "xml.Web",
@@ -230,7 +235,6 @@ ISSUE_EDITOR_FIELDS = (
     "story_titles",
     *STRUCTURED_ISSUE_FIELDS,
 )
-type StructuredRows = list[dict[str, str | int | bool | None]]
 
 
 class IssueLibraryRead(BaseModel):

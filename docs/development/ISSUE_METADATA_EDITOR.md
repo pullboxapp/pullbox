@@ -422,6 +422,13 @@ primary flags, designations and positions. They do not change tracked arcs.
 Explicitly typed provider lists are suggestions only. Pullbox does not
 turn unclassified appearances into a replacement character or team list.
 
+With experimental LOCG enabled, a verified issue and series can offer
+**Characters** and **Universes** from the same issue details. Each choice
+copies the complete list for that field. Universe names are kept as supplied;
+Pullbox does not guess a designation from a name or treat LOCG links as
+Metron IDs. Older cached results may not include these fields. **Refresh LOCG**
+requests fresh details; opening the editor does not.
+
 When syncing the comic, **Save changes** takes additional edits and regular
 edits through one preview. **Back** keeps the draft. Only **Apply selected changes** starts
 the write. Opening the section and previewing do not write files or fetch

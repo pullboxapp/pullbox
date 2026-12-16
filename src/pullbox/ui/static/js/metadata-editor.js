@@ -107,6 +107,7 @@ function metadataEditorControls(endpoint, entity) {
     providerChoices(name) {
       return this.compared.map(row => ({
         key: row.source, label: row.field_labels?.[name] || row.label, value: row.values[name],
+        rows: row.structured?.[name],
         selection: row.proofs?.[name] ? {
           source: row.source, proof: row.proofs[name], resource_ids: row.resource_ids?.[name],
         } : null,

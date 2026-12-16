@@ -488,7 +488,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     choices(field) {
       const row = this.file?.editor_fields?.find(item => item.key === "issue." + field.key);
-      const choices = this.providerChoices(field.key);
+      const choices = this.providerChoices(field.key).filter(option => !field.row || option.rows?.length);
       for (const option of row?.options || []) {
         if (!option.value || option.selectable === false) continue;
         if (field.row && !option.rows?.length) continue;

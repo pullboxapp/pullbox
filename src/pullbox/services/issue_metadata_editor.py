@@ -51,7 +51,6 @@ from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorField,
     IssueMetadataEditorOption,
     IssueMetadataEditorReview,
-    StructuredRows,
 )
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, comicinfo_arcs
 from pullbox.schemas.metadata_issue_links import IssueWebLink
@@ -69,7 +68,7 @@ from pullbox.schemas.metadata_snapshot import (
     field_domain,
     selectable_imprint,
 )
-from pullbox.schemas.metadata_sources import EditorSource, FeaturedChoice
+from pullbox.schemas.metadata_sources import EditorSource, FeaturedChoice, StructuredRows
 from pullbox.services.archive_metadata_links import DocumentLinks
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError,
@@ -85,6 +84,7 @@ from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReco
 from pullbox.services.metadata_editions import EDITION_LABELS
 from pullbox.services.metadata_editor_origins import (
     choice_proof,
+    choice_text,
     featured_choices,
     locg_links,
     retained_source,
@@ -293,10 +293,7 @@ def structured_rows(value: object) -> StructuredRows | None:
 
 
 def _choice_value(value: object) -> str:
-    # Display labels lose the distinction between a name and its qualifier.
-    if rows := structured_rows(value):
-        return json.dumps(rows, sort_keys=True)
-    return display_editor_value(value)
+    return choice_text(display_editor_value(value), structured_rows(value))
 
 
 def _edit_observed_at(

@@ -64,6 +64,7 @@ type EditorSource = (
     MetadataSource | Literal["locg", "series.json", "ComicInfo.xml", "MetronInfo.xml"]
 )
 type RatingCount = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
+type StructuredRows = list[dict[str, str | int | bool | None]]
 type AppearanceIds = Annotated[
     tuple[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,31}$")] | None, ...],
     Field(max_length=MAX_NAMES),
@@ -91,6 +92,7 @@ class _ComparisonFields(BaseModel):
     notice: str | None = None
     checked_at: datetime | None = None
     values: dict[str, str] = Field(default_factory=dict)
+    structured: dict[str, StructuredRows] = Field(default_factory=dict, exclude_if=lambda v: not v)
     field_labels: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     proofs: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     resource_ids: dict[str, AppearanceIds] = Field(default_factory=dict, exclude_if=lambda v: not v)

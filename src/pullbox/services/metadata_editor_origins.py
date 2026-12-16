@@ -18,6 +18,7 @@ from pullbox.schemas.metadata_sources import (
     EditorSource,
     FeaturedChoice,
     LocgComparisonSource,
+    StructuredRows,
 )
 from pullbox.services.metadata_assembly import missing_metadata_value
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
@@ -111,6 +112,11 @@ def locg_links(state: SeriesRefreshState) -> SeriesLinks:
     )
 
 
+def choice_text(label: str, rows: StructuredRows | None) -> str:
+    # A display label alone cannot distinguish a name from its qualifier.
+    return json.dumps(rows, sort_keys=True) if rows else label
+
+
 def sign_comparison(
     row: ComparisonSource | LocgComparisonSource,
     kind: MetadataEntityKind,
@@ -125,7 +131,7 @@ def sign_comparison(
             kind,
             local_id,
             field,
-            value,
+            choice_text(value, row.structured.get(field)),
             row.source,
             external_id,
             parent_id,

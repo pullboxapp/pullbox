@@ -26,7 +26,11 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.schemas.metadata_sources import LocgComparisonSource, SourceStatus
 from pullbox.services import editor_observations as observations
-from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
+from pullbox.services.issue_metadata_editor import (
+    custom_issue_value,
+    display_editor_value,
+    structured_rows,
+)
 from pullbox.services.locg_addresses import linked_address, remember_addresses
 from pullbox.services.locg_cache import DETAIL_TTL
 from pullbox.services.locg_releases import base_release, release_choices
@@ -37,6 +41,10 @@ from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 def locg_choices(detail: IssueDetails) -> dict[str, str]:
     """Validate each choice independently. A bare dollar sign is not a currency code."""
     values = {}
+    if detail.characters:
+        values["characters"] = display_editor_value(detail.characters)
+    if detail.universes:
+        values["universes"] = display_editor_value(detail.universes)
     for field, value in {
         "description": detail.description,
         "store_date": detail.release_date,
@@ -207,6 +215,8 @@ class LocgEditor:
         if last:
             row.checked_at, detail = last
             row.values = locg_choices(detail)
+            if worlds := structured_rows(detail.universes):
+                row.structured["universes"] = worlds
         if release:
             checked, values = release
             # Never attach a release currency to a different issue-page amount.

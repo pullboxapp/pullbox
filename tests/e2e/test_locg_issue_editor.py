@@ -1,5 +1,6 @@
 """An explicit LOCG lookup supplies the shared Issue editor without changing other fields."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,8 +8,10 @@ from playwright.sync_api import expect
 
 from pullbox.api.v1 import locg_links
 from pullbox.database import get_session_factory
+from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import CatalogPage, IssueDetails, LocgDiscovery, Publication
+from pullbox.services.locg_cache import LocgStore
 
 
 @pytest.mark.e2e
@@ -98,6 +101,70 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
 
 
 @pytest.mark.e2e
+def test_cached_locg_appearances_save_and_reopen(authed_page, seeded_server, monkeypatch):
+    async def seed():
+        factory = get_session_factory()
+        async with factory.begin() as db:
+            series = Series(title="Cached appearances", sort_title="cached appearances")
+            db.add(series)
+            await db.flush()
+            issue = Issue(series_id=series.id, issue_number=2, issue_number_text="2")
+            db.add(issue)
+            await db.flush()
+            sid, iid = series.id, issue.id
+            attrs = dict(
+                identity_namespace="locg",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+            db.add(SeriesExternalIdentity(series_id=sid, external_id=str(1000 + sid), **attrs))
+            db.add(IssueExternalIdentity(issue_id=iid, external_id=str(1000 + iid), **attrs))
+        store = LocgStore(factory)
+        await store.save_detail(
+            1000 + sid,
+            Publication(id=1000 + iid, title="Cached appearances #2", slug="cached-appearances-2"),
+            IssueDetails(
+                characters=("Batman", "Robin"),
+                universes=[{"name": "Earth", "designation": "001"}, {"name": "Earth-Prime"}],
+            ),
+            datetime.now(UTC),
+        )
+        return store, iid
+
+    reader = AsyncMock()
+    store, iid = seeded_server.run_on_server(seed())
+    discovery = LocgDiscovery(reader, store=store)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{iid}")
+    edit = page.get_by_role("button", name="Edit metadata", exact=True)
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
+    edit.click()
+    extra.click()
+    for label in ("Characters", "Universes"):
+        dialog.get_by_role("button", name=f"Compare {label} sources").click(timeout=5000)
+        dialog.get_by_role("menuitem", name="LOCG:").click()
+
+    def check_values():
+        expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Batman\nRobin")
+        expect(dialog.get_by_label("Universe name 1", exact=True)).to_have_value("Earth")
+        expect(dialog.get_by_label("Universe designation 1", exact=True)).to_have_value("001")
+        expect(dialog.get_by_label("Universe name 2", exact=True)).to_have_value("Earth-Prime")
+        expect(dialog.get_by_label("Universe designation 2", exact=True)).to_have_value("")
+
+    check_values()
+    dialog.get_by_role("button", name="Save changes").click()
+    expect(dialog).to_be_hidden()
+    page.reload()
+    edit.click()
+    extra.click()
+    check_values()
+    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(2)
+    assert not reader.mock_calls
+
+
+@pytest.mark.e2e
 @pytest.mark.parametrize("close_early", [False, True])
 def test_locg_progress_is_bounded_and_keeps_other_choices(authed_page, seeded_server, close_early):
     page = authed_page
@@ -171,10 +238,7 @@ def test_locg_progress_is_bounded_and_keeps_other_choices(authed_page, seeded_se
 
 @pytest.mark.e2e
 def test_cached_release_and_explicit_full_detail(authed_page, seeded_server, monkeypatch):
-    from datetime import UTC, datetime
-
     from pullbox.models.whats_new import WhatsNewCacheKind, WhatsNewReleaseCache
-    from pullbox.services.locg_cache import LocgStore
 
     async def prepare():
         factory = get_session_factory()
@@ -246,7 +310,6 @@ def test_cached_release_and_explicit_full_detail(authed_page, seeded_server, mon
 @pytest.mark.e2e
 def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch):
     from pullbox.core import metadata_proxy
-    from pullbox.services.locg_cache import LocgStore
 
     async def denied():
         store = LocgStore(get_session_factory())
