@@ -437,6 +437,13 @@ Colorist stays distinct from Colorist. Only the selected edition's cover
 credits are included. Choosing the list copies names and roles, not LOCG
 person IDs.
 
+Pullbox keeps specific cover credits such as **Cover Colorist** in the library.
+Both XML formats use a broader credit: **CoverArtist** in ComicInfo.xml and
+**Cover** in MetronInfo.xml. A matching cover credit stays in sync without
+losing the original role on refresh. Only a separate interior credit adds
+the creator as a Colorist, Inker or Penciller. A conflicting credit already
+in the comic still needs review.
+
 When syncing the comic, **Save changes** takes additional edits and regular
 edits through one preview. **Back** keeps the draft. Only **Apply selected changes** starts
 the write. Opening the section and previewing do not write files or fetch

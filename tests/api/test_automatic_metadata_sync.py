@@ -50,6 +50,42 @@ def refresh(authenticated_client, queue, monkeypatch):
     return run
 
 
+@pytest.mark.parametrize("existing", ["", "CoverArtist", "Colorist"])
+async def test_refresh_projects_cover_colors_without_changing_library_or_interior(
+    sec_db, tmp_path, refresh, existing
+):
+    from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.services.metadata_credits import read_issue_credits, write_issue_credits
+
+    billing = f"<{existing}>Rae</{existing}>" if existing else ""
+    comic = f"<ComicInfo><Number>50-X</Number>{billing}</ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=comic) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        credits = (MetadataCredit(name="Rae", role="cover colorist"),)
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            await write_issue_credits(session, {iid: credits})
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        report = await refresh(sid)
+        if existing == "Colorist":
+            assert report["counts"] == {"attention": 1}, report["targets"]
+            assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+            return
+        assert report["counts"] == {"written": 1}, report["targets"]
+        with ZipFile(path) as archive:
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert ci.findtext("CoverArtist") == "Rae" and ci.find("Colorist") is None
+            assert mi.findtext("Credits/Credit/Creator") == "Rae"
+            assert [n.text for n in mi.findall("Credits/Credit/Roles/Role")] == ["Cover"]
+        saved = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == saved
+        async with sec_db() as session:
+            assert (await read_issue_credits(session, [iid]))[iid] == credits
+
+
 @pytest.mark.parametrize(
     ("library", "ci", "mi", "expected"),
     [

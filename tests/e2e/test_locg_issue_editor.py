@@ -2,13 +2,15 @@
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import pytest
+from defusedxml import ElementTree
 from playwright.sync_api import expect
 
 from pullbox.api.v1 import locg_links
 from pullbox.database import get_session_factory
-from pullbox.models import Issue, Series
+from pullbox.models import Issue, LibraryFile, LibraryRoot, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import CatalogPage, IssueDetails, LocgDiscovery, Publication
 from pullbox.services.locg_cache import LocgStore
@@ -111,9 +113,16 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
 
 
 @pytest.mark.e2e
+@pytest.mark.parametrize("with_comic", [False, True], ids=["library", "paired-xml"])
 def test_cached_locg_appearances_and_credits_save_and_reopen(
-    authed_page, seeded_server, monkeypatch
+    authed_page, seeded_server, monkeypatch, tmp_path, with_comic
 ):
+    path = tmp_path.resolve() / "example.cbz"
+    if with_comic:
+        with ZipFile(path, "w") as comic:
+            comic.writestr("page.jpg", b"original page")
+            comic.writestr("ComicInfo.xml", "<ComicInfo><Number>2</Number></ComicInfo>")
+
     async def seed():
         factory = get_session_factory()
         async with factory.begin() as db:
@@ -131,6 +140,22 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
             )
             db.add(SeriesExternalIdentity(series_id=sid, external_id=str(1000 + sid), **attrs))
             db.add(IssueExternalIdentity(issue_id=iid, external_id=str(1000 + iid), **attrs))
+            if with_comic:
+                root = LibraryRoot(name="Managed", path=str(path.parent))
+                series.path = str(path.parent)
+                db.add(root)
+                await db.flush()
+                db.add(
+                    LibraryFile(
+                        issue_id=iid,
+                        library_root_id=root.id,
+                        file_path=str(path),
+                        file_name=path.name,
+                        file_format="cbz",
+                        file_modified_at=datetime.fromtimestamp(path.stat().st_mtime, UTC),
+                        file_size=path.stat().st_size,
+                    )
+                )
         store = LocgStore(factory)
         await store.save_detail(
             1000 + sid,
@@ -140,6 +165,7 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
                 credits=[
                     {"name": "Jo", "role": "Writer"},
                     {"name": "Kai", "role": "Artist, Cover"},
+                    {"name": "Rae", "role": "Cover Colorist"},
                 ],
                 universes=[{"name": "Earth", "designation": "001"}, {"name": "Earth-Prime"}],
             ),
@@ -166,7 +192,7 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
 
     def check_values():
         expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
-            "Jo | writer\nKai | artist, cover"
+            "Jo | writer\nKai | artist, cover\nRae | cover colorist"
         )
         expect(dialog.get_by_label("New Characters", exact=True)).to_have_value("Batman\nRobin")
         expect(dialog.get_by_label("Universe name 1", exact=True)).to_have_value("Earth")
@@ -176,7 +202,23 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
 
     check_values()
     dialog.get_by_role("button", name="Save changes").click()
-    expect(dialog).to_be_hidden()
+    if with_comic:
+        dialog.get_by_role("button", name="Apply selected changes").click(timeout=5000)
+        expect(dialog.get_by_text("Library and comic file saved.", exact=True)).to_be_visible(
+            timeout=30000
+        )
+        with ZipFile(path) as comic:
+            assert comic.read("page.jpg") == b"original page"
+            ci = ElementTree.fromstring(comic.read("ComicInfo.xml"))
+            mi = ElementTree.fromstring(comic.read("MetronInfo.xml"))
+            assert ci.findtext("CoverArtist") == "Kai, Rae"
+            assert ci.find("Colorist") is None
+            assert {
+                c.findtext("Creator"): [r.text for r in c.findall("Roles/Role")]
+                for c in mi.findall("Credits/Credit")
+            } == {"Jo": ["Writer"], "Kai": ["Artist", "Cover"], "Rae": ["Cover"]}
+    else:
+        expect(dialog).to_be_hidden()
     page.reload()
     edit.click()
     extra.click()

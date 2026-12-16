@@ -95,6 +95,37 @@ def canonical_archive_format(value: str) -> str:
     return value
 
 
+_COVER_ART_ROLES = frozenset(
+    {
+        "cover artist",
+        "cover colorist",
+        "cover colourist",
+        "cover inker",
+        "cover penciller",
+        "cover penciler",
+    }
+)
+
+
+def xml_credit_role(role: str) -> str:
+    """Both XML formats have one cover-art role. Never infer an interior role."""
+    return "cover" if role in _COVER_ART_ROLES else role
+
+
+def xml_credits(credits: tuple[MetadataCredit, ...]) -> tuple[MetadataCredit, ...]:
+    """Project only for file comparisons and writes, never for the library or journal."""
+    result = []
+    for credit in credits:
+        roles = credit.role.split(", ")
+        if _COVER_ART_ROLES.isdisjoint(roles):
+            result.append(credit)
+        else:
+            result.append(
+                MetadataCredit(name=credit.name, role=", ".join(map(xml_credit_role, roles)))
+            )
+    return tuple(result)
+
+
 def comicinfo_credits(
     credits: tuple[MetadataCredit, ...],
     *,
@@ -109,7 +140,7 @@ def comicinfo_credits(
     # Editor without adding it to comics that only credit it in MetronInfo.
     billed = {c.name for c in existing or () if "editor" in c.role.split(", ")}
     projected = []
-    for credit in credits:
+    for credit in xml_credits(credits):
         roles = set(credit.role.split(", "))
         visible = roles & supported
         if "assistant editor" in roles and credit.name in billed:
@@ -142,7 +173,7 @@ def cover_import_credits(
 ) -> tuple[MetadataCredit, ...]:
     """The old writer excluded cover contributors from Penciller and had no Translator."""
     projected = []
-    for credit in credits:
+    for credit in xml_credits(credits):
         roles = set(credit.role.split(", "))
         if "cover" in roles:
             # Never invent a Penciller credit for a generic cover artist.

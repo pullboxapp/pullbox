@@ -10,6 +10,7 @@ from pullbox.core.archive_metadata_fields import (
     canonical_archive_format,
     comicinfo_credits,
     comicinfo_credits_match,
+    xml_credits,
 )
 from pullbox.core.catalog_page_count import CatalogPageCount
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
@@ -76,6 +77,8 @@ def _equal(
             legacy_artist=archive.files.legacy_artist_projection,
             unpaired=not archive.files.metroninfo.payload,
         )
+    if field == "credits" and source == "MetronInfo.xml" and isinstance(new, tuple):
+        return old == xml_credits(new)
     return old == new
 
 
@@ -122,7 +125,7 @@ def additive_credits(
     saved = issue.values.credits
     ci = archive.comicinfo.issue.credits
     mi = archive.metroninfo.issue.credits
-    previous, current = _billing(mi), _billing(saved)
+    previous, current = _billing(mi), _billing(xml_credits(saved or ()))
     if (
         not source
         or not saved

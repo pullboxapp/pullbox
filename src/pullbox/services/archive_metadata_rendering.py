@@ -17,6 +17,7 @@ from pullbox.core.archive_metadata_fields import (
     comicinfo_credits_match,
     cover_import_credits,
     distinct_penciller_billing,
+    xml_credits,
 )
 from pullbox.core.archive_metadata_fields import archive_format_label as _format_text
 from pullbox.core.catalog_page_count import CatalogPageCount
@@ -491,15 +492,16 @@ def _authorized(
     existing: object,
     replace_managed: bool,
     *,
-    project_credits: bool = False,
+    comicinfo: bool = False,
 ) -> bool:
     if any(origin.field == field and origin.user_override for origin in snapshot.origins):
         return True
     baseline = getattr(previous.values, field) if previous is not None else None
     if field == "series_type" and previous is not None:
         baseline = _format_text(previous.values.series_type)
-    if project_credits and previous is not None and previous.values.credits is not None:
-        baseline = comicinfo_credits(previous.values.credits)
+    if field == "credits" and previous is not None and previous.values.credits is not None:
+        project = comicinfo_credits if comicinfo else xml_credits
+        baseline = project(previous.values.credits)
     return bool(
         replace_managed
         and previous is not None
@@ -552,6 +554,8 @@ def _guard_values(
                     ):
                         continue
                     new = comicinfo_credits(snapshot.values.credits)
+                elif field == "credits" and snapshot.values.credits is not None:
+                    new = xml_credits(snapshot.values.credits)
                 if field == "series_type":
                     old, new = (
                         _format_text(existing.series_type),
@@ -577,7 +581,7 @@ def _guard_values(
                     field,
                     old,
                     replace_managed,
-                    project_credits=field == "credits" and document == "ComicInfo",
+                    comicinfo=document == "ComicInfo",
                 ):
                     raise ArchiveMetadataRenderError("unreconciled_field", field)
     parts = archive.comicinfo.publication_date_parts
@@ -818,6 +822,7 @@ def _render_credits(
             set_text(ci, tag, distinct or ", ".join(names))
         if not projected:
             ET.SubElement(ci, "Writer")
+    credits = xml_credits(credits)
     previous = archive.metroninfo.issue.credits
     if previous == credits:
         return

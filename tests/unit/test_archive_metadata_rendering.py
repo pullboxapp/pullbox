@@ -679,6 +679,45 @@ def test_rich_roles_do_not_create_false_cross_document_credit_conflicts():
     assert parsed.issue.credits == issue.values.credits
 
 
+@pytest.mark.parametrize(
+    "role", ["cover colorist", "cover colourist", "cover inker", "cover penciller"]
+)
+def test_specific_cover_roles_are_only_generalized_for_xml(role):
+    from pullbox.utilities.comicinfo_creators import creator_roles_to_comicinfo_fields
+
+    credits = (
+        {"name": "Cover Only", "role": role},
+        {"name": "Both", "role": f"colorist, cover, {role}"},
+    )
+    series, issue = snapshots(credits=credits)
+    original = issue.values.credits
+    legacy = creator_roles_to_comicinfo_fields((c.name, c.role) for c in original)
+    assert legacy == {"CoverArtist": "Both, Cover Only", "Colorist": "Both"}
+    rendered = render_archive_metadata(series, issue, files())
+    ci = ET.fromstring(rendered.comicinfo)
+    assert ci.findtext("CoverArtist") == "Both, Cover Only"
+    assert ci.findtext("Colorist") == "Both"
+    assert ci.find("Inker") is None and ci.find("Penciller") is None
+    mi = ET.fromstring(rendered.metroninfo)
+    assert {
+        credit.findtext("Creator"): [r.text for r in credit.findall("Roles/Role")]
+        for credit in mi.findall("Credits/Credit")
+    } == {"Both": ["Colorist", "Cover"], "Cover Only": ["Cover"]}
+    saved = files(rendered.comicinfo.decode(), rendered.metroninfo.decode())
+    assert not reconcile_archive_metadata(saved).differences
+    assert render_archive_metadata(series, issue, saved) == rendered
+    assert issue.values.credits == original
+    assert original[1].role == role
+
+
+def test_cover_credit_does_not_authorize_replacing_an_existing_interior_credit():
+    series, issue = snapshots(credits=({"name": "Creator", "role": "cover colorist"},))
+    with pytest.raises(ArchiveMetadataRenderError, match="unreconciled_field"):
+        render_archive_metadata(
+            series, issue, files("<ComicInfo><Colorist>Creator</Colorist></ComicInfo>")
+        )
+
+
 def test_reconciliation_compares_only_representable_credit_roles():
     parsed = reconcile_archive_metadata(
         files(

@@ -136,6 +136,50 @@ async def test_duplicate_comicinfo_requires_review_even_when_values_agree(
         assert reopened.status_code == 200 and "comicinfo_copies" not in reopened.json()
 
 
+async def test_cover_colorist_survives_paired_save_and_reopen(
+    authenticated_client, sec_db, tmp_path
+):
+    from pullbox.services.metadata_credits import read_issue_credits
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        credits = "Interior | colorist\nJacket | cover colorist"
+        changes = {"credits": {"source": "custom", "value": credits}}
+        assert await edit(sec_db, iid, changes) == "written"
+        with ZipFile(path) as archive:
+            ci = ET.fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Colorist") == "Interior"
+            assert ci.findtext("CoverArtist") == "Jacket"
+            mi = ET.fromstring(archive.read("MetronInfo.xml"))
+            assert {
+                c.findtext("Creator"): c.findtext("Roles/Role")
+                for c in mi.findall("Credits/Credit")
+            } == {"Interior": "Colorist", "Jacket": "Cover"}
+        url = f"/api/v1/issues/{iid}/metadata-editor"
+        library = (await authenticated_client.get(url + "/library")).json()
+        assert library["values"]["credits"] == credits
+        response = await authenticated_client.post(
+            url + "/preview",
+            json={"edits": {}, "library_revision": library["revision"]},
+            headers=csrf(authenticated_client),
+        )
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert not preview["conflicts"] and not preview["changes"]
+        field = next(f for f in preview["editor_fields"] if f["key"] == "issue.credits")
+        assert not field["differs"] and field["current"] == credits
+        assert (
+            await edit(sec_db, iid, {"description": {"source": "custom", "value": "New"}})
+            == "written"
+        )
+        async with sec_db() as session:
+            stored = (await read_issue_credits(session, [iid]))[iid]
+            assert [(c.name, c.role) for c in stored] == [
+                ("Interior", "colorist"),
+                ("Jacket", "cover colorist"),
+            ]
+
+
 async def test_unrepresentable_creator_role_can_be_reviewed_without_changing_the_comic(
     authenticated_client, sec_db, tmp_path
 ):

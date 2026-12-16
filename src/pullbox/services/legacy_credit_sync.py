@@ -19,6 +19,7 @@ from pullbox.core.archive_metadata_fields import (
     comicinfo_credits_match,
     cover_import_credits,
     retained_inker,
+    xml_credits,
 )
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import metron_credit_roles
@@ -43,6 +44,7 @@ type _Projection = Literal["import", "retained_inker", "paired"]
 def _projection(
     files: ArchiveMetadataFiles, credits: tuple[MetadataCredit, ...]
 ) -> _Projection | None:
+    credits = xml_credits(credits)
     roles = {role for credit in credits for role in credit.role.split(", ")}
     if not files.comicinfo.payload or not {role.title() for role in roles} <= set(
         metron_credit_roles()

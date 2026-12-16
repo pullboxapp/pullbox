@@ -9,7 +9,11 @@ from xml.etree.ElementTree import Element
 from pydantic import ValidationError
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
-from pullbox.core.archive_metadata_fields import archive_issue_title
+from pullbox.core.archive_metadata_fields import (
+    archive_issue_title,
+    comicinfo_credits_match,
+    xml_credits,
+)
 from pullbox.core.catalog_page_count import parse_catalog_pages
 from pullbox.core.comicinfo_text import (
     COMICINFO_ONLY_TAGS,
@@ -967,9 +971,17 @@ def prepare_issue_editor(
             differs = any(
                 value != projected_title for source, value in options.items() if source != "library"
             )
-        if field == "credits" and files.legacy_artist_projection:
-            # Keep the literal file choice visible without suggesting an extra role.
-            differs = False
+        if field == "credits" and current is not None:
+            # Keep literal file choices visible without treating an XML projection as an edit.
+            billed = archive.comicinfo.issue.credits
+            detailed = archive.metroninfo.issue.credits
+            differs = not files.legacy_artist_projection and (
+                (
+                    billed is not None
+                    and not comicinfo_credits_match(billed, current, legacy_artist=False)
+                )
+                or (detailed is not None and detailed != xml_credits(current))
+            )
         if field == "age_rating" and isinstance(current, SharedAgeRating):
             differs = (ci.findtext("AgeRating"), mi.findtext("AgeRating")) != current.labels
         arc_draft: tuple[IssueArcEntry, ...] = ()

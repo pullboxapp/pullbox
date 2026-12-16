@@ -29,6 +29,7 @@ from pullbox.core.archive_metadata_fields import (
     archive_format_label,
     archive_issue_identities,
     archive_language_code,
+    xml_credit_role,
 )
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
 from pullbox.models import LibraryFile
@@ -1033,7 +1034,7 @@ def review_metadata_pair(
                     role
                     for credit in issue.values.credits or ()
                     for role in credit.role.split(", ")
-                    if role and role.title() not in metron_credit_roles()
+                    if role and xml_credit_role(role).title() not in metron_credit_roles()
                 ),
                 None,
             )
