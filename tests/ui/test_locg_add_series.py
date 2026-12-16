@@ -2,6 +2,7 @@
 
 import io
 import sys
+from datetime import date
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -9,13 +10,18 @@ import pytest
 from PIL import Image
 from sqlalchemy import func, select
 
-from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
+from pullbox.core.metadata_identity import (
+    IdentityEvidenceKind,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryRoot
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.series import Series
 from pullbox.providers.metadata.locg import CatalogPage, Publication
+from pullbox.services.metadata_baselines import load_metadata_baseline
 from tests.api.test_metadata_sources_api import csrf
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -51,8 +57,14 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
             lazy=True,
             more=True,
             items=(
-                Publication(id=602, title="Thor variant #1", variant_of=601, slug="thor-variant"),
-                Publication(id=603, title="Thor #-1"),
+                Publication(
+                    id=602,
+                    title="Thor variant #1",
+                    variant_of=601,
+                    slug="thor-variant",
+                    store_date=date(2007, 7, 11),
+                ),
+                Publication(id=603, title="Thor #-1", year=2006),
                 Publication(id=604, title="Thor Annual #1"),
             ),
         ),
@@ -61,9 +73,9 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
             offset=3,
             lazy=True,
             items=(
-                Publication(id=601, title="Thor #1", slug="thor-1"),
+                Publication(id=601, title="Thor #1", slug="thor-1", store_date=date(2007, 7, 5)),
                 Publication(id=605, title="Thor Vol. 1 TP"),
-                Publication(id=606, title="Thor #1000"),
+                Publication(id=606, title="Thor #1000", store_date=date(2030, 1, 2)),
             ),
         ),
     ]
@@ -105,6 +117,15 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
             )
         ).all()
         assert dict(rows) == {"-1": "603", "1": "601", "1000": "606"}
+        issues = {i.issue_number_text: i for i in await session.scalars(select(Issue))}
+        assert issues["-1"].store_date is None
+        assert issues["1"].store_date == date(2007, 7, 5)
+        assert issues["1000"].store_date == date(2030, 1, 2)
+        assert all(i.release_date is None for i in issues.values())
+        baseline = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, issues["1"].id)
+        assert baseline and baseline.snapshot.values.store_date == date(2007, 7, 5)
+        origin = next(o for o in baseline.snapshot.origins if o.field == "store_date")
+        assert origin.provider_managed and origin.copied_from == "locg"
         addresses = (
             await session.execute(
                 select(IssueExternalIdentity.external_id, IssueExternalIdentity.resource_url)
@@ -122,6 +143,33 @@ async def test_locg_add_only_reviewed_primary_issues(authenticated_client, reade
         "catalog",
         "catalog",
     ]
+
+
+async def test_locg_add_dates_span_multiple_baseline_batches(
+    authenticated_client, reader, sec_db, managed
+):
+    client = authenticated_client
+    await client.get(QUERY)
+    reader.catalog.return_value = CatalogPage(
+        series_id=108391,
+        offset=0,
+        total=201,
+        items=tuple(
+            Publication(id=i, title=f"Thor #{i}", store_date=date(2007, 1, 1))
+            for i in range(1, 202)
+        ),
+    )
+    preview = (await client.get(CATALOG)).json()
+    while preview["has_next"]:
+        preview = (await client.get(CATALOG + f"&page={preview['page'] + 1}")).json()
+    body = {"q": "Thor by Straczynski", "series_id": "108391", "token": preview["add"]["token"]}
+    assert (await client.post(ADD, json=body, headers=csrf(client))).status_code == 201
+    async with sec_db() as session:
+        assert await session.scalar(select(func.count(Issue.store_date))) == 201
+        last = await session.scalar(select(Issue.id).where(Issue.issue_number_text == "201"))
+        baseline = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, last)
+        assert baseline and baseline.snapshot.values.store_date == date(2007, 1, 1)
+    assert [call[0] for call in reader.mock_calls] == ["series", "publications", "catalog"]
 
 
 @pytest.mark.parametrize(
@@ -616,8 +664,8 @@ async def test_add_annual_keeps_designation_and_never_promotes_a_variant(
         series_id=108391,
         total=3,
         items=(
-            Publication(id=10, title="Thor Annual #14", year=1994),
-            Publication(id=11, title="Thor Annual #14", variant_of=10),
+            Publication(id=10, title="Thor Annual #14", year=1994, store_date=date(1994, 5, 1)),
+            Publication(id=11, title="Thor Annual #14", variant_of=10, store_date=date(1994, 6, 1)),
             Publication(id=12, title="Thor #3"),
         ),
     )
@@ -636,8 +684,12 @@ async def test_add_annual_keeps_designation_and_never_promotes_a_variant(
     async with sec_db() as session:
         issue = (await session.scalars(select(Issue))).one()
         assert issue.issue_number_text == "14" and issue.issue_type.value == "annual"
+        assert issue.store_date == date(1994, 5, 1) and issue.release_date is None
+        baseline = await load_metadata_baseline(session, MetadataEntityKind.ISSUE, issue.id)
+        assert baseline and baseline.snapshot.values.store_date == date(1994, 5, 1)
+        assert [ref.external_id for ref in baseline.snapshot.identities] == ["10"]
         assert (await session.scalars(select(Series))).one().year_start == 1994
-    reader.catalog.assert_not_awaited()
+    assert [call[0] for call in reader.mock_calls] == ["series", "publications"]
 
 
 async def test_editions_sort_and_paginate_as_independent_results(

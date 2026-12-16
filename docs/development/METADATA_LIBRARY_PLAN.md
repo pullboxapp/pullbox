@@ -120,6 +120,11 @@ website crawl, raw HTML archive, challenge solver or live provider dependency in
 tests. Establish keyword search, complete catalog pagination and variant handling
 with fixtures before enabling Add Series. A recent-release subset is not a catalog.
 
+LOCG Add Series saves the exact Store date from each reviewed primary issue or
+standalone edition and records LOCG as its source. A year alone is not a date.
+This does not set Cover date or Publication date, use variant dates or request
+individual issue pages.
+
 When adding, linking or explicitly refreshing from Metron, accept its explicit
 Comic Vine and GCD IDs as verified links when ownership and prior review
 decisions permit. Issue IDs require a matching series ID from Metron for the

@@ -5,6 +5,7 @@ import hmac
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from uuid import uuid4
 
 import structlog
@@ -51,10 +52,17 @@ from pullbox.models.publisher import Publisher
 from pullbox.models.series import IssueCatalogState, Series, SeriesStatus, SeriesType
 from pullbox.models.user import User
 from pullbox.providers.metadata.locg import CatalogPreviewError, CatalogSelection
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.services.cover_cache_service import cache_added_series_thumbnail
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_refresh import supplement
 from pullbox.services.locg_series_editor import remember_selection
+from pullbox.services.metadata_baselines import (
+    MetadataBaselineConflictError,
+    MetadataBaselineWrite,
+    save_metadata_baselines,
+)
 from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
     confirm_locg_catalog,
@@ -265,6 +273,29 @@ async def _associate_editions(
             child.parent_series_id = series.id
 
 
+async def _save_date_origins(
+    session: AsyncSession, issues: list[Issue], selection: CatalogSelection, now: datetime
+) -> None:
+    """Record only dated catalog rows, after their issue identities are verified."""
+    kind = MetadataEntityKind.ISSUE
+    dated = (
+        (issue, item)
+        for issue, item in zip(issues, selection.issues, strict=True)
+        if item.store_date is not None
+    )
+    for group in batched(dated, 200):
+        writes = []
+        for issue, item in group:
+            snapshot = MetadataSnapshot(
+                entity_kind=kind,
+                identities=(ExternalIdentityRef(IdentityNamespace.LOCG, kind, str(item.id)),),
+                values=MetadataValues(issue_number_text=item.text),
+            )
+            baseline = supplement(snapshot, {"store_date": item.store_date}, now)
+            writes.append(MetadataBaselineWrite(issue.id, baseline))
+        await save_metadata_baselines(session, writes)
+
+
 async def _adopt(
     session: AsyncSession,
     selection: CatalogSelection,
@@ -290,6 +321,7 @@ async def _adopt(
             series_id=series.id,
             issue_number=item.number,
             issue_number_text=item.text,
+            store_date=item.store_date,
             issue_type=issue_type,
             metadata_source="locg",
             status=IssueStatus.WANTED if plan.monitored else IssueStatus.SKIPPED,
@@ -297,7 +329,9 @@ async def _adopt(
         for item in selection.issues
     ]
     if selection.publication is not None:
-        return series, await _record_new_edition(session, series, issues[0], selection, user_id)
+        identity = await _record_new_edition(session, series, issues[0], selection, user_id)
+        await _save_date_origins(session, issues, selection, now)
+        return series, identity
     confirmation = locg_confirmation(user_id, selection.revision, series.id, selection.series.id)
     parent = confirmation.evidence.claim.identity
     session.add_all(issues)
@@ -310,6 +344,7 @@ async def _adopt(
             for issue, item in zip(issues, selection.issues, strict=True)
         ],
     )
+    await _save_date_origins(session, issues, selection, now)
     await remember_selection(session, series.id, selection.series)
     await remember_addresses(
         session,
@@ -348,7 +383,13 @@ async def add_locg_series(
         if folder is not None:
             rollback_series_folder_creation(folder)
         if isinstance(
-            exc, (IntegrityError, IdentityReviewRequiredError, IdentityAttachmentConflictError)
+            exc,
+            (
+                IntegrityError,
+                IdentityReviewRequiredError,
+                IdentityAttachmentConflictError,
+                MetadataBaselineConflictError,
+            ),
         ):
             raise CatalogPreviewError(
                 "A series or issue link conflicts with your library. No issues were added."

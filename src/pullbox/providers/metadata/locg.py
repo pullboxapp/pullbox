@@ -540,7 +540,10 @@ class _Entry:
             ).encode()
         ).hexdigest()
         return CatalogSelection(
-            series, (CatalogIssue(row.id, number, text),), revision, publication=row
+            series,
+            (CatalogIssue(row.id, number, text, store_date=row.store_date),),
+            revision,
+            publication=row,
         )
 
 
