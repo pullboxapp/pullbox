@@ -40,3 +40,19 @@ type IssueUniverseList = Annotated[
     tuple[IssueUniverseEntry, ...], Field(min_length=1, max_length=128), AfterValidator(_distinct)
 ]
 UNIVERSE_LIST: TypeAdapter[tuple[IssueUniverseEntry, ...]] = TypeAdapter(IssueUniverseList)
+
+
+def universe_choices(rows: object) -> IssueUniverseList | None:
+    """Only accept a complete list of typed names and optional text designations."""
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
+        return None
+    entries = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("name") in (None, "-", "?"):
+            return None
+        label = row.get("designation")
+        entries.append({"name": row["name"], "designation": None if label == "" else label})
+    try:
+        return UNIVERSE_LIST.validate_python(entries)
+    except ValueError:
+        return None

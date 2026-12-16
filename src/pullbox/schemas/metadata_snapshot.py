@@ -407,6 +407,12 @@ class FieldOrigin(BaseModel):
     embedded_documents: tuple[EmbeddedDocument, ...] = ()
     passive_release: PassiveReleaseOrigin | None = None
 
+    @property
+    def managed_source(self) -> MetadataSource | None:
+        if self.provider_managed and isinstance(self.copied_from, MetadataSource):
+            return self.copied_from
+        return self.source
+
 
 class MetadataSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)

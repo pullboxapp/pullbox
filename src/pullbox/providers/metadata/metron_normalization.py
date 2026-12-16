@@ -19,6 +19,7 @@ from pullbox.core.metadata_identity import (
 )
 from pullbox.providers.metadata.edition_choices import metron_choices
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
+from pullbox.schemas.metadata_issue_universes import universe_choices
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     ProviderSeriesRead,
@@ -271,6 +272,7 @@ def issue_detail(value: object) -> ProviderIssueRead:
     result.list_choices, result.resource_ids = list_choices(
         row.get("characters"), row.get("teams"), row.get("locations")
     )
+    result.universe_choices = universe_choices(row.get("universes"))
     result.featured_names = cast_names(
         resource_names(row.get("characters")), resource_names(row.get("teams"))
     )

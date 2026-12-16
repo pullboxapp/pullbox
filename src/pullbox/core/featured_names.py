@@ -10,6 +10,7 @@ type CastKind = Literal["character", "team", "appearance"]
 type FeaturedNames = tuple[tuple[CastKind, str], ...]
 MAX_NAMES = 128
 APPEARANCE_FIELDS = ("characters", "teams", "locations")
+APPEARANCE_GROUP = (*APPEARANCE_FIELDS, "universes")
 type ResourceIds = tuple[str | None, ...]
 
 

@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Annotated, Protocol
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from pullbox.core.issue_numbers import parse_issue_number_text
+from pullbox.schemas.metadata_issue_universes import IssueUniverseList
+from pullbox.schemas.metadata_labels import IssueLabels
 
 if TYPE_CHECKING:
     from pullbox.services.locg_cache import LocgStore
@@ -49,6 +51,8 @@ class IssueDetails(BaseModel):
     """Optional publisher information for display, not evidence of a match."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    characters: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    universes: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
     page_count: int | None = Field(default=None, gt=0, le=100000)
     release_date: str | None = None
     price: str | None = None

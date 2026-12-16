@@ -15,6 +15,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.schemas.metadata_credits import MetadataCredits
+from pullbox.schemas.metadata_issue_universes import IssueUniverseList
 from pullbox.schemas.metadata_labels import IssueTextList
 
 
@@ -413,6 +414,7 @@ class IndexedContent(BaseModel):
 
 
 class ProviderIssueRead(BaseModel):
+    universe_choices: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
     indexed_contents: tuple[IndexedContent, ...] | None = Field(
         default=None, exclude=True, max_length=MAX_INDEXED_CONTENTS
     )

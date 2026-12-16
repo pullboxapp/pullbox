@@ -169,6 +169,30 @@ async def test_recheck_locg_before_applying(cached, sec_db, monkeypatch, case):
         assert (await db.get(Issue, iid)).page_count is None
 
 
+async def test_cached_locg_appearances_are_explicit_lists_and_apply_offline(cached, sec_db):
+    sid, iid = cached
+    detail = IssueDetails.model_validate(
+        {"characters": ["Jo", "Sam"], "universes": [{"name": "Earth-01"}], "page_count": 30}
+    )
+    await LocgStore(sec_db).save_detail(178012, PAGE, detail, datetime.now(UTC))
+    fields = EnrichmentFields.parse("appearances")
+    async with sec_db() as db:
+        result = await preview_series_enrichment(db, sid, catalog=CACHED, fields=fields)
+        assert [(p.key, p.value, p.source) for p in result.records[0].proposals] == [
+            ("characters", "Jo; Sam", "LOCG (cached)"),
+            ("universes", "Earth-01", "LOCG (cached)"),
+        ]
+        await apply_series_enrichment(
+            db, sid, 1, 8, result.confirmation(8), catalog=CACHED, fields=fields
+        )
+        await db.commit()
+    async with sec_db() as db:
+        assert not (
+            await preview_series_enrichment(db, sid, catalog=CACHED, fields=fields)
+        ).proposal_count
+        assert (await db.get(Issue, iid)).page_count is None
+
+
 async def test_catalog_date_requires_active_generation_and_exact_issue(cached, sec_db):
     sid, iid = cached
     async with sec_db.begin() as db:

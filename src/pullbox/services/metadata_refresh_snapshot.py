@@ -6,6 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues, field_domain
 from pullbox.schemas.metadata_sources import (
@@ -34,6 +35,19 @@ class MetadataRefreshSnapshot(BaseModel):
     candidates: tuple[MetadataCandidate, ...] = ()
 
 
+def can_supply_issue_field(source: MetadataSource, field: str) -> bool:
+    if field == "content_rating":
+        return source == MetadataSource.GCD_LOCAL
+    if field in APPEARANCE_GROUP:
+        # The local CV catalog omits cast. GCD API story text mixes people and groups.
+        if source == MetadataSource.GCD_LOCAL:
+            return field != "locations"
+        if source == MetadataSource.COMICVINE_API:
+            return field != "universes"
+        return source == MetadataSource.METRON_API
+    return True
+
+
 async def fetch_metadata_snapshot(
     registry: MetadataSourceRegistry,
     kind: MetadataEntityKind,
@@ -58,7 +72,7 @@ async def fetch_metadata_snapshot(
     """
     fields = {
         MetadataEntityKind.SERIES: ProviderSeriesRead.model_fields.keys(),
-        MetadataEntityKind.ISSUE: ProviderIssueRead.model_fields.keys(),
+        MetadataEntityKind.ISSUE: ProviderIssueRead.model_fields.keys() | set(APPEARANCE_GROUP),
         MetadataEntityKind.STORY_ARC: ProviderStoryArcRead.model_fields.keys(),
     }[kind]
     if not requested_fields or requested_fields - (fields & MetadataValues.model_fields.keys()):
@@ -150,7 +164,7 @@ async def fetch_metadata_snapshot(
     deadline = asyncio.get_running_loop().time() + reader.total_timeout
     while remaining and needed:
         offered = assemble(local=False)
-        winners = {origin.field: origin.source for origin in offered.origins}
+        winners = {origin.field: origin.managed_source for origin in offered.origins}
         choices = []
         for field in needed:
             winner = winners.get(field)
@@ -161,7 +175,7 @@ async def fetch_metadata_snapshot(
                     field != "image_url"
                     or source not in {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}
                 )
-                and (field != "content_rating" or source == MetadataSource.GCD_LOCAL)
+                and (kind != MetadataEntityKind.ISSUE or can_supply_issue_field(source, field))
                 and (winner is None or rank(source, field) < rank(winner, field))
             ]
             if eligible:

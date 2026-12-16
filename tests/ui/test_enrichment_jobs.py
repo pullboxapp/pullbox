@@ -487,6 +487,38 @@ async def test_selected_online_preview_rechecks_offline_only(
         assert {o.source for o in saved.snapshot.origins} == {source}
 
 
+@pytest.mark.parametrize("source", [MetadataSource.COMICVINE_API, MetadataSource.METRON_API])
+async def test_selected_appearances_take_one_read_and_apply_offline(
+    authenticated_client, sec_db, manager, monkeypatch, source
+):
+    from pullbox.services.metadata_issue_appearances import read_appearances
+
+    form, adapter = await online_issue(sec_db, monkeypatch, source=source)
+    form["groups"] = "appearances"
+    detail = adapter.issue.return_value.data
+    detail.list_choices = {"characters": ("Jo", "Sam"), "locations": ("Mars",)}
+    detail.resource_ids = {"characters": ("10", "9")}
+    client = authenticated_client
+    path = await post(client, URL + "/selected", **form)
+    await manager.dispatch_next()
+    result = await client.get(path)
+    assert (
+        "Jo; Sam" in result.text and "Mars" in result.text and "2 suggested values" in result.text
+    )
+    receipt = await apply(client, path)
+    await manager.dispatch_next()
+    assert "Filled 2 missing values" in (await client.get(receipt)).text
+    adapter.issue.assert_awaited_once()
+    async with sec_db() as db:
+        iid = form["issue_ids"][0]
+        rows = await read_appearances(db, [iid])
+        assert rows[iid, "characters"] == [
+            (0, "Jo", source.value, "10"),
+            (1, "Sam", source.value, "9"),
+        ]
+        assert (await db.get(Issue, iid)).page_count is None
+
+
 @pytest.mark.parametrize("case", ["cached", "filled", "stale", "changed", "local", "offline"])
 async def test_selected_online_preview_avoids_unneeded_requests(
     authenticated_client, sec_db, manager, monkeypatch, case

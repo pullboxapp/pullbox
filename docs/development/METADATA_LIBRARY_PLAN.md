@@ -202,7 +202,8 @@ unchanged. With experimental LOCG enabled, **Local catalogs + cached API
 results** can fill remaining gaps from verified LOCG links after configured
 providers. A matching cached series can supply publisher and start year.
 An exact linked issue can supply its store date from the active catalog or
-summary, store date and catalog page count from cached issue details.
+summary, store date, catalog page count, characters and universes from
+cached issue details that include those fields.
 Catalog and search evidence expires after 30 minutes; issue details after
 30 days. Retained addresses and old editor comparisons are not evidence.
 Preview and Apply never request LOCG pages, link records or write files.
@@ -678,9 +679,19 @@ Older jobs with no ownership filter retain their original scope.
 **Field groups** defaults to all eligible fields. Choose any combination of
 Titles and summaries (including series sort title and description), Publication
 details (publisher, years, volume, language, cover and store dates), Catalog
-page count, Creator credits and Content rating (GCD Local only). Filter before
-catalog lookups or provider-link suggestions. The last three groups apply
+page count, Creator credits, Appearances and Content rating (GCD Local only). Filter before
+catalog lookups or provider-link suggestions. The last four groups apply
 only to issues; selecting just these never includes the series record.
+
+**Appearances** checks Characters, Teams, Locations and Universes independently.
+Fill a missing list from one verified source in priority order. Never merge,
+replace or extend existing lists or repopulate deliberate clears. Keep provider
+provenance, supplied resource IDs where supported, and universe designations.
+Metron can supply all four lists, Comic Vine API the first three, and GCD Local
+characters, teams and universes from structured story records. Experimental
+LOCG uses only cached characters and universes as a fallback. Comic Vine Local
+has no cast lists, and GCD API story text is not a typed roster. Do not guess
+roles from free text or request individual character pages.
 
 Changing the selection requires an updated preview before Apply. Keep the
 selection through paging, whole-series jobs, pause, resume and Preview again.

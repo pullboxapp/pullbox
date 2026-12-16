@@ -227,6 +227,8 @@ def test_cached_details_require_explicit_preview_and_keep_scope(
                     series_external_id=parent,
                     issue_number_text="1",
                     page_count=48,
+                    list_choices={"characters": ("Jo", "Sam"), "locations": ("Mars",)},
+                    resource_ids={"characters": ("8", "9")},
                 ),
             )
 
@@ -266,6 +268,21 @@ def test_cached_details_require_explicit_preview_and_keep_scope(
     page.get_by_role("button", name="Apply 1 missing value", exact=True).click()
     expect(page.locator("#enrichment")).to_contain_text("Filled 1 missing value")
     expect(picker).to_contain_text("Local catalogs + cached API results")
+    page.locator("#enrichment summary", has_text="Field groups").click()
+    page.get_by_role("button", name="Clear all", exact=True).click()
+    page.get_by_role("checkbox", name="Appearances", exact=True).check()
+    expect(
+        page.get_by_text("Characters, Teams, Locations and Universes", exact=False)
+    ).to_be_visible()
+    page.get_by_role("button", name="Update preview").click()
+    table = page.get_by_role("table", name="Metadata preview")
+    expect(table).to_contain_text("Jo; Sam")
+    expect(table).to_contain_text("Mars")
+    expect(table).to_contain_text("ComicVine API (cached)")
+    page.get_by_role("button", name="Apply 2 missing values", exact=True).click()
+    expect(page.locator("#enrichment")).to_contain_text("Filled 2 missing values")
+    page.reload()
+    expect(page.locator("#enrichment")).to_contain_text("0 suggested values")
 
 
 def test_selected_online_lookup_requires_consent_and_does_not_repeat(

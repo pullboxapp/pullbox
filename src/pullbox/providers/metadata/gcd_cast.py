@@ -15,10 +15,14 @@ from pullbox.core.featured_names import (
 )
 from pullbox.providers.metadata.gcd_local_credits import CORE_STORY_TYPES, STORY
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
+from pullbox.schemas.metadata_issue_universes import universe_choices
+from pullbox.schemas.metadata_labels import selectable_labels
 
 if TYPE_CHECKING:
     import sqlite3
     from collections.abc import Iterable
+
+    from pullbox.schemas.metadata_sources import ProviderIssueRead
 
 
 def _plain_names(texts: Iterable[object]) -> Iterable[str]:
@@ -57,11 +61,9 @@ def api_cast(stories: object) -> FeaturedNames:
     return cast_names((), (), _plain_names(texts))
 
 
-def local_cast(
-    db: sqlite3.Connection, issue_id: int
-) -> tuple[FeaturedNames, dict[str, ResourceIds]]:
+def load_local_cast(db: sqlite3.Connection, issue_id: int, profile: ProviderIssueRead) -> None:
     if not optional_profile(db, (STORY,)):
-        return (), {}
+        return
     # Materialize only this issue's story IDs before joining the large appearance tables.
     has_text = any(
         r[0] == "characters" for r in db.execute("SELECT name FROM pragma_table_info('gcd_story')")
@@ -74,13 +76,15 @@ def local_cast(
             func.coalesce(STORY.c.type_id, -1).in_(CORE_STORY_TYPES),
         )
         .order_by(STORY.c.id)
-        .limit(MAX_NAMES)
+        .limit(MAX_NAMES + 1)
     )
     if has_text:
         query = query.add_columns(func.substr(column("characters"), 1, 4097))
     records = rows(db, query)
     if not records:
-        return (), {}
+        return
+    complete = len(records) <= MAX_NAMES
+    records = records[:MAX_NAMES]
     story_ids = [row[0] for row in records]
 
     def names(link: str, reference: str, key: str) -> list[tuple[str, str | None]]:
@@ -121,4 +125,38 @@ def local_cast(
         selected = tuple(next(iter(keys)) if len(keys) == 1 else None for keys in matches)
         if any(selected):
             ids[kind + "s"] = selected
-    return cast, ids
+        # A truncated or ambiguous roster is still useful for individual suggestions,
+        # but not as the sole source of a complete list.
+        labels = tuple(name for group, name in cast if group == kind)
+        if (
+            complete
+            and len(cast) < MAX_NAMES
+            and labels
+            and len(labels) == len(by_name)
+            and all(selected)
+            and selectable_labels(labels)
+        ):
+            profile.list_choices[kind + "s"] = labels
+    profile.featured_names, profile.resource_ids = cast, ids
+
+    links = table("gcd_story_universe", *map(column, ("story_id", "universe_id")))
+    worlds = table("gcd_universe", *map(column, ("id", "name", "designation", "deleted")))
+    if not complete or not optional_profile(db, (links, worlds)):
+        return
+    # Repeated story associations for one world are a single issue-level pair.
+    found = rows(
+        db,
+        select(
+            worlds.c.id,
+            func.substr(worlds.c.name, 1, 4097),
+            func.substr(worlds.c.designation, 1, 4097),
+        )
+        .select_from(links.join(worlds, links.c.universe_id == worlds.c.id))
+        .where(links.c.story_id.in_(story_ids), not_(worlds.c.deleted))
+        .group_by(worlds.c.id)
+        .order_by(func.min(links.c.story_id), worlds.c.id)
+        .limit(MAX_NAMES + 1),
+    )
+    profile.universe_choices = universe_choices(
+        [dict(name=row[1], designation=row[2]) for row in found]
+    )

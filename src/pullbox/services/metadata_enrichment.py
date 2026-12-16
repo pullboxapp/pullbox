@@ -11,16 +11,18 @@ from typing import Literal
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pydantic import TypeAdapter
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.config import get_settings
 from pullbox.core.config_resolver import get_application_secret
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
-from pullbox.models.issue import IssueStatus
+from pullbox.models.issue import IssueAppearance, IssueStatus, IssueUniverse
 from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot
 from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
@@ -37,7 +39,10 @@ from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_meta
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_read_cache import source_read_cache
-from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
+from pullbox.services.metadata_refresh_snapshot import (
+    can_supply_issue_field,
+    fetch_metadata_snapshot,
+)
 from pullbox.services.metadata_series_refresh_state import (
     RefreshEntityState,
     SeriesRefreshState,
@@ -75,6 +80,7 @@ _ISSUE = {
     "credits": "Creator credits",
     "content_rating": "Content rating",
 }
+_ENRICH_ISSUE = {**_ISSUE, **{key: key.capitalize() for key in APPEARANCE_GROUP}}
 
 
 class EnrichmentCatalog(StrEnum):
@@ -132,6 +138,7 @@ FIELD_GROUPS = {
     ),
     "pages": FieldGroup("Catalog page count", ("page_count",)),
     "credits": FieldGroup("Creator credits", ("credits",)),
+    "appearances": FieldGroup("Appearances", APPEARANCE_GROUP),
     "ratings": FieldGroup("Content rating", ("content_rating",)),
 }
 
@@ -286,6 +293,10 @@ class EnrichmentPreview:
                 snapshot = record.write.snapshot
                 evidence.update(snapshot.values.model_dump_json().encode())
                 evidence.update(json.dumps([(p.key, p.source) for p in record.proposals]).encode())
+                # The same display names can represent different provider resources.
+                for origin in snapshot.origins:
+                    if origin.resource_ids and any(p.key == origin.field for p in record.proposals):
+                        evidence.update(json.dumps((origin.field, origin.resource_ids)).encode())
             evidence.update(record.notice.encode())
         return evidence.hexdigest()
 
@@ -320,6 +331,10 @@ def _display(value: object) -> str:
     if isinstance(value, ContentRating):
         return value.label
     if isinstance(value, tuple):
+        if value and isinstance(value[0], str):
+            return "; ".join(value)
+        if value and isinstance(value[0], IssueUniverseEntry):
+            return "; ".join(entry.label() for entry in value)
         return "; ".join(f"{c.name} ({c.role})" if c.role else c.name for c in value)
     return str(value)
 
@@ -349,9 +364,9 @@ def _proposals(
     *,
     cached: bool = False,
 ) -> list[Proposal]:
-    sources = {origin.field: origin.source for origin in snapshot.origins}
+    sources = {origin.field: origin.managed_source for origin in snapshot.origins}
     changes = []
-    fields = _ISSUE if snapshot.entity_kind == MetadataEntityKind.ISSUE else _SERIES
+    fields = _ENRICH_ISSUE if snapshot.entity_kind == MetadataEntityKind.ISSUE else _SERIES
     for key, name in fields.items():
         source = sources.get(key)
         value = getattr(snapshot.values, key)
@@ -389,7 +404,7 @@ def _link_options(
         if source in _LOCAL
         and source.identity_namespace in eligible
         and source.identity_namespace not in claimed
-        and (source is MetadataSource.GCD_LOCAL or remaining != {"content_rating"})
+        and (not parent or any(can_supply_issue_field(source, field) for field in remaining))
         and all(reader.source_availability(source, cap) is None for cap in capabilities)
     )
 
@@ -459,10 +474,14 @@ async def _preview_record(
     number = record.values.issue_number_text
     label = f"#{number}" if parent else "Series"
     missing = (
-        _missing_fields(record, _ISSUE if parent else _SERIES, classified=classified) & allowed
+        _missing_fields(record, _ENRICH_ISSUE if parent else _SERIES, classified=classified)
+        & allowed
     )
     if not missing:
         return RecordPreview(label, notice=NO_ELIGIBLE_GAPS)
+    # An optional list alone shouldn't turn an otherwise complete issue into
+    # a new provider-link task in the default workflow.
+    link_gaps = missing.difference(APPEARANCE_GROUP) if allowed == ALL_FIELDS.allowed else missing
     links = {ref.namespace for ref in record.identities}
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
@@ -510,7 +529,7 @@ async def _preview_record(
         return RecordPreview(
             label,
             notice=notice,
-            link_options=_link_options(reader, record, parent, missing),
+            link_options=_link_options(reader, record, parent, link_gaps),
             match_review=review,
         )
     try:
@@ -562,7 +581,7 @@ async def _preview_record(
     if locg:
         remaining = missing.difference(p.key for p in changes)
         snapshot = locg_enrichment.fill(snapshot, locg, remaining)
-        labels = _ISSUE if parent else _SERIES
+        labels = _ENRICH_ISSUE if parent else _SERIES
         for origin in snapshot.origins:
             key = origin.field
             if key in remaining and key in locg and origin.copied_from == "locg":
@@ -585,7 +604,7 @@ async def _preview_record(
         " ".join(notices),
         _fill_snapshot(record, snapshot, changes) if changes else None,
         any(isinstance(c, ProviderIssueRead) and is_gcd_unnumbered(c) for c in fetched.candidates),
-        _link_options(reader, record, parent, missing.difference(p.key for p in changes)),
+        _link_options(reader, record, parent, link_gaps.difference(p.key for p in changes)),
         match_review=MatchReview("unmatched", series=parent is None)
         if queried == {SourceStatus.NOT_FOUND}
         else None,
@@ -593,7 +612,13 @@ async def _preview_record(
 
 
 async def _selection(
-    session: AsyncSession, series_id: int, page: int, target: int | None, *, owned_only: bool
+    session: AsyncSession,
+    series_id: int,
+    page: int,
+    target: int | None,
+    *,
+    owned_only: bool,
+    fields: EnrichmentFields,
 ) -> _Selection:
     # GCD standalone evidence must always consider the entire library series.
     count = (
@@ -635,6 +660,21 @@ async def _selection(
         include_issues=bool(ids),
         allow_partial_catalog=bool(ids),
     )
+    # Older or externally populated rows may exist without a baseline. Never
+    # treat them as gaps. This same bounded selection is rebuilt under lock.
+    if ids and "appearances" in fields.keys:
+        values = {member.local_id: member.values for member in state.issues}
+        for pk, field in await session.execute(
+            select(IssueAppearance.issue_id, IssueAppearance.kind)
+            .where(IssueAppearance.issue_id.in_(ids))
+            .union(
+                select(IssueUniverse.issue_id, literal("universes")).where(
+                    IssueUniverse.issue_id.in_(ids)
+                )
+            )
+        ):
+            if getattr(values[pk], field) is None:
+                raise ValueError(f"{field.capitalize()} changed. Review the issue before saving.")
     return _Selection(state, ids, classified, count, page, target, owned_count)
 
 
@@ -654,7 +694,9 @@ async def preview_series_enrichment(
     include_parent = not owned_only and fields.includes_series
     if target == 0 and not include_parent:
         raise ValueError("The series record is outside this selection.")
-    selected = await _selection(session, series_id, page, target, owned_only=owned_only)
+    selected = await _selection(
+        session, series_id, page, target, owned_only=owned_only, fields=fields
+    )
     if not include_parent and not selected.issue_ids:
         await session.rollback()
         return EnrichmentPreview(selected, (), fields, catalog)
@@ -681,7 +723,8 @@ async def preview_series_enrichment(
         and any(ref.namespace == IdentityNamespace.LOCG for ref in parent.identities)
     ):
         gaps = {
-            pk: _missing_fields(member, _ISSUE, classified=pk in selected.classified_ids) & allowed
+            pk: _missing_fields(member, _ENRICH_ISSUE, classified=pk in selected.classified_ids)
+            & allowed
             for pk, member in members.items()
         }
         if include_parent and not target:
@@ -689,7 +732,7 @@ async def preview_series_enrichment(
         locg = await locg_enrichment.read_cached(session, selected.state, gaps)
     await session.rollback()
     if catalog == EnrichmentCatalog.COMICVINE:
-        allowed = allowed - {"content_rating"}
+        allowed = allowed.difference(APPEARANCE_GROUP, {"content_rating"})
     records = []
     if include_parent and not target:
         series = await _preview_record(
@@ -735,11 +778,14 @@ async def preview_online_gaps(
         raise ValueError("Online lookup requires a selected issue and cached results.")
     (record,) = offline.records
     (issue,) = selected.state.issues
-    missing = _missing_fields(issue, _ISSUE, classified=bool(selected.classified_ids))
+    missing = _missing_fields(issue, _ENRICH_ISSUE, classified=bool(selected.classified_ids))
     remaining = (
         (missing & offline.fields.allowed) - {"content_rating"} - {p.key for p in record.proposals}
     )
-    if not remaining or record.identity_conflict:
+    if (
+        not any(can_supply_issue_field(source, field) for field in remaining)
+        or record.identity_conflict
+    ):
         return OnlineGapResult(offline)
 
     label = SOURCE_LABELS[source]
@@ -922,6 +968,7 @@ async def save_reviewed_enrichment(
                 preview.selection.page,
                 preview.selection.target,
                 owned_only=preview.selection.owned_only,
+                fields=preview.fields,
             )
             != preview.selection
         ):

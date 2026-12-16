@@ -142,12 +142,20 @@ async def test_gcd_local_cast_only_uses_active_stories_for_the_requested_issue(t
             INSERT INTO gcd_story_character VALUES(301,202,101,0),(302,202,102,0);
             INSERT INTO gcd_group_name_detail VALUES(111,'X-Men',0),(112,'Hidden',0);
             INSERT INTO gcd_group_character VALUES(311,202,111,0),(312,202,112,1),(313,203,112,0);
+            CREATE TABLE gcd_story_universe(id INTEGER PRIMARY KEY,story_id INT,universe_id INT);
+            CREATE TABLE gcd_universe(
+                id INTEGER PRIMARY KEY,name TEXT,designation TEXT,deleted INT);
+            INSERT INTO gcd_universe VALUES
+                (81,'Earth','001',0),(82,'Earth','004',0),(83,'Old','1',1);
+            INSERT INTO gcd_story_universe VALUES(1,202,81),(2,203,82),(3,202,83),(4,202,81);
         """)
     adapter = GcdLocalSource(await validate_candidate(str(path)))
     detail = (await adapter.issue("10")).data
     assert _values(detail)["characters"] == "Wolverine"
     assert _values(detail)["teams"] == "X-Men"
     assert detail.resource_ids == {"characters": ("101",), "teams": ("111",)}
+    assert detail.list_choices == {"characters": ("Wolverine",), "teams": ("X-Men",)}
+    assert [entry.label() for entry in detail.universe_choices] == ["Earth (designation: 001)"]
     assert detail.featured_names == (
         ("character", "Wolverine"),
         ("team", "X-Men"),
@@ -155,3 +163,16 @@ async def test_gcd_local_cast_only_uses_active_stories_for_the_requested_issue(t
     )
     assert "main_character_or_team" not in _values(detail)
     assert not (await adapter.issues("2999")).data.results[0].featured_names
+
+
+def test_universe_pairs_must_be_complete_and_explicit():
+    for raw in (
+        [{"name": "Earth"}, {"id": 90}],
+        [{"name": "Earth"}, {"name": "earth"}],
+        [{"name": "Earth", "designation": 616}],
+        [{"name": "?"}],
+    ):
+        assert not metron_normalization.issue_detail(dict(ROW, universes=raw)).universe_choices
+    pairs = [{"name": "Earth", "designation": "001"}, {"name": "Earth", "designation": "1"}]
+    detail = metron_normalization.issue_detail(dict(ROW, universes=pairs))
+    assert [item.model_dump() for item in detail.universe_choices] == pairs

@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import structlog
 
+from pullbox.core.featured_names import MAX_NAMES, list_choices
 from pullbox.core.metadata_proxy import ProxySettings, locg_proxy
 from pullbox.core.provider_cooldown import retry_after_seconds
 from pullbox.providers.metadata.locg import (
@@ -35,6 +36,7 @@ from pullbox.providers.metadata.locg import (
     denial_message,
 )
 from pullbox.providers.metadata.search_thumbnail import ThumbnailCache, read_thumbnail
+from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
 from pullbox.services.locg_budget import HOURLY_LIMIT as _HOURLY_LIMIT
 from pullbox.services.locg_budget import MIN_INTERVAL as _MIN_INTERVAL
 from pullbox.services.locg_budget import Operation
@@ -275,6 +277,33 @@ def _extra_fields(tree: Any) -> dict[str, str]:
     return {key: next(iter(items)) for key, items in values.items() if len(items) == 1}
 
 
+def _appearances(tree: Any) -> tuple[tuple[str, ...] | None, IssueUniverseList | None]:
+    cards = tree.css('section[id^="characters-"] .col-auto')
+    if not 0 < len(cards) <= MAX_NAMES:
+        return None, None
+    characters: dict[str, str] = {}
+    worlds: dict[str, str] = {}
+    for card in cards:
+        links = card.css(".name a")
+        if len(links) != 1:
+            return None, None
+        match = re.fullmatch(
+            r"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/character/([1-9][0-9]{0,31})/[\w-]+/?",
+            links[0].attributes.get("href") or "",
+        )
+        name = " ".join(links[0].text().split())
+        if not match or characters.setdefault(match[1], name) != name:
+            return None, None
+        for node in card.css(".universe"):
+            world = " ".join(node.text().split())
+            if world:
+                worlds.setdefault(world.casefold(), world)
+    choices, _ = list_choices([{"name": name} for name in characters.values()], None, None)
+    if not choices:
+        return None, None
+    return choices["characters"], universe_choices([{"name": name} for name in worlds.values()])
+
+
 def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> IssueDetails | None:
     tree = import_module("selectolax.parser").HTMLParser(bytes(raw))
     headings = tree.css("h1")
@@ -336,7 +365,10 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     stamp = tree.css_first(".release-date")
     released = _detail_date(" ".join(stamp.text().split())) if stamp else None
     extra = _extra_fields(tree)
+    characters, universes = _appearances(tree)
     return IssueDetails(
+        characters=characters,
+        universes=universes,
         page_count=pages,
         release_date=released,
         price=price,

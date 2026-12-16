@@ -31,10 +31,11 @@
          return this.chosen.length === this.keys.length ? "all" : this.keys.filter(k => this.chosen.includes(k)).join(",");
        },
        get changed() { return this.groups !== {{ fields.value|tojson }} || this.catalog !== {{ catalog.value|tojson }}; },
-       get ready() { return this.chosen.length > 0 && !(this.catalog === "comicvine_local" && this.groups === "ratings"); },
+       get needsCastOrRatings() { return this.chosen.every(k => ["ratings", "appearances"].includes(k)); },
+       get ready() { return this.chosen.length > 0 && !(this.catalog === "comicvine_local" && this.needsCastOrRatings); },
        {% if matches %}
        get includeSeries() { return !{{ owned_only|tojson }} && this.chosen.some(k => {{ series_groups|tojson }}.includes(k)); },
-       get linkCatalog() { return this.groups === "ratings" ? "gcd_local" : this.catalog; },
+       get linkCatalog() { return this.groups === "ratings" || (this.needsCastOrRatings && this.catalog === "all") ? "gcd_local" : this.catalog; },
        {% endif %}
        syncLinks(container) {
          const groups = this.groups;
@@ -84,6 +85,9 @@
       <p class="text-sm text-pb-text-sec" role="status" x-cloak x-show="catalog === 'comicvine_local' && chosen.includes('ratings')">
         Content rating requires GCD Local. <span x-text="ready ? 'Only the other selected fields will be checked.' : 'Choose a different catalog or add another field group.'"></span>
       </p>
+      <p class="text-sm text-pb-text-sec" role="status" x-cloak x-show="catalog === 'comicvine_local' && chosen.includes('appearances')">
+        Comic Vine Local has no appearance lists. Choose GCD Local or include cached results to check them.
+      </p>
     </div>
     <details class="text-sm">
       <summary class="cursor-pointer font-medium">
@@ -105,6 +109,9 @@
             </label>
           {% endfor %}
         </div>
+        <p class="text-sm text-pb-text-sec" x-show="chosen.includes('appearances')">
+          Characters, Teams, Locations and Universes are checked separately. Existing lists are never replaced or extended.
+        </p>
       </fieldset>
     </details>
     <p class="text-sm text-pb-warning" role="status" x-show="!chosen.length" x-cloak>Choose at least one field group.</p>
@@ -162,7 +169,7 @@
           {% set series_total = match.series_total if collection else 1 %}
           {% set records = issues + (series_total if not owned_only and fields.includes_series else 0) %}
           {% set linked = linked_counts.get(match.id, {}) %}
-          {% set link_catalog = "gcd_local" if fields.value == "ratings" else catalog.value %}
+          {% set link_catalog = "gcd_local" if fields.value == "ratings" or (catalog.value == "all" and fields.value in ("appearances", "appearances,ratings")) else catalog.value %}
           <li class="flex flex-wrap items-center justify-between gap-3 py-3" x-data="{ choosing: false, picked: [] }">
             <div class="min-w-0">
               <p class="font-medium break-words">{{ match.title }}{% if not collection and match.year_start %} ({{ match.year_start }}){% endif %}</p>

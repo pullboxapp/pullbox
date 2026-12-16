@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
+from pullbox.core.featured_names import APPEARANCE_FIELDS, APPEARANCE_GROUP
 from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
+from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
     EmbeddedDocument,
@@ -59,7 +61,10 @@ def _identity_map(
 
 
 def _candidate_values(
-    kind: MetadataEntityKind, candidate: MetadataCandidate, diagnostics: set[str]
+    kind: MetadataEntityKind,
+    candidate: MetadataCandidate,
+    diagnostics: set[str],
+    fields: frozenset[str] | None,
 ) -> MetadataValues:
     expected = {
         MetadataEntityKind.SERIES: ProviderSeriesRead,
@@ -75,6 +80,19 @@ def _candidate_values(
     }
     if isinstance(candidate, ProviderIssueRead) and candidate.content_rating:
         values["content_rating"] = ContentRating(label=candidate.content_rating)
+    # List choices are opt-in. Ordinary refresh, add and link must not pick a cast.
+    if isinstance(candidate, ProviderIssueRead) and fields:
+        for key in APPEARANCE_FIELDS:
+            names = candidate.list_choices.get(key)
+            if key not in fields or not names or not selectable_labels(names):
+                continue
+            ids = candidate.resource_ids.get(key, ())
+            known = [identifier for identifier in ids if identifier]
+            if ids and (len(ids) != len(names) or not known or len(known) != len(set(known))):
+                continue
+            values[key] = names
+        if "universes" in fields:
+            values["universes"] = candidate.universe_choices
     if isinstance(candidate, ProviderSeriesRead):
         try:
             MetadataValues(issue_count=candidate.issue_count)
@@ -177,7 +195,7 @@ def assemble_metadata(
             except ValueError as exc:
                 raise MetadataAssemblyError("Unsupported issue designation.") from exc
             designations.add(designation.casefold())
-        normalized[source] = (candidate, _candidate_values(kind, candidate, diagnostics))
+        normalized[source] = (candidate, _candidate_values(kind, candidate, diagnostics, fields))
     if len(designations) > 1:
         raise MetadataAssemblyError("Issue designations disagree. Review the issue match.")
 
@@ -277,10 +295,18 @@ def assemble_metadata(
                     ):
                         value = existing
                     values[field] = value
+                    appearance = (
+                        isinstance(candidate, ProviderIssueRead) and field in APPEARANCE_GROUP
+                    )
                     chosen = FieldOrigin(
                         field=field,
                         domain=domain,
-                        source=source,
+                        source=None if appearance else source,
+                        copied_from=source if appearance else None,
+                        provider_managed=appearance,
+                        resource_ids=candidate.resource_ids.get(field, ())
+                        if isinstance(candidate, ProviderIssueRead) and field in APPEARANCE_FIELDS
+                        else (),
                         source_updated_at=candidate.source_updated_at,
                         observed_at=now,
                     )

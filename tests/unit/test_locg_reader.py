@@ -840,6 +840,32 @@ def detail_html():
     <div class="font-italic">Comic &middot; 28 pages &middot; $4.99 &middot; Card Stock</div>"""
 
 
+def test_detail_reads_only_explicit_character_cards_for_enrichment():
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata.locg import Publication
+    from pullbox.providers.metadata.locg_reader import _parse_detail
+
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    markup = (
+        detail_html()
+        + """
+        <section id="characters-1">
+          <div class="col-auto"><div class="name"><a href="/character/1/jo">Jo</a></div>
+            <div class="real-name">Not a separate character</div>
+            <div class="universe">Earth-01</div></div>
+          <div class="col-auto"><div class="name"><a href="/character/2/sam">Sam</a></div>
+            <div class="universe">Earth-01</div></div>
+        </section>
+        <div class="name"><a href="/character/4/other">Other</a></div>"""
+    )
+    detail = _parse_detail(markup.encode(), 42, row)
+    assert detail.characters == ("Jo", "Sam")
+    assert [entry.name for entry in detail.universes] == ["Earth-01"]
+    for invalid in (markup.replace("/character/1/", "/people/1/"), markup.replace(">Sam<", ">Jo<")):
+        detail = _parse_detail(invalid.encode(), 42, row)
+        assert not detail.characters and not detail.universes and detail.page_count == 28
+
+
 async def test_detail_reuses_catalog_identity_and_pacing(transport, proxy, monkeypatch):
     from selectolax.parser import HTMLParser
 
