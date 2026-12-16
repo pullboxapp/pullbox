@@ -28,6 +28,7 @@ from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
     EnrichmentFields,
     apply_series_enrichment,
+    locg_cache_enabled,
     preview_series_enrichment,
 )
 from pullbox.utilities.models import JobState, JobType, UtilityJob
@@ -893,6 +894,7 @@ async def utilities_enrichment(
             field_groups=FIELD_GROUPS,
             catalog=catalog,
             catalog_options=[(c.value, c.label) for c in EnrichmentCatalog],
+            locg_cache_enabled=locg_cache_enabled(),
             matches=matches[:PAGE_SIZE],
             by_publisher=by_publisher,
             online_options=await enrichment_jobs.online_options(session)

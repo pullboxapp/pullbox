@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from collections.abc import Hashable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import structlog
@@ -358,16 +358,124 @@ class LocgStore(LocgLedger):
                         Entry.fetched_at <= self.now(),
                     )
                 )
-                if (
-                    row
-                    and row.payload["parent"] == parent
-                    and row.payload["binding"]
-                    in (None, hashlib.sha256(repr(binding).encode()).hexdigest())
-                    and _matches(
-                        Publication.model_validate(row.payload["row"]), number, external_id
-                    )
-                ):
-                    return row.fetched_at, IssueDetails.model_validate(row.payload["detail"])
-        except (ValueError, KeyError, TypeError, SQLAlchemyError, CatalogPreviewError):
+                if row:
+                    return _validated_detail(row, parent, number, external_id, binding)
+        except SQLAlchemyError:
             logger.warning("locg_cached_detail_unavailable")
         return None
+
+
+def _validated_detail(
+    row: Entry, parent: int, number: str, external_id: str, binding: Hashable | None
+) -> tuple[datetime, IssueDetails] | None:
+    try:
+        if (
+            row.payload["parent"] == parent
+            and row.payload["binding"] in (None, hashlib.sha256(repr(binding).encode()).hexdigest())
+            and _matches(Publication.model_validate(row.payload["row"]), number, external_id)
+        ):
+            return row.fetched_at, IssueDetails.model_validate(row.payload["detail"])
+    except (ValueError, KeyError, TypeError, CatalogPreviewError):
+        logger.warning("locg_cached_detail_unavailable")
+    return None
+
+
+async def peek_series(
+    db: AsyncSession, parent: int, title: str, now: datetime
+) -> tuple[datetime, SeriesHit] | None:
+    query = " ".join(title.split())[:120].strip()
+    if len(query) < 2:
+        return None
+    row = await db.scalar(
+        select(Entry).where(
+            Entry.provider_name == "locg",
+            Entry.cache_kind == _SEARCH,
+            Entry.cache_key == LocgStore._search_key(query, False),
+            Entry.expires_at > now,
+            Entry.fetched_at > now - CATALOG_TTL,
+            Entry.fetched_at <= now,
+        )
+    )
+    if row:
+        try:
+            page = SeriesPage.model_validate_json(json.dumps(row.payload))
+            return next(((row.fetched_at, hit) for hit in page.items if hit.id == parent), None)
+        except (ValueError, TypeError, CatalogPreviewError):
+            return None
+    return None
+
+
+async def peek_details(
+    db: AsyncSession, parent: int, requests: dict[str, tuple[str, Hashable]], now: datetime
+) -> dict[str, tuple[datetime, IssueDetails]]:
+    """One indexed read for a preview page. No address lookup, hit counter or fallback."""
+    if not requests:
+        return {}
+    keys = {f"{parent}:{identifier}": identifier for identifier in requests}
+    rows = await db.scalars(
+        select(Entry).where(
+            Entry.provider_name == "locg",
+            Entry.cache_kind == _DETAIL,
+            Entry.cache_key.in_(keys.keys()),
+            Entry.expires_at > now,
+            Entry.fetched_at > now - DETAIL_TTL,
+            Entry.fetched_at <= now,
+        )
+    )
+    results = {}
+    for row in rows:
+        identifier = keys[row.cache_key]
+        number, binding = requests[identifier]
+        if hit := _validated_detail(row, parent, number, identifier, binding):
+            results[identifier] = hit
+    return results
+
+
+async def peek_dates(
+    db: AsyncSession, parent: int, numbers: dict[str, str], now: datetime
+) -> dict[str, tuple[datetime, date]]:
+    """A verified ID can supply its own date without assuming the catalog is complete."""
+    if not numbers:
+        return {}
+    first = f"{parent}:0"
+    query = select(Entry).where(
+        Entry.provider_name == "locg",
+        Entry.cache_kind == _PAGE,
+        Entry.cache_key.startswith(f"{parent}:"),
+        Entry.expires_at > now,
+        Entry.fetched_at > now - CATALOG_TTL,
+        Entry.fetched_at <= now,
+    )
+    # Jobs inspect one issue at a time. Only decode its possible pages and the
+    # first page that anchors the active generation, not every page per issue.
+    if len(numbers) == 1:
+        query = query.where(
+            (Entry.cache_key == first) | cast(Entry.payload, Text).contains(next(iter(numbers)))
+        )
+    rows = await db.scalars(query.order_by(Entry.cache_key))
+    generation = None
+    results: dict[str, tuple[datetime, date]] = {}
+    seen: set[str] = set()
+    for row in rows:
+        try:
+            if row.cache_key == first:
+                generation = row.payload["generation"]
+                if not isinstance(generation, str) or not generation:
+                    return {}
+            if not generation or row.payload["generation"] != generation:
+                continue
+            page = CatalogPage.model_validate_json(json.dumps(row.payload["page"]))
+            if page.series_id != parent or row.cache_key != f"{parent}:{page.offset}":
+                return {}
+        except (ValueError, KeyError, TypeError, CatalogPreviewError):
+            return {}
+        for item in page.items:
+            identifier = str(item.id)
+            if identifier not in numbers:
+                continue
+            if identifier in seen:
+                results.pop(identifier, None)
+            elif item.store_date and item.matches_issue(numbers[identifier]):
+                results[identifier] = row.fetched_at, item.store_date
+            seen.add(identifier)
+    return results

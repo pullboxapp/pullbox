@@ -30,6 +30,7 @@ from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
     EnrichmentFields,
     cached_policies,
+    locg_cache_enabled,
 )
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.series_metadata_links import SOURCE_LABELS
@@ -81,6 +82,8 @@ async def linked_issue_counts(
         if policy.source in EnrichmentCatalog.ALL.sources and policy.enabled
     }
     offline = enabled | {p.identity_namespace for p in cached_policies(policies)}
+    if locg_cache_enabled():
+        offline.add(IdentityNamespace.LOCG)
     if not offline:
         return {}
 

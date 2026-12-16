@@ -10,6 +10,7 @@ from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     CatalogProgress,
+    IssueDetails,
     LocgDiscovery,
     LocgPausedError,
 )
@@ -77,6 +78,12 @@ class IssueResult:
     values: dict[str, object]
 
 
+def detail_values(detail: IssueDetails) -> dict[str, object]:
+    """Keep edition-specific values explicit editor choices, including on cache hits."""
+    choices = locg_issue_editor.locg_choices(detail)
+    return {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
+
+
 async def issue_details(
     editor: locg_issue_editor.LocgEditor,
 ) -> tuple[IssueResult | None, str | None]:
@@ -105,8 +112,7 @@ async def issue_details(
     if result is None:
         return None, "LOCG could not verify this issue and edition. Check the provider link."
     checked, detail = result.observation
-    choices = locg_issue_editor.locg_choices(detail)
-    values = {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
+    values = detail_values(detail)
     editor.fresh = result.observation
     editor.checked_slug = result.slug
     return IssueResult(checked, values), None

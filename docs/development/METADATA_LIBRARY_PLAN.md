@@ -197,6 +197,17 @@ values, use the ordinary file synchronization checks, and prefer fresh
 cached results. A reference-only comparison from an earlier failure is not
 evidence for a refresh.
 
+**Enrich library metadata** keeps the default local catalogs offline and
+unchanged. With experimental LOCG enabled, **Local catalogs + cached API
+results** can fill remaining gaps from verified LOCG links after configured
+providers. A matching cached series can supply publisher and start year.
+An exact linked issue can supply its store date from the active catalog or
+summary, store date and catalog page count from cached issue details.
+Catalog and search evidence expires after 30 minutes; issue details after
+30 days. Retained addresses and old editor comparisons are not evidence.
+Preview and Apply never request LOCG pages, link records or write files.
+Apply rechecks the reviewed values before saving them to the library.
+
 ## Delivery checkpoints
 
 | Step | Testable exit |

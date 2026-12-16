@@ -30,6 +30,7 @@ from pullbox.schemas.metadata_sources import (
     SourcePolicyRead,
     SourceStatus,
 )
+from pullbox.services import locg_enrichment
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
@@ -97,6 +98,10 @@ class EnrichmentCatalog(StrEnum):
             EnrichmentCatalog.GCD: "GCD Local only",
             EnrichmentCatalog.LOCAL_CACHED: "Local catalogs + cached API results",
         }[self]
+
+
+def locg_cache_enabled() -> bool:
+    return get_settings().metadata_locg_experimental_enabled
 
 
 def cached_policies(policies: Sequence[SourcePolicyRead]) -> list[SourcePolicyRead]:
@@ -449,6 +454,7 @@ async def _preview_record(
     allowed: frozenset[str],
     only_issue: bool,
     classified: bool = False,
+    locg: locg_enrichment.Evidence | None = None,
 ) -> RecordPreview:
     number = record.values.issue_number_text
     label = f"#{number}" if parent else "Series"
@@ -461,8 +467,12 @@ async def _preview_record(
     if parent:
         links.intersection_update(ref.namespace for ref in parent.identities)
     cached = await _cached_details(reader, record, parent) if missing != {"content_rating"} else []
-    if not cached and not any(
-        source in _LOCAL and source.identity_namespace in links for source in reader.runtime
+    if (
+        not cached
+        and not (locg and missing.intersection(locg))
+        and not any(
+            source in _LOCAL and source.identity_namespace in links for source in reader.runtime
+        )
     ):
         capability = SourceCapability.ISSUE_DETAILS if parent else SourceCapability.SERIES_DETAILS
         if len(reader.runtime) == 1:
@@ -547,7 +557,20 @@ async def _preview_record(
             match_review=MatchReview("check_match", series=parent is None),
         )
 
-    changes = _proposals(fetched.snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
+    snapshot = fetched.snapshot
+    changes = _proposals(snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
+    if locg:
+        remaining = missing.difference(p.key for p in changes)
+        snapshot = locg_enrichment.fill(snapshot, locg, remaining)
+        labels = _ISSUE if parent else _SERIES
+        for origin in snapshot.origins:
+            key = origin.field
+            if key in remaining and key in locg and origin.copied_from == "locg":
+                changes.append(
+                    Proposal(
+                        key, labels[key], _display(getattr(snapshot.values, key)), "LOCG (cached)"
+                    )
+                )
     notices = []
     for outcome in fetched.outcomes:
         if outcome.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}:
@@ -560,7 +583,7 @@ async def _preview_record(
         label,
         tuple(changes),
         " ".join(notices),
-        _fill_snapshot(record, fetched.snapshot, changes) if changes else None,
+        _fill_snapshot(record, snapshot, changes) if changes else None,
         any(isinstance(c, ProviderIssueRead) and is_gcd_unnumbered(c) for c in fetched.candidates),
         _link_options(reader, record, parent, missing.difference(p.key for p in changes)),
         match_review=MatchReview("unmatched", series=parent is None)
@@ -648,15 +671,30 @@ async def preview_series_enrichment(
         read_cache=source_read_cache(session) if use_cache else None,
         gcd_api_enabled=any(r.policy.source == MetadataSource.GCD_API_V2 for r in runtime),
     )
-    await session.rollback()
     parent = selected.state.series
     members = {issue.local_id: issue for issue in selected.state.issues}
     allowed = fields.allowed
+    locg = {}
+    if (
+        use_cache
+        and locg_cache_enabled()
+        and any(ref.namespace == IdentityNamespace.LOCG for ref in parent.identities)
+    ):
+        gaps = {
+            pk: _missing_fields(member, _ISSUE, classified=pk in selected.classified_ids) & allowed
+            for pk, member in members.items()
+        }
+        if include_parent and not target:
+            gaps[0] = _missing_fields(parent, _SERIES, classified=False) & allowed
+        locg = await locg_enrichment.read_cached(session, selected.state, gaps)
+    await session.rollback()
     if catalog == EnrichmentCatalog.COMICVINE:
         allowed = allowed - {"content_rating"}
     records = []
     if include_parent and not target:
-        series = await _preview_record(reader, parent, None, allowed=allowed, only_issue=False)
+        series = await _preview_record(
+            reader, parent, None, allowed=allowed, only_issue=False, locg=locg.get(0)
+        )
         records.append(replace(series, library_target=0))
     # Comic Vine Local admits only two reads. Leave a slot for normal browsing.
     for pk in selected.issue_ids:
@@ -667,6 +705,7 @@ async def preview_series_enrichment(
             allowed=allowed,
             only_issue=selected.total == 1,
             classified=pk in selected.classified_ids,
+            locg=locg.get(pk),
         )
         records.append(replace(issue, library_target=pk))
     return EnrichmentPreview(selected, tuple(records), fields, catalog)

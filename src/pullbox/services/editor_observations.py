@@ -73,8 +73,15 @@ async def store_series(
 
 
 async def issue_bindings(session: AsyncSession, issue_id: int, series_id: int) -> Bindings:
+    return (await issue_bindings_for(session, [issue_id], series_id)).get(issue_id, {})
+
+
+async def issue_bindings_for(
+    session: AsyncSession, issue_ids: "Sequence[int]", series_id: int
+) -> dict[int, Bindings]:
     rows = await session.execute(
         select(
+            IssueLink.issue_id,
             IssueLink.identity_namespace,
             IssueLink.id,
             IssueLink.revision,
@@ -83,16 +90,16 @@ async def issue_bindings(session: AsyncSession, issue_id: int, series_id: int) -
         )
         .join(ParentLink, ParentLink.identity_namespace == IssueLink.identity_namespace)
         .where(
-            IssueLink.issue_id == issue_id,
+            IssueLink.issue_id.in_(issue_ids),
             ParentLink.series_id == series_id,
             IssueLink.verification_state == _VERIFIED,
             ParentLink.verification_state == _VERIFIED,
         )
     )
-    return {
-        namespace: Binding(pk, rev, parent, parent_rev)
-        for namespace, pk, rev, parent, parent_rev in rows
-    }
+    result: dict[int, Bindings] = {}
+    for issue_id, namespace, pk, rev, parent, parent_rev in rows:
+        result.setdefault(issue_id, {})[namespace] = Binding(pk, rev, parent, parent_rev)
+    return result
 
 
 async def arc_bindings(session: AsyncSession, arc_id: int) -> Bindings:
