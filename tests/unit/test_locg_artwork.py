@@ -27,7 +27,7 @@ async def test_reuse_only_the_selected_cards_cached_pixels(monkeypatch):
     monkeypatch.setattr(
         metadata_proxy,
         "_active",
-        metadata_proxy.ProxySettings(enabled=True, host="proxy.test", metron=True),
+        metadata_proxy.ProxySettings(enabled=True, host="proxy.test", locg=True),
     )
     requests = []
 

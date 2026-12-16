@@ -302,8 +302,9 @@ the dialog without doing either. After submitting, check the job in
 ### Optional metadata proxy
 
 In **Settings > General > Metadata proxy**, enable the proxy, choose HTTP,
-HTTPS or SOCKS5, and enter its host and port. Select Comic Vine, Metron,
-GCD API, or any combination. **Test connection** checks the draft against
+HTTPS or SOCKS5, and enter its host and port. Select one or more providers
+(Comic Vine, Metron, GCD API or experimental LOCG if available).
+**Test connection** checks the draft against
 `https://pullbox.app/` without provider tokens. Choose **Save proxy** to
 apply it. Test provider credentials separately in **Settings > Metadata**.
 
@@ -316,6 +317,14 @@ the connection to the proxy.
 
 Leave both credentials blank to keep the stored pair. Enter both again
 or remove them before changing the proxy address, port or type.
+
+LOCG is experimental and off by default. On an instance with the optional
+reader and `PULLBOX_METADATA_LOCG_EXPERIMENTAL_ENABLED=true`, select **LOCG
+(experimental)** to allow on-demand lookups and cover images. Unlike the
+other providers, LOCG never connects directly. Turning off its switch or
+the proxy stops live requests but keeps saved values available. Check
+**Settings > Metadata > LOCG** for usage and pauses. Changing the proxy
+does not reset the request limit or clear an access hold.
 
 ### Try v2 metadata without rewriting comics
 

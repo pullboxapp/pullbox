@@ -5,12 +5,12 @@
     <span class="toggle-switch"></span>
   </label>
 {% endmacro %}
-<div x-data='metadataProxySettings({{ metadata_proxy|default({})|tojson }})' data-testid="metadata-proxy">
+<div id="metadata-proxy" x-data='metadataProxySettings({{ metadata_proxy|default({})|tojson }})' data-testid="metadata-proxy">
   {% call section_card(title="Metadata proxy", eyebrow="Network", title_style="plain", body_class="p-0") %}
     <form @submit.prevent="submitProxy(false)" autocomplete="off">
       <div class="settings-rows settings-rows-align-end">
         {% call settings_row(label="Enable proxy", label_for="metadata-proxy-enabled",
-            help="Route API requests and cover downloads for selected providers through one proxy. Local files and download clients are unaffected.") %}
+            help="Route metadata requests and cover downloads for selected providers through one proxy. Local files and download clients are unaffected.") %}
           {{ proxy_toggle("enabled", "Enable proxy") }}
         {% endcall %}
       </div>
@@ -50,6 +50,12 @@
               {{ proxy_toggle(key, label) }}
             {% endcall %}
           {% endfor %}
+          {% if locg_available|default(false) %}
+            {% call settings_row(label="LOCG (experimental)", label_for="metadata-proxy-locg",
+                help="LOCG requires this proxy for live lookups and cover images. Turning it off keeps saved values available and never connects directly.") %}
+              {{ proxy_toggle("locg", "LOCG (experimental)") }}
+            {% endcall %}
+          {% endif %}
         </div>
         <div class="px-5 pb-4">
           {% call field_note() %}
@@ -91,7 +97,7 @@ function metadataProxySettings(saved) {
     },
     get ready() {
       const d = this.draft;
-      return !d.enabled || (d.host.trim() && d.port && (d.comicvine || d.metron || d.gcd));
+      return !d.enabled || (d.host.trim() && d.port && (d.comicvine || d.metron || d.gcd || d.locg));
     },
     resetProxy() {
       this.draft = fields(this.saved);

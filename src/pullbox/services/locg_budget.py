@@ -162,7 +162,9 @@ class LocgLedger:
             # An unavailable counter must not turn a cache hit into a network call.
             return
 
-    async def reserve(self, operation: Operation) -> datetime:
+    async def reserve(
+        self, operation: Operation, *, check_route: Callable[[], object] | None = None
+    ) -> datetime:
         while True:
             async with self._locked() as data:
                 now = self.now()
@@ -178,6 +180,9 @@ class LocgLedger:
                         (min(data.attempts) + timedelta(hours=1) - now).total_seconds(), hourly=True
                     )
                 if not data.next_send or data.next_send <= now:
+                    # A route disabled during the wait must not consume a slot.
+                    if check_route is not None:
+                        check_route()
                     data.attempts.append(now)
                     data.total += 1
                     data.operation = operation

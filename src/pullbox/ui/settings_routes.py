@@ -218,6 +218,12 @@ def load_indexer_status_seed(
 async def load_settings_tab(request: Request, session: DbSession, tab: str) -> dict[str, object]:
     """Load data needed for a settings tab."""
     ctx: dict[str, object] = {}
+    discovery = None
+    if tab in {"general", "metadata"} and getattr(request, "scope", {}).get("app"):
+        from pullbox.api.v1.locg_links import get_discovery
+
+        discovery = get_discovery(request)
+        ctx["locg_available"] = discovery is not None
 
     if tab == "general":
         from pullbox.core.config_resolver import (
@@ -288,16 +294,24 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         active_key = await get_comicvine_api_key(session)
         ctx["has_comicvine_key"] = bool(active_key)
         ctx["obfuscated_key"] = obfuscate_api_key(active_key)
-        from pullbox.api.v1.locg_links import get_discovery
+        from pullbox.core.metadata_proxy import locg_proxy
         from pullbox.providers.metadata.locg import CatalogPreviewError
         from pullbox.services.metadata_source_status import source_status
 
-        discovery = get_discovery(request) if getattr(request, "scope", {}).get("app") else None
         if discovery and discovery.store:
+            from pullbox.services.locg_budget import HOURLY_LIMIT, MIN_INTERVAL
+
+            ctx["locg_routed"] = locg_proxy() is not None
+            ctx["locg_hourly_limit"] = HOURLY_LIMIT
+            ctx["locg_min_interval"] = MIN_INTERVAL
             try:
                 ctx["locg_usage"] = await discovery.store.diagnostics()
             except CatalogPreviewError as exc:
                 ctx["locg_error"] = str(exc)
+        elif get_settings().metadata_locg_experimental_enabled:
+            ctx["locg_error"] = (
+                "The experimental LOCG reader is unavailable. Check the optional provider packages."
+            )
 
         ctx["metadata_source_seed"] = [
             policy.model_dump(mode="json")

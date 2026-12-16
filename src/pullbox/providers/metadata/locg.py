@@ -134,6 +134,10 @@ class CatalogPreviewError(RuntimeError):
     """A safe explanation for an unavailable selection or continuation."""
 
 
+class LocgProxyError(CatalogPreviewError):
+    """A local configuration change, not a failed lookup or an access denial."""
+
+
 def denial_detail(confirmed: bool | None) -> str:
     if confirmed is None:
         return "No challenge information was recorded for this request."
@@ -864,7 +868,7 @@ class LocgDiscovery:
                     current.append(chunk, series_id)
                     if not saved and self.store:
                         await self.store.save_page(chunk, current.cache_generation)
-                except (LocgPausedError, LocgDeniedError):
+                except (LocgPausedError, LocgDeniedError, LocgProxyError):
                     raise
                 except CatalogPreviewError as exc:
                     current.failure = str(exc)
@@ -970,7 +974,7 @@ class LocgDiscovery:
                     entry.editions[target] = matches
                     if not saved and self.store:
                         await self.store.save_editions(matches)
-                except (LocgPausedError, LocgDeniedError) as exc:
+                except (LocgPausedError, LocgDeniedError, LocgProxyError) as exc:
                     # Keep the series and its Show editions action; no automatic retry.
                     result = self._result(entry, selected)
                     return Discovery(result.groups, f"{result.notice} {exc}".strip())

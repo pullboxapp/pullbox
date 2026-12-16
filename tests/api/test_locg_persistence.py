@@ -402,6 +402,35 @@ def test_existing_403_has_no_challenge_evidence():
     assert "No challenge information was recorded" in state.message
 
 
+async def test_disabling_only_locg_during_wait_never_sends_or_creates_a_hold(
+    sec_db, transport, monkeypatch
+):
+    from pullbox.core import metadata_proxy
+
+    now = datetime.now(UTC)
+    store = storage(sec_db, now=lambda: now)
+    reader = LocgPreviewReader(store=store)
+    factory, get = transport
+    get.side_effect = response(titles())
+    await reader.series("First")
+
+    async def disable_locg(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+        other = metadata_proxy.ProxySettings(enabled=True, host="proxy.test", metron=True)
+        monkeypatch.setattr(metadata_proxy, "_active", other)
+
+    monkeypatch.setattr(asyncio, "sleep", disable_locg)
+    with pytest.raises(CatalogPreviewError, match="Metadata proxy"):
+        await reader.series("Second")
+    get.assert_awaited_once()
+    factory.return_value.close.assert_awaited_once()
+    usage = await store.diagnostics()
+    assert not usage.hold and not usage.active_until
+    assert usage.total == usage.used == 1
+    assert usage.last_status == 200
+
+
 async def test_queued_request_rechecks_proxy_after_reserving(sec_db, transport, monkeypatch, proxy):
     from pullbox.core import metadata_proxy
 

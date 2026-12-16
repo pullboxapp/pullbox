@@ -19,6 +19,7 @@ from pullbox.providers.metadata.locg import (
     LocgDeniedError,
     LocgDiscovery,
     LocgPausedError,
+    LocgProxyError,
     Publication,
     SeriesHit,
     StaleCatalogCursorError,
@@ -187,7 +188,7 @@ class LocgEditor:
             except LocgPausedError as exc:
                 row.status = SourceStatus.RATE_LIMITED
                 row.notice = str(exc)
-            except LocgDeniedError as exc:
+            except (LocgDeniedError, LocgProxyError) as exc:
                 row.status = SourceStatus.UNAVAILABLE
                 row.notice = str(exc)
             except CatalogPreviewError as exc:

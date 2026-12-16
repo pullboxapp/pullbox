@@ -95,10 +95,16 @@ async def configure_proxy(
     ):
         raise HTTPException(422, "Invalid proxy settings.")
     row = await session.get(SystemConfig, metadata_proxy.KEY)
+    saved = metadata_proxy.read_settings(row)
     try:
-        draft = metadata_proxy.resolve_draft(raw, metadata_proxy.read_settings(row))
+        draft = metadata_proxy.resolve_draft(raw, saved)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    if draft.locg and not (saved and saved.locg):
+        from pullbox.api.v1.locg_links import get_discovery
+
+        if get_discovery(request) is None:
+            raise HTTPException(422, "Experimental LOCG is not enabled on this instance.")
     if request.method == "POST":
         if not draft.host:
             raise HTTPException(422, "Enter the proxy host to test the connection.")

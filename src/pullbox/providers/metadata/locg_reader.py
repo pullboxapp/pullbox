@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import structlog
 
-from pullbox.core.metadata_proxy import ProxySettings, require_shared_proxy
+from pullbox.core.metadata_proxy import ProxySettings, locg_proxy
 from pullbox.core.provider_cooldown import retry_after_seconds
 from pullbox.providers.metadata.locg import (
     CATALOG_ROW_LIMIT,
@@ -27,6 +27,7 @@ from pullbox.providers.metadata.locg import (
     LocgDeniedError,
     LocgDiscovery,
     LocgPausedError,
+    LocgProxyError,
     Publication,
     PublicationPage,
     SeriesHit,
@@ -350,6 +351,15 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     )
 
 
+def _require_proxy() -> ProxySettings:
+    route = locg_proxy()
+    if route is None:
+        raise LocgProxyError(
+            "Live LOCG lookups are off. Enable LOCG under Settings > General > Metadata proxy."
+        )
+    return route
+
+
 class _LocgSession:
     """One in-memory HTTP session for the serialized reader, never shared with artwork."""
 
@@ -370,14 +380,14 @@ class _LocgSession:
 
     async def active_proxy(self) -> ProxySettings:
         try:
-            proxy = require_shared_proxy()
-        except RuntimeError:
+            proxy = _require_proxy()
+        except LocgProxyError:
             await self.aclose()
             raise
         # The frozen settings object is replaced on activation, including credential changes.
         if self._proxy is not None and self._proxy is not proxy:
             await self.aclose()
-            proxy = require_shared_proxy()
+            proxy = _require_proxy()
         return proxy
 
     def client(self, proxy: ProxySettings) -> Any:
@@ -542,7 +552,7 @@ class LocgPreviewReader:
                     if state.hold or state.paused_until:
                         return None
                 transport = httpx.AsyncHTTPTransport(
-                    proxy=require_shared_proxy().proxy(), trust_env=False
+                    proxy=_require_proxy().proxy(), trust_env=False
                 )
                 async with (
                     asyncio.timeout(10),
@@ -635,8 +645,14 @@ class LocgPreviewReader:
                 await asyncio.sleep(delay)
             proxy = await self._session.active_proxy()
             # Commit admission before I/O. The local guard is also used by offline readers.
-            started = await self._store.reserve(operation) if self._store else None
-            if not self._store:
+            started = None
+            if self._store:
+                try:
+                    started = await self._store.reserve(operation, check_route=_require_proxy)
+                except LocgProxyError:
+                    await self._session.aclose()
+                    raise
+            else:
                 self._attempts.append(self._clock())
             status = None
             confirmed = None
@@ -654,6 +670,9 @@ class LocgPreviewReader:
                 status = exc.status
                 pause = exc.seconds
                 self._paused_until = self._clock() + exc.seconds
+                raise
+            except LocgProxyError:
+                # Turning off a queued lookup must not create a provider denial hold.
                 raise
             except CatalogPreviewError as exc:
                 if isinstance(exc, LocgDeniedError):

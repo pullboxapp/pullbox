@@ -245,6 +245,7 @@ def test_cached_release_and_explicit_full_detail(authed_page, seeded_server, mon
 
 @pytest.mark.e2e
 def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch):
+    from pullbox.core import metadata_proxy
     from pullbox.services.locg_cache import LocgStore
 
     async def denied():
@@ -263,11 +264,21 @@ def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch):
     expect(card).to_contain_text("1 of 60")
     expect(card).to_contain_text("HTTP 403")
     expect(card).to_contain_text("Cloudflare confirmed a browser challenge")
+    expect(card).to_contain_text("Live lookups off")
+    expect(card.get_by_role("button", name="Resume LOCG")).to_have_count(0)
+    monkeypatch.setattr(
+        metadata_proxy,
+        "_active",
+        metadata_proxy.ProxySettings(enabled=True, host="proxy.test", locg=True),
+    )
+    page.reload()
+    expect(card).to_contain_text("Live lookups paused")
     button = card.get_by_role("button", name="Resume LOCG")
     expect(button).to_be_disabled()
     card.get_by_role("checkbox", name="I confirmed access is restored").check()
     button.click()
     expect(card.get_by_text("Live lookups resumed", exact=False)).to_be_visible()
+    expect(card.get_by_text("Enabled via metadata proxy")).to_be_visible()
     usage = seeded_server.run_on_server(store.diagnostics())
     assert not usage.hold and usage.used == 1
     assert not reader.mock_calls

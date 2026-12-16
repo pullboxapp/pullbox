@@ -86,8 +86,13 @@ async def test_locg_thumbnail_is_proxy_only_bounded_and_cached(proxy, monkeypatc
     factory.assert_called_once()
     assert factory.call_args.kwargs["proxy"].url == proxy.proxy().url
     assert factory.call_args.kwargs["trust_env"] is False
-    monkeypatch.setattr(metadata_proxy, "_active", None)
+    metron_only = metadata_proxy.ProxySettings(enabled=True, host="proxy.test", metron=True)
+    monkeypatch.setattr(metadata_proxy, "_active", metron_only)
+    assert await reader.thumbnail(1436227) == pixels
     assert await reader.thumbnail(123) is None
+    factory.assert_called_once()
+    monkeypatch.setattr(metadata_proxy, "_active", None)
+    assert await reader.thumbnail(124) is None
     factory.assert_called_once()
 
 
@@ -167,7 +172,7 @@ def proxy(monkeypatch):
         host="proxy.test",
         port=1080,
         scheme="socks5",
-        metron=True,
+        locg=True,
         username=SecretStr("test-user"),
         password=SecretStr("test-password"),
     )
@@ -279,6 +284,16 @@ async def test_missing_or_disabled_proxy_never_connects(monkeypatch, route):
     monkeypatch.setattr(metadata_proxy, "_active", route)
     with pytest.raises(RuntimeError, match="proxy"):
         await LocgPreviewReader().series("Book")
+
+
+async def test_other_provider_proxy_is_not_permission_to_contact_locg(monkeypatch, transport):
+    factory, _ = transport
+    metron_only = metadata_proxy.ProxySettings(enabled=True, host="proxy.test", metron=True)
+    monkeypatch.setattr(metadata_proxy, "_active", metron_only)
+    result = await LocgDiscovery(LocgPreviewReader()).search("Book")
+    assert "Metadata proxy" in result.notice
+    factory.assert_not_called()
+    assert metadata_proxy.requires_proxy("metron.cloud")
 
 
 async def test_proxy_is_rechecked_after_wait(monkeypatch, transport):

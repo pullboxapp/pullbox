@@ -7,16 +7,32 @@
     {% if locg_error is defined %}
       <div class="p-5">{% call inline_alert(tone="warning") %}{{ locg_error }}{% endcall %}</div>
     {% else %}
-      {% call settings_row(label="Request usage", help="At least 7.5 seconds between lookups. Opening the issue editor reads saved data only.") %}
+      {% call settings_row(label="League of Comic Geeks", title_tag="span",
+          help="Live lookups and cover images require the metadata proxy. Opening a Series or Issue editor uses saved values only.") %}
+        <div class="flex flex-wrap items-center justify-end gap-3 text-sm">
+          {% if not locg_routed %}
+            <span class="text-pb-text-sec">Live lookups off</span>
+          {% elif locg_usage.hold %}
+            <span class="text-pb-warning" x-show="!resumed">Live lookups paused</span>
+            <span class="text-pb-success" x-show="resumed" x-cloak>Enabled via metadata proxy</span>
+          {% elif locg_usage.paused_until or locg_usage.used >= locg_hourly_limit %}
+            <span class="text-pb-warning">Waiting for the next request window</span>
+          {% else %}
+            <span class="text-pb-success">Enabled via metadata proxy</span>
+          {% endif %}
+          <a href="/settings?tab=general#metadata-proxy" class="btn-ghost">Configure proxy</a>
+        </div>
+      {% endcall %}
+      {% call settings_row(label="Request usage", help="At least " ~ locg_min_interval ~ " seconds between lookups. Changing the proxy does not reset limits or clear a pause.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
-          <p class="font-medium text-pb-text">{{ locg_usage.used }} of 60 requests in the last hour</p>
+          <p class="font-medium text-pb-text">{{ locg_usage.used }} of {{ locg_hourly_limit }} requests in the last hour</p>
           <p>{{ locg_usage.total }} requests and {{ locg_usage.cache_hits }} cache hits since tracking began.</p>
           {% if locg_usage.next_available %}
             <p>Next request no earlier than {{ timestamp(locg_usage.next_available) }}.</p>
           {% endif %}
         </div>
       {% endcall %}
-      {% call settings_row(label="Last lookup", help="Fetch provider values reuses verified issue details for 30 days. Refresh LOCG requests fresh details.") %}
+      {% call settings_row(label="Last lookup", help="Fetch provider values reuses series results for 30 minutes and verified issue details for 30 days. Refresh LOCG requests fresh issue details.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           {% if locg_usage.last_attempt %}
             <p>{{ locg_usage.operation }}: {{ timestamp(locg_usage.last_attempt) }}</p>
@@ -36,14 +52,17 @@
             {% else %}
               {{ locg_usage.message }}
             {% endif %}
-            Saved comparisons remain available. Resuming does not contact LOCG or reset the request limit.
+            Saved comparisons remain available.
+            {% if locg_routed %}Resuming does not contact LOCG or reset the request limit.
+            {% else %}Enable the LOCG proxy route before resuming.{% endif %}
           {% endcall %}
+          {% if locg_routed %}
           <div class="flex flex-wrap items-center justify-end gap-3">
             <label class="flex items-center gap-2 text-sm">
               <input type="checkbox" class="checkbox-pb" x-model="confirmed" :disabled="busy">
               I confirmed access is restored
             </label>
-            <button type="button" class="btn-secondary" :disabled="!confirmed || busy"
+            <button type="button" class="btn-primary" :disabled="!confirmed || busy"
                     @click="busy = true; error = '';
                       try {
                         const result = await fetch('/api/v1/metadata/locg/resume', {
@@ -57,6 +76,7 @@
                       finally { busy = false; }">Resume LOCG</button>
           </div>
           <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error"></p>
+          {% endif %}
         </div>
         <p class="p-5 text-sm text-pb-success" x-cloak x-show="resumed" role="status">Live lookups resumed. Existing request limits still apply.</p>
       {% endif %}

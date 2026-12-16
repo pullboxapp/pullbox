@@ -15,6 +15,7 @@ from pullbox.providers.metadata.locg import (
     LocgDeniedError,
     LocgDiscovery,
     LocgPausedError,
+    LocgProxyError,
     SeriesHit,
 )
 from pullbox.schemas.metadata_sources import LocgComparisonSource, SourceStatus
@@ -105,7 +106,7 @@ async def compare(
         )
     except LocgPausedError as exc:
         row.status, row.notice = SourceStatus.RATE_LIMITED, str(exc)
-    except LocgDeniedError as exc:
+    except (LocgDeniedError, LocgProxyError) as exc:
         row.status, row.notice = SourceStatus.UNAVAILABLE, str(exc)
     except CatalogPreviewError as exc:
         row.status, row.notice = SourceStatus.INCOMPATIBLE_RESPONSE, str(exc)

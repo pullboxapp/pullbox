@@ -10,6 +10,7 @@ import httpx
 import structlog
 
 from pullbox.core import metadata_proxy
+from pullbox.core.config_resolver import get_runtime_settings
 from pullbox.core.encryption import decrypt_secret, encrypt_secret, is_encrypted
 from pullbox.core.metadata_proxy import ProxySettings
 from pullbox.models.config import SystemConfig
@@ -26,7 +27,16 @@ def read_settings(row: SystemConfig | None) -> ProxySettings | None:
         return ProxySettings()
     if is_encrypted(row.value):
         try:
-            return ProxySettings.model_validate_json(decrypt_secret(row.value))
+            saved = ProxySettings.model_validate_json(decrypt_secret(row.value))
+            # Before the switch, an opted-in pilot used its enabled proxy for LOCG.
+            # Preserve that route until the next explicit save, never an explicit off.
+            if (
+                "locg" not in saved.model_fields_set
+                and saved.enabled
+                and get_runtime_settings().metadata_locg_experimental_enabled
+            ):
+                return saved.model_copy(update={"locg": True})
+            return saved
         except ValueError:
             pass
     logger.warning("metadata_proxy_settings_unreadable")
@@ -60,6 +70,8 @@ def resolve_draft(raw: bytes, saved: ProxySettings | None) -> ProxySettings:
         clear = data.pop("clear_credentials", False)
         if not isinstance(clear, bool):
             raise ValueError
+        if saved:
+            data.setdefault("locg", saved.locg)
         draft = ProxySettings.model_validate(data)
     except (ValueError, RecursionError):
         raise ValueError(

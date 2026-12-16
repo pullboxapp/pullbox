@@ -25,6 +25,7 @@ class ProxySettings(BaseModel):
     comicvine: bool = False
     metron: bool = False
     gcd: bool = False
+    locg: bool = False
 
     @field_validator("host")
     @classmethod
@@ -60,7 +61,7 @@ class ProxySettings(BaseModel):
             raise ValueError("Invalid proxy credentials")
         if not self.host and (self.enabled or user):
             raise ValueError("Enter a proxy host")
-        if self.enabled and not (self.comicvine or self.metron or self.gcd):
+        if self.enabled and not (self.comicvine or self.metron or self.gcd or self.locg):
             raise ValueError("Choose at least one provider")
         return self
 
@@ -93,11 +94,10 @@ def warning() -> str:
     return " ".join(_failures.values())
 
 
-def require_shared_proxy() -> ProxySettings:
-    """For opt-in readers that must never fall back to a direct connection."""
-    if _active is None or not _active.enabled:
-        raise RuntimeError("An enabled metadata proxy is required.")
-    return _active
+def locg_proxy() -> ProxySettings | None:
+    """LOCG has no direct route, even when other providers use the proxy."""
+    route = _active
+    return route if route and route.enabled and route.locg else None
 
 
 def provider_for(host: str) -> str | None:
