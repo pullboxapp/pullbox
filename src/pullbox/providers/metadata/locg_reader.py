@@ -294,12 +294,17 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     parents = tree.css(
         '.series-meta a[href*="/comics/series/"], .header-intro a[href*="/comics/series/"]'
     )
-    if not parents or any(
+    # The cover navigator labels its parent simply "Series". Require an issue
+    # URL to corroborate it, and never use that generic label as the series title.
+    navigation = tree.css(".comic-cover-view .series-pagination > a.series")
+    if len(navigation) > 1 or (not parents and not (navigation and addresses)):
+        return None
+    if any(
         not re.fullmatch(
             rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comics/series/{parent_id}(?:/[\w-]+)?/?",
-            link.attributes["href"],
+            link.attributes.get("href") or "",
         )
-        for link in parents
+        for link in (*parents, *navigation)
     ):
         return None
 

@@ -916,3 +916,48 @@ def test_direct_address_with_custom_library_title_requires_provider_identity():
         markup.replace(">Book</a>", ">Unrelated</a>"),
     ):
         assert _parse_detail(bad.encode(), 42, hit) is None
+
+
+def test_issue_detail_verifies_cover_navigation_without_using_related_or_submission_links():
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata.locg import SeriesHit
+    from pullbox.providers.metadata.locg_reader import _parse_detail
+    from pullbox.services.locg_addresses import linked_address
+
+    url = "https://leagueofcomicgeeks.com/comic/1730586/barbara-gordon-breakout-8"
+    series = "/comics/series/198526/barbara-gordon-breakout"
+    hit = linked_address(
+        url, SeriesHit(id=198526, title="Barbara Gordon: Breakout"), "8", "1730586"
+    )
+    assert hit is not None
+    navigation = f'<a class="btn btn-navigational series flex-fill" href="{series}">Series</a>'
+    markup = f"""
+    <link rel="canonical" href="{url}">
+    <meta property="og:url" content="{url}">
+    <h1>Barbara Gordon: Breakout #8</h1>
+    <a href="{series}/submit-new-issue?variant=1">Submit New Variant Cover</a>
+    <div class="comic-cover-view"><div class="series-pagination btn-group">
+      {navigation}
+    </div></div>
+    <div class="related"><a href="{series}">Related</a></div>
+    <div class="font-italic">Comic &middot; 32 pages &middot; $3.99</div>
+    <div class="details-addtl-block"><span class="name">UPC</span>
+      <span class="value">123456789012</span></div>"""
+    detail = _parse_detail(markup.encode(), 198526, hit)
+    assert detail is not None
+    assert (detail.page_count, detail.price, detail.upc) == (32, "$3.99", "123456789012")
+    wrong = navigation.replace("/198526/", "/99/")
+    for invalid in (
+        markup.replace(navigation, ""),
+        markup.replace("comic-cover-view", "related"),
+        markup.replace(navigation, wrong),
+        markup.replace(navigation, navigation + wrong),
+        markup.replace(navigation, navigation.replace(series, series + "/submit-new-issue")),
+        markup.replace(navigation, navigation.replace(series, "https://elsewhere.test" + series)),
+        markup.replace('rel="canonical"', 'rel="other"').replace('property="og:url"', ""),
+        markup.replace(f'content="{url}"', f'content="{url}?variant=2262552"'),
+        markup.replace("Breakout #8", "Breakout #8A"),
+        markup.replace("Barbara Gordon: Breakout #8", "Series #8"),
+        markup + '<div class="series-meta"><a href="/comics/series/99/book">Other</a></div>',
+    ):
+        assert _parse_detail(invalid.encode(), 198526, hit) is None
