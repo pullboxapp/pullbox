@@ -212,6 +212,7 @@ async def read_issue_links(
         fields=ISSUE_FIELDS,
         parent_identities=state.series.identities,
     )
+    verified = {ref.namespace for ref in issue.identities} & parents.keys()
     return IssueLinksRead(
         current=_context_from_state(state, MetadataSource.METRON_API).current,
         identities=[
@@ -247,10 +248,9 @@ async def read_issue_links(
         origins=list(snapshot.origins),
         syncing=syncing,
         can_refresh=not syncing
-        and any(
-            item.source.identity_namespace in {ref.namespace for ref in issue.identities}
-            and item.source.identity_namespace in parents
-            for item in available
+        and (
+            (locg_enabled and IdentityNamespace.LOCG in verified)
+            or any(item.source.identity_namespace in verified for item in available)
         ),
     )
 

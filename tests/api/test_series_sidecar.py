@@ -70,7 +70,8 @@ async def write(client, series_id, data):
 def provider_refresh(monkeypatch):
     from pullbox.services import metadata_series_refresh
 
-    async def refresh(session, series_id, *, defer_unverified, link_metron_ids):
+    async def refresh(session, series_id, *, defer_unverified, link_metron_ids, locg):
+        assert locg is None
         assert defer_unverified and link_metron_ids
         series = await session.get(Series, series_id)
         series.title = "Refreshed title"
@@ -215,7 +216,8 @@ async def test_refresh_sidecar_boundaries(
         client, headers = unauthenticated_client, {"X-API-Key": sec_api_key}
     if scenario == "refresh-failed":
 
-        async def fail(session, series_id, *, defer_unverified, link_metron_ids):
+        async def fail(session, series_id, *, defer_unverified, link_metron_ids, locg):
+            assert locg is None
             assert defer_unverified and link_metron_ids
             (await session.get(Series, series_id)).title = "Not committed"
             raise metadata_series_refresh.SeriesRefreshError("Catalog needs review")

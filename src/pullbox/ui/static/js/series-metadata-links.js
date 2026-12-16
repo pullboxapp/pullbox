@@ -492,7 +492,7 @@ function metadataEntityLinks(kind, localId) {
         await this.reloadIssueDetails();
         if (this.disposed) return;
         await this.load();
-        this.message = result.outcomes.length
+        this.message = result.outcomes.length || result.notices?.length
           ? ["Metadata refreshed with available providers."].concat(result.notices || []).join(" ")
           : result.file_sync ? "Issue metadata refreshed." : "Issue metadata refreshed. Your edits, reading progress and files were preserved.";
         this.syncReview = result.file_sync === "review";

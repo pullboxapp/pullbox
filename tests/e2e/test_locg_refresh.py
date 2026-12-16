@@ -1,0 +1,83 @@
+"""Both interactive refresh actions work for a verified LOCG-only series."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+from playwright.sync_api import expect
+
+from pullbox.api.v1 import locg_links
+from pullbox.database import get_session_factory
+from pullbox.models import Issue, Series
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.providers.metadata.locg import (
+    CatalogPage,
+    IssueDetails,
+    LocgDiscovery,
+    Publication,
+    SeriesHit,
+    SeriesPage,
+)
+
+pytestmark = pytest.mark.e2e
+
+
+def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
+    async def seed():
+        async with get_session_factory().begin() as db:
+            series = Series(title="Test Monthly", sort_title="test monthly", issue_count=1)
+            db.add(series)
+            await db.flush()
+            first = Issue(series_id=series.id, issue_number=1, issue_number_text="1")
+            db.add(first)
+            await db.flush()
+            attrs = dict(
+                identity_namespace="locg",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+            db.add(SeriesExternalIdentity(series_id=series.id, external_id="42", **attrs))
+            db.add(IssueExternalIdentity(issue_id=first.id, external_id="51", **attrs))
+            return series.id, first.id
+
+    sid, iid = seeded_server.run_on_server(seed())
+    reader = AsyncMock()
+    reader.catalog.return_value = CatalogPage(
+        series_id=42,
+        offset=0,
+        total=2,
+        items=(
+            Publication(id=51, title="Test Monthly #1", slug="test-monthly-1"),
+            Publication(id=52, title="Test Monthly #2", slug="test-monthly-2"),
+        ),
+    )
+    reader.series.return_value = SeriesPage(
+        items=(SeriesHit(id=42, title="Test Monthly", year=2025, publisher="Test Press"),),
+        total=1,
+    )
+    reader.issue_details.return_value = IssueDetails(description="Selected issue summary")
+    discovery = LocgDiscovery(reader)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    page = authed_page
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.goto(f"{seeded_server}/series/{sid}")
+    with page.expect_response(f"**/series/{sid}/refresh") as refreshed:
+        page.get_by_test_id("series-action-refresh").click()
+    assert refreshed.value.ok, refreshed.value.text()
+    assert refreshed.value.json()["issue_count"] == 2
+    expect(page.get_by_text("Test Press", exact=True).first).to_be_visible()
+    reader.issue_details.assert_not_awaited()
+    page.goto(f"{seeded_server}/issues/{iid}")
+    card = page.get_by_test_id("issue-metadata-links")
+    with page.expect_response("**/refresh-metadata") as refreshed:
+        card.get_by_role("button", name="Refresh metadata").click()
+    assert refreshed.value.ok, refreshed.value.text()
+    expect(page.get_by_text("Selected issue summary", exact=True).first).to_be_visible()
+    card.get_by_text("Field Sources", exact=True).click()
+    summary = card.get_by_role("row").filter(
+        has=page.get_by_role("rowheader", name="Summary", exact=True)
+    )
+    expect(summary).to_contain_text("LOCG")
+    reader.issue_details.assert_awaited_once()
+    reader.catalog.assert_awaited_once()
+    assert not errors

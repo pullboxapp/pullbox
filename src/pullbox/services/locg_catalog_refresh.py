@@ -1,0 +1,199 @@
+"""Read a complete linked LOCG catalog, then apply it under the normal refresh locks."""
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime
+from itertools import batched
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+)
+from pullbox.models import Issue, Series
+from pullbox.models.issue import IssueStatus
+from pullbox.models.series import SeriesType
+from pullbox.providers.metadata.locg import (
+    CatalogPreviewError,
+    CatalogSelection,
+    LocgDiscovery,
+    LocgPausedError,
+    SeriesHit,
+)
+from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_issue_linking import catalog_request
+from pullbox.services.locg_refresh import eligible, supplement
+from pullbox.services.metadata_assembly import assemble_metadata
+from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.metadata_identity_attachment import attach_verified_identities
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
+
+_LOCG = IdentityNamespace.LOCG
+_ISSUE = MetadataEntityKind.ISSUE
+
+
+def _linked(entity: RefreshEntityState) -> str | None:
+    return next((ref.external_id for ref in entity.identities if ref.namespace is _LOCG), None)
+
+
+def linked_series(reader: LocgDiscovery | None, state: SeriesRefreshState) -> str | None:
+    return _linked(state.series) if reader else None
+
+
+@dataclass(frozen=True)
+class Catalog:
+    selection: CatalogSelection
+    profile: tuple[datetime, SeriesHit] | None
+
+    def supplement_series(self, snapshot: MetadataSnapshot) -> MetadataSnapshot:
+        if not self.profile:
+            return snapshot
+        checked, hit = self.profile
+        fields: dict[str, object] = {"title": hit.title, "publisher": hit.publisher}
+        if not snapshot.values.year_end or (hit.year and hit.year <= snapshot.values.year_end):
+            fields["year_start"] = hit.year
+        return supplement(snapshot, fields, checked)
+
+
+async def read_catalog(
+    reader: LocgDiscovery | None, state: SeriesRefreshState, snapshot: MetadataSnapshot
+) -> tuple[Catalog | None, str | None]:
+    parent_id = linked_series(reader, state)
+    if not reader or not parent_id:
+        return None, None
+    if state.series.values.series_type != SeriesType.STANDARD or state.catalog_exclusions:
+        return None, "LOCG: only standard series without excluded editions can extend a catalog."
+    linked = {
+        key: member.values.issue_number_text for member in state.issues if (key := _linked(member))
+    }
+    if not linked:
+        return (
+            None,
+            "LOCG: confirm a matching issue with Link provider before refreshing this series.",
+        )
+    try:
+        parent = SeriesHit(id=int(parent_id), title=state.series.values.title or "LOCG")
+        async with asyncio.timeout(75):
+            selection = await reader.refresh_catalog(parent)
+    except (CatalogPreviewError, LocgPausedError) as exc:
+        return None, str(exc)
+    except (OSError, RuntimeError, ValueError):
+        return None, "LOCG could not finish the issue catalog. Try again later."
+    offered = {str(row.id): row.text for row in selection.issues}
+    if any(offered.get(key) != number for key, number in linked.items()):
+        return None, "LOCG: a verified issue is missing or renumbered. Review the issue links."
+    # A title search is not catalog evidence. Only request descriptive values
+    # when there is a field that this lower-priority provider can supply.
+    if not any(eligible(snapshot, key) for key in ("title", "publisher", "year_start")):
+        return Catalog(selection, None), None
+    try:
+        async with asyncio.timeout(20):
+            hit = await reader.editor_series(parent.title, parent_id, remote=True, revalidate=False)
+    except (CatalogPreviewError, LocgPausedError) as exc:
+        return Catalog(selection, None), str(exc)
+    except (OSError, RuntimeError, ValueError):
+        hit = None
+    if not hit or len(hit[1].title) > 500 or len(hit[1].publisher or "") > 255:
+        return (
+            Catalog(selection, None),
+            "LOCG series details were unavailable. The catalog was verified separately.",
+        )
+    return Catalog(selection, hit), None
+
+
+async def apply_catalog(
+    session: AsyncSession,
+    series: Series,
+    state: SeriesRefreshState,
+    catalog: Catalog,
+    now: datetime,
+) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    selection = catalog.selection
+    if (
+        _linked(state.series) != str(selection.series.id)
+        or series.series_type != SeriesType.STANDARD
+    ):
+        raise ValueError("The linked LOCG series changed.")
+    by_number = {i.values.issue_number_text: i for i in state.issues}
+    if len(by_number) != len(state.issues):
+        raise ValueError("The library has ambiguous issue numbers.")
+    new_count = sum(row.text not in by_number for row in selection.issues)
+    if len(state.issues) + new_count > 10000:
+        raise ValueError("The combined catalog exceeds the 10,000 issue limit.")
+    rows = {
+        i.id: i for i in await session.scalars(select(Issue).where(Issue.series_id == series.id))
+    }
+    created: list[int] = []
+    review: list[str] = []
+    for group in batched(selection.issues, 200):
+        pending = []
+        for item in group:
+            existing = by_number.get(item.text)
+            if existing:
+                if _linked(existing) != str(item.id):
+                    review.append(item.text)
+                    continue
+                issue = rows[existing.local_id]
+                identities = existing.identities
+            else:
+                issue = Issue(
+                    series_id=series.id,
+                    issue_number=item.number,
+                    issue_number_text=item.text,
+                    status=IssueStatus.WANTED if series.monitored else IssueStatus.SKIPPED,
+                    metadata_source="locg",
+                )
+                session.add(issue)
+                identities = (ExternalIdentityRef(_LOCG, _ISSUE, str(item.id)),)
+            baseline = None
+            if not existing or (item.store_date and not existing.values.store_date):
+                snapshot = assemble_metadata(
+                    _ISSUE,
+                    identities,
+                    [],
+                    state.policies,
+                    now=now,
+                    current=existing.values
+                    if existing
+                    else MetadataValues(issue_number_text=item.text),
+                    previous=existing.baseline if existing else None,
+                    parent_identities=state.series.identities,
+                )
+                if item.store_date and eligible(snapshot, "store_date"):
+                    snapshot = supplement(snapshot, {"store_date": item.store_date}, now)
+                    issue.store_date = item.store_date
+                    baseline = snapshot
+                elif not existing:
+                    baseline = snapshot
+            pending.append((issue, existing, item, baseline))
+        await session.flush()
+        requests = [
+            catalog_request(selection.series, issue.id, item.id, selection.revision)
+            for issue, old, item, _ in pending
+            if not old
+        ]
+        if requests:
+            await attach_verified_identities(session, requests, require_current_ownership=True)
+            created.extend(request.local_id for request in requests)
+        await remember_addresses(
+            session, ((issue.id, item.id, item.slug) for issue, _, item, _ in pending)
+        )
+        await save_metadata_baselines(
+            session,
+            [
+                MetadataBaselineWrite(issue.id, baseline, old.baseline_revision if old else 0)
+                for issue, old, _, baseline in pending
+                if baseline
+            ],
+        )
+    if review:
+        numbers = ", ".join(f"#{n}" for n in review[:5])
+        return tuple(created), (
+            f"LOCG: {len(review)} unconfirmed ({numbers}). "
+            "Use Link provider on each issue to review.",
+        )
+    return tuple(created), ()

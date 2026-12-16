@@ -271,7 +271,8 @@ async def test_add_update_refresh_and_folder_routes_delegate(
     refresh_command = AsyncMock()
 
     @asynccontextmanager
-    async def refresh_transaction(session, series_id):
+    async def refresh_transaction(session, series_id, *, locg):
+        assert locg is None
         await refresh_command(session, series_id)
         yield ()
 

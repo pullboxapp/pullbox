@@ -29,7 +29,8 @@ pytest_plugins = ["conftest_security"]
 
 @pytest.fixture
 def refresh(authenticated_client, queue, monkeypatch):
-    async def unchanged(session, series_id, *, defer_unverified, link_metron_ids):
+    async def unchanged(session, series_id, *, defer_unverified, link_metron_ids, locg):
+        assert locg is None
         assert defer_unverified and link_metron_ids
         return metadata_series_refresh.SeriesCatalogRefresh(
             await session.get(Series, series_id), ()
@@ -1932,7 +1933,8 @@ async def test_pair_recovery_finds_sync_item_without_republishing(
 async def test_refresh_can_fill_a_missing_year_while_updating_an_aligned_title(
     sec_db, tmp_path, refresh, monkeypatch
 ):
-    async def new_title(session, sid, *, defer_unverified, link_metron_ids):
+    async def new_title(session, sid, *, defer_unverified, link_metron_ids, locg):
+        assert locg is None
         assert defer_unverified and link_metron_ids
         series = await session.get(Series, sid)
         series.title = "Updated title"

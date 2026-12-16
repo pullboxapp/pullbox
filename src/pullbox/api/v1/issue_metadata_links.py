@@ -141,7 +141,11 @@ async def confirm(
 
 @router.post("/{issue_id}/refresh-metadata", response_model=IssueRefreshRead)
 async def refresh(
-    issue_id: LocalId, session: DbSession, _user: InteractiveOperatorUser, settings: Settings
+    request: Request,
+    issue_id: LocalId,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
 ) -> IssueRefreshRead:
     from pullbox.services.metadata_sync import (
         inspect_after_identity_review,
@@ -161,7 +165,10 @@ async def refresh(
         await session.rollback()
     try:
         result = await refresh_issue_from_sources(
-            session, issue_id, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+            session,
+            issue_id,
+            gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+            locg=locg_links.get_discovery(request),
         )
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc

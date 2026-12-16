@@ -233,6 +233,7 @@ class CatalogIssue:
     number: float
     text: str
     slug: str | None = field(default=None, repr=False, compare=False)
+    store_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,7 +382,7 @@ class _Catalog:
                 raise CatalogPreviewError(
                     f"LOCG lists more than one primary issue #{text}. No issues were added."
                 )
-            issues.append(CatalogIssue(row.id, number, text, row.slug))
+            issues.append(CatalogIssue(row.id, number, text, row.slug, row.store_date))
             seen.add(text)
         if not 1 <= len(issues) <= 10000:
             raise CatalogPreviewError("Select a series with 1 to 10,000 numbered issues.")
@@ -557,6 +558,14 @@ class LocgDiscovery:
     async def aclose(self) -> None:
         await self._reader.aclose()
 
+    async def _check_access_hold(self) -> None:
+        # Cache hits remain usable while paused. The transport still reserves
+        # and rechecks the budget immediately before each actual request.
+        if self.store and (usage := await self.store.diagnostics()).hold:
+            raise LocgDeniedError(
+                usage.last_status, usage.message, challenge_confirmed=usage.challenge_confirmed
+            )
+
     def _current(self, key: str) -> _Entry | None:
         entry = self._cache.get(key)
         if entry is not None and self._clock() >= entry.expires:
@@ -694,7 +703,7 @@ class LocgDiscovery:
             current = self._catalogs[parent.id]
             return len(current.pages) + 1 if current.more else None
 
-    async def linking_publications(self, parent: SeriesHit) -> dict[str, Publication]:
+    async def _complete_catalog(self, parent: SeriesHit) -> _Catalog:
         """Finish the selected parent's raw pages, not a keyword or issue-detail search."""
         page: int | None = 1
         while page is not None:
@@ -708,6 +717,14 @@ class LocgDiscovery:
             or not current.preview(parent, len(current.pages)).ready_for_review
         ):
             raise CatalogPreviewError("LOCG could not verify the complete issue list.")
+        return current
+
+    async def refresh_catalog(self, parent: SeriesHit) -> CatalogSelection:
+        """As with Add Series, ambiguous or unsupported primary issues block additions."""
+        return (await self._complete_catalog(parent)).selection(parent)
+
+    async def linking_publications(self, parent: SeriesHit) -> dict[str, Publication]:
+        current = await self._complete_catalog(parent)
         # A duplicate designation cannot authorize either printing. Other unique
         # siblings can still be linked, unlike Add Series which needs every row.
         by_number: dict[str, Publication | None] = {}
@@ -859,6 +876,7 @@ class LocgDiscovery:
                 )
             if not hit or not hit.slug:
                 return None
+            await self._check_access_hold()
             checked = self.store.now() if self.store else datetime.now(UTC)
             detail = await self._reader.issue_details(parent.id, hit)
             if not detail:
@@ -897,6 +915,7 @@ class LocgDiscovery:
                         chunk, current.cache_generation, left = saved
                         current.expires = min(current.expires, self._clock() + left)
                     else:
+                        await self._check_access_hold()
                         chunk = await self._reader.catalog(series_id, offset)
                     current.append(chunk, series_id)
                     if not saved and self.store:
@@ -920,6 +939,7 @@ class LocgDiscovery:
         if cached:
             page, left = cached
         else:
+            await self._check_access_hold()
             page = await self._reader.series(query)
             left = CATALOG_TTL.total_seconds()
             if self.store:

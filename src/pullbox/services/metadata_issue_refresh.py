@@ -13,8 +13,10 @@ from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
+from pullbox.services import locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
@@ -44,6 +46,7 @@ async def refresh_issue_from_sources(
     *,
     gcd_api_enabled: bool,
     registry: MetadataSourceRegistry | None = None,
+    locg: LocgDiscovery | None = None,
 ) -> IssueRefreshRead:
     """Read/fetch/revalidate/apply in a caller-owned transaction, never an archive writer."""
     if session.new or session.dirty or session.deleted:
@@ -66,9 +69,10 @@ async def refresh_issue_from_sources(
             read_cache=source_read_cache(session),
             total_timeout=60,
         )
+    experimental = await locg_refresh.prepare_issue(session, locg, before)
     await session.rollback()
     try:
-        async with asyncio.timeout(65):
+        async with asyncio.timeout(65) as budget:
             fetched = await fetch_metadata_snapshot(
                 registry,
                 MetadataEntityKind.ISSUE,
@@ -126,16 +130,6 @@ async def refresh_issue_from_sources(
             else "could not refresh this issue; check Metadata settings"
         )
         notices.append(f"{SOURCE_LABELS[outcome.source]}: {action}.")
-    if not fetched.candidates and (
-        failures
-        or not any(
-            item.status in {SourceStatus.OK, SourceStatus.NOT_QUERIED} for item in fetched.outcomes
-        )
-    ):
-        guidance = " ".join(notices) or "Check Metadata settings or try again later."
-        raise ValueError(
-            f"No linked provider could refresh this issue. No metadata was changed. {guidance}"
-        )
     if any(
         not isinstance(item, ProviderIssueRead)
         or (
@@ -148,6 +142,26 @@ async def refresh_issue_from_sources(
         raise ValueError(
             "The provider changed this issue's exact number. Review the match before retrying; "
             "no metadata was changed."
+        )
+    detail = None
+    locg_not_needed = experimental is not None and not locg_refresh.can_supply_detail(
+        fetched.snapshot
+    )
+    if experimental and not locg_not_needed:
+        try:
+            async with asyncio.timeout_at(budget.when()):
+                detail, notice = await locg_refresh.issue_details(experimental)
+        except TimeoutError:
+            notice = "LOCG issue check timed out. Try again later."
+        if notice:
+            notices.append(notice)
+    available = locg_not_needed or any(
+        item.status in {SourceStatus.OK, SourceStatus.NOT_QUERIED} for item in fetched.outcomes
+    )
+    if not fetched.candidates and detail is None and (failures or not available):
+        guidance = " ".join(notices) or "Check Metadata settings or try again later."
+        raise ValueError(
+            f"No linked provider could refresh this issue. No metadata was changed. {guidance}"
         )
     async with metadata_write_scope(session):
         await session.execute(
@@ -189,6 +203,16 @@ async def refresh_issue_from_sources(
         )
         issue = await session.get(Issue, issue_id)
         assert issue is not None
+        if experimental and detail:
+            confirmed = await locg_refresh.prepare_issue(session, locg, current)
+            if (
+                not confirmed
+                or confirmed.binding != experimental.binding
+                or confirmed.linked != experimental.linked
+            ):
+                raise ValueError("The LOCG issue link changed. Retry the refresh.")
+            snapshot = locg_refresh.supplement(snapshot, detail.values, detail.checked)
+            await experimental.remember(session)
         if metron and additions:
             await attach_links(
                 session,

@@ -32,7 +32,7 @@
           {% endif %}
         </div>
       {% endcall %}
-      {% call settings_row(label="Last lookup", help="Fetch provider values reuses series results for 30 minutes and verified issue details for 30 days. Refresh LOCG requests fresh issue details.") %}
+      {% call settings_row(label="Last lookup", help="Refresh metadata and Fetch provider values reuse series results for 30 minutes and verified issue details for 30 days. Use Refresh LOCG in the issue editor to request fresh details.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           {% if locg_usage.last_attempt %}
             <p>{{ locg_usage.operation }}: {{ timestamp(locg_usage.last_attempt) }}</p>

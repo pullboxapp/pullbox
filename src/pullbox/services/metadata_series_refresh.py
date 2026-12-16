@@ -19,6 +19,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState
+from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.schemas.metadata_sources import (
     MetadataDomain,
@@ -28,6 +29,7 @@ from pullbox.schemas.metadata_sources import (
     SourceOutcome,
     SourceStatus,
 )
+from pullbox.services import locg_catalog_refresh
 from pullbox.services.cover_resolver import resolve_covers_dir
 from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
 from pullbox.services.metadata_assembly import assemble_metadata
@@ -155,7 +157,7 @@ def _previous_sources(state: SeriesRefreshState) -> frozenset[MetadataSource]:
 
 @asynccontextmanager
 async def source_series_refresh_transaction(
-    session: AsyncSession, series_id: int
+    session: AsyncSession, series_id: int, *, locg: LocgDiscovery | None = None
 ) -> AsyncIterator[tuple[str, ...]]:
     """Serialize the response before commit, then refresh artwork outside the write."""
     if session.new or session.dirty or session.deleted:
@@ -163,7 +165,7 @@ async def source_series_refresh_transaction(
     covers = await resolve_covers_dir(session)
     try:
         result = await refresh_series_catalog_from_sources(
-            session, series_id, defer_unverified=True, link_metron_ids=True
+            session, series_id, defer_unverified=True, link_metron_ids=True, locg=locg
         )
         cover_url = result.series.cover_url
         yield result.notices
@@ -233,6 +235,7 @@ async def refresh_series_catalog_from_sources(
     replace_managed: bool = True,
     defer_unverified: bool = False,
     link_metron_ids: bool = False,
+    locg: LocgDiscovery | None = None,
 ) -> SeriesCatalogRefresh:
     """Release only a clean read transaction; leave the atomic write to the caller.
 
@@ -274,7 +277,7 @@ async def refresh_series_catalog_from_sources(
             )
         await session.rollback()
         now = datetime.now(UTC)
-        async with asyncio.timeout(120):
+        async with asyncio.timeout(120) as budget:
             fetched = await fetch_metadata_snapshot(
                 registry,
                 MetadataEntityKind.SERIES,
@@ -296,7 +299,9 @@ async def refresh_series_catalog_from_sources(
                 for item in fetched.outcomes
                 if item.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}
             }
-            bundles = await _catalogs(registry, before, profiles, failed)
+            bundles, unavailable = await _catalogs(registry, before, profiles, failed)
+            if unavailable and not locg_catalog_refresh.linked_series(locg, before):
+                raise unavailable
             bundles = await hydrate_metron_catalog_crosswalks(registry, before, bundles)
             profiles.update((item.series.source, item.series) for item in bundles)
             profile = profiles.get(MetadataSource.METRON_API)
@@ -320,6 +325,21 @@ async def refresh_series_catalog_from_sources(
             replace_managed=replace_managed,
             fields=SERIES_FIELDS,
         )
+        # Optional lookups may spend only the remaining interactive fetch budget.
+        # A timeout here must not discard a complete primary catalog.
+        try:
+            async with asyncio.timeout_at(budget.when()):
+                supplemental, notice = await locg_catalog_refresh.read_catalog(
+                    locg, before, snapshot
+                )
+        except TimeoutError:
+            supplemental, notice = None, "LOCG catalog check timed out. Try again later."
+        if unavailable and not supplemental:
+            if notice:
+                raise SeriesRefreshError(
+                    notice, outcomes=unavailable.outcomes, previously_used=_previous_sources(before)
+                )
+            raise unavailable
         async with metadata_write_scope(session):
             # Source policy writers never take entity locks. Lock policies first,
             # followed by the same parent-first graph order as identity writers.
@@ -353,6 +373,8 @@ async def refresh_series_catalog_from_sources(
                     "Cached release issue matches changed during refresh. Retry the refresh."
                 )
             snapshot = enrich_series_snapshot(snapshot, rechecked_facts, now=now)
+            if supplemental:
+                snapshot = supplemental.supplement_series(snapshot)
             if link_metron_ids and profile and profile.cross_identities:
                 additions = new_links_from_claims(
                     profile.cross_identities, MetadataEntityKind.SERIES, current.series.claims
@@ -378,6 +400,7 @@ async def refresh_series_catalog_from_sources(
                 release_facts=rechecked_issues,
                 deferred_matches=deferred if defer_unverified else None,
                 link_metron_ids=link_metron_ids,
+                supplemental=supplemental,
             )
             # The next refresh still needs to check these IDs, even if the provider
             # reports no new changes since this catalog read.
@@ -419,7 +442,13 @@ async def refresh_series_catalog_from_sources(
             completed=frozenset(bundle.series.source for bundle in bundles),
             previously_used=_previous_sources(before),
         )
-        return replace(result, outcomes=outcomes, notices=notices + _unverified_notices(deferred))
+        if notice:
+            notices += (notice,)
+        return replace(
+            result,
+            outcomes=outcomes,
+            notices=notices + _unverified_notices(deferred) + result.notices,
+        )
     except SeriesRefreshError:
         raise
     except IssueCatalogConflictError as exc:
@@ -457,7 +486,7 @@ async def _catalogs(
     state: SeriesRefreshState,
     profiles: dict[MetadataSource, ProviderSeriesRead],
     failed: dict[MetadataSource, SourceOutcome],
-) -> tuple[SourceSeriesBundle, ...]:
+) -> tuple[tuple[SourceSeriesBundle, ...], SeriesRefreshError | None]:
     known = {item.namespace: item.external_id for item in state.series.identities}
     inconsistent_counts = False
     catalog_namespaces = {
@@ -544,11 +573,13 @@ async def _catalogs(
                 source=source, status=exc.status, retry_after_seconds=exc.retry_after_seconds
             )
     if bundles:
-        return tuple(bundles)
+        return tuple(bundles), None
+    # Only absence of a complete catalog can fall back to another source.
+    # Identity conflicts and invalid bundles above still fail immediately.
     outcomes = tuple(failed.values())
     previously_used = _previous_sources(state)
     if inconsistent_counts:
-        raise SeriesRefreshError(
+        return (), SeriesRefreshError(
             "A metadata source reported inconsistent issue counts, and no configured source "
             "could supply a complete catalog. Check source availability in Metadata settings "
             "or retry later. Existing issue matches and files were kept.",
@@ -557,7 +588,7 @@ async def _catalogs(
         )
     if uncorroborated is not None:
         label = SOURCE_LABELS[uncorroborated]
-        raise SeriesRefreshError(
+        return (), SeriesRefreshError(
             f"{label} is linked to this series, but none of its issues has been verified. "
             "Open an issue you recognize in both catalogs. Under Metadata sources, choose "
             f"Link provider and compare the {label} issue. Confirm only if it matches, then "
@@ -565,7 +596,7 @@ async def _catalogs(
             outcomes=outcomes,
             previously_used=previously_used,
         )
-    raise SeriesRefreshError(
+    return (), SeriesRefreshError(
         "No configured source could supply a complete issue catalog. "
         "Check source status and retry.",
         outcomes=outcomes,
@@ -651,6 +682,7 @@ async def _apply(
     release_facts: tuple[IssueReleaseFacts, ...] = (),
     deferred_matches: list[ProviderIssueRead] | None = None,
     link_metron_ids: bool = False,
+    supplemental: locg_catalog_refresh.Catalog | None = None,
 ) -> SeriesCatalogRefresh:
     series = await session.get(Series, state.series.local_id)
     assert series is not None
@@ -679,6 +711,14 @@ async def _apply(
             replace_managed=replace_managed,
             release_facts=release_facts,
         )
+    notices: tuple[str, ...] = ()
+    if supplemental:
+        if bundles:
+            current = await read_series_refresh_state(session, series.id)
+        additional, notices = await locg_catalog_refresh.apply_catalog(
+            session, series, current, supplemental, now
+        )
+        created += additional
     series.issue_count = len(state.issues) + len(created)
     # Only a fresh catalog covering the entire library can establish missing
     # provenance. apply_issue_batch has verified the parent, IDs and numbers.
@@ -719,4 +759,4 @@ async def _apply(
     await save_metadata_baselines(
         session, [MetadataBaselineWrite(series.id, snapshot, state.series.baseline_revision)]
     )
-    return SeriesCatalogRefresh(series, created)
+    return SeriesCatalogRefresh(series, created, notices=notices)

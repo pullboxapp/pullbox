@@ -107,7 +107,7 @@ class IssueComparisonRequest(BaseModel):
 
 
 class LocgComparisonSource(_ComparisonFields):
-    # Not a refresh, scheduler or Story Arc provider.
+    # Interactive only, never a scheduler or Story Arc provider.
     source: Literal["locg"] = "locg"
     locg_cursor: str | None = Field(default=None, exclude_if=lambda value: value is None)
 

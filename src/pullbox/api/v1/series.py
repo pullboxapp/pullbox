@@ -678,6 +678,7 @@ async def refresh_series(
     session: DbSession,
 ) -> SeriesRefreshResponse:
     """Refresh metadata and the issue catalog from configured, verified sources."""
+    from pullbox.api.v1 import locg_links
     from pullbox.services.metadata_series_refresh import (
         SeriesRefreshError,
         source_series_refresh_transaction,
@@ -698,8 +699,9 @@ async def refresh_series(
     username = _user.username
     before = await before_sync(session, series_id, include_sidecars=True) if interactive else None
     queued = False
+    locg = locg_links.get_discovery(request) if interactive and "app" in request.scope else None
     try:
-        async with source_series_refresh_transaction(session, series_id) as notices:
+        async with source_series_refresh_transaction(session, series_id, locg=locg) as notices:
             record = await _load_series_response(session, series_id)
             refreshed = SeriesRefreshResponse(**record.model_dump(), notices=notices)
             if before is not None and (after := await before_sync(session, series_id)) is not None:

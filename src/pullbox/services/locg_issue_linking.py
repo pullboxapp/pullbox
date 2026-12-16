@@ -170,13 +170,13 @@ def _proof(
     ).hexdigest()
 
 
-def _request(
-    parent: SeriesHit, member: LibraryMember, row: Publication, proof: str
+def catalog_request(
+    parent: SeriesHit, issue_id: int, external_id: int, proof: str
 ) -> IdentityEventRequest:
-    identity = ExternalIdentityRef(_LOCG, MetadataEntityKind.ISSUE, str(row.id))
+    identity = ExternalIdentityRef(_LOCG, MetadataEntityKind.ISSUE, str(external_id))
     return IdentityEventRequest(
         uuid4(),
-        member.id,
+        issue_id,
         IdentityVerificationAction.VERIFY,
         IdentityEventEvidence(
             ExactIdentityEvidence(identity, IdentityEvidenceKind.PROVIDER_RESULT),
@@ -209,7 +209,7 @@ async def _apply(
             continue
         row = catalog.get(member.number)
         if row and (proof := _proof(library, member, row, releases)):
-            groups.append([_request(parent, member, row, proof)])
+            groups.append([catalog_request(parent, member.id, row.id, proof)])
             routes[member.id] = (member.id, row.id, row.slug)
     linked = await attach_issue_groups(db, groups)
     await remember_addresses(db, (routes[key] for key in linked))

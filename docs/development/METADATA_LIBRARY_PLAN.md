@@ -180,6 +180,23 @@ current values after I/O in a short transaction. Keep the library and baseline
 in sync. A rejected or stale result cannot mutate either. Do not expand a
 catalog read into a detail request per issue during normal navigation.
 
+For the experimental LOCG provider, **Refresh metadata** is interactive only.
+Scheduled work and API-key automation never request LOCG pages. Configured
+providers retain priority. A verified LOCG series link and at least one
+verified issue in common are required to extend a standard series. Check
+every existing LOCG issue ID and designation against the complete catalog
+before adding missing numbers. Do not expand standalone editions, add
+variants, or attach an ID to an existing issue by number alone.
+
+Series refresh can fill missing store dates from the catalog and use an
+exact series result for title, start year and publisher. **It never requests
+individual LOCG issue details.** Refresh on a verified issue can use its
+summary, store date and catalog page count. Edition-specific choices stay
+in the editor. Both paths preserve protected blanks and higher-priority
+values, use the ordinary file synchronization checks, and prefer fresh
+cached results. A reference-only comparison from an earlier failure is not
+evidence for a refresh.
+
 ## Delivery checkpoints
 
 | Step | Testable exit |
