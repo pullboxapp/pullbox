@@ -14,7 +14,7 @@ from pullbox.services.issue_file_metadata import (
 )
 from pullbox.services.series_metadata_propagation import PUBLICATION_REVIEW, read_plan, series_key
 from pullbox.services.series_metadata_propagation_rendering import (
-    FIELDS,
+    REFRESH_FIELDS,
     ProtectedPublicationTitlesError,
 )
 from pullbox.utilities.base_executor import ItemResult, ProcessedItem
@@ -75,7 +75,7 @@ async def process_projection(
                 or await series_key(session, plan.series_id) != plan.series_key
             ):
                 raise ArchiveMetadataRenderError("approval_changed")
-            inspect_fields = frozenset(FIELDS) if plan.refresh_paths is not None else plan.fields
+            inspect_fields = REFRESH_FIELDS if plan.refresh_paths is not None else plan.fields
             verified = False
             rating_conflict = False
             while True:
@@ -138,6 +138,7 @@ async def process_projection(
                 write_fields = write_fields | {"issue_count"}
                 inspect_fields = inspect_fields | {"issue_count"}
             if not pair and plan.refresh_paths is not None:
+                write_fields = write_fields | {"characters"}
                 ci, mi = "ComicInfo/Format[1]", "MetronInfo/Series[1]/Format[1]"
                 old = {row.field: row.before for row in changes}
                 if (

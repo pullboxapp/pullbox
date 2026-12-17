@@ -17,6 +17,8 @@ from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.series_publication_titles import MAX_PUBLICATION_TITLES, SeriesPublicationTitle
 from pullbox.services.archive_metadata_preservation import (
+    apply_metron_labels,
+    character_sync_state,
     preserved_roots,
     review_preserved_fields,
     set_text,
@@ -41,6 +43,8 @@ FIELDS = {
     "volume_count": "Total volumes",
     "publication_titles": "Alternate publication titles",
 }
+# Full refresh may fill issue-level gaps. Manual series projections must not.
+REFRESH_FIELDS = frozenset(FIELDS) | {"characters"}
 
 
 class ProtectedPublicationTitlesError(ArchiveMetadataRenderError):
@@ -106,8 +110,8 @@ def render_series_propagation(
     *,
     preserve_file_language: bool = False,
 ) -> RenderedArchiveMetadata:
-    # Catalog count is an internal refresh projection, not a selectable field.
-    selected = fields - {"issue_count"}
+    # Internal refresh projections are not selectable series fields.
+    selected = fields - {"issue_count", "characters"}
     if not selected or not selected <= FIELDS.keys():
         raise ArchiveMetadataRenderError("invalid_choice")
     if not files.comicinfo.payload or not files.metroninfo.payload:
@@ -144,6 +148,15 @@ def render_series_propagation(
     if conflicts:
         raise ArchiveMetadataRenderError("unreconciled_field", conflicts[0].key)
     ci, mi = preserved_roots(files)
+    if "characters" in fields and (names := issue.values.characters):
+        state = character_sync_state(ci, mi, names)
+        if state == "conflict":
+            raise ArchiveMetadataRenderError("unreconciled_field", "xml.Characters")
+        if state == "fill":
+            if not (ci.findtext("Characters") or "").strip():
+                set_text(ci, "Characters", ", ".join(names))
+            if not mi.findall("Characters/Character"):
+                apply_metron_labels(mi, "Characters/Character", names)
     titles_only = fields == {"publication_titles"}
     if titles_only:
         # The general writer normalizes legacy IDs and schema hints. A titles-only

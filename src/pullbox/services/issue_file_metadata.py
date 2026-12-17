@@ -64,6 +64,7 @@ from pullbox.services.archive_metadata_binding import (
 from pullbox.services.archive_metadata_finalization import finalize_archive_publication
 from pullbox.services.archive_metadata_preservation import (
     SHARED_FIELD_LABELS,
+    character_sync_state,
     comicinfo_only_rating,
     preserved_roots,
     review_preserved_roots,
@@ -873,6 +874,7 @@ def review_metadata_pair(
     preserve_genre_variants: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
+    character_conflict: bool = False,
     corrections: frozenset[str] = frozenset(),
     roots: tuple[ET.Element, ET.Element] | None = None,
 ) -> tuple[
@@ -959,6 +961,10 @@ def review_metadata_pair(
     )
     if "issue.age_rating" in corrections:
         shared_conflicts = [c for c in shared_conflicts if c.key != "xml.AgeRating"]
+    if character_conflict and not any(c.key == "xml.Characters" for c in shared_conflicts):
+        shared_conflicts.append(
+            FileMetadataConflict(key="xml.Characters", label="Characters", options=[])
+        )
     for editor_field, key in EDITOR_XML_FIELDS.items() if editor else ():
         if editor_field in reviewed_xml_fields:
             shared_conflicts = [c for c in shared_conflicts if c.key != key]
@@ -1122,6 +1128,7 @@ _EDITOR_XML_PATHS = {
     "ComicInfo/SeriesGroup[1]": "series_groups",
     "ComicInfo/Genre[1]": "genres",
     "ComicInfo/Tags[1]": "tags",
+    "ComicInfo/Characters[1]": "characters",
     "ComicInfo/AlternateNumber[1]": "alternate_number",
     "ComicInfo/AlternateCount[1]": "alternate_count",
     "ComicInfo/Manga[1]": "manga",
@@ -1179,6 +1186,8 @@ def xml_changes_match(requested: set[str], changes: list[FileMetadataChange]) ->
             field = "genres"
         if re.fullmatch(r"MetronInfo/Tags\[1\]/Tag\[\d+\]", change.field):
             field = "tags"
+        if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
+            field = "characters"
         if re.fullmatch(r"MetronInfo/Prices\[1\]/Price\[\d+\](?:/@country)?", change.field):
             field = "prices"
         if re.fullmatch(
@@ -1362,6 +1371,13 @@ def _prepare(
         or bool(managed and managed.library_revision and "genres" not in managed.edits)
     )
     fill_gaps = not converts and (suggest or (automatic_pair and editor is None))
+    character_conflict = False
+    if managed_sync and not (editor and "characters" in editor.edits):
+        saved = binding.metadata.issues[0].values.characters
+        status = character_sync_state(*roots, saved)
+        character_conflict = status == "conflict"
+        if status == "fill" and saved == issue.values.characters:
+            corrections = corrections | {"issue.characters"}
     repeated: dict[str, tuple[str, ...]] = {}
     if fill_gaps:
         for tag in ("Characters", "Locations"):
@@ -1388,6 +1404,7 @@ def _prepare(
             publisher_id_removal=removal,
             corrections=corrections,
             fill_rating=fill_gaps,
+            character_conflict=character_conflict,
             roots=roots,
         )
     )

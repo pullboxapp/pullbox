@@ -128,10 +128,10 @@ async def interrupted_write_item(
         return None
     bound = receipt.plan.target.binding.metadata
     fields = receipt.plan.propagation_fields
-    if fields and receipt.plan.previous_catalog_count is not None:
+    if fields and (receipt.plan.previous_catalog_count is not None or "characters" in fields):
         if plan.mode != "sync" or plan.refresh_paths is None:
             return None
-        fields = fields - {"issue_count"}
+        fields = fields - {"issue_count", "characters"}
     # Only sync may complete a missing pair or preserve an agreed edition format.
     sync_scope = plan.mode == "sync" and (
         (fields is None and receipt.plan.issue_only)
@@ -264,7 +264,7 @@ async def _resolved_sync_files(
     if not failed or not completed_at or plan.mode != "sync":
         return set()
     from pullbox.services.issue_file_metadata import prepare_file_metadata
-    from pullbox.services.series_metadata_propagation_rendering import FIELDS
+    from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELDS
 
     # SQLite CURRENT_TIMESTAMP omits ".000000", which sorts before the
     # equivalent bound datetime string. Compare in the stored precision.
@@ -297,7 +297,7 @@ async def _resolved_sync_files(
                 target.issue_id,
                 expected_series_id=plan.series_id,
                 check_catalog_count=plan.refresh_paths is not None,
-                propagation_fields=frozenset(FIELDS)
+                propagation_fields=REFRESH_FIELDS
                 if plan.refresh_paths is not None
                 else plan.fields,
             )

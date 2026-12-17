@@ -239,6 +239,15 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
             return False
         names = [c.name for c in credits if "penciller" in c.role.split(", ")]
         return distinct_penciller_billing(change.before, names) == change.after
+    if (
+        change.before is None
+        and change.after is not None
+        and prepared.issue.values.characters
+        and prepared.issue.values.characters
+        == prepared.target.binding.metadata.issues[0].values.characters
+        and xml_changes_match({"characters"}, [change])
+    ):
+        return True
     if "issue.characters" in prepared.comicinfo_corrections:
         if change.field == "ComicInfo/Characters[1]":
             return change.before is not None and change.after is not None
@@ -455,7 +464,7 @@ async def queue_issue_refresh(
     old = before.target.binding.metadata.issues[0].values
     fields = {
         key
-        for key in LIBRARY_ISSUE_FIELDS
+        for key in (*LIBRARY_ISSUE_FIELDS, "characters")
         if getattr(old, key) != getattr(current.issues[0].values, key)
     }
     if not await enabled(session):

@@ -61,6 +61,7 @@ def prepare_projection(
             "volume_count",
             "format",
             "publication_titles",
+            "characters",
         }
     ) | ({"series_type", "archive_format"} if "format" in fields else set())
     origins = bound.issues[0].baseline.origins if bound.issues[0].baseline else ()

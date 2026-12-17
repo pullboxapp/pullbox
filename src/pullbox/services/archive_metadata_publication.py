@@ -115,7 +115,7 @@ class ArchivePublicationPlan(BaseModel):
             from pullbox.services.series_metadata_propagation_rendering import FIELDS
 
             bound = self.target.binding.metadata
-            selected = self.propagation_fields - {"issue_count"}
+            selected = self.propagation_fields - {"issue_count", "characters"}
             if (
                 not selected
                 or not selected <= FIELDS.keys()

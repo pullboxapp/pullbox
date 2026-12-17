@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
-from typing import cast
+from typing import Literal, cast
 from xml.etree import ElementTree as ET
 
 from pydantic import ValidationError
@@ -206,6 +206,19 @@ def embedded_labels(root: ET.Element, path: str) -> tuple[str, ...]:
     if "/" not in path:
         return _parts(root.findtext(path))
     return tuple((n.text or "").strip() for n in root.findall(path))
+
+
+def character_sync_state(
+    ci: ET.Element, mi: ET.Element, saved: tuple[str, ...] | None
+) -> Literal["current", "fill", "conflict"]:
+    """An absent roster can be filled, but an existing one is not a merge target."""
+    if not saved:
+        return "current"
+    ci_path, mi_path = LABEL_XML_PATHS["characters"]
+    left, right = embedded_labels(ci, ci_path), embedded_labels(mi, mi_path)
+    if (left and left != saved) or (right and right != saved):
+        return "conflict"
+    return "current" if left and right else "fill"
 
 
 def set_reviewed_imprint(mi: ET.Element, value: str | None) -> None:
