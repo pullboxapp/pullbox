@@ -156,7 +156,14 @@ class TrawlRoute(BaseModel):
         return httpx.Proxy(httpx.URL(scheme="http", host=self.host, port=self.port))
 
 
-LocgRoute = ProxySettings | TrawlRoute
+class DirectLocg:
+    """An explicitly selected connection from Pullbox, not TRAWL's direct mode."""
+
+    __slots__ = ()
+
+
+_DIRECT_LOCG = DirectLocg()
+LocgRoute = ProxySettings | TrawlRoute | DirectLocg
 
 
 # Like the display settings, load once before workers start and swap only after commit.
@@ -167,6 +174,13 @@ _failures: dict[str, str] = {}
 _trawl: TrawlRoute | None = TrawlRoute()
 # LOCG's own upstream for TRAWL proxy mode. None means the saved secret was unreadable.
 _trawl_proxy: ProxySettings | None = ProxySettings()
+# Only installations predating the access switch inherit an existing routed opt-in.
+_locg_enabled: bool | None = None
+
+
+def activate_locg(enabled: bool | None) -> None:
+    global _locg_enabled
+    _locg_enabled = enabled
 
 
 def activate(settings: ProxySettings | None) -> None:
@@ -197,8 +211,8 @@ def warning() -> str:
     return " ".join(_failures.values())
 
 
-def locg_proxy() -> LocgRoute | None:
-    """LOCG has no direct route, even when other providers use the proxy.
+def locg_proxy() -> ProxySettings | TrawlRoute | None:
+    """Configured proxy, independent of whether the provider is enabled.
 
     An enabled TRAWL route takes precedence over the shared proxy's LOCG switch.
     An unreadable TRAWL route stops LOCG instead of silently changing its route.
@@ -210,6 +224,23 @@ def locg_proxy() -> LocgRoute | None:
         return trawl
     route = _active
     return route if route and route.enabled and route.locg else None
+
+
+def locg_enabled() -> bool:
+    return locg_proxy() is not None if _locg_enabled is None else _locg_enabled
+
+
+def configured_locg_route() -> LocgRoute | None:
+    if proxy := locg_proxy():
+        return proxy
+    # A corrupt configuration must never expose a previously proxied connection.
+    if _trawl is None or _active is None:
+        return None
+    return _DIRECT_LOCG
+
+
+def locg_route() -> LocgRoute | None:
+    return configured_locg_route() if locg_enabled() else None
 
 
 def provider_for(host: str) -> str | None:

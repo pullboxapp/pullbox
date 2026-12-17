@@ -6,12 +6,13 @@
            placeholder="{{ placeholder }}" :disabled="busy" spellcheck="false" autocapitalize="none">
   {% endcall %}
 {% endmacro %}
-<div id="locg-trawl" x-data='locgTrawlSettings({{ locg_trawl|default({})|tojson }})' data-testid="locg-trawl">
+<div id="locg-trawl" x-data='locgTrawlSettings({{ locg_trawl|default({})|tojson }})' data-testid="locg-trawl"
+     @metadata-proxy-saved.window="saved.metadata_proxy_ready = $event.detail.ready">
   {% call section_card(title="LOCG challenge resolver", eyebrow="Network", title_style="plain", body_class="p-0") %}
     <form @submit.prevent="submitTrawl(false)" autocomplete="off">
       <div class="settings-rows settings-rows-align-end">
         {% call settings_row(label="Route LOCG through TRAWL", label_for="locg-trawl-enabled",
-            help="Send LOCG lookups through TRAWL, which handles browser challenges. Other metadata providers keep using the Metadata proxy. If TRAWL is unavailable, LOCG pauses and never connects directly.") %}
+            help="Use TRAWL instead of the shared LOCG route. This does not enable LOCG. If TRAWL is unavailable, lookups stop rather than connecting directly.") %}
           <label class="relative inline-flex items-center">
             <input type="checkbox" role="switch" aria-label="Route LOCG through TRAWL" id="locg-trawl-enabled"
                    class="peer toggle-input toggle-input-overlay" x-model="draft.enabled" :disabled="busy">
@@ -22,13 +23,13 @@
       <div x-show="draft.enabled" x-cloak>
         <div class="settings-rows settings-rows-align-end">
           {{ trawl_input("host", "TRAWL host", "draft.host", placeholder="trawl",
-              help="The TRAWL container's name on a shared Docker network, or its address. No scheme, port or path.") }}
+              help="Enter a container name, hostname or IP address without a scheme, port or path.") }}
           {% call settings_row(label="How TRAWL reaches LOCG", label_for="locg-trawl-mode",
-              help="Directly uses TRAWL's own network. Through a proxy sends TRAWL's traffic through an HTTP or HTTPS proxy you choose.") %}
+              help="Use TRAWL’s own network or an HTTP or HTTPS proxy. Both options send lookups to TRAWL.") %}
             {{ dropdown_select(
               name="locg_trawl_mode", options=[("direct", "Directly from TRAWL"), ("proxy", "Through a proxy (experimental)")],
               value=locg_trawl.mode|default("direct"), trigger_id="locg-trawl-mode", trigger_testid="locg-trawl-mode",
-              local_model="draft.mode", disabled_expression="busy", class_name="w-72"
+              local_model="draft.mode", disabled_expression="busy", class_name="w-full max-w-sm"
             ) }}
           {% endcall %}
         </div>
@@ -43,7 +44,7 @@
         <div x-show="draft.mode === 'proxy'" x-cloak>
           <div class="px-5 pt-4">
             {% call field_note(tone="warning", icon="warning") %}
-              Experimental. Running TRAWL through a proxy may not work with every proxy. Cloudflare may challenge more often, and you may need to rotate or change proxies. A static ISP or sticky residential proxy works best. Expect a few seconds per LOCG lookup.
+              Experimental. Running TRAWL through a proxy can slow lookups. Some proxies are not supported.
             {% endcall %}
           </div>
           <div class="settings-rows settings-rows-align-end">
@@ -54,7 +55,7 @@
               {{ dropdown_select(
                 name="locg_trawl_proxy_source", options=[("dedicated", "Separate LOCG proxy"), ("metadata", "Metadata proxy")],
                 value=locg_trawl.proxy_source|default("dedicated"), trigger_id="locg-trawl-source", trigger_testid="locg-trawl-source",
-                local_model="draft.proxy_source", disabled_expression="busy", class_name="w-56"
+                local_model="draft.proxy_source", disabled_expression="busy", class_name="w-full max-w-sm"
               ) }}
             {% endcall %}
           </div>
@@ -67,7 +68,7 @@
               {{ dropdown_select(
                 name="locg_trawl_proxy_scheme", options=[("http", "HTTP"), ("https", "HTTPS")],
                 value=(locg_trawl.proxy.scheme if locg_trawl.proxy is defined else "http"), trigger_id="locg-trawl-proxy-type",
-                trigger_testid="locg-trawl-proxy-scheme", local_model="draft.proxy.scheme", disabled_expression="busy", class_name="w-48"
+                trigger_testid="locg-trawl-proxy-scheme", local_model="draft.proxy.scheme", disabled_expression="busy", class_name="w-full max-w-sm"
               ) }}
             {% endcall %}
             {{ trawl_input("proxy-host", "Proxy host", "draft.proxy.host", placeholder="proxy.example.com",
@@ -92,15 +93,18 @@
           </div>
           <div class="settings-rows settings-rows-align-end">
             {{ trawl_input("forwarder-port", "Pullbox forwarder port", "draft.forwarder_port", type="number", width="w-32",
-                help="TRAWL's browser can't sign in to a proxy, so Pullbox listens on this port for TRAWL only and adds the credentials. It accepts only TRAWL's address and only reaches LOCG. Don't publish this port.") }}
+                help="Pullbox uses this private port for TRAWL only. Do not publish it.") }}
           </div>
         </div>
 
         <div class="px-5 pb-4">
-          {% call field_note() %}
+          {% call field_note(tone="info", icon="shield") %}
             Test connection checks TRAWL and, in proxy mode, the proxy. It never sends a request to LOCG. Keep TRAWL on a private network.
           {% endcall %}
         </div>
+      </div>
+      <div class="px-5 pb-4" x-cloak x-show="saved.enabled && !draft.enabled">
+        {% call field_note() %}If LOCG is enabled without a shared proxy, saving will connect it directly from Pullbox.{% endcall %}
       </div>
       <div class="px-5 pb-4" x-show="message || problem || saved.warning || caMissing" x-cloak>
         <p class="text-sm text-pb-warning" x-show="saved.warning" x-text="saved.warning"></p>
@@ -184,7 +188,7 @@ function locgTrawlSettings(saved) {
           const {metadata_proxy, ...state} = result;
           this.saved = state;
           this.resetTrawl();
-          this.message = this.saved.enabled ? 'LOCG now routes through TRAWL.' : 'TRAWL route saved and off.';
+          this.message = 'Resolver settings saved.';
           window.dispatchEvent(new CustomEvent('locg-trawl-saved', {detail: {enabled: state.enabled, metadata_proxy}}));
         }
       } catch {

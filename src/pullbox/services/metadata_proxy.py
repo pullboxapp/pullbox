@@ -14,13 +14,14 @@ import structlog
 from pullbox.core import metadata_proxy
 from pullbox.core.config_resolver import get_runtime_settings
 from pullbox.core.encryption import decrypt_secret, encrypt_secret, is_encrypted
-from pullbox.core.metadata_proxy import ProxySettings, TrawlRoute
+from pullbox.core.metadata_proxy import DirectLocg, ProxySettings, TrawlRoute
 from pullbox.models.config import SystemConfig
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 KEY = "metadata_proxy_secret"
+LOCG_ACCESS_KEY = "metadata_locg_enabled"
 TRAWL_KEY = "locg_trawl_route"
 logger = structlog.get_logger(__name__)
 
@@ -49,6 +50,40 @@ def read_settings(row: SystemConfig | None) -> ProxySettings | None:
 async def load_proxy(session: AsyncSession) -> None:
     metadata_proxy.activate(read_settings(await session.get(SystemConfig, KEY)))
     await load_trawl(session)
+    row = await session.get(SystemConfig, LOCG_ACCESS_KEY)
+    metadata_proxy.activate_locg(row.value == "true" if row is not None else None)
+
+
+def public_locg_access() -> dict[str, Any]:
+    route = metadata_proxy.configured_locg_route()
+    if isinstance(route, DirectLocg):
+        name = "direct"
+    elif isinstance(route, TrawlRoute):
+        name = "trawl"
+    else:
+        name = "proxy" if route else "unavailable"
+    return {"enabled": metadata_proxy.locg_enabled(), "route": name}
+
+
+def _access_row(enabled: bool) -> SystemConfig:
+    return SystemConfig(key=LOCG_ACCESS_KEY, value=json.dumps(enabled), value_type="bool")
+
+
+async def save_locg_access(session: AsyncSession, enabled: bool) -> None:
+    await session.merge(_access_row(enabled))
+    await session.commit()
+    metadata_proxy.activate_locg(enabled)
+    logger.info("locg_access_saved", enabled=enabled)
+
+
+def _preserve_locg_access(session: AsyncSession) -> bool | None:
+    # Freeze the previous opt-in in the same transaction as the first route edit.
+    # Otherwise adding a proxy could enable LOCG on the next startup.
+    if metadata_proxy._locg_enabled is not None:
+        return None
+    enabled = metadata_proxy.locg_enabled()
+    session.add(_access_row(enabled))
+    return enabled
 
 
 def trawl_enabled() -> bool:
@@ -109,8 +144,11 @@ def _stage_proxy(session: AsyncSession, row: SystemConfig | None, draft: ProxySe
 
 
 async def save_proxy(session: AsyncSession, row: SystemConfig | None, draft: ProxySettings) -> None:
+    access = _preserve_locg_access(session) if draft.locg or metadata_proxy.locg_proxy() else None
     _stage_proxy(session, row, draft)
     await session.commit()
+    if access is not None:
+        metadata_proxy.activate_locg(access)
     metadata_proxy.activate(draft)
     logger.info("metadata_proxy_saved", enabled=draft.enabled)
 
@@ -255,26 +293,6 @@ def resolve_trawl(
     return route, draft
 
 
-def release_shared_locg(shared: ProxySettings | None, route: TrawlRoute) -> ProxySettings | None:
-    """Turn off the Metadata proxy's LOCG switch once LOCG routes through TRAWL.
-
-    Returns the updated shared proxy, or None when nothing changes. When LOCG was its only
-    provider the proxy is turned off too, unless TRAWL uses it as its exit proxy.
-    Raises ValueError with a safe message in that last case.
-    """
-    if not (route.enabled and shared and shared.locg):
-        return None
-    others = shared.comicvine or shared.metron or shared.gcd
-    if shared.enabled and not others:
-        if route.proxied and route.proxy_source == "metadata":
-            raise ValueError(
-                "The Metadata proxy is only set up for LOCG. Turn on another provider for it, "
-                "or use a separate LOCG proxy."
-            )
-        return shared.model_copy(update={"locg": False, "enabled": False})
-    return shared.model_copy(update={"locg": False})
-
-
 def check_upstream(route: TrawlRoute, dedicated: ProxySettings | None) -> ProxySettings | None:
     """The upstream a proxy-mode route would use. Raises ValueError with a safe message."""
     if not route.proxied:
@@ -297,13 +315,9 @@ async def save_trawl(
     draft: TrawlRoute,
     proxy_row: SystemConfig | None = None,
     proxy: ProxySettings | None = None,
-    *,
-    shared_row: SystemConfig | None = None,
-    released: ProxySettings | None = None,
 ) -> None:
-    # The shared switch and its replacement must survive or roll back together.
-    if released is not None:
-        _stage_proxy(session, shared_row, released)
+    # Resolver precedence is applied at lookup time, not by rewriting the shared proxy.
+    access = _preserve_locg_access(session)
     if row is None:
         row = SystemConfig(key=TRAWL_KEY, value_type="json")
         session.add(row)
@@ -316,12 +330,36 @@ async def save_trawl(
         payload["username"], payload["password"] = proxy.auth
         proxy_row.value = encrypt_secret(json.dumps(payload))
     await session.commit()
-    if released is not None:
-        metadata_proxy.activate(released)
+    if access is not None:
+        metadata_proxy.activate_locg(access)
     if proxy is not None:
         metadata_proxy.activate_trawl_proxy(proxy)
     metadata_proxy.activate_trawl(draft)
     logger.info("locg_trawl_route_saved", enabled=draft.enabled, mode=draft.mode)
+
+
+async def test_locg_connection() -> str | None:
+    """Check only the saved route. Never probe LOCG or clear a provider pause."""
+    route = metadata_proxy.locg_route()
+    if isinstance(route, TrawlRoute):
+        return await test_trawl_connection(route, metadata_proxy.trawl_upstream(route))
+    if isinstance(route, ProxySettings):
+        return await test_proxy_connection(route)
+    if not isinstance(route, DirectLocg):
+        raise ValueError("Enable LOCG and check its saved network settings first.")
+    try:
+        async with (
+            asyncio.timeout(10),
+            httpx.AsyncClient(
+                trust_env=False, timeout=httpx.Timeout(8, connect=4), follow_redirects=False
+            ) as client,
+        ):
+            response = await client.head("https://pullbox.app/")
+            if 200 <= response.status_code < 400:
+                return None
+    except (TimeoutError, httpx.HTTPError, OSError):
+        pass
+    return "Pullbox could not connect directly to pullbox.app. Check your network settings."
 
 
 def trawl_ssl_context(route: TrawlRoute) -> ssl.SSLContext:

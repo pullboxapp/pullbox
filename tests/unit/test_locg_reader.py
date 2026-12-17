@@ -326,8 +326,71 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
         assert not call.kwargs["retry"]
 
 
+async def test_explicit_direct_route_ignores_environment_for_metadata_and_artwork(
+    monkeypatch, transport, proxy
+):
+    from curl_cffi import CurlOpt
+
+    factory, get = transport
+    get.side_effect = response(titles())
+    monkeypatch.setenv("HTTPS_PROXY", "http://ignored.test")
+    monkeypatch.setattr(metadata_proxy, "_active", metadata_proxy.ProxySettings())
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", True)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    reader = LocgPreviewReader()
+    await reader.series("Book")
+    options = factory.call_args.kwargs
+    assert not options.get("proxy") and not options.get("proxy_auth")
+    assert options["curl_options"][CurlOpt.PROXY] == b""
+    assert options["verify"] is True and not options["trust_env"]
+    assert not options["allow_redirects"] and not options["retry"]
+    cdn = Mock(side_effect=lambda **kw: httpx.MockTransport(lambda r: httpx.Response(404)))
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", cdn)
+    await reader.library_cover(123)
+    cdn.assert_called_once_with(proxy=None, verify=True, trust_env=False)
+
+    metadata_proxy.activate(proxy)
+    await reader.series("Book")
+    factory.return_value.close.assert_awaited_once()
+    assert factory.call_args.kwargs["proxy"] == "socks5h://proxy.test:1080"
+    await reader.library_cover(124)
+    assert cdn.call_args.kwargs["proxy"].url == proxy.proxy().url
+
+
+@pytest.mark.parametrize("broken", ["_active", "_trawl"])
+async def test_enabled_locg_does_not_go_direct_if_route_is_unreadable(
+    monkeypatch, transport, broken
+):
+    factory, _ = transport
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", True)
+    monkeypatch.setattr(metadata_proxy, broken, None)
+    reader = LocgPreviewReader()
+    with pytest.raises(RuntimeError, match="route"):
+        await reader.series("Book")
+    assert await reader.thumbnail(123) is None
+    factory.assert_not_called()
+
+
+async def test_provider_disable_during_wait_stops_queued_request(monkeypatch, transport):
+    factory, get = transport
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", True)
+    get.side_effect = response(titles())
+    reader = LocgPreviewReader()
+    await reader.series("Book")
+
+    async def disable(delay):
+        metadata_proxy.activate_locg(False)
+
+    monkeypatch.setattr(asyncio, "sleep", disable)
+    with pytest.raises(RuntimeError, match="Enable LOCG"):
+        await reader.series("Other")
+    assert get.await_count == 1
+    factory.return_value.close.assert_awaited_once()
+    assert await reader.thumbnail(123) is None
+
+
 @pytest.mark.parametrize("route", [None, metadata_proxy.ProxySettings()])
-async def test_missing_or_disabled_proxy_never_connects(monkeypatch, route):
+async def test_missing_or_disabled_proxy_never_connects_without_opt_in(monkeypatch, route):
     monkeypatch.setattr(metadata_proxy, "_active", route)
     with pytest.raises(RuntimeError, match="proxy"):
         await LocgPreviewReader().series("Book")

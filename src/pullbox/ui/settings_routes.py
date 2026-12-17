@@ -220,9 +220,9 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
     ctx: dict[str, object] = {}
     discovery = None
     if tab in {"general", "metadata"} and getattr(request, "scope", {}).get("app"):
-        from pullbox.api.v1.locg_links import get_discovery
+        from pullbox.api.v1.locg_links import configured_discovery
 
-        discovery = get_discovery(request)
+        discovery = configured_discovery(request)
         ctx["locg_available"] = discovery is not None
 
     if tab == "general":
@@ -292,6 +292,8 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         rows = {row.key: row for row in result.scalars()}
         shared = metadata_proxy.read_settings(rows.pop(metadata_proxy.KEY, None))
         ctx["metadata_proxy"] = metadata_proxy.public_settings(shared)
+        if discovery:
+            ctx["locg_access"] = metadata_proxy.public_locg_access()
         ctx["locg_trawl"] = metadata_proxy.public_trawl(
             metadata_proxy.read_trawl(rows.pop(metadata_proxy.TRAWL_KEY, None)),
             metadata_proxy.read_trawl_proxy(rows.pop(metadata_proxy.TRAWL_PROXY_KEY, None)),
@@ -304,7 +306,6 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         active_key = await get_comicvine_api_key(session)
         ctx["has_comicvine_key"] = bool(active_key)
         ctx["obfuscated_key"] = obfuscate_api_key(active_key)
-        from pullbox.core.metadata_proxy import locg_proxy
         from pullbox.providers.metadata.locg import CatalogPreviewError
         from pullbox.services.metadata_cache_admin import report
         from pullbox.services.metadata_source_status import source_status
@@ -316,7 +317,6 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         if discovery and discovery.store:
             from pullbox.services.locg_budget import ARTWORK_INTERVAL, HOURLY_LIMIT, MIN_INTERVAL
 
-            ctx["locg_routed"] = locg_proxy() is not None
             ctx["locg_hourly_limit"] = HOURLY_LIMIT
             ctx["locg_min_interval"] = MIN_INTERVAL
             ctx["locg_artwork_interval"] = ARTWORK_INTERVAL

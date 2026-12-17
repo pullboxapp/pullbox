@@ -29,7 +29,8 @@ pytest_plugins = ["conftest_security"]
 
 
 @pytest.fixture
-async def linked(sec_db, sec_app, authenticated_client):
+async def linked(sec_db, sec_app, authenticated_client, monkeypatch):
+    monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
     async with sec_db.begin() as session:
         series = Series(title="Absolute Batman", sort_title="absolute batman")
         session.add(series)

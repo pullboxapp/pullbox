@@ -25,19 +25,39 @@
     <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error"></p>
   </div>
 {% endmacro %}
-{% set initial_route = 'trawl' if metadata_proxy.locg_via_trawl else 'proxy' if locg_routed else '' %}
-{% call section_card(title="LOCG (experimental)", eyebrow="On-demand metadata", title_style="plain", body_class="p-0") %}
-  <div id="locg-diagnostics" class="settings-rows settings-rows-align-end" data-testid="locg-diagnostics"
-       x-data="{ resumed: false, artworkResumed: false, route: '{{ initial_route }}' }"
-       @locg-trawl-saved.window="route = $event.detail.enabled ? 'trawl' : ''"
-       @metadata-proxy-saved.window="route = $event.detail.trawl ? 'trawl' : $event.detail.locg ? 'proxy' : ''">
+{% set access = locg_access|default({"enabled": false, "route": "unavailable"}) %}
+<div id="locg-diagnostics" data-testid="locg-diagnostics" x-data='locgAccessSettings({{ access|tojson }})'
+     @locg-trawl-saved.window="reloadRoute()" @metadata-proxy-saved.window="reloadRoute()">
+{% call section_card(title="LOCG access", eyebrow="Experimental", title_style="plain", body_class="p-0") %}
+  <form @submit.prevent="submitAccess(false)">
+    <div class="settings-rows settings-rows-align-end">
+    {% if locg_available|default(false) %}
+      {% call settings_row(label="Enable LOCG", label_for="locg-enabled",
+          help="Use League of Comic Geeks for metadata and covers. Turning it off keeps saved values, links and network settings.") %}
+        <label class="relative inline-flex items-center">
+          <input id="locg-enabled" type="checkbox" role="switch" aria-label="Enable LOCG"
+                 class="peer toggle-input toggle-input-overlay" x-model="enabled" :disabled="busy" @change="clearMessage()">
+          <span class="toggle-switch"></span>
+        </label>
+      {% endcall %}
+      {% call settings_row(label="Connection", title_tag="span",
+          help="Pullbox connects directly unless you select LOCG under Metadata proxy or turn on the challenge resolver. Test connection checks the saved route without contacting LOCG.") %}
+        <div class="flex flex-wrap items-center justify-end gap-3 text-sm">
+          <span class="text-pb-text-sec" x-text="connection" x-cloak></span>
+          <a href="#{{ 'locg-trawl' if access.route == 'trawl' else 'metadata-proxy' }}"
+             :href="saved.route === 'trawl' ? '#locg-trawl' : '#metadata-proxy'" class="btn-ghost"
+             x-text="saved.route === 'trawl' ? 'Configure resolver' : 'Configure proxy'">Configure proxy</a>
+        </div>
+      {% endcall %}
+    {% endif %}
     {% if locg_error is defined %}
       <div class="p-5">{% call inline_alert(tone="warning") %}{{ locg_error }}{% endcall %}</div>
-    {% else %}
-      {% call settings_row(label="League of Comic Geeks", title_tag="span",
-          help="Live lookups require TRAWL or the metadata proxy. Opening a Series or Issue editor uses saved values only.") %}
-        <div class="flex flex-wrap items-center justify-end gap-3 text-sm">
-          <span class="text-pb-text-sec" x-show="!route" x-cloak>Live lookups off</span>
+    {% elif locg_usage is defined %}
+      {% call settings_row(label="Metadata requests", title_tag="span",
+          help="One request at a time, at least " ~ locg_min_interval ~ " seconds apart. Changing the route does not reset limits or clear a pause.") %}
+        <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
+          <p x-show="!saved.enabled" x-cloak>Live lookups off</p>
+          <p x-show="saved.enabled && !route" x-cloak class="text-pb-warning">Check the saved network settings before making live requests.</p>
           {% if locg_usage.hold %}
             <span class="text-pb-warning" x-show="route && !resumed" x-cloak>Live lookups paused</span>
           {% endif %}
@@ -45,14 +65,8 @@
             <span class="text-pb-warning" x-show="route{% if locg_usage.hold %} && resumed{% endif %}" x-cloak>Waiting for the next request window</span>
           {% else %}
             <span class="text-pb-success" x-show="route{% if locg_usage.hold %} && resumed{% endif %}" x-cloak
-                  x-text="route === 'trawl' ? 'Enabled via TRAWL' : 'Enabled via metadata proxy'"></span>
+                  x-text="route === 'trawl' ? 'Enabled via TRAWL' : route === 'proxy' ? 'Enabled via metadata proxy' : 'Live lookups enabled'"></span>
           {% endif %}
-          <a href="#{{ 'locg-trawl' if initial_route == 'trawl' else 'metadata-proxy' }}"
-             :href="route === 'trawl' ? '#locg-trawl' : '#metadata-proxy'" class="btn-ghost">Configure proxy</a>
-        </div>
-      {% endcall %}
-      {% call settings_row(label="Metadata requests", help="One metadata request at a time. Pullbox waits at least " ~ locg_min_interval ~ " seconds after each response. Changing the proxy does not reset limits or clear a pause.") %}
-        <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           <p class="font-medium text-pb-text">{{ locg_usage.used }} of {{ locg_hourly_limit }} requests in the last hour</p>
           <p>{{ locg_usage.total }} request{{ '' if locg_usage.total == 1 else 's' }} and {{ locg_usage.cache_hits }} cache hit{{ '' if locg_usage.cache_hits == 1 else 's' }} since tracking began.</p>
           {% if locg_usage.next_available %}
@@ -60,7 +74,7 @@
           {% endif %}
         </div>
       {% endcall %}
-      {% call settings_row(label="Last lookup", help="Pullbox reuses search results and issue catalogs for 24 hours and verified issue details for 30 days. Use Refresh LOCG in the issue editor to request fresh details.") %}
+      {% call settings_row(label="Last lookup", title_tag="span", help="Pullbox reuses searches and catalogs for 24 hours and verified issue details for 30 days. Opening an editor uses saved values only.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec">
           {% if locg_usage.last_attempt %}
             <p>{{ locg_usage.operation }}: {{ timestamp(locg_usage.last_attempt) }}</p>
@@ -80,19 +94,19 @@
               LOCG returned a browser check instead of metadata. Live lookups stopped. Confirm access is restored before resuming.
             {% elif locg_usage.access_kind == 'denied' %}
               <strong>Access denied.</strong>
-              Check the configured proxy and confirm access is restored before resuming. Pullbox will not retry automatically.
+              Check the connection and confirm access is restored before resuming. Pullbox will not retry automatically.
             {% else %}
               {{ locg_usage.message }}
             {% endif %}
             Saved comparisons remain available.
             <span x-show="route">Queued covers can continue once limits allow. Resuming does not reset the request limit.</span>
-            <span x-show="!route">Enable an LOCG route before resuming.</span>
+            <span x-show="!route">Enable LOCG and check its connection before resuming.</span>
           {% endcall %}
           <template x-if="route">{{ resume_control('metadata', locg_usage.hold) }}</template>
         </div>
         <p class="p-5 text-sm text-pb-success" x-cloak x-show="resumed" role="status">Live lookups resumed. Existing request limits still apply.</p>
       {% endif %}
-      {% call settings_row(label="Artwork requests", help="Thumbnails and full-size covers share one download slot, at least " ~ locg_artwork_interval ~ " seconds apart. Images served from disk do not count as requests.") %}
+      {% call settings_row(label="Artwork requests", title_tag="span", help="Thumbnails and full-size covers download one at a time, at least " ~ locg_artwork_interval ~ " seconds apart. Cached images do not count.") %}
         <div class="w-full max-w-xl space-y-1 text-sm text-pb-text-sec" data-testid="locg-artwork">
           {% if locg_artwork %}
             <p class="font-medium text-pb-text">{{ locg_artwork.total }} request{{ '' if locg_artwork.total == 1 else 's' }}: {{ locg_artwork.thumbnails }} thumbnail{{ '' if locg_artwork.thumbnails == 1 else 's' }}, {{ locg_artwork.total - locg_artwork.thumbnails }} full-size</p>
@@ -120,12 +134,78 @@
           {% call inline_alert(tone="warning") %}
             Artwork paused after HTTP {{ locg_artwork.last_status }}. Verify artwork access before resuming.
             <span x-show="route">Queued covers will continue when limits allow.</span>
-            <span x-show="!route">Enable an LOCG route before resuming.</span>
+            <span x-show="!route">Enable LOCG and check its connection before resuming.</span>
           {% endcall %}
           <template x-if="route">{{ resume_control('artwork', locg_artwork.hold) }}</template>
         </div>
         <p class="p-5 text-sm text-pb-success" x-cloak x-show="artworkResumed" role="status">Artwork access confirmed. Existing pauses and request limits still apply.</p>
       {% endif %}
     {% endif %}
-  </div>
+    </div>
+    {% if locg_available|default(false) %}
+      <div class="px-5 pb-4" x-show="message || problem" x-cloak>
+        <p role="alert" class="text-sm text-pb-danger" x-show="problem" x-text="problem"></p>
+        <p role="status" class="text-sm text-pb-success" x-show="message" x-text="message"></p>
+      </div>
+      {% call settings_footer(align="end") %}
+        <div class="settings-footer-actions ml-auto justify-end">
+          <button type="button" class="btn-ghost" x-show="dirty" x-cloak :disabled="busy"
+                  @click="enabled = saved.enabled; clearMessage()">Reset</button>
+          <button type="button" class="btn-ghost" :disabled="busy || dirty || !route" @click="submitAccess(true)"
+                  x-text="busy === 'test' ? 'Testing...' : 'Test connection'">Test connection</button>
+          <button type="submit" class="btn-primary" :disabled="busy || !dirty"
+                  x-text="busy === 'save' ? 'Saving...' : 'Save settings'">Save settings</button>
+        </div>
+      {% endcall %}
+    {% endif %}
+  </form>
 {% endcall %}
+</div>
+<script>
+function locgAccessSettings(saved) {
+  return {
+    saved, enabled: saved.enabled, busy: false, message: '', problem: '',
+    resumed: false, artworkResumed: false,
+    get dirty() { return this.enabled !== this.saved.enabled; },
+    get route() { return this.saved.enabled && this.saved.route !== 'unavailable' ? this.saved.route : ''; },
+    get connection() {
+      return {direct: 'Direct from Pullbox', proxy: 'Metadata proxy', trawl: 'TRAWL'}[this.saved.route] || 'Route unavailable';
+    },
+    clearMessage() { this.message = this.problem = ''; },
+    async reloadRoute() {
+      this.clearMessage();
+      try {
+        const response = await fetch('/api/v1/config/locg-access');
+        if (!response.ok) throw new Error();
+        this.saved.route = (await response.json()).route;
+      } catch {
+        this.saved.route = 'unavailable';
+        this.problem = 'Could not confirm the saved route. Reload Metadata settings.';
+      }
+    },
+    async submitAccess(test) {
+      if (this.busy || (test ? this.dirty || !this.route : !this.dirty)) return;
+      this.busy = test ? 'test' : 'save';
+      this.clearMessage();
+      try {
+        const response = await fetch('/api/v1/config/locg-access' + (test ? '/test' : ''), {
+          method: test ? 'POST' : 'PUT',
+          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody()},
+          body: test ? undefined : JSON.stringify({enabled: this.enabled}),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          this.problem = result.error?.message || result.detail || 'Check the LOCG settings and try again.';
+        } else if (test) {
+          this.message = result.message;
+        } else {
+          this.saved = result;
+          this.message = 'LOCG settings saved.';
+        }
+      } catch {
+        this.problem = 'Could not reach Pullbox. Check the connection and try again.';
+      } finally { this.busy = false; }
+    },
+  };
+}
+</script>

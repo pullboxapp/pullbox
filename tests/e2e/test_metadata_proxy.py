@@ -1,7 +1,7 @@
 """Metadata settings control the API and artwork route without exposing saved secrets."""
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 from playwright.sync_api import expect
@@ -66,6 +66,7 @@ def test_metadata_proxy_settings(authed_page, seeded_server):
 
 def test_locg_diagnostics_follow_saved_route(authed_page, seeded_server, monkeypatch):
     from pullbox.api.v1 import locg_links
+    from pullbox.core import metadata_proxy
     from pullbox.providers.metadata.locg import LocgDiscovery
     from pullbox.services.locg_budget import ArtworkUsage, Budget
 
@@ -73,7 +74,8 @@ def test_locg_diagnostics_follow_saved_route(authed_page, seeded_server, monkeyp
     store.diagnostics.return_value = Budget(attempts=[])
     store.artwork.diagnostics.return_value = ArtworkUsage()
     discovery = LocgDiscovery(AsyncMock(), store=store)
-    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
+    monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
     page = authed_page
     SettingsPage(page, seeded_server).goto("metadata")
     diagnostics = page.get_by_test_id("locg-diagnostics")
@@ -81,14 +83,22 @@ def test_locg_diagnostics_follow_saved_route(authed_page, seeded_server, monkeyp
     toggle = route.get_by_role("switch", name="Route LOCG through TRAWL")
     save = route.get_by_role("button", name="Save route")
     try:
+        access = diagnostics.get_by_role("switch", name="Enable LOCG")
+        save_access = diagnostics.get_by_role("button", name="Save settings")
+        expect(access).not_to_be_checked()
+        expect(save_access).to_be_disabled()
         toggle.click()
         save.click()
-        expect(route.get_by_role("status")).to_contain_text("now routes through TRAWL")
+        expect(route.get_by_role("status")).to_contain_text("saved")
+        expect(access).not_to_be_checked()
+        expect(diagnostics.get_by_text("Live lookups off")).to_be_visible()
+        access.click()
+        save_access.click()
         enabled = diagnostics.get_by_text("Enabled via TRAWL", exact=True)
         expect(enabled).to_be_visible()
         page.reload()
         expect(enabled).to_be_visible()
-        diagnostics.get_by_role("link", name="Configure proxy").click()
+        diagnostics.get_by_role("link", name="Configure resolver").click()
         expect(route).to_be_in_viewport()
         store.diagnostics.return_value = Budget(attempts=[], hold="a" * 32, last_status=403)
         page.reload()
@@ -100,8 +110,9 @@ def test_locg_diagnostics_follow_saved_route(authed_page, seeded_server, monkeyp
         expect(enabled).to_be_visible()
         toggle.click()
         save.click()
-        expect(diagnostics.get_by_text("Live lookups off")).to_be_visible()
+        expect(diagnostics.get_by_text("Direct from Pullbox", exact=True)).to_be_visible()
         expect(enabled).not_to_be_visible()
+        expect(access).to_be_checked()
     finally:
         response = page.request.put(
             seeded_server + "/api/v1/config/locg-trawl",
@@ -111,8 +122,9 @@ def test_locg_diagnostics_follow_saved_route(authed_page, seeded_server, monkeyp
         assert response.ok
 
 
-def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeypatch):
+def test_locg_proxy_switch_while_resolver_is_active(authed_page, seeded_server, monkeypatch):
     from pullbox.api.v1 import locg_links
+    from pullbox.core import metadata_proxy
     from pullbox.providers.metadata.locg import LocgDiscovery
     from pullbox.services.locg_budget import ArtworkUsage, Budget
 
@@ -120,7 +132,72 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
     store.diagnostics.return_value = Budget(attempts=[])
     store.artwork.diagnostics.return_value = ArtworkUsage()
     discovery = LocgDiscovery(reader, store=store)
-    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", True)
+    monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
+    page = authed_page
+    SettingsPage(page, seeded_server).goto("metadata")
+    proxy = page.get_by_test_id("metadata-proxy")
+    resolver = page.get_by_test_id("locg-trawl")
+    access = page.get_by_test_id("locg-diagnostics")
+    switch = proxy.get_by_role("switch", name="LOCG (experimental)")
+    resolver_switch = resolver.get_by_role("switch", name="Route LOCG through TRAWL")
+    headers = {"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")}
+    url = seeded_server + "/api/v1/config/"
+    try:
+        assert page.request.put(
+            url + "metadata-proxy",
+            data={
+                "enabled": True,
+                "host": "proxy.test",
+                "comicvine": True,
+                "gcd": True,
+                "locg": True,
+            },
+            headers=headers,
+        ).ok
+        resolver_switch.click()
+        resolver.get_by_role("button", name="Save route").click()
+        expect(access.get_by_text("Enabled via TRAWL")).to_be_visible()
+        page.reload()
+        expect(switch).to_be_enabled()
+        expect(switch).to_be_checked()
+        for selected in (False, True):
+            switch.click()
+            proxy.get_by_role("button", name="Save proxy").click()
+            expect(proxy.get_by_role("status")).to_contain_text("saved")
+            page.reload()
+            expect(switch).to_be_checked(checked=selected)
+            expect(switch).to_be_enabled()
+            expect(proxy.get_by_role("switch", name="GCD API")).to_be_checked()
+            expect(proxy.get_by_role("switch", name="Comic Vine")).to_be_checked()
+            expect(access.get_by_text("Enabled via TRAWL")).to_be_visible()
+        resolver_switch.click()
+        resolver.get_by_role("button", name="Save route").click()
+        expect(access.get_by_text("Enabled via metadata proxy")).to_be_visible()
+        expect(switch).to_be_checked()
+        switch.click()
+        proxy.get_by_role("button", name="Save proxy").click()
+        expect(access.get_by_text("Direct from Pullbox", exact=True)).to_be_visible()
+        assert reader.mock_calls == [call.aclose()]
+    finally:
+        assert page.request.put(url + "locg-trawl", data={"enabled": False}, headers=headers).ok
+        assert page.request.put(
+            url + "metadata-proxy", data={"clear_credentials": True, "locg": False}, headers=headers
+        ).ok
+
+
+def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeypatch):
+    from pullbox.api.v1 import locg_links
+    from pullbox.core import metadata_proxy
+    from pullbox.providers.metadata.locg import LocgDiscovery
+    from pullbox.services.locg_budget import ArtworkUsage, Budget
+
+    reader, store = AsyncMock(), AsyncMock()
+    store.diagnostics.return_value = Budget(attempts=[])
+    store.artwork.diagnostics.return_value = ArtworkUsage()
+    discovery = LocgDiscovery(reader, store=store)
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
+    monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
     page = authed_page
     settings = SettingsPage(page, seeded_server)
     settings.goto("metadata")
@@ -130,6 +207,24 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
     expect(diagnostics).to_contain_text("30 seconds")
     expect(diagnostics).to_contain_text("2 seconds apart")
     expect(diagnostics).to_contain_text("30 days")
+    access = diagnostics.get_by_role("switch", name="Enable LOCG")
+    save_access = diagnostics.get_by_role("button", name="Save settings")
+    test_access = diagnostics.get_by_role("button", name="Test connection")
+    expect(test_access).to_be_disabled()
+    access.click()
+    expect(save_access).to_be_enabled()
+    expect(test_access).to_be_disabled()
+    save_access.click()
+    expect(diagnostics.get_by_text("Live lookups enabled", exact=True)).to_be_visible()
+    expect(diagnostics.get_by_text("Direct from Pullbox", exact=True)).to_be_visible()
+    page.reload()
+    expect(access).to_be_checked()
+    page.route(
+        "**/config/locg-access/test",
+        lambda route: route.fulfill(json={"message": "Connection succeeded."}),
+    )
+    test_access.click()
+    expect(diagnostics.get_by_role("status")).to_contain_text("Connection succeeded")
     diagnostics.get_by_role("link", name="Configure proxy").click()
     proxy = page.get_by_test_id("metadata-proxy")
     expect(proxy).to_be_in_viewport()
@@ -144,6 +239,15 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
         save.click()
         expect(proxy.get_by_role("status")).to_contain_text("saved")
         expect(diagnostics.get_by_text("Enabled via metadata proxy")).to_be_visible()
+        access.click()
+        save_access.click()
+        expect(diagnostics.get_by_text("Live lookups off")).to_be_visible()
+        expect(locg).to_be_checked()
+        reader.aclose.assert_awaited_once()
+        reader.reset_mock()
+        access.click()
+        save_access.click()
+        expect(diagnostics.get_by_text("Enabled via metadata proxy")).to_be_visible()
         settings.goto("metadata")
         expect(diagnostics).to_contain_text("Enabled via metadata proxy")
         store.diagnostics.return_value = Budget(
@@ -157,11 +261,16 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
         diagnostics.get_by_role("link", name="Configure proxy").click()
         expect(locg).to_be_checked()
         locg.click()
+        guidance = proxy.get_by_text("Select at least one provider or turn off the proxy.")
+        expect(guidance).to_be_visible()
+        expect(save).to_be_disabled()
         proxy.get_by_role("switch", name="Metron").click()
+        expect(guidance).not_to_be_visible()
         save.click()
         expect(proxy.get_by_role("status")).to_contain_text("saved")
         settings.goto("metadata")
-        expect(diagnostics).to_contain_text("Live lookups off")
+        expect(access).to_be_checked()
+        expect(diagnostics.get_by_text("Waiting for the next request window")).to_be_visible()
         assert not reader.mock_calls
     finally:
         response = page.request.put(

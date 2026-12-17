@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.core.exceptions import ValidationError
-from pullbox.core.metadata_proxy import locg_proxy
+from pullbox.core.metadata_proxy import locg_enabled, locg_route
 from pullbox.providers.metadata.locg import (
     CatalogPendingError,
     CatalogPreviewError,
@@ -79,13 +79,18 @@ class Confirmation(Selection):
     fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-def get_discovery(request: Request) -> LocgDiscovery | None:
+def configured_discovery(request: Request) -> LocgDiscovery | None:
+    """Settings and cache management remain accessible while lookups are off."""
     reader = getattr(request.app.state, "locg_discovery", None)
     return reader if isinstance(reader, LocgDiscovery) else None
 
 
-def discovery(request: Request) -> LocgDiscovery:
-    reader = get_discovery(request)
+def get_discovery(request: Request) -> LocgDiscovery | None:
+    return configured_discovery(request) if locg_enabled() else None
+
+
+def discovery(request: Request, *, allow_disabled: bool = False) -> LocgDiscovery:
+    reader = configured_discovery(request) if allow_disabled else get_discovery(request)
     if reader is None:
         raise HTTPException(404, "LOCG discovery is not enabled.")
     return reader
@@ -104,11 +109,11 @@ async def resume_access(
 ) -> dict[str, bool]:
     if not body.confirmed:
         raise HTTPException(422, "Confirm access is restored before resuming LOCG.")
-    store = discovery(request).store
+    store = discovery(request, allow_disabled=True).store
     if not store:
         raise HTTPException(409, "LOCG request history is unavailable.")
-    if body.scope == "artwork" and locg_proxy() is None:
-        raise HTTPException(409, "Enable the LOCG proxy route before resuming artwork.")
+    if locg_route() is None:
+        raise HTTPException(409, "Enable LOCG and check its connection before resuming.")
     ledger = store.artwork if body.scope == "artwork" else store
     try:
         if not await ledger.resume(body.hold):

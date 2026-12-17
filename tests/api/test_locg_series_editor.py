@@ -25,6 +25,7 @@ OTHER = SeriesHit(id=123, title="Test series", publisher="Wrong", year=2001)
 
 @pytest.fixture
 async def linked(sidecar_target, sec_db, sec_app, monkeypatch):
+    monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
     sid, folder, _ = sidecar_target
     monkeypatch.setattr(
         "pullbox.services.series_editor_sources.load_source_runtime", AsyncMock(return_value=[])

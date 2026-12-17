@@ -5,6 +5,7 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
@@ -76,6 +77,46 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/config", tags=["config"], include_in_schema=False)
 
 
+class LocgAccessUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+@router.get("/locg-access")
+async def locg_access(request: Request, _user: InteractiveOperatorUser) -> dict[str, Any]:
+    from pullbox.api.v1.locg_links import discovery
+
+    discovery(request, allow_disabled=True)
+    return metadata_proxy.public_locg_access()
+
+
+@router.put("/locg-access")
+async def configure_locg_access(
+    request: Request, body: LocgAccessUpdate, _user: InteractiveOperatorUser, session: DbSession
+) -> dict[str, Any]:
+    from pullbox.api.v1.locg_links import discovery
+
+    reader = discovery(request, allow_disabled=True)
+    await metadata_proxy.save_locg_access(session, body.enabled)
+    if not body.enabled:
+        await reader.aclose()
+    return metadata_proxy.public_locg_access()
+
+
+@router.post("/locg-access/test")
+async def check_locg_access(request: Request, _user: InteractiveOperatorUser) -> dict[str, str]:
+    from pullbox.api.v1.locg_links import discovery
+
+    discovery(request, allow_disabled=True)
+    try:
+        problem = await metadata_proxy.test_locg_connection()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    if problem:
+        raise HTTPException(502, problem)
+    return {"message": "Connection succeeded. No LOCG request was made."}
+
+
 @router.get("/metadata-proxy")
 async def proxy_status(_user: InteractiveOperatorUser, session: DbSession) -> dict[str, Any]:
     row = await session.get(SystemConfig, metadata_proxy.KEY)
@@ -100,12 +141,10 @@ async def configure_proxy(
         draft = metadata_proxy.resolve_draft(raw, saved)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
-    if draft.locg and not (saved and saved.locg) and metadata_proxy.trawl_enabled():
-        raise HTTPException(422, "LOCG is routed through TRAWL. Turn off that route first.")
     if draft.locg and not (saved and saved.locg):
-        from pullbox.api.v1.locg_links import get_discovery
+        from pullbox.api.v1.locg_links import configured_discovery
 
-        if get_discovery(request) is None:
+        if configured_discovery(request) is None:
             raise HTTPException(422, "Experimental LOCG is not enabled on this instance.")
     if request.method == "POST":
         if not draft.host:
@@ -133,7 +172,7 @@ async def configure_trawl(
     request: Request, _user: InteractiveOperatorUser, session: DbSession
 ) -> dict[str, Any]:
     """Route LOCG through an operator-run TRAWL, directly or through a proxy."""
-    from pullbox.api.v1.locg_links import get_discovery
+    from pullbox.api.v1.locg_links import configured_discovery
 
     raw = await request.body()
     if (
@@ -156,7 +195,7 @@ async def configure_trawl(
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
-    discovery = get_discovery(request)
+    discovery = configured_discovery(request)
     if draft.enabled and not (saved and saved.enabled) and discovery is None:
         raise HTTPException(422, "Experimental LOCG is not enabled on this instance.")
     if request.method == "POST":
@@ -168,22 +207,10 @@ async def configure_trawl(
         if draft.proxied:
             return {"message": "TRAWL and the LOCG proxy both answered. No LOCG request was made."}
         return {"message": "TRAWL connection succeeded. No LOCG request was made."}
-    shared_row = await session.get(SystemConfig, metadata_proxy.KEY)
-    try:
-        released = metadata_proxy.release_shared_locg(
-            metadata_proxy.read_settings(shared_row), draft
-        )
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
-    await metadata_proxy.save_trawl(
-        session, row, draft, proxy_row, proxy, shared_row=shared_row, released=released
-    )
+    await metadata_proxy.save_trawl(session, row, draft, proxy_row, proxy)
     if saved and saved.enabled and not draft.enabled and discovery is not None:
         await discovery.aclose()
-    result = metadata_proxy.public_trawl(draft, proxy if proxy is not None else saved_proxy)
-    if released is not None:
-        result["metadata_proxy"] = metadata_proxy.public_settings(released)
-    return result
+    return metadata_proxy.public_trawl(draft, proxy if proxy is not None else saved_proxy)
 
 
 @router.get("/naming", response_model=NamingSettingsState)

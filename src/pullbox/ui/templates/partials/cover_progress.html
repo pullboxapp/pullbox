@@ -12,7 +12,7 @@
         {% if status.retry_at %}
           <p>Automatic retry no earlier than <time datetime="{{ status.retry_at }}" x-data="{}" x-text="_pb.formatFull($el.dateTime)">{{ status.retry_at }}</time>.</p>
         {% elif status.wait_reason == 'proxy' %}
-          <p>Enable the LOCG proxy route to continue. Saved covers are unchanged.</p>
+          <p>Check LOCG access in Settings &gt; Metadata to continue. Saved covers are unchanged.</p>
         {% elif status.wait_reason == 'history' %}
           <p>Request history is unavailable. Pullbox will recheck it automatically.</p>
         {% else %}

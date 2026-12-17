@@ -390,7 +390,8 @@ async def test_locg_late_commit_failure_removes_only_new_folder(
 
 
 @pytest.fixture
-def reader(sec_app):
+def reader(sec_app, monkeypatch):
+    from pullbox.core import metadata_proxy
     from pullbox.providers.metadata.locg import (
         LocgDiscovery,
         Publication,
@@ -417,6 +418,7 @@ def reader(sec_app):
         ),
         total=5,
     )
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", True)
     sec_app.state.locg_discovery = LocgDiscovery(source)
     return source
 
@@ -460,6 +462,19 @@ async def test_unregistered_source_never_falls_through_to_all(authenticated_clie
     assert (
         await authenticated_client.get("/htmx/series/locg-issues?q=Thor&series_id=42")
     ).status_code == 422
+
+
+async def test_access_switch_hides_search_without_losing_the_reader(authenticated_client, reader):
+    client = authenticated_client
+    for enabled in (False, True):
+        saved = await client.put(
+            "/api/v1/config/locg-access", json={"enabled": enabled}, headers=csrf(client)
+        )
+        assert saved.status_code == 200
+        assert ("LOCG (experimental)" in (await client.get("/series/add")).text) is enabled
+        if not enabled:
+            assert (await client.get(QUERY)).status_code == 422
+    reader.series.assert_not_awaited()
 
 
 async def test_read_only_full_catalog_needs_a_current_selection(

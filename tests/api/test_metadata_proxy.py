@@ -41,6 +41,7 @@ async def client(db_session, monkeypatch):
 
     monkeypatch.setenv("no_proxy", "*")
     monkeypatch.setattr(metadata_proxy, "_active", metadata_proxy.ProxySettings())
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", None, raising=False)
     monkeypatch.setattr(metadata_proxy, "_failures", {})
     app = FastAPI()
     app.include_router(router)

@@ -34,7 +34,8 @@ pytest_plugins = ["conftest_security"]
 
 
 @pytest.fixture
-async def target(authenticated_client, sec_db, sec_app):
+async def target(authenticated_client, sec_db, sec_app, monkeypatch):
+    monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
     async with sec_db.begin() as session:
         series = Series(title="Existing", sort_title="existing", year_start=2010)
         session.add(series)
@@ -305,6 +306,19 @@ async def test_cached_catalog_precedes_feed_and_invalidates_old_review(
     assert hit["external_id"] == "98" and "release_revision" not in hit
     assert await available(client, issue)
     assert not reader.mock_calls
+
+
+async def test_disabled_provider_is_not_offered_for_new_links(target, authenticated_client):
+    reader, series, _ = target
+    client = authenticated_client
+    assert await available(client, series)
+    result = await client.put(
+        "/api/v1/config/locg-access", json={"enabled": False}, headers=csrf(client)
+    )
+    assert result.status_code == 200
+    assert not await available(client, series)
+    assert (await post(client, series, action="search", query="Book")).status_code == 404
+    reader.series.assert_not_awaited()
 
 
 async def test_review_both_links_without_enrichment(target, authenticated_client, sec_db):

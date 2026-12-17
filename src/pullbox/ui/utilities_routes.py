@@ -966,9 +966,9 @@ async def clear_metadata_cache(
         raise HTTPException(422, "Choose a metadata provider or expired responses.")
     await metadata_cache_admin.clear(session, target)
     if target == "locg":
-        from pullbox.api.v1.locg_links import get_discovery
+        from pullbox.api.v1.locg_links import configured_discovery
 
-        if reader := get_discovery(request):
+        if reader := configured_discovery(request):
             reader.clear_responses()
     elif target != "expired":
         if target == "comicvine":

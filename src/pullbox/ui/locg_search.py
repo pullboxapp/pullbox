@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models.issue import Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import LocgDiscovery
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 
 def locg_reader(request: Request, source: str) -> LocgDiscovery | None:
     reader = getattr(getattr(getattr(request, "app", None), "state", None), "locg_discovery", None)
-    if isinstance(reader, LocgDiscovery):
+    if isinstance(reader, LocgDiscovery) and locg_enabled():
         return reader
     if source == "locg":
         raise HTTPException(422, "LOCG discovery is not enabled.")

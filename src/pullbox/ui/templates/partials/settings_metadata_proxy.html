@@ -6,12 +6,12 @@
   </label>
 {% endmacro %}
 <div id="metadata-proxy" x-data='metadataProxySettings({{ metadata_proxy|default({})|tojson }})' data-testid="metadata-proxy"
-     @locg-trawl-saved.window="trawlSaved($event.detail)">
+     @locg-trawl-saved.window="saved.locg_via_trawl = $event.detail.enabled">
   {% call section_card(title="Metadata proxy", eyebrow="Network", title_style="plain", body_class="p-0") %}
     <form @submit.prevent="submitProxy(false)" autocomplete="off">
       <div class="settings-rows settings-rows-align-end">
         {% call settings_row(label="Enable proxy", label_for="metadata-proxy-enabled",
-            help="Route metadata requests and cover downloads for selected providers through one proxy. Local files and download clients are unaffected.") %}
+            help="Route selected providers’ metadata and covers through one proxy. This does not enable providers or change download clients.") %}
           {{ proxy_toggle("enabled", "Enable proxy") }}
         {% endcall %}
       </div>
@@ -22,7 +22,7 @@
             {{ dropdown_select(
               name="metadata_proxy_scheme", options=[("http", "HTTP"), ("https", "HTTPS"), ("socks5", "SOCKS5")],
               value=metadata_proxy.scheme, trigger_id="metadata-proxy-type", trigger_testid="metadata-proxy-scheme",
-              local_model="draft.scheme", disabled_expression="busy", class_name="w-48"
+              local_model="draft.scheme", disabled_expression="busy", class_name="w-full max-w-sm"
             ) }}
           {% endcall %}
           {% call settings_row(label="Proxy host", label_for="metadata-proxy-host",
@@ -53,26 +53,30 @@
           {% endfor %}
           {% if locg_available|default(false) %}
             {% call settings_row(label="LOCG (experimental)", label_for="metadata-proxy-locg",
-                help="LOCG requires this proxy for live lookups and cover images. Turning it off keeps saved values available and never connects directly. When the TRAWL route below is on, LOCG uses TRAWL instead.") %}
+                help='Enable LOCG separately under <a class="text-pb-interactive underline underline-offset-4" href="#locg-diagnostics">LOCG access</a>. This switch only selects the proxy.') %}
               <div class="flex flex-col items-end gap-1">
-                <label class="relative inline-flex items-center">
-                  <input type="checkbox" role="switch" aria-label="LOCG (experimental)" id="metadata-proxy-locg"
-                         class="peer toggle-input toggle-input-overlay" x-model="draft.locg" :disabled="busy || saved.locg_via_trawl">
-                  <span class="toggle-switch"></span>
-                </label>
-                <p class="text-xs text-pb-muted" x-show="saved.locg_via_trawl" x-cloak data-testid="metadata-proxy-locg-trawl-note">
-                  LOCG routes through TRAWL. Turn that route off to use this proxy for LOCG.
+                {{ proxy_toggle("locg", "LOCG (experimental)") }}
+                <p class="settings-row-help" x-show="saved.locg_via_trawl" x-cloak data-testid="metadata-proxy-locg-trawl-note">
+                  TRAWL takes priority. This preference applies when the resolver is off.
                 </p>
               </div>
             {% endcall %}
           {% endif %}
         </div>
+        <div class="px-5 pb-4" x-show="!hasProvider" x-cloak>
+          {% call field_note() %}Select at least one provider or turn off the proxy.{% endcall %}
+        </div>
         <div class="px-5 pb-4">
-          {% call field_note() %}
-            Test connection checks pullbox.app without provider tokens. If the proxy fails, selected providers won't switch to a direct connection.
+          {% call field_note(tone="info", icon="shield") %}
+            Test connection checks pullbox.app without provider tokens. If the proxy fails, Pullbox won’t switch to a direct connection.
           {% endcall %}
         </div>
       </div>
+      {% if locg_available|default(false) %}
+        <div class="px-5 pb-4" x-cloak x-show="saved.enabled && saved.locg && !saved.locg_via_trawl && (!draft.enabled || !draft.locg)">
+          {% call field_note() %}If LOCG is enabled, saving will connect it directly from Pullbox.{% endcall %}
+        </div>
+      {% endif %}
       <div class="px-5 pb-4" x-show="message || problem || saved.warning" x-cloak>
         <p class="text-sm text-pb-warning" x-show="saved.warning" x-text="saved.warning"></p>
         <p class="text-sm text-pb-danger" role="alert" x-show="problem" x-text="problem"></p>
@@ -105,22 +109,17 @@ function metadataProxySettings(saved) {
     get dirty() {
       return this.saved.unreadable || JSON.stringify(this.draft) !== JSON.stringify(fields(this.saved));
     },
+    get hasProvider() {
+      const d = this.draft;
+      return d.comicvine || d.metron || d.gcd || d.locg;
+    },
     get ready() {
       const d = this.draft;
-      return !d.enabled || (d.host.trim() && d.port && (d.comicvine || d.metron || d.gcd || d.locg));
+      return !d.enabled || (d.host.trim() && d.port && this.hasProvider);
     },
     resetProxy() {
       this.draft = fields(this.saved);
       this.message = this.problem = '';
-    },
-    trawlSaved(detail) {
-      if (detail.metadata_proxy) {
-        this.saved = detail.metadata_proxy;
-        this.resetProxy();
-        this.message = 'LOCG now routes through TRAWL, so this proxy no longer handles LOCG.';
-      } else {
-        this.saved = {...this.saved, locg_via_trawl: Boolean(detail.enabled)};
-      }
     },
     async submitProxy(test) {
       if (this.busy || !this.ready) return;
@@ -144,7 +143,8 @@ function metadataProxySettings(saved) {
           this.resetProxy();
           this.message = 'Proxy settings saved.';
           window.dispatchEvent(new CustomEvent('metadata-proxy-saved', {
-            detail: {locg: result.enabled && result.locg, trawl: result.locg_via_trawl}
+            detail: {locg: result.enabled && result.locg, trawl: result.locg_via_trawl,
+                     ready: result.enabled && ['http', 'https'].includes(result.scheme)}
           }));
         }
       } catch {

@@ -25,6 +25,7 @@ async def app(db_session, monkeypatch):
     monkeypatch.setattr(metadata_proxy, "_active", metadata_proxy.ProxySettings())
     monkeypatch.setattr(metadata_proxy, "_trawl", metadata_proxy.TrawlRoute())
     monkeypatch.setattr(metadata_proxy, "_trawl_proxy", metadata_proxy.ProxySettings())
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", None, raising=False)
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[require_interactive_auth] = lambda: User(username="operator")
@@ -272,11 +273,12 @@ async def test_turning_off_trawl_closes_session_and_forwarder_on_save(
     assert transport._http.is_closed and reader._session._client is None
 
 
-async def test_route_switch_commits_shared_route_and_secret_together(
+async def test_route_and_secret_commit_together_without_rewriting_shared_preferences(
     client, db_session, monkeypatch
 ):
     assert (await client.put("/config/metadata-proxy", json=SHARED)).status_code == 200
     original = metadata_proxy.locg_proxy()
+    original_secret = (await db_session.get(SystemConfig, service.KEY)).value
     commit = AsyncMock(wraps=db_session.commit)
     monkeypatch.setattr(db_session, "commit", commit)
     with monkeypatch.context() as failure:
@@ -300,45 +302,58 @@ async def test_route_switch_commits_shared_route_and_secret_together(
     assert (await client.put(PATH, json=PROXY_MODE)).status_code == 200
     commit.assert_awaited_once()
     assert service.trawl_enabled()
-    assert not (await client.get("/config/metadata-proxy")).json()["locg"]
+    assert (await client.get("/config/metadata-proxy")).json()["locg"]
+    assert (await db_session.get(SystemConfig, service.KEY)).value == original_secret
     assert (await client.get(PATH)).json()["proxy"]["credentials_saved"]
 
 
-async def test_enabling_trawl_turns_off_the_shared_locg_switch(client):
+async def test_enabling_trawl_preserves_the_shared_locg_switch(client):
     assert (await client.put("/config/metadata-proxy", json=SHARED)).status_code == 200
     response = await client.put(PATH, json=DIRECT)
     assert response.status_code == 200
-    shared = response.json()["metadata_proxy"]
-    assert shared["locg"] is False and shared["enabled"] and shared["metron"]
-    assert shared["locg_via_trawl"] is True
+    assert "metadata_proxy" not in response.json()
     saved = (await client.get("/config/metadata-proxy")).json()
-    assert saved["locg"] is False and saved["locg_via_trawl"] is True
+    assert saved["locg"] and saved["enabled"] and saved["metron"]
+    assert saved["locg_via_trawl"] is True
     assert metadata_proxy.requires_proxy("metron.cloud")
     # Saving again changes nothing more.
     assert "metadata_proxy" not in (await client.put(PATH, json=DIRECT)).json()
 
 
-async def test_locg_only_shared_proxy_is_turned_off(client):
+async def test_locg_only_shared_proxy_is_preserved(client):
     body = SHARED | {"metron": False}
     assert (await client.put("/config/metadata-proxy", json=body)).status_code == 200
-    shared = (await client.put(PATH, json=DIRECT)).json()["metadata_proxy"]
-    assert shared["enabled"] is False and shared["locg"] is False
+    assert (await client.put(PATH, json=DIRECT)).status_code == 200
+    shared = (await client.get("/config/metadata-proxy")).json()
+    assert shared["enabled"] and shared["locg"]
     assert isinstance(metadata_proxy.locg_proxy(), metadata_proxy.TrawlRoute)
 
 
-async def test_locg_only_shared_proxy_cannot_be_trawls_exit(client, db_session):
+async def test_locg_only_shared_proxy_remains_available_as_configured_upstream(client, db_session):
     body = SHARED | {"metron": False}
     assert (await client.put("/config/metadata-proxy", json=body)).status_code == 200
     route = {k: v for k, v in PROXY_MODE.items() if k != "proxy"} | {"proxy_source": "metadata"}
     response = await client.put(PATH, json=route)
-    assert response.status_code == 422 and "only set up for LOCG" in response.text
-    assert await stored(db_session) is None
+    assert response.status_code == 200
+    assert await stored(db_session) is not None
+    assert metadata_proxy.trawl_upstream(metadata_proxy.locg_proxy()).host == "proxy.test"
     assert (await client.get("/config/metadata-proxy")).json()["locg"] is True
 
 
-async def test_shared_locg_switch_cannot_be_turned_on_while_trawl_routes_locg(client):
-    assert (await client.put(PATH, json=DIRECT)).status_code == 200
-    response = await client.put("/config/metadata-proxy", json=SHARED)
-    assert response.status_code == 422 and "routed through TRAWL" in response.text
-    other = SHARED | {"locg": False}
-    assert (await client.put("/config/metadata-proxy", json=other)).status_code == 200
+@pytest.mark.parametrize("use_proxy", [True, False])
+async def test_shared_preference_survives_resolver_edits_and_restart(client, db_session, use_proxy):
+    assert (await client.put("/config/locg-access", json={"enabled": True})).is_success
+    assert (await client.put(PATH, json=DIRECT)).is_success
+    for selected in (not use_proxy, use_proxy):
+        saved = await client.put("/config/metadata-proxy", json=SHARED | {"locg": selected})
+        assert saved.status_code == 200
+        assert saved.json()["locg"] is selected and saved.json()["locg_via_trawl"]
+        assert isinstance(metadata_proxy.locg_route(), metadata_proxy.TrawlRoute)
+    assert (await client.put(PATH, json=DIRECT)).is_success
+    await service.load_proxy(db_session)
+    assert (await client.get("/config/metadata-proxy")).json()["locg"] is use_proxy
+    assert isinstance(metadata_proxy.locg_route(), metadata_proxy.TrawlRoute)
+    assert (await client.put(PATH, json={"enabled": False})).is_success
+    expected = "proxy" if use_proxy else "direct"
+    assert (await client.get("/config/locg-access")).json() == {"enabled": True, "route": expected}
+    assert metadata_proxy.requires_proxy("metron.cloud")

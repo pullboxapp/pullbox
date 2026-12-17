@@ -1,4 +1,4 @@
-"""Opt-in, proxy-only LOCG discovery and exact issue details. Never follow arbitrary URLs."""
+"""Opt-in LOCG discovery and exact issue details. Never follow arbitrary URLs."""
 
 import asyncio
 import json
@@ -21,10 +21,11 @@ from pullbox.config import get_settings
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.featured_names import MAX_NAMES, list_choices
 from pullbox.core.metadata_proxy import (
+    DirectLocg,
     LocgRoute,
     ProxySettings,
     TrawlRoute,
-    locg_proxy,
+    locg_route,
     trawl_upstream,
 )
 from pullbox.core.provider_cooldown import retry_after_seconds
@@ -461,11 +462,11 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
 
 
 def _require_proxy() -> LocgRoute:
-    route = locg_proxy()
+    route = locg_route()
     if route is None:
         raise LocgProxyError(
-            "Live LOCG lookups are off. Route LOCG through TRAWL or the Metadata proxy "
-            "in Settings > Metadata."
+            "Live LOCG lookups are off. Enable LOCG in Settings > Metadata "
+            "and check the Metadata proxy or resolver route."
         )
     return route
 
@@ -487,7 +488,7 @@ def _require_upstream(route: LocgRoute) -> ProxySettings | None:
     return upstream
 
 
-def _require_ca(route: LocgRoute) -> str | None:
+def _require_ca(route: ProxySettings | TrawlRoute) -> str | None:
     """TRAWL re-signs TLS. A missing CA is a configuration problem, not an LOCG outage."""
     if route.ca_file is None or (isinstance(route, TrawlRoute) and route.proxied):
         return None
@@ -496,8 +497,10 @@ def _require_ca(route: LocgRoute) -> str | None:
     return route.ca_file
 
 
-def _artwork_route(route: LocgRoute) -> tuple[httpx.Proxy, ssl.SSLContext | bool]:
+def _artwork_route(route: LocgRoute) -> tuple[httpx.Proxy | None, ssl.SSLContext | bool]:
     """Covers come from S3, not LOCG. In TRAWL proxy mode they use the proxy directly."""
+    if isinstance(route, DirectLocg):
+        return None, True
     if (upstream := _require_upstream(route)) is not None:
         return upstream.proxy(), True
     if (ca_file := _require_ca(route)) is None:
@@ -553,6 +556,19 @@ class _LocgSession:
             return self._client
         curl = import_module("curl_cffi")
         requests = import_module("curl_cffi.requests")
+        if isinstance(proxy, DirectLocg):
+            # libcurl also reads environment proxies independently of the Python client.
+            self._client = requests.AsyncSession(
+                verify=True,
+                trust_env=False,
+                curl_options={curl.CurlOpt.PROXY: b""},
+                retry=0,
+                allow_redirects=False,
+                timeout=20,
+                impersonate="chrome" if self._browser_profile else None,
+            )
+            self._proxy = proxy
+            return self._client
         ca_file = _require_ca(proxy)
         scheme, host, port = proxy.endpoint
         route = httpx.URL(scheme="socks5h" if scheme == "socks5" else scheme, host=host, port=port)

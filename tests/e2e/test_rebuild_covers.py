@@ -92,7 +92,7 @@ def test_paused_cover_job_and_separate_usage(
     store = seeded_server.run_on_server(prepare())
     reader = AsyncMock()
     discovery = LocgDiscovery(reader, store=store)
-    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
     fetch.side_effect = ArtworkDeferredError("access")
     page = authed_page
     page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")

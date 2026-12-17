@@ -388,7 +388,7 @@ def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch, con
     store = seeded_server.run_on_server(denied())
     reader = AsyncMock()
     discovery = LocgDiscovery(reader, store=store)
-    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    monkeypatch.setattr(locg_links, "configured_discovery", lambda request: discovery)
     page = authed_page
     page.goto(f"{seeded_server}/settings?tab=metadata")
     card = page.get_by_test_id("locg-diagnostics")
