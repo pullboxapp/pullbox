@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.services.metadata_read_cache import MetadataReadCache
     from pullbox.services.metadata_sources import SourceRuntime
 
 SOURCE_LABELS = {
@@ -107,8 +108,10 @@ async def search_snapshot(
     cache: MetadataSearchCache,
     *,
     gcd_api_enabled: bool,
+    read_cache: MetadataReadCache | None = None,
 ) -> SeriesDiscoveryRead:
     registry = MetadataSourceRegistry(runtime, gcd_api_enabled=gcd_api_enabled)
+    registry.read_cache = read_cache
     local_selected = any(
         item.policy.source is MetadataSource.COMICVINE_LOCAL
         and item.policy.enabled

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Annotated, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
@@ -303,6 +304,8 @@ class _Detail:
 @dataclass(slots=True)
 class _Catalog:
     expires: float
+    refreshing: bool = False
+    resume_generation: str | None = None
     generation: str = field(default_factory=lambda: secrets.token_hex(16))
     cache_generation: str = field(default_factory=lambda: secrets.token_hex(16))
     pages: list[tuple[Publication, ...]] = field(default_factory=list)
@@ -583,6 +586,10 @@ class LocgDiscovery:
     async def aclose(self) -> None:
         await self._reader.aclose()
 
+    def clear_responses(self) -> None:
+        self._cache.clear()
+        self._catalogs.clear()
+
     async def _check_access_hold(self) -> None:
         # Cache hits remain usable while paused. The transport still reserves
         # and rechecks the budget immediately before each actual request.
@@ -736,9 +743,27 @@ class LocgDiscovery:
             current = self._catalogs[parent.id]
             return len(current.pages) + 1 if current.more else None
 
-    async def _complete_catalog(self, parent: SeriesHit, *, stepwise: bool) -> _Catalog:
+    async def _complete_catalog(
+        self, parent: SeriesHit, *, stepwise: bool, refresh: bool = False
+    ) -> _Catalog:
         """Finish the selected parent's raw pages, not a keyword or issue-detail search."""
         async with self._lock:
+            if refresh:
+                previous = self._catalogs.get(parent.id)
+                if not (
+                    previous
+                    and previous.refreshing
+                    and previous.more
+                    and not previous.failure
+                    and previous.expires > self._clock()
+                ):
+                    current = _Catalog(self._clock() + CATALOG_TTL.total_seconds(), refreshing=True)
+                    self._catalogs[parent.id] = current
+                    self._catalogs.move_to_end(parent.id)
+                    if len(self._catalogs) > 8:
+                        self._catalogs.popitem(last=False)
+                    if self.store and stepwise:
+                        current.resume_generation = await self.store.pending_refresh(parent.id)
             page = 1
             while True:
                 await self._catalog_page(parent, page, stepwise=stepwise)
@@ -755,10 +780,12 @@ class LocgDiscovery:
         return current
 
     async def refresh_catalog(
-        self, parent: SeriesHit, *, stepwise: bool = False
+        self, parent: SeriesHit, *, stepwise: bool = False, revalidate: bool = True
     ) -> CatalogSelection:
         """As with Add Series, ambiguous or unsupported primary issues block additions."""
-        return (await self._complete_catalog(parent, stepwise=stepwise)).selection(parent)
+        return (
+            await self._complete_catalog(parent, stepwise=stepwise, refresh=revalidate)
+        ).selection(parent)
 
     async def linking_publications(
         self, parent: SeriesHit, *, stepwise: bool = False
@@ -949,20 +976,25 @@ class LocgDiscovery:
                     offset = len(current.ids)
                     saved = (
                         await self.store.page(series_id, offset, current.cache_generation)
-                        if self.store
+                        if self.store and (not current.refreshing or current.resume_generation)
                         else None
                     )
+                    if saved and current.refreshing and saved[1] != current.resume_generation:
+                        saved = None
                     if saved:
                         chunk, current.cache_generation, left = saved
                         current.expires = min(current.expires, self._clock() + left)
                     else:
+                        current.resume_generation = None
                         await self._check_access_hold()
                         chunk = await self._reader.catalog(series_id, offset)
                     current.append(chunk, series_id)
                     if len(current.ids) > 100_000 or len(current.pages) > 1000:
                         raise CatalogPreviewError("LOCG catalog exceeds the series link limit.")
                     if not saved and self.store:
-                        await self.store.save_page(chunk, current.cache_generation)
+                        await self.store.save_page(
+                            chunk, current.cache_generation, refreshing=current.refreshing
+                        )
                     if not saved and stepwise and current.more:
                         raise CatalogPendingError(
                             series_id, len(current.ids), current.total, len(current.pages) + 1
@@ -981,6 +1013,7 @@ class LocgDiscovery:
         """Share one bounded search across Add, Link and the editor under the reader lock."""
         key = query.casefold()
         if not revalidate and (entry := self._current(key)):
+            metrics.hits["locg"] += 1
             return entry
         cached = await self.store.search(query) if self.store and not revalidate else None
         if cached:
@@ -988,7 +1021,7 @@ class LocgDiscovery:
         else:
             await self._check_access_hold()
             page = await self._reader.series(query)
-            left = CATALOG_TTL.total_seconds()
+            left = CATALOG_TTL.total_seconds() if page.items else 15 * 60
             if self.store:
                 await self.store.save_search(query, page)
         entry = _Entry(query, page, self._clock() + left)
@@ -1038,6 +1071,7 @@ class LocgDiscovery:
             entry = self._current(key)
             if entry is None:
                 return Discovery(notice="No cached LOCG results. Press Enter to search LOCG.")
+            metrics.hits["locg"] += 1
             return self._result(entry, allow_counts=series_only)
 
         async with self._lock:
@@ -1055,6 +1089,8 @@ class LocgDiscovery:
                     return Discovery(
                         notice="LOCG search is unavailable. Other sources are unaffected."
                     )
+            else:
+                metrics.hits["locg"] += 1
             if series_only:
                 return self._result(entry, allow_counts=True)
             target = selected if selected is not None else entry.target(year)

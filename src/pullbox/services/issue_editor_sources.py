@@ -229,7 +229,7 @@ async def compare_issue_sources(
             return False
 
     started = datetime.now(UTC)
-    fetched: list[ProviderIssueRead] = []
+    fetched: list[tuple[ProviderIssueRead, datetime]] = []
 
     async def compare(source: MetadataSource) -> ComparisonSource:
         external_id = links[source.identity_namespace]
@@ -241,6 +241,36 @@ async def compare_issue_sources(
         if unavailable:
             row.status = unavailable
         elif remote or source in local:
+            if (
+                remote
+                and source not in local
+                and reader.read_cache
+                and (source not in retained or retained[source] is not None)
+            ):
+                saved = await reader.read_cache.peek_issue(
+                    source, reader.runtime[source].policy.revision, external_id
+                )
+                previous = retained.get(source)
+                if (
+                    saved
+                    and (not previous or saved[0] >= previous[0])
+                    and await matches(source, saved[1])
+                ):
+                    _apply_choices(row, saved[1], issue_id)
+                    row.status, row.checked_at, row.notice = (
+                        SourceStatus.OK,
+                        saved[0],
+                        "Using cached issue details.",
+                    )
+                    fetched.append((saved[1], saved[0]))
+                    sign_comparison(
+                        row,
+                        MetadataEntityKind.ISSUE,
+                        issue_id,
+                        external_id,
+                        parents[source.identity_namespace],
+                    )
+                    return row
             result = await reader.issue(source, external_id)
             row.status = result.status
             retry = result.retry_after_seconds
@@ -249,7 +279,7 @@ async def compare_issue_sources(
                     _apply_choices(row, result.data, issue_id)
                     row.checked_at = started
                     if source not in local:
-                        fetched.append(result.data)
+                        fetched.append((result.data, started))
                 else:
                     row.status = SourceStatus.INCOMPATIBLE_RESPONSE
         if source not in local and (
@@ -288,8 +318,8 @@ async def compare_issue_sources(
         lookups.append(experimental.compare(before, remote=remote))
     rows = await asyncio.gather(*lookups)
     await recheck()
-    for profile in fetched:
-        await observations.remember(session, bindings, profile, started)
+    for profile, checked in fetched:
+        await observations.remember(session, bindings, profile, checked)
     if experimental:
         await experimental.remember(session)
     return Comparison(

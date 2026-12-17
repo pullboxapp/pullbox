@@ -11,12 +11,13 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.schemas.metadata_sources import (
@@ -27,14 +28,19 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
+from pullbox.services import metadata_cache_policy as policy
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 logger = structlog.get_logger(__name__)
-_KIND = "source-read-v1"
+_KIND = policy.READ_KIND
 _MAX_BYTES = 256 * 1024
-_MAX_ENTRIES = 128
+
+
+def search_key(query: str, *filters: object) -> str:
+    normalized = " ".join(query.split()).casefold()
+    return hashlib.sha256(json.dumps([normalized, *filters]).encode()).hexdigest()
 
 
 def _address(
@@ -119,7 +125,10 @@ class MetadataReadCache:
                         Entry.expires_at > self.now(),
                     )
                 )
-                return (row.fetched_at, row.payload) if row is not None else None
+                if row is None or row.fetched_at > self.now():
+                    return None
+                policy.touch(session, row, self.now())
+                return row.fetched_at, row.payload
         except (SQLAlchemyError, TimeoutError):
             logger.warning("metadata_read_cache_unavailable", source=source.value)
             return None
@@ -183,6 +192,7 @@ class MetadataReadCache:
             or row.identity_namespace != source.identity_namespace
         ):
             return None
+        metrics.hits[source.value] += 1
         return stored[0], row
 
     async def _store(
@@ -200,14 +210,26 @@ class MetadataReadCache:
                 insert = (
                     pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
                 )
+                decoded = json.loads(payload)
+                data = decoded.get("data") or {}
+                operation = str(request["operation"])
+                empty = operation in {"series_search", "story_arc_search"} and not data.get(
+                    "results"
+                )
+                ttl = (
+                    timedelta(seconds=15)
+                    if decoded["status"] == SourceStatus.NOT_FOUND
+                    else policy.lifetime(operation, empty=empty)
+                )
                 statement = insert(Entry).values(
                     provider_name=source.value,
                     cache_kind=_KIND,
                     cache_key=key,
                     request=request,
-                    payload=json.loads(payload),
+                    payload=decoded,
                     fetched_at=fetched_at,
-                    expires_at=fetched_at + timedelta(days=1),
+                    updated_at=fetched_at,
+                    expires_at=fetched_at + ttl,
                 )
                 await session.execute(
                     statement.on_conflict_do_update(
@@ -215,21 +237,15 @@ class MetadataReadCache:
                         set_={
                             "payload": statement.excluded.payload,
                             "fetched_at": statement.excluded.fetched_at,
+                            "updated_at": statement.excluded.updated_at,
                             "expires_at": statement.excluded.expires_at,
                         },
                         where=Entry.fetched_at <= statement.excluded.fetched_at,
                     )
                 )
-                oldest = (
-                    select(Entry.id)
-                    .where(
-                        Entry.cache_kind == _KIND,
-                        Entry.provider_name.in_(["comicvine_api", "metron_api", "gcd_api_v2"]),
-                    )
-                    .order_by(Entry.fetched_at.desc(), Entry.id.desc())
-                    .offset(_MAX_ENTRIES)
+                await policy.trim(
+                    session, fetched_at, len(json.dumps(decoded)) + len(json.dumps(request))
                 )
-                await session.execute(delete(Entry).where(Entry.id.in_(oldest)))
         except (SQLAlchemyError, TimeoutError):
             logger.warning("metadata_read_cache_store_failed", source=source.value)
 
@@ -263,8 +279,13 @@ class MetadataReadCache:
             except (ValueError, TypeError, AttributeError):
                 cached = None
         if cached is not None and stored is not None and not revalidate:
-            ttl = timedelta(seconds=300 if cached.status is SourceStatus.OK else 15)
+            ttl = (
+                policy.lifetime(str(request["operation"]))
+                if cached.status is SourceStatus.OK
+                else timedelta(seconds=15)
+            )
             if stored[0] <= self.now() < stored[0] + ttl:
+                metrics.hits[source.value] += 1
                 return cached.model_dump_json().encode()
         validator = (
             cached.validator

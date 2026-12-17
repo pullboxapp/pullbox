@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import (
     MIN_INTERVAL as MIN_INTERVAL,
@@ -237,6 +238,10 @@ class LocgLedger(_Ledger[Budget]):
     kind = _LEDGER
     model = Budget
     initial: ClassVar[dict[str, object]] = {"attempts": []}
+
+    async def hit(self) -> None:
+        metrics.hits["locg"] += 1
+        await super().hit()
 
     @property
     def artwork(self) -> ArtworkLedger:

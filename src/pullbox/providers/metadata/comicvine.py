@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.featured_names import list_choices, resource_names
 from pullbox.core.issue_numbers import (
     normalize_issue_number_queries,
@@ -78,6 +79,10 @@ _GlobalSeriesSearchInflightKey = tuple[str, int, int, bool]
 # ---------------------------------------------------------------------------
 # Rate limiter
 # ---------------------------------------------------------------------------
+
+
+def clear_search_responses() -> None:
+    _GLOBAL_SERIES_SEARCH_CACHE.clear()
 
 
 class _TokenBucket:
@@ -568,6 +573,7 @@ class ComicVineProvider:
         )
 
         try:
+            metrics.requests["comicvine_api"] += 1
             response = await self._client.get(endpoint, params=request_params)
             response.raise_for_status()
         except httpx.TimeoutException:
@@ -801,6 +807,7 @@ class ComicVineProvider:
         now = time.monotonic()
         cached = _GLOBAL_SERIES_SEARCH_CACHE.get(cache_key)
         if cached is not None and now - cached[0] <= _GLOBAL_SERIES_SEARCH_CACHE_TTL_SECONDS:
+            metrics.hits["comicvine_api"] += 1
             cached_results, cached_total = cached[1], cached[2]
             return list(cached_results), cached_total
 

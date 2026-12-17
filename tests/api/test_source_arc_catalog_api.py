@@ -867,8 +867,24 @@ async def test_arc_editor_explicit_locks_preserve_other_overrides_and_release_on
     assert after["protected_fields"] == ["description"]
 
 
+async def expire_arc_details(sec_db):
+    from datetime import UTC, datetime, timedelta
+
+    from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
+
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(Entry)
+            .where(
+                Entry.cache_kind == "source-read-v1",
+                Entry.request["operation"].as_string() == "story_arc_details",
+            )
+            .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+
+
 async def test_arc_editor_compares_verified_details_only_on_request(
-    authenticated_client, arc_command_setup
+    authenticated_client, arc_command_setup, sec_db
 ):
     client, fixture = authenticated_client, arc_command_setup
     headers = csrf(client)
@@ -887,6 +903,11 @@ async def test_arc_editor_compares_verified_details_only_on_request(
     assert (await client.post(url + "/sources", json={})).status_code == 403
     assert not fixture["calls"]
     fixture["arc_links"] = {"name": "New title"}
+    warm = await client.post(url + "/sources", json={}, headers=headers)
+    assert warm.json()["sources"][0]["values"]["title"] == "Native arc"
+    assert warm.json()["sources"][0]["checked_at"] == local.json()["sources"][0]["checked_at"]
+    assert not fixture["calls"]
+    await expire_arc_details(sec_db)
     result = await client.post(url + "/sources", json={}, headers=headers)
     assert result.status_code == 200, result.text
     assert result.json()["sources"][0]["values"] == {"title": "New title"}
@@ -929,6 +950,7 @@ async def test_arc_comparison_survives_cache_loss_never_refreshes_from_old_value
     editor = f"/story-arcs/{arc_id}/metadata-editor"
     before = (await client.get(editor)).json()
     fixture["arc_links"] = {"name": "A different title", "desc": "Provider description"}
+    await expire_arc_details(sec_db)
     url = editor + "/sources"
     first = (await client.post(url, json={}, headers=headers)).json()["sources"][0]
     assert first["values"]["title"] == "A different title"
@@ -987,6 +1009,7 @@ async def test_arc_editor_omits_unsupported_catalogs_and_conflicting_provider_de
     assert {row["source"] for row in rows} == {"comicvine_api", "metron_api"}
     assert not fixture["calls"]
     fixture["arc_links"] = {"cv_id": 7003, "name": "Different arc"}
+    await expire_arc_details(sec_db)
     rows = (await client.post(url, json={}, headers=headers)).json()["sources"]
     metron = next(row for row in rows if row["source"] == "metron_api")
     assert metron["status"] == "incompatible_response" and not metron["values"]

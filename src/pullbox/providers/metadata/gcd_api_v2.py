@@ -12,6 +12,7 @@ import httpx
 from pydantic import SecretStr
 
 from pullbox import __version__
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
 from pullbox.providers.metadata import gcd_api_normalization as normalize
@@ -264,6 +265,7 @@ class GcdApiV2Source:
                         SourceStatus.RATE_LIMITED, self.cooldown.remaining_seconds
                     )
                 self.cooldown.last_request_time = time.monotonic()
+                metrics.requests["gcd_api_v2"] += 1
                 async with self.client.stream("GET", path, params=params or {}) as response:
                     status = response.status_code
                     if status in {401, 403}:

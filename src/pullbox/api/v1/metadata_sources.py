@@ -127,7 +127,9 @@ async def search_story_arcs(
     )
     await session.rollback()
     return await MetadataSourceRegistry(
-        runtime, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+        runtime,
+        gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+        read_cache=source_read_cache(session),
     ).discover_arcs(body)
 
 
@@ -551,7 +553,11 @@ async def search(
         session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
     )
     await session.rollback()
-    registry = MetadataSourceRegistry(runtime, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled)
+    registry = MetadataSourceRegistry(
+        runtime,
+        gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+        read_cache=source_read_cache(session),
+    )
     snapshot = await registry.discover(body)
     return SeriesSearchResponse(
         results=snapshot.results,

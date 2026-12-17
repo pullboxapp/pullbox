@@ -44,6 +44,9 @@ def result(status=SourceStatus.OK, *, rows=True):
 
 
 async def test_snapshot_reuse_does_not_share_mutable_results_or_outcomes():
+    from pullbox.core.metadata_cache_metrics import hits
+
+    before = hits["metron_api"]
     load = AsyncMock(return_value=result())
     cache = MetadataSearchCache()
     first = await cache.get("key", load)
@@ -53,6 +56,10 @@ async def test_snapshot_reuse_does_not_share_mutable_results_or_outcomes():
     assert load.await_count == 1
     assert second.results[0].title == "Example"
     assert second.sources[0].status is SourceStatus.OK
+    assert hits["metron_api"] == before + 1
+    cache.invalidate("metron_api")
+    await cache.get("key", load)
+    assert load.await_count == 2
 
 
 @pytest.mark.parametrize("source", [Source.METRON_API, Source.COMICVINE_API])

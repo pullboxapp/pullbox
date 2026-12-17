@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% from "components/utility_workflow.html" import utility_workflow_header %}
+{% from "components/settings_shell.html" import section_card %}
+{% block title %}Manage metadata cache | {{ instance_name() }}{% endblock %}
+{% block page_title %}Utilities{% endblock %}
+{% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
+{% block content %}
+<div class="space-y-4" hx-boost="false">
+  {{ utility_workflow_header("metadata-cache-header", "metadata-cache-back", "MANAGE",
+      "Clear saved provider responses without changing library metadata, links, covers or request limits.",
+      "Maintenance", "db-check", accent="METADATA CACHE") }}
+  {% if notice %}<p role="status" class="text-sm text-pb-success">{{ notice }}</p>{% endif %}
+  {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+    {% with managing=true %}{% include "partials/metadata_cache_usage.html" %}{% endwith %}
+  {% endcall %}
+</div>
+{% endblock %}

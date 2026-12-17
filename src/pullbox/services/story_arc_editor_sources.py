@@ -80,7 +80,7 @@ async def compare_arc_sources(
         )
 
     started = datetime.now(UTC)
-    fetched: list[ProviderStoryArcRead] = []
+    fetched: list[tuple[ProviderStoryArcRead, datetime]] = []
 
     async def compare(source: MetadataSource) -> ComparisonSource:
         external_id = links[source.identity_namespace]
@@ -92,6 +92,31 @@ async def compare_arc_sources(
         if unavailable:
             row.status = unavailable
         elif remote or source in local:
+            if (
+                remote
+                and not include_local
+                and source not in local
+                and reader.read_cache
+                and (source not in retained or retained[source] is not None)
+            ):
+                saved = await reader.read_cache.peek_story_arc(
+                    source, reader.runtime[source].policy.revision, external_id
+                )
+                previous = retained.get(source)
+                if (
+                    saved
+                    and (not previous or saved[0] >= previous[0])
+                    and matches(saved[1], source)
+                ):
+                    row.values = _values(saved[1])
+                    row.status, row.checked_at, row.notice = (
+                        SourceStatus.OK,
+                        saved[0],
+                        "Using cached Story Arc details.",
+                    )
+                    fetched.append((saved[1], saved[0]))
+                    sign_comparison(row, MetadataEntityKind.STORY_ARC, arc_id, external_id)
+                    return row
             result = await reader.story_arc(source, external_id)
             row.status = result.status
             retry = result.retry_after_seconds
@@ -102,7 +127,7 @@ async def compare_arc_sources(
                     if refresh_profiles is not None:
                         refresh_profiles.append(result.data)
                     if source not in local:
-                        fetched.append(result.data)
+                        fetched.append((result.data, started))
                 else:
                     row.status = SourceStatus.INCOMPATIBLE_RESPONSE
         if (
@@ -149,12 +174,12 @@ async def compare_arc_sources(
         raise StoryArcConflictError("This Story Arc changed. Reopen the editor before comparing.")
     if fetched:
         revisions = {p.source: p.revision for p in await read_source_policies(session)}
-        for profile in fetched:
+        for profile, checked in fetched:
             if revisions.get(profile.source) != reader.runtime[profile.source].policy.revision:
                 raise StoryArcConflictError(
                     "Metadata settings changed. Reopen the editor to compare."
                 )
-            await observations.remember(session, bindings, profile, started)
+            await observations.remember(session, bindings, profile, checked)
     return Comparison(
         sources=list(rows),
         can_fetch=any(

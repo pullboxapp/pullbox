@@ -16,6 +16,7 @@ import httpx
 import structlog
 
 from pullbox.config import get_settings
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.featured_names import MAX_NAMES, list_choices
 from pullbox.core.metadata_proxy import ProxySettings, locg_proxy
 from pullbox.core.provider_cooldown import retry_after_seconds
@@ -572,6 +573,7 @@ async def _download(
         return len(chunk)
 
     client = session.client(proxy)
+    metrics.requests["locg"] += 1
     if publication is not None:
         response = await client.get(
             f"{_ORIGIN}/comic/{publication.id}/{publication.slug}",

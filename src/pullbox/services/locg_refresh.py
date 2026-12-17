@@ -87,8 +87,7 @@ def detail_values(detail: IssueDetails) -> dict[str, object]:
 async def issue_details(
     editor: locg_issue_editor.LocgEditor,
 ) -> tuple[IssueResult | None, str | None]:
-    # Use the reader's bounded, revision-keyed cache, never a stale comparison
-    # shown for reference after a failed editor lookup.
+    # Refresh may reuse a verified address, not an earlier detail response.
     try:
         async with asyncio.timeout(35):
             result = await editor.reader.editor_issue(
@@ -97,7 +96,7 @@ async def issue_details(
                 editor.external_id,
                 editor.binding,
                 linked=editor.linked,
-                revalidate=editor.stale,
+                revalidate=True,
             )
     except (LocgPausedError, CatalogPreviewError) as exc:
         return None, str(exc)

@@ -22,6 +22,7 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.services.metadata_account_admission import AccountAttempt, account_request
 from pullbox.services.metadata_discovery import MetadataSourceError
+from pullbox.services.metadata_read_cache import search_key
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -631,4 +632,6 @@ async def read_story_arcs(
         validate,
         None,
         deadline=deadline,
+        cache_identity=(search_key(query), page),
+        model=MetadataFetch[MetadataPage[ProviderStoryArcRead]],
     )

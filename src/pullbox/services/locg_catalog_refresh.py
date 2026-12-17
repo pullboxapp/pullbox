@@ -79,7 +79,8 @@ async def read_catalog(
     try:
         parent = SeriesHit(id=int(parent_id), title=state.series.values.title or "LOCG")
         async with asyncio.timeout(75):
-            selection = await reader.refresh_catalog(parent, stepwise=stepwise)
+            held = reader.store is not None and (await reader.store.diagnostics()).hold is not None
+            selection = await reader.refresh_catalog(parent, stepwise=stepwise, revalidate=not held)
     except (CatalogPreviewError, LocgPausedError) as exc:
         return None, str(exc)
     except (OSError, RuntimeError, ValueError):
@@ -87,7 +88,12 @@ async def read_catalog(
     offered = {str(row.id): row.text for row in selection.issues}
     if any(offered.get(key) != number for key, number in linked.items()):
         return None, "LOCG: a verified issue is missing or renumbered. Review the issue links."
-    return Catalog(selection, None), None
+    notice = (
+        "LOCG access is paused. Used the cached LOCG catalog without a live check."
+        if held
+        else None
+    )
+    return Catalog(selection, None), notice
 
 
 async def read_profile(
@@ -101,7 +107,7 @@ async def read_profile(
     try:
         async with asyncio.timeout(MIN_INTERVAL + 20):
             hit = await reader.editor_series(
-                parent.title, str(parent.id), remote=True, revalidate=False
+                parent.title, str(parent.id), remote=True, revalidate=True
             )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return catalog, str(exc)

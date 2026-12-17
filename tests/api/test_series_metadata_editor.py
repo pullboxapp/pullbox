@@ -126,6 +126,42 @@ async def test_comparison_retains_last_success_but_never_fetches_api_on_open(
     assert field["current_source_label"] == "ComicVine API" and field["overridden"]
 
 
+async def test_fetch_reuses_exact_detail_without_redating_or_calling_provider(
+    authenticated_client, sidecar_target, monkeypatch, metadata_queue, sec_db
+):
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.models.metadata_identity import SeriesProviderObservation
+    from pullbox.schemas.metadata_sources import ProviderSeriesRead
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+
+    checked = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async def warm(self, source, revision, external_id):
+        return checked, ProviderSeriesRead(
+            source=source,
+            identity_namespace=source.identity_namespace,
+            external_id=external_id,
+            title="Known exact match",
+        )
+
+    async def network(*args):
+        pytest.fail("Fetch must reuse the exact fresh response")
+
+    monkeypatch.setattr(MetadataSourceRegistry, "_unavailable", lambda *a, **kw: None)
+    monkeypatch.setattr(MetadataReadCache, "peek_series", warm)
+    monkeypatch.setattr(MetadataSourceRegistry, "series", network)
+    url = endpoint(sidecar_target[0]) + "/sources"
+    result = await authenticated_client.post(url, json={}, headers=csrf(authenticated_client))
+    assert result.status_code == 200
+    row = next(r for r in result.json()["sources"] if r["source"] == MetadataSource.COMICVINE_API)
+    assert row["values"]["title"] == "Known exact match"
+    assert datetime.fromisoformat(row["checked_at"]) == checked
+    async with sec_db() as session:
+        saved = (await session.scalars(select(SeriesProviderObservation))).one()
+        assert saved.checked_at == checked
+
+
 @pytest.mark.parametrize("change", ["revision", "conflict", "compatible", "legacy"])
 async def test_series_comparison_rechecks_link_evidence(
     authenticated_client, sidecar_target, monkeypatch, sec_db, metadata_queue, change

@@ -105,8 +105,8 @@ async def test_refresh_complete_catalog_is_idempotent_without_issue_requests(
     book, authenticated_client, sec_db
 ):
     reader, sid, iid = book
-    pages(reader)
     for _ in range(2):
+        pages(reader)
         result = await refresh(authenticated_client, sid)
         assert result.status_code == 200, result.text
         assert result.json()["issue_count"] == 2
@@ -128,10 +128,11 @@ async def test_refresh_complete_catalog_is_idempotent_without_issue_requests(
         assert identity.external_id == "19" and identity.verification_state == "verified"
         assert identity.resource_url.endswith("/comic/19/batman-19")
     reader.issue_details.assert_not_awaited()
-    assert reader.catalog.await_args_list == [call(178012, 0), call(178012, 2)]
+    assert reader.catalog.await_args_list == [call(178012, 0), call(178012, 2)] * 2
+    assert reader.series.await_count == 2
 
 
-async def test_issue_refresh_enabled_for_verified_pair_and_uses_cache(
+async def test_issue_refresh_checks_upstream_even_with_a_cached_verified_pair(
     book, authenticated_client, sec_db
 ):
     reader, sid, iid = book
@@ -152,7 +153,7 @@ async def test_issue_refresh_enabled_for_verified_pair_and_uses_cache(
             "store_date",
             "page_count",
         }
-    reader.issue_details.assert_awaited_once()
+    assert reader.issue_details.await_count == 2
     reader.series.assert_not_awaited()
 
 

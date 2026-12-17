@@ -296,7 +296,12 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         ctx["obfuscated_key"] = obfuscate_api_key(active_key)
         from pullbox.core.metadata_proxy import locg_proxy
         from pullbox.providers.metadata.locg import CatalogPreviewError
+        from pullbox.services.metadata_cache_admin import report
         from pullbox.services.metadata_source_status import source_status
+
+        ctx["metadata_cache"] = await report(
+            session, locg=discovery is not None or get_settings().metadata_locg_experimental_enabled
+        )
 
         if discovery and discovery.store:
             from pullbox.services.locg_budget import ARTWORK_INTERVAL, HOURLY_LIMIT, MIN_INTERVAL

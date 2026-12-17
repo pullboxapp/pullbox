@@ -354,7 +354,7 @@ async def refresh_series_catalog_from_sources(
             async with asyncio.timeout_at(budget.when()):
                 if prepared is None:
                     supplemental, notice = await locg_catalog_refresh.read_catalog(locg, before)
-                if supplemental and locg:
+                if supplemental and locg and not notice:
                     supplemental, notice = await locg_catalog_refresh.read_profile(
                         locg, supplemental, snapshot
                     )

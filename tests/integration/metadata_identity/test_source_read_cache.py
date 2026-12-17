@@ -73,7 +73,9 @@ async def test_restart_reuses_snapshot_then_revalidates_outside_transactions(ide
     assert calls == [None]
     assert second.data.title == "Remote series"
     now += timedelta(minutes=6)
-    third = await read(MetadataReadCache(factory, now=lambda: now), load)
+    await read(MetadataReadCache(factory, now=lambda: now), load)
+    assert calls == [None]
+    third = await read(MetadataReadCache(factory, now=lambda: now), load, revalidate=True)
     assert third.status is SourceStatus.OK and third.data == second.data
     assert calls == [None, MODIFIED]
     async with factory() as session:
@@ -179,7 +181,9 @@ async def test_editor_peek_only_returns_an_existing_exact_series_response(identi
     assert await cache.peek_series(Source.GCD_API_V2, 1, "42") is None
     assert await cache.peek_series(Source.METRON_API, 2, "42") is None
     assert await cache.peek_series(Source.METRON_API, 1, "43") is None
-    now += timedelta(days=2)
+    now += timedelta(days=6)
+    assert await cache.peek_series(Source.METRON_API, 1, "42")
+    now += timedelta(days=1)
     assert await cache.peek_series(Source.METRON_API, 1, "42") is None
 
 
@@ -323,13 +327,34 @@ async def test_last_cancel_drains_request_and_does_not_store(identity_probe_db):
         await asyncio.gather(running, return_exceptions=True)
 
 
+async def test_hits_preserve_recent_responses_without_extending_freshness(
+    identity_probe_db, monkeypatch
+):
+    from pullbox.services import metadata_cache_policy as policy
+
+    _, factory, _ = identity_probe_db
+    monkeypatch.setattr(policy, "capacity", lambda: 2500)
+    start = now = datetime.now(UTC)
+    cache = MetadataReadCache(factory, now=lambda: now)
+
+    async def load(validator):
+        return response(title="X" * 640)
+
+    for revision in (1, 2, 1, 3):
+        await read(cache, load, revision=revision)
+        now += timedelta(seconds=1)
+    async with factory() as session:
+        kept = {e.request["revision"]: e.fetched_at for e in await session.scalars(select(Entry))}
+        assert kept == {1: start, 3: start + timedelta(seconds=3)}
+
+
 async def test_storage_limits_do_not_evict_legacy_cache_or_save_oversized_entries(
     identity_probe_db, monkeypatch
 ):
-    from pullbox.services import metadata_read_cache as cache_module
+    from pullbox.services import metadata_cache_policy as cache_module
 
     _, factory, _ = identity_probe_db
-    monkeypatch.setattr(cache_module, "_MAX_ENTRIES", 2)
+    monkeypatch.setattr(cache_module, "capacity", lambda: 2500)
     now = datetime.now(UTC)
     async with factory.begin() as session:
         session.add(
@@ -337,6 +362,7 @@ async def test_storage_limits_do_not_evict_legacy_cache_or_save_oversized_entrie
                 provider_name="comicvine",
                 cache_kind="get_series",
                 cache_key="legacy",
+                updated_at=now + timedelta(seconds=10),
                 request={},
                 payload={},
                 fetched_at=now,
@@ -346,7 +372,7 @@ async def test_storage_limits_do_not_evict_legacy_cache_or_save_oversized_entrie
     cache = MetadataReadCache(factory, now=lambda: now)
 
     async def load(validator):
-        return response()
+        return response(title="X" * 640)
 
     for revision in range(1, 5):
         await read(cache, load, revision=revision)

@@ -237,9 +237,11 @@ exact series result for title, start year and publisher. **It never requests
 individual LOCG issue details.** Refresh on a verified issue can use its
 summary, store date and catalog page count. Edition-specific choices stay
 in the editor. Both paths preserve protected blanks and higher-priority
-values, use the ordinary file synchronization checks, and prefer fresh
-cached results. A reference-only comparison from an earlier failure is not
-evidence for a refresh.
+values and use the ordinary file synchronization checks. Fetch provider
+values prefers fresh cached results. Refresh metadata rechecks eligible
+sources upstream. During an LOCG access hold a complete unexpired catalog
+can still be used with a notice, without contacting LOCG. A reference-only
+comparison from an earlier failure is not evidence for a refresh.
 
 **Enrich library metadata** keeps the default local catalogs offline and
 unchanged. With experimental LOCG enabled, **Local catalogs + cached API

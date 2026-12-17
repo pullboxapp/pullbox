@@ -15,11 +15,13 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.issue_numbers import issue_number_lookup_value, normalize_issue_number_queries
 from pullbox.core.name_matcher import NameMatcher
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.providers.base import IssueMetadata, IssueSummary, SeriesMetadata, SeriesSearchResult
 from pullbox.providers.story_arcs import StoryArcSearchResult
+from pullbox.services import metadata_cache_policy as policy
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -73,7 +75,7 @@ class PersistentComicVineCacheProvider:
         provider: Any,
         session_factory: async_sessionmaker[AsyncSession],
         *,
-        stale_after: timedelta = DEFAULT_COMICVINE_CACHE_TTL,
+        stale_after: timedelta | None = None,
         now_func: Callable[[], datetime] | None = None,
     ) -> None:
         self._provider = provider
@@ -348,6 +350,7 @@ class PersistentComicVineCacheProvider:
                     for key, payload in rows:
                         found[keys[key]] = _issue_metadata_from_payload(payload)
                         self._stats.hits["get_issue"] += 1
+                        metrics.hits["comicvine_api"] += 1
             except SQLAlchemyError:
                 # Cache availability must not turn a local-only scan into a provider fetch.
                 return {}
@@ -654,6 +657,8 @@ class PersistentComicVineCacheProvider:
                 )
                 if row is None or row.expires_at <= now:
                     return None
+                policy.touch(session, row, now)
+                metrics.hits["comicvine_api"] += 1
                 return dict(row.payload or {})
         except SQLAlchemyError as exc:
             logger.debug(
@@ -673,7 +678,10 @@ class PersistentComicVineCacheProvider:
         ttl: timedelta | None = None,
     ) -> None:
         now = self._now()
-        expires_at = now + (ttl or self._stale_after)
+        empty = cache_kind.startswith("search_") and not payload.get("items")
+        expires_at = now + (ttl or self._stale_after or policy.lifetime(cache_kind, empty=empty))
+        if "query" in request:
+            request = {k: v for k, v in request.items() if k != "query"}
         async with self._session_factory() as session:
             try:
                 await self._upsert_payload(
@@ -747,12 +755,14 @@ class PersistentComicVineCacheProvider:
                     expires_at=expires_at,
                 )
             )
-            return
-
-        row.request = request
-        row.payload = payload
-        row.fetched_at = fetched_at
-        row.expires_at = expires_at
+        else:
+            row.request = request
+            row.payload = payload
+            row.fetched_at = fetched_at
+            row.expires_at = expires_at
+            row.updated_at = fetched_at
+        await session.flush()
+        await policy.trim(session, fetched_at, len(json.dumps(request)) + len(json.dumps(payload)))
 
     def _now(self) -> datetime:
         now = self._now_func()

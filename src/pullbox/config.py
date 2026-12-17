@@ -114,6 +114,7 @@ class PullboxSettings(BaseSettings):
     comicvine_api_key: str = ""
     metadata_gcd_api_v2_enabled: bool = Field(default_factory=_stable_v2_default)
     metadata_locg_experimental_enabled: bool = False
+    metadata_cache_max_mb: int = Field(default=256, ge=1, le=16384)
     locg_browser_impersonation_enabled: bool = False
     metadata_whats_new_actions_enabled: bool = Field(default_factory=_stable_v2_default)
     # Keep paired archive publication opt-in until its import workflow is qualified.

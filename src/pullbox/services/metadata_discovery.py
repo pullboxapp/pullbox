@@ -29,6 +29,7 @@ from pullbox.schemas.metadata_sources import (
     StoryArcSourceOutcome,
 )
 from pullbox.services.metadata_account_admission import AccountAttempt, account_request
+from pullbox.services.metadata_read_cache import search_key
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -213,6 +214,89 @@ class MetadataSourceRegistry:
             return SourcePage([]), SourceOutcome(source=source, status=unavailable)
         if asyncio.get_running_loop().time() >= deadline:
             return SourcePage([]), SourceOutcome(source=source, status=SourceStatus.TIMEOUT)
+        runtime = self.runtime[source]
+        if (
+            query
+            and self.read_cache
+            and runtime.credential
+            and runtime.policy.revision > 0
+            and source
+            in (MetadataSource.COMICVINE_API, MetadataSource.GCD_API_V2, MetadataSource.METRON_API)
+        ):
+            # Only Comic Vine uses different endpoints for quick and full searches.
+            key = search_key(
+                query.query,
+                query.year,
+                query.limit_per_source,
+                query.search_mode if source is MetadataSource.COMICVINE_API else None,
+            )
+            offset = query.offsets.get(source, 0)
+
+            async def load(_validator: str | None) -> MetadataFetch[SeriesDiscoveryRead]:
+                page, outcome = await self._request_page(source, query, semaphore, deadline, handle)
+                status = SourceStatus.OK if outcome.status is SourceStatus.EMPTY else outcome.status
+                return MetadataFetch(
+                    status=status, data=SeriesDiscoveryRead(results=page.results, sources=[outcome])
+                )
+
+            def validate(result: SeriesDiscoveryRead) -> None:
+                if (
+                    len(result.sources) != 1
+                    or result.sources[0].source != source
+                    or result.sources[0].status
+                    != (SourceStatus.OK if result.results else SourceStatus.EMPTY)
+                    or len(result.results) > query.limit_per_source
+                    or any(
+                        row.source != source or row.identity_namespace != source.identity_namespace
+                        for row in result.results
+                    )
+                ):
+                    raise ValueError("Invalid search snapshot")
+
+            try:
+                async with asyncio.timeout_at(deadline):
+                    result = await self.read_cache.get(
+                        source,
+                        runtime.policy.revision,
+                        SourceCapability.SERIES_SEARCH,
+                        key,
+                        offset,
+                        MetadataFetch[SeriesDiscoveryRead],
+                        load,
+                        validate,
+                        conditional=False,
+                        revalidate=self.revalidate_reads,
+                    )
+            except TimeoutError:
+                return SourcePage([]), SourceOutcome(source=source, status=SourceStatus.TIMEOUT)
+            if result.data is None:
+                return SourcePage([]), SourceOutcome(
+                    source=source,
+                    status=result.status,
+                    retry_after_seconds=result.retry_after_seconds,
+                )
+            outcome = result.data.sources[0]
+            return SourcePage(
+                result.data.results,
+                outcome.total,
+                outcome.next_offset,
+                outcome.rejected_results,
+                outcome.truncated,
+            ), outcome
+        return await self._request_page(
+            source, query, semaphore, deadline, handle, retry_authentication=retry_authentication
+        )
+
+    async def _request_page(
+        self,
+        source: MetadataSource,
+        query: SeriesDiscoveryQuery | None,
+        semaphore: asyncio.Semaphore,
+        deadline: float,
+        handle: _SourceHandle | None,
+        *,
+        retry_authentication: bool = False,
+    ) -> tuple[SourcePage, SourceOutcome]:
         try:
             async with account_request(
                 self.runtime[source],

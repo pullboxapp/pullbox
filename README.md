@@ -329,6 +329,25 @@ temporary errors. After an artwork access denial, verify that access is
 restored, then choose **Resume artwork**. Changing the proxy does not reset
 the request limit or clear an access hold.
 
+### Metadata cache
+
+**Fetch provider values** uses fresh, matching details first. **Refresh
+metadata** asks eligible providers for updates, subject to their current
+limits and access pauses. Neither action resets a provider's quota.
+Comic Vine, Metron, GCD API and experimental LOCG share a persistent
+response budget. Local databases stay offline. Searches and issue lists
+last 24 hours, empty searches 15 minutes, series and Story Arc profiles
+7 days and issue details 30 days. LOCG series profiles come from search
+results, so they use the 24-hour window.
+
+**Settings > Metadata** shows cache storage, hits and outgoing metadata
+requests. Activity counters restart with the server. **Utilities > Manage
+metadata cache** can clear expired responses or one provider's cache.
+This leaves saved comparisons, library data, provider links, covers and
+access holds alone. The default response budget is 256 MiB; set
+`PULLBOX_METADATA_CACHE_MAX_MB` to change it. Expired and least recently
+used responses are removed as new entries are saved.
+
 ### Try v2 metadata without rewriting comics
 
 On a v2 build, open **Settings > Metadata**. Enable Metron with your token, or

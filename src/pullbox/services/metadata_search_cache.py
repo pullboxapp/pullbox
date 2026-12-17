@@ -9,6 +9,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
+from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.schemas.metadata_sources import (
     SeriesDiscoveryQuery,
@@ -102,6 +103,11 @@ class MetadataSearchCache:
     def _discard(self, key: str) -> None:
         self._bytes -= len(self._entries.pop(key).payload)
 
+    def invalidate(self, provider: str) -> None:
+        for key, entry in list(self._entries.items()):
+            if provider.encode() in entry.payload:
+                self._discard(key)
+
     async def _load(
         self,
         key: str,
@@ -189,6 +195,13 @@ class MetadataSearchCache:
         if cached is not None:
             self._entries.move_to_end(key)
             snapshot = model.model_validate_json(cached.payload)
+            for source in snapshot.sources:
+                if source.status in {SourceStatus.OK, SourceStatus.EMPTY} and source.source in {
+                    MetadataSource.COMICVINE_API,
+                    MetadataSource.METRON_API,
+                    MetadataSource.GCD_API_V2,
+                }:
+                    metrics.hits[source.source.value] += 1
             if cached.gcd_retry_at is not None:
                 for source in snapshot.sources:
                     if source.source is MetadataSource.GCD_API_V2 and source.retry_after_seconds:

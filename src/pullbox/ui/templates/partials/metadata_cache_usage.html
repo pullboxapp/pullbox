@@ -1,0 +1,64 @@
+{% set manage = managing|default(false) %}
+{% set url = "/utilities/metadata-cache" %}
+<div class="space-y-4 text-sm text-pb-text-sec" data-testid="metadata-cache" {% if manage %}x-data="{ target: '', provider: '' }"{% endif %}>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <p class="font-medium text-pb-text">{{ metadata_cache.size|filesizeformat(true) }} of {{ metadata_cache.budget|filesizeformat(true) }} used</p>
+      <p>{{ metadata_cache.expired }} expired {{ "response" if metadata_cache.expired == 1 else "responses" }}</p>
+    </div>
+    {% if manage %}
+      <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button">
+        <input type="hidden" name="target" value="expired">
+        <button class="btn-ghost" type="submit" {% if not metadata_cache.expired %}disabled{% endif %}>Clear expired</button>
+      </form>
+    {% else %}
+      <a class="btn-ghost" href="{{ url }}">Manage metadata cache</a>
+    {% endif %}
+  </div>
+  <div class="overflow-x-auto" role="region" aria-label="Provider cache usage" tabindex="0">
+    <table class="w-full whitespace-nowrap text-right text-sm">
+      <thead class="border-b border-pb-border text-pb-text">
+        <tr>
+          <th scope="col" class="py-2 pr-3 text-left font-medium">Provider</th>
+          {% for label in ["Requests", "Cache hits", "Reuse", "Entries", "Expired", "Storage"] %}
+            <th scope="col" class="px-3 py-2 font-medium">{{ label }}</th>
+          {% endfor %}
+          {% if manage %}<th scope="col"><span class="sr-only">Actions</span></th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in metadata_cache.rows %}
+          <tr class="border-b border-pb-border">
+            <th scope="row" class="py-3 pr-3 text-left font-medium text-pb-text">{{ row.label }}</th>
+            {% for value in [row.requests, row.hits, row.reuse, row.count, row.expired, row.size|filesizeformat(true)] %}
+              <td class="px-3 py-2 tabular-nums">{{ value }}</td>
+            {% endfor %}
+            {% if manage %}
+              <td class="py-2 pl-3">
+                <button type="button" class="btn-ghost btn-sm" aria-label="Clear cache for {{ row.label }}"
+                        @click="target = '{{ row.key }}'; provider = '{{ row.label }}'; $nextTick(() => $refs.cancel.focus())"
+                        {% if not row.count %}disabled{% endif %}>Clear cache</button>
+              </td>
+            {% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if manage %}
+    <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-disabled-elt="find button" x-show="target" x-cloak
+          class="space-y-3 rounded-lg border border-pb-warning p-4">
+      <input type="hidden" name="target" :value="target">
+      <p role="alert" class="font-medium text-pb-text">Clear all cached responses for <span x-text="provider"></span>?</p>
+      <p>Future lookups may need new requests. Saved comparisons, access pauses and quotas stay unchanged.</p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" class="btn-ghost" x-ref="cancel" @click="target = ''">Cancel</button>
+        <button type="submit" class="btn-primary" :disabled="!target">Confirm clear</button>
+      </div>
+    </form>
+  {% endif %}
+  <p>Activity since this server process started. Reuse is cache hits divided by hits plus outgoing metadata requests. Local databases and cover downloads are separate.</p>
+  {% if manage %}
+    <p>Searches and catalogs last 24 hours, series and Story Arc details 7 days, and issue details 30 days. Empty searches last 15 minutes. LOCG series results use the search window. Address evidence can be kept longer.</p>
+  {% endif %}
+</div>

@@ -21,7 +21,7 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
-from pullbox.services import enrichment_jobs
+from pullbox.services import enrichment_jobs, metadata_cache_admin
 from pullbox.services.library_artwork import CoverQueue
 from pullbox.services.metadata_enrichment import (
     FIELD_GROUPS,
@@ -37,7 +37,7 @@ from pullbox.utilities.models import JobState, JobType, UtilityJob
 page_router = APIRouter()
 htmx_router = APIRouter()
 
-_UTILITY_TOOL_COUNT = 8
+_UTILITY_TOOL_COUNT = 9
 _UTILITY_HISTORY_PER_PAGE = 25
 _UTILITY_HISTORY_TERMINAL_STATES = (
     JobState.COMPLETED,
@@ -931,6 +931,56 @@ async def utilities_enrichment(
 
 
 _ARTWORK = "/utilities/rebuild-cover-cache"
+
+
+_CACHE_URL = "/utilities/metadata-cache"
+
+
+@page_router.get(_CACHE_URL, response_class=HTMLResponse, include_in_schema=False)
+async def manage_metadata_cache(
+    request: Request, user: InteractiveOperatorUser, session: DbSession, cleared: str = ""
+) -> Response:
+    report = await metadata_cache_admin.report(
+        session, locg=get_settings().metadata_locg_experimental_enabled
+    )
+    notice = ""
+    if cleared == "expired":
+        notice = "Expired metadata responses cleared."
+    elif cleared in metadata_cache_admin.PROVIDERS:
+        notice = f"{metadata_cache_admin.PROVIDERS[cleared][0]} metadata cache cleared."
+    return _templates().TemplateResponse(
+        request,
+        "pages/metadata_cache.html",
+        _ctx(request, user, metadata_cache=report, notice=notice),
+    )
+
+
+@page_router.post(_CACHE_URL, include_in_schema=False)
+async def clear_metadata_cache(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    target: Annotated[str, Form(max_length=24)],
+) -> Response:
+    if target != "expired" and target not in metadata_cache_admin.PROVIDERS:
+        raise HTTPException(422, "Choose a metadata provider or expired responses.")
+    await metadata_cache_admin.clear(session, target)
+    if target == "locg":
+        from pullbox.api.v1.locg_links import get_discovery
+
+        if reader := get_discovery(request):
+            reader.clear_responses()
+    elif target != "expired":
+        if target == "comicvine":
+            from pullbox.providers.metadata.comicvine import clear_search_responses
+
+            clear_search_responses()
+        if cache := getattr(request.app.state, "metadata_search_cache", None):
+            cache.invalidate(metadata_cache_admin.PROVIDERS[target][1][0])
+    url = f"{_CACHE_URL}?cleared={target}"
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": url})
+    return RedirectResponse(url, status_code=303)
 
 
 def _cover_queue(request: Request) -> CoverQueue:

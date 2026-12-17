@@ -614,6 +614,41 @@ async def test_issue_comparison_survives_cache_loss_but_not_link_revision(
     assert calls == ["123", "123"]
 
 
+async def test_issue_fetch_reuses_only_identical_linked_details(
+    authenticated_client, issue_target, monkeypatch
+):
+    from datetime import UTC, datetime
+
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+
+    client = authenticated_client
+    await link(client, issue_target)
+    url = f"/api/v1/issues/{issue_target}/metadata-editor/sources"
+    checked = datetime.now(UTC)
+    warm = issue_row(title="Cached issue")
+    calls = []
+
+    async def cached(self, source, revision, external_id):
+        return checked, warm
+
+    async def live(self, source, external_id):
+        calls.append(external_id)
+        return MetadataFetch(status=SourceStatus.OK, data=issue_row(title="Live issue"))
+
+    monkeypatch.setattr(MetadataReadCache, "peek_issue", cached)
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", live)
+    for _ in range(2):
+        result = await client.post(url, json={}, headers=csrf(client))
+        row = result.json()["sources"][0]
+        assert row["values"]["title"] == "Cached issue"
+        assert datetime.fromisoformat(row["checked_at"]) == checked
+    assert not calls
+    warm = issue_row(title="Different parent", series_external_id="888")
+    result = await client.post(url, json={}, headers=csrf(client))
+    assert result.json()["sources"][0]["values"]["title"] == "Live issue"
+    assert calls == ["123"]
+
+
 async def test_issue_comparison_requires_exact_parent_and_number_and_explicit_api_fetch(
     authenticated_client, issue_target, monkeypatch
 ):

@@ -21,6 +21,7 @@ from pullbox.services.metadata_discovery import (
     MetadataSourceRegistry,
     describe_source_policies,
 )
+from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_search_cache import MetadataSearchBusyError, discovery_cache_key
 from pullbox.services.metadata_sources import load_source_runtime
 from pullbox.services.provider_artwork import allowed_artwork_url
@@ -53,7 +54,9 @@ async def arc_search_context(
     await session.rollback()
     if len(query) >= 2 and selected:
         search = StoryArcDiscoveryQuery(query=query, sources=selected)
-        registry = MetadataSourceRegistry(runtime, gcd_api_enabled=flag)
+        registry = MetadataSourceRegistry(
+            runtime, gcd_api_enabled=flag, read_cache=source_read_cache(session)
+        )
         gcd_runtime = next(
             (
                 item

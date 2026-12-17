@@ -80,6 +80,7 @@ async def test_refresh_from_cached_pages_during_hold(identity_probe_db, taken):
         else:
             result = await run
             assert len(result.created_issue_ids) == 2
+            assert any("cached LOCG catalog" in message for message in result.notices)
         await db.commit()
     async with factory() as db:
         state = await read_series_refresh_state(db, sid)

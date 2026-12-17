@@ -43,6 +43,7 @@ from pullbox.services.cover_url_service import build_series_cover_url
 from pullbox.services.library_root_management import available_add_series_roots
 from pullbox.services.locg_series_add import add_locg_series, plan_locg_add
 from pullbox.services.metadata_discovery import describe_source_policies
+from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_search_cache import MetadataSearchBusyError, MetadataSearchCache
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
 from pullbox.services.reading_query_service import load_series_reading_aggregates
@@ -780,6 +781,7 @@ async def load_add_series_search_context(
                 runtime,
                 cache or MetadataSearchCache(),
                 gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+                read_cache=source_read_cache(session),
             )
         )
         base_context["search_performed"] = True

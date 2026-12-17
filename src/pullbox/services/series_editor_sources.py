@@ -152,6 +152,7 @@ async def compare_series_sources(
     await session.rollback()
     rows = []
     requests = []
+    comparisons = []
     can_fetch = False
     for item in sorted(runtime, key=lambda r: r.policy.priority):
         source = item.policy.source
@@ -171,6 +172,7 @@ async def compare_series_sources(
                 row.values, row.checked_at = saved, old[2]
                 if not access:
                     row.status = SourceStatus.OK
+        cached_match = False
         # The transport cache is not bound to a link revision. It cannot
         # restore a rejected observation, even for the same external ID.
         if (
@@ -182,15 +184,20 @@ async def compare_series_sources(
             cached = await reader.read_cache.peek_series(source, item.policy.revision, external_id)
             if (
                 cached
-                and (row.checked_at is None or cached[0] > row.checked_at)
+                and (row.checked_at is None or cached[0] >= row.checked_at)
                 and _matches(cached[1], source, external_id, links)
             ):
+                cached_match = True
+                if remote and (old is None or old[2] < cached[0]):
+                    comparisons.append((row, pk, external_id, cached[1], cached[0]))
                 row.checked_at, row.values, row.status = (
                     cached[0],
                     _values(cached[1]),
                     SourceStatus.OK,
                 )
-        if access is None and (remote or source in LOCAL):
+        if remote and cached_match:
+            row.notice = "Using cached series details."
+        elif access is None and (remote or source in LOCAL):
             requests.append((row, pk, external_id))
         elif access:
             row.notice = source_access_detail(SourceOutcome(source=source, status=access))
@@ -224,14 +231,7 @@ async def compare_series_sources(
             else:
                 row.values, row.checked_at = _values(profile), started
                 if remote:
-                    evidence = _SeriesComparison(
-                        series_id=series_id,
-                        source=row.source,
-                        revision=links[row.source.identity_namespace][2],
-                        cross_identities=profile.cross_identities,
-                        values=row.values,
-                    ).model_dump(mode="json")
-                    await store_series(session, pk, external_id, evidence, started)
+                    comparisons.append((row, pk, external_id, profile, started))
         if row.status is not SourceStatus.OK:
             row.notice = (
                 source_access_detail(
@@ -243,6 +243,15 @@ async def compare_series_sources(
                 )
                 or "No values returned for this series."
             )
+    for row, pk, external_id, detail, checked in comparisons:
+        evidence = _SeriesComparison(
+            series_id=series_id,
+            source=row.source,
+            revision=links[row.source.identity_namespace][2],
+            cross_identities=detail.cross_identities,
+            values=row.values,
+        ).model_dump(mode="json")
+        await store_series(session, pk, external_id, evidence, checked)
     series_links = tuple((ns, key, rev) for ns, (_, key, rev) in links.items())
     for row in rows:
         sign_comparison(

@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import Text, cast, delete, select
+from sqlalchemy import Text, cast, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -27,6 +27,7 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
     SeriesPage,
 )
+from pullbox.services import metadata_cache_policy as policy
 from pullbox.services.locg_budget import LocgLedger
 from pullbox.services.whats_new_cache_service import DEFAULT_STALE_AFTER
 
@@ -34,7 +35,7 @@ logger = structlog.get_logger(__name__)
 _PAGE = "locg-catalog-v1"
 _SEARCH = "locg-search-v1"
 _DETAIL = "locg-detail-v1"
-DETAIL_TTL = timedelta(days=30)
+DETAIL_TTL = policy.DETAIL
 
 
 def _matches(hit: Publication, number: str, external_id: str) -> bool:
@@ -112,8 +113,15 @@ class LocgStore(LocgLedger):
         try:
             async with self.factory.begin() as db:
                 insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-                expires = stamp + (CATALOG_TTL if kind == _SEARCH else timedelta(days=90))
-                fields = dict(payload=payload, fetched_at=stamp, expires_at=expires)
+                # Catalogs and details retain address evidence longer than descriptive values.
+                ttl = (
+                    policy.lifetime("series_search", empty=not payload.get("items"))
+                    if kind == _SEARCH
+                    else timedelta(days=90)
+                )
+                fields = dict(
+                    payload=payload, fetched_at=stamp, expires_at=stamp + ttl, updated_at=stamp
+                )
                 stmt = insert(Entry).values(
                     provider_name="locg", cache_kind=kind, cache_key=key, request={}, **fields
                 )
@@ -124,13 +132,7 @@ class LocgStore(LocgLedger):
                         where=Entry.fetched_at <= stamp,
                     )
                 )
-                oldest = (
-                    select(Entry.id)
-                    .where(Entry.provider_name == "locg", Entry.cache_kind == kind)
-                    .order_by(Entry.fetched_at.desc(), Entry.id.desc())
-                    .offset({_PAGE: 512, _DETAIL: 2048, _SEARCH: 96}[kind])
-                )
-                await db.execute(delete(Entry).where(Entry.id.in_(oldest)))
+                await policy.trim(db, stamp, len(json.dumps(payload)) + 2)
         except SQLAlchemyError:
             logger.warning("locg_cache_store_failed", kind=kind)
 
@@ -157,6 +159,7 @@ class LocgStore(LocgLedger):
                 if not 0 < left <= CATALOG_TTL.total_seconds():
                     return None
                 result = model.model_validate_json(json.dumps(row.payload))
+                policy.touch(db, row, self.now())
             if count_hit:
                 await self.hit()
             return result, left
@@ -186,14 +189,43 @@ class LocgStore(LocgLedger):
             row.update(cover_id=item.cover_id, slug=item.slug)
         await self._save(_SEARCH, f"editions:{page.series_id}", data, self.now())
 
-    async def save_page(self, page: CatalogPage, generation: str) -> None:
+    async def pending_refresh(self, parent: int) -> str | None:
+        """Only resume an unfinished manual refresh; never splice in a search catalog."""
+        try:
+            async with self.factory() as db:
+                rows = await db.execute(
+                    select(
+                        Entry.payload["generation"].as_string(),
+                        Entry.payload["page"]["more"].as_boolean(),
+                        Entry.cache_key,
+                    ).where(
+                        Entry.provider_name == "locg",
+                        Entry.cache_kind == _PAGE,
+                        Entry.cache_key.startswith(f"{parent}:"),
+                        Entry.payload["refresh"].as_boolean().is_(True),
+                        Entry.fetched_at > self.now() - CATALOG_TTL,
+                    )
+                )
+                pages = rows.all()
+                first = next((g for g, _, key in pages if key == f"{parent}:0"), None)
+                if first and all(more for g, more, _ in pages if g == first):
+                    return str(first)
+        except SQLAlchemyError:
+            raise CatalogPreviewError(
+                "Could not verify the saved LOCG refresh. Try again."
+            ) from None
+        return None
+
+    async def save_page(
+        self, page: CatalogPage, generation: str, *, refreshing: bool = False
+    ) -> None:
         data = page.model_dump(mode="json")
         for row, item in zip(data["items"], page.items, strict=True):
             row.update(slug=item.slug, cover_id=item.cover_id)
         await self._save(
             _PAGE,
             f"{page.series_id}:{page.offset}",
-            {"page": data, "generation": generation},
+            {"page": data, "generation": generation, "refresh": refreshing},
             self.now(),
         )
 
@@ -210,6 +242,8 @@ class LocgStore(LocgLedger):
                         Entry.fetched_at > self.now() - CATALOG_TTL,
                     )
                 )
+                if row:
+                    policy.touch(db, row, self.now())
             if not row:
                 return None
             left = (row.fetched_at + CATALOG_TTL - self.now()).total_seconds()
@@ -359,6 +393,7 @@ class LocgStore(LocgLedger):
                     )
                 )
                 if row:
+                    policy.touch(db, row, self.now())
                     return _validated_detail(row, parent, number, external_id, binding)
         except SQLAlchemyError:
             logger.warning("locg_cached_detail_unavailable")
