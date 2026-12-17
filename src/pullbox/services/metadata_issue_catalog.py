@@ -225,6 +225,9 @@ async def apply_issue_batch(
             ],
             require_current_ownership=True,
         )
+        from pullbox.services.issue_reference_pages import remember_metron_pages
+
+        await remember_metron_pages(session, ((issue.id, row) for issue, _, row, _ in pending))
         for issue, old, metadata, snapshot in pending:
             if old is None:
                 created.append(issue.id)

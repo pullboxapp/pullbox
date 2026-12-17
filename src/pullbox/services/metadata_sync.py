@@ -217,6 +217,8 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if change.field in prepared.verified_reference_fields:
+        return True
     if "issue.credits" in prepared.comicinfo_corrections and xml_changes_match(
         {"credits"}, [change]
     ):
@@ -510,15 +512,25 @@ async def queue_issue_refresh(
         return "review"
     if opened.preview.unchanged and opened.preview.ready and not opened.preview.conflicts:
         return "current"
-    if not fields:
-        return "review"
-    review = RefreshedIssueReview(
-        library_revision=revision,
-        edits={},
-        file_revision=opened.preview.editor_file_revision,
-        refreshed_fields=tuple(sorted(fields)),
-    )
-    plan = (await prepare_file_metadata(session, issue_id, editor=review)).preview
+    review: ManagedIssueReview
+    if fields:
+        review = RefreshedIssueReview(
+            library_revision=revision,
+            edits={},
+            file_revision=opened.preview.editor_file_revision,
+            refreshed_fields=tuple(sorted(fields)),
+        )
+    else:
+        if not opened.verified_reference_fields:
+            return "review"
+        review = ManagedIssueReview(
+            library_revision=revision,
+            file_revision=opened.preview.editor_file_revision,
+            edits={},
+            sync_file=True,
+        )
+    prepared = await prepare_file_metadata(session, issue_id, editor=review)
+    plan = prepared.preview
     if (
         not plan.ready
         or plan.conflicts
@@ -526,7 +538,9 @@ async def queue_issue_refresh(
         or plan.converts_to_cbz
         or not plan.changes
         or len(plan.changes) >= 200
-        or not xml_changes_match(fields, plan.changes)
+        or not xml_changes_match(
+            fields, [c for c in plan.changes if c.field not in prepared.verified_reference_fields]
+        )
     ):
         return "review"
     await ensure_no_active_import_file_mutation(session)

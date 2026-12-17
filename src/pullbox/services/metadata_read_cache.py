@@ -89,6 +89,47 @@ class _Coordinator:
 _coordinators: weakref.WeakKeyDictionary[AsyncEngine, _Coordinator] = weakref.WeakKeyDictionary()
 
 
+async def cached_metron_issue_pages(
+    session: AsyncSession, revision: int, series_id: str, identifiers: set[str]
+) -> dict[str, str]:
+    """Read previously verified detail slugs in batches, without a request per issue."""
+    source = MetadataSource.METRON_API
+    addresses = {
+        _address(source, revision, SourceCapability.ISSUE_DETAILS, identifier, 1)[0]: identifier
+        for identifier in identifiers
+    }
+    keys = list(addresses)
+    pages: dict[str, str] = {}
+    now = datetime.now(UTC)
+    for start in range(0, len(keys), 400):
+        rows = await session.execute(
+            select(Entry.cache_key, Entry.payload).where(
+                Entry.provider_name == source.value,
+                Entry.cache_kind == _KIND,
+                Entry.cache_key.in_(keys[start : start + 400]),
+                Entry.fetched_at <= now,
+                Entry.expires_at > now,
+            )
+        )
+        for key, payload in rows:
+            try:
+                result = MetadataFetch[ProviderIssueRead].model_validate(payload)
+            except ValueError:
+                continue
+            row = result.data
+            if (
+                result.status is SourceStatus.OK
+                and row
+                and row.resource_url
+                and row.external_id == addresses[key]
+                and row.source == source
+                and row.identity_namespace == source.identity_namespace
+                and row.series_external_id == series_id
+            ):
+                pages[row.external_id] = row.resource_url
+    return pages
+
+
 def source_read_cache(session: AsyncSession) -> MetadataReadCache | None:
     """Use the caller's database without borrowing its transaction."""
     if not isinstance(session.bind, AsyncEngine):

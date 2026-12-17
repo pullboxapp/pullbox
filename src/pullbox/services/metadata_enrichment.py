@@ -1056,10 +1056,13 @@ async def fill_linked_metadata(
     matches: dict[int, ProviderIssueRead],
 ) -> int:
     """Use only confirmed records in the caller's locked transaction; never fetch more."""
+    from pullbox.services.issue_reference_pages import remember_metron_pages
+
     series = await session.get(Series, series_id, populate_existing=True)
     if series is None:
         return 0
     filled = 0
+    await remember_metron_pages(session, matches.items())
     # Leave one slot for the parent in the first 200-entity baseline write.
     batches = batched(matches, 199) if matches else [()]
     for index, ids in enumerate(batches):

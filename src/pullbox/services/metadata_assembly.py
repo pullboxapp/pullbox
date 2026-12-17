@@ -315,6 +315,14 @@ def assemble_metadata(
             assembled.append(chosen)
     return MetadataSnapshot(
         entity_kind=kind,
+        primary_provider=previous.primary_provider
+        if previous
+        and any(
+            i.namespace == previous.primary_provider and i in previous.identities
+            for i in identities
+        )
+        else None,
+        reference_pages=previous.reference_pages if previous else (),
         identities=tuple(
             sorted(set(identities), key=lambda item: (item.namespace, item.external_id))
         ),

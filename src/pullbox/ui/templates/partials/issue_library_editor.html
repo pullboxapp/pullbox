@@ -93,7 +93,7 @@
         {% endif %}
         <div x-show="!comparingCopies()" class="space-y-4">
         {{ provider_comparison(issue=true) }}
-        {% call(place) editor_fields("issue", "fields().filter(f => !f.appearance && !f.additional && !f.xmlRating)") %}
+        {% call(place) editor_fields("issue", "fields().filter(f => !f.appearance && !f.additional && !f.xmlRating && f.row !== 'link')") %}
           {% if place == "extras" %}
           <template x-if="field.key === 'prices' && drafts.prices.pricePrompt">
             <div id="locg-price-options" tabindex="-1" role="group" aria-labelledby="locg-price-label"
@@ -169,6 +169,9 @@
         <section aria-labelledby="issue-appearances-heading" class="space-y-3">
           <h3 id="issue-appearances-heading" class="{{ label_type }}">Appearances</h3>
           {{ issue_field_group("fields().filter(f => f.appearance)") }}
+        </section>
+        <section aria-label="Reference links" class="space-y-3">
+          {{ issue_field_group("fields().filter(f => f.row === 'link')") }}
         </section>
         </div>
         <template x-if="original && !comparingCopies()">

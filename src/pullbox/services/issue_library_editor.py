@@ -27,6 +27,7 @@ from pullbox.services.issue_metadata_editor import (
     issue_library_revision,
     structured_rows,
 )
+from pullbox.services.issue_reference_pages import with_reference_pages
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
@@ -69,7 +70,7 @@ def _snapshot(state: SeriesRefreshState) -> MetadataSnapshot:
 
 def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
     member = state.issues[0]
-    snapshot = _snapshot(state)
+    snapshot = with_reference_pages(member, _snapshot(state))
     sources = saved_field_sources(member)
     locked = [
         o.field for o in snapshot.origins if o.user_override and o.field in ISSUE_EDITOR_FIELDS
@@ -81,6 +82,8 @@ def library_read(state: SeriesRefreshState) -> IssueLibraryRead:
     rating = member.values.content_rating
     score = accepted_rating(member.baseline)
     return IssueLibraryRead(
+        provider_links=snapshot.reference_pages,
+        primary_provider=snapshot.primary_provider,
         community_rating_count=score.votes if score else None,
         age_classification=rating.normalized if rating else None,
         confirmed_classification=rating.classification if rating else None,
@@ -145,6 +148,9 @@ async def save_issue_library(
                 ),
             }
         )
+        if links := review.edits.get("web_links"):
+            preferred = with_reference_pages(member, updated, links.primary_provider)
+            updated = updated.model_copy(update={"primary_provider": preferred.primary_provider})
         issue = await session.get(Issue, issue_id)
         assert issue is not None
         apply_issue_metadata_values(issue, updated.values)

@@ -6,8 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 
 from pullbox.core.comicinfo_text import FLAG_CHOICES
 from pullbox.core.issue_summary import SummaryType
+from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, IssueArcList
-from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks
+from pullbox.schemas.metadata_issue_links import IssueWebLink, IssueWebLinks, ProviderIssueLink
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, IssuePriceList
 from pullbox.schemas.metadata_issue_universes import (
     UNIVERSE_LIST,
@@ -238,6 +239,8 @@ ISSUE_EDITOR_FIELDS = (
 
 
 class IssueLibraryRead(BaseModel):
+    provider_links: tuple[ProviderIssueLink, ...] = ()
+    primary_provider: IdentityNamespace | None = None
     community_rating_count: RatingCount | None = Field(default=None, exclude_if=lambda v: v is None)
     structured: dict[str, StructuredRows] = Field(default_factory=dict)
     revision: str
@@ -260,6 +263,10 @@ class IssueLibraryRead(BaseModel):
 
 class IssueMetadataEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    primary_provider: IdentityNamespace | Literal["auto"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     # Omission preserves both the legacy protection policy and saved review hashes.
     protect: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -332,6 +339,8 @@ class IssueMetadataEditorReview(BaseModel):
         if self.confirmed_rating and "content_rating" not in self.edits:
             raise ValueError("Confirm the mapping only with a content rating edit.")
         for field, edit in self.edits.items():
+            if edit.primary_provider is not None and (field != "web_links" or edit.protect is None):
+                raise ValueError("Choose a verified provider only for issue references.")
             if field in ("content_rating", *LIBRARY_ONLY_FIELDS) and edit.protect is None:
                 raise ValueError("A library revision and protection choice are required.")
             if edit.classification is not None and (
@@ -383,7 +392,13 @@ class IssueMetadataEditorReview(BaseModel):
         fields = frozenset(
             field
             for field in EDITOR_XML_FIELDS
-            if field in self.edits and self.edits[field].source != "reset"
+            if field in self.edits
+            and self.edits[field].source != "reset"
+            and not (
+                field == "web_links"
+                and self.edits[field].primary_provider is not None
+                and self.edits[field].source == "library"
+            )
         )
         # Credits use the ordinary issue conflict row, not a separate XML conflict.
         if (edit := self.edits.get("credits")) is not None and edit.source != "reset":

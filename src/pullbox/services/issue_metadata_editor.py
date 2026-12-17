@@ -138,8 +138,8 @@ EDITABLE_FIELDS = {
 
 FIELD_HELP = {
     "store_date": "Written to MetronInfo.xml only. The cover date is unchanged.",
-    "web_links": "List reference links in the order you want. MetronInfo can mark one as primary. "
-    "Provider links stay in their original documents, even if you clear this list.",
+    "web_links": "Verified issue pages update automatically. You can add other links and "
+    "choose a primary.",
     **BARCODE_HELP,
     **{
         key: f"MetronInfo.xml: {BARCODE_HELP[key]} If ComicInfo already uses this number, "
@@ -745,7 +745,7 @@ def prepare_issue_editor(
         help_text = FIELD_HELP.get(field, "")
         if field == "web_links":
             try:
-                links = DocumentLinks.read(ci, mi)
+                links = DocumentLinks.read(ci, mi, issue_state.provider_links)
             except ValueError as exc:
                 locked_reason = str(exc)
             else:
@@ -841,7 +841,12 @@ def prepare_issue_editor(
         ):
             raise IssueMetadataEditError(f"{label} is stored in {SINGLE_DOCUMENT[field]} only.")
         # Older select-all clients sent "keep library" even when no source had a value.
-        if edit and edit.source == "library" and all(v in (None, "", ()) for v in options.values()):
+        if edit and edit.source == "library" and edit.primary_provider is not None and not current:
+            # Changing the preferred provider does not clear descriptive links in the file.
+            edit = None
+        elif (
+            edit and edit.source == "library" and all(v in (None, "", ()) for v in options.values())
+        ):
             del effective[key]
             edit = None
         if edit is not None:

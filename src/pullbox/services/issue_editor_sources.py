@@ -318,6 +318,9 @@ async def compare_issue_sources(
         lookups.append(experimental.compare(before, remote=remote))
     rows = await asyncio.gather(*lookups)
     await recheck()
+    from pullbox.services.issue_reference_pages import remember_metron_pages
+
+    await remember_metron_pages(session, ((issue_id, profile) for profile, _ in fetched))
     for profile, checked in fetched:
         await observations.remember(session, bindings, profile, checked)
     if experimental:

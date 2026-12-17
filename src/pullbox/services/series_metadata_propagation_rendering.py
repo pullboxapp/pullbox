@@ -32,6 +32,7 @@ from pullbox.services.archive_metadata_rendering import (
     RenderedArchiveMetadata,
     _identities,
     _validated_pair,
+    render_issue_pages,
 )
 from pullbox.services.archive_series_metadata import file_series_values, verified_metron_pair
 
@@ -153,6 +154,7 @@ def render_series_propagation(
         raise ArchiveMetadataRenderError("unreconciled_field", conflicts[0].key)
     ci, mi = preserved_roots(files)
     if not fields.isdisjoint(APPEARANCE_GROUP):
+        render_issue_pages(ci, mi, issue)
         for key, state in appearance_sync_states(ci, mi, issue.values, issue.origins).items():
             if key not in fields:
                 continue

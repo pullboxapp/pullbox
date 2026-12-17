@@ -88,13 +88,13 @@ function issueLibraryEditor(id, managed, sync = {}) {
     lineList("locations", "Locations"),
     {key: "universes", label: "Universes", input_type: "universes", row: "universe"},
   ];
+  const references = {key: "web_links", label: "Reference links", input_type: "links", row: "link"};
   const additional = [
     {key: "scan_information", label: "Scan information", input_type: "textarea"},
     {key: "community_rating", label: "Community rating", input_type: "text", decimal: true,
       reason: "Enter a score from 0 to 5 with up to two decimal places."},
     lineList("story_titles", "Story titles"),
     lineList("reprints", "Reprints"),
-    {key: "web_links", label: "Reference links", input_type: "links", row: "link"},
     {key: "story_arcs", label: "Embedded story arcs", input_type: "arcs", row: "arc",
       reason: "These entries do not change your library reading order."},
   ];
@@ -143,6 +143,17 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (field.key === "prices") this.drafts.prices.pricePrompt = null;
       controls.toggleProtection.call(this, field);
     },
+    primaryPage() {
+      const draft = this.drafts.web_links;
+      if (!draft || draft.value.some(row => row.primary)) return null;
+      return draft.provider || this.original?.provider_links?.[0]?.namespace;
+    },
+    choosePage(field, provider) {
+      const draft = this.drafts.web_links;
+      draft.provider = provider;
+      for (const row of draft.value) row.primary = false;
+      this.updateRows(field);
+    },
     updateRows(field) {
       const draft = this.drafts[field.key];
       const rows = draft.value;
@@ -151,11 +162,17 @@ function issueLibraryEditor(id, managed, sync = {}) {
         && !rows[0].name && !rows[0].position && !rows[0].designation);
       draft.source = empty ? (saved.length ? "clear" : "unchanged")
         : rowSignature(field, rows) === rowSignature(field, saved) ? "unchanged" : "custom";
+      if (field.row === "link") {
+        if (rows.some(row => row.primary)) draft.provider = null;
+        if (draft.source === "unchanged" && draft.provider !== (this.original.primary_provider || null))
+          draft.source = "library";
+      }
       draft.selection = draft.selectionLabel = null;
     },
     initialDraft(field) {
       const draft = controls.initialDraft.call(this, field);
       if (field.row) draft.value = this.rowsFor(field, this.original.structured?.[field.key]);
+      if (field.row === "link") draft.provider = this.original.primary_provider || null;
       if (field.key === "content_rating") {
         draft.classification = this.original.confirmed_classification || "auto";
       }
@@ -484,7 +501,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     fields() {
       if (!this.original) return [];
-      const fields = [...definitions, ...appearances, ...additional];
+      const fields = [...definitions, ...appearances, references, ...additional];
       const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
       if (this.mode === "file" && xmlFields.has("issue.age_rating"))
         fields.push({key: "age_rating", label: "File rating", input_type: "text", xmlRating: true});
@@ -492,7 +509,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         const row = xmlFields.get("issue." + field.key);
         const isExtra = extraKeys.has(field.key);
         const appearance = appearanceKeys.has(field.key);
-        const reviewed = isExtra || appearance;
+        const reviewed = isExtra || appearance || field.row === "link";
         const inFile = this.mode === "file" && row;
         const values = field.xmlRating ? row.allowed_values || [] : this.original.flag_choices?.[field.key];
         return {
@@ -511,6 +528,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     savedSourceLabel(key) {
       const label = this.original.source_labels[key];
+      if (key === "web_links" && this.original.provider_links?.length)
+        return this.original.structured?.web_links?.length ? "Verified providers and custom links" : "Verified providers";
       const count = this.original.community_rating_count;
       if (key !== "community_rating" || !count || !label) return label;
       return label + " (" + count + (count === 1 ? " vote)" : " votes)");
@@ -588,6 +607,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
         let source = draft.source;
         if (source === "unchanged") source = !protect ? "reset" : field.current ? "library" : "clear";
         edits[field.key] = field.key === "gtin" && this.projectingBarcode() ? {source} : {source, protect};
+        if (field.row === "link" && draft.provider !== (this.original.primary_provider || null))
+          edits.web_links.primary_provider = draft.provider || "auto";
         if (field.key === "content_rating" && draft.value) {
           if (draft.classification !== (draft.value === field.current ? this.original.confirmed_classification || "auto" : "auto"))
             edits.content_rating.classification = draft.classification;
@@ -656,7 +677,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       } finally { if (original === this.original) this.fileBusy = false; }
     },
     idLabel(row) {
-      return {gcd: "GCD", metron: "Metron", comicvine: "Comic Vine"}[row.namespace] || row.namespace;
+      return {gcd: "GCD", metron: "Metron", comicvine: "Comic Vine", locg: "LOCG"}[row.namespace] || row.namespace;
     },
     compareId(row) {
       if (this.busy || this.hasUnsavedChanges()) return;

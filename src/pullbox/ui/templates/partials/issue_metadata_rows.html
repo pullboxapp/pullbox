@@ -3,6 +3,21 @@
 {% for kind, entry_name in [('universes', 'universe'), ('prices', 'price'), ('links', 'link')] if not unified or kind != 'prices' %}
 <template x-if="field.input_type === '{{ kind }}'">
   <div class="space-y-2">
+    {% if unified and kind == 'links' %}
+    <template x-for="page in original?.provider_links || []" :key="page.namespace">
+      <div class="flex items-center gap-3">
+        <div class="min-w-0 grow">
+          <span class="field-label" x-text="idLabel(page)"></span>
+          <a class="block truncate text-sm text-pb-accent underline" :href="page.url" :title="page.url"
+             target="_blank" rel="noopener noreferrer" x-text="page.url"></a>
+        </div>
+        <label class="field-label shrink-0"><input class="checkbox-pb" type="checkbox"
+          :aria-label="'Primary link: ' + idLabel(page)" :checked="primaryPage() === page.namespace"
+          :disabled="busy || field.primary_link_locked || (primaryPage() === page.namespace && !drafts.web_links.provider)"
+          @change="choosePage(field, $event.target.checked ? page.namespace : null)"> Primary</label>
+      </div>
+    </template>
+    {% endif %}
     <template x-for="(entry, index) in {{ entries }}" :key="entry.key">
       <div class="flex flex-wrap items-end gap-2">
         {% if kind == 'links' %}

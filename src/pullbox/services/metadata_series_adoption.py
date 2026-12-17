@@ -660,6 +660,9 @@ async def _adopt(
             ],
             require_current_ownership=True,
         )
+        from pullbox.services.issue_reference_pages import remember_metron_pages
+
+        await remember_metron_pages(session, ((issue.id, metadata) for issue, metadata in members))
         for (issue, metadata), item in zip(
             members, issue_snapshots[offset : offset + 200], strict=True
         ):

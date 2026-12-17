@@ -625,7 +625,8 @@ async def test_issue_fetch_reuses_only_identical_linked_details(
     await link(client, issue_target)
     url = f"/api/v1/issues/{issue_target}/metadata-editor/sources"
     checked = datetime.now(UTC)
-    warm = issue_row(title="Cached issue")
+    page_url = "https://metron.cloud/issue/example-1992-50-x/"
+    warm = issue_row(title="Cached issue", resource_url=page_url)
     calls = []
 
     async def cached(self, source, revision, external_id):
@@ -643,10 +644,18 @@ async def test_issue_fetch_reuses_only_identical_linked_details(
         assert row["values"]["title"] == "Cached issue"
         assert datetime.fromisoformat(row["checked_at"]) == checked
     assert not calls
-    warm = issue_row(title="Different parent", series_external_id="888")
+    library = url.removesuffix("/sources") + "/library"
+    links = (await client.get(library)).json()["provider_links"]
+    assert [page["url"] for page in links] == [page_url]
+    warm = issue_row(
+        title="Different parent",
+        series_external_id="888",
+        resource_url="https://metron.cloud/issue/other/",
+    )
     result = await client.post(url, json={}, headers=csrf(client))
     assert result.json()["sources"][0]["values"]["title"] == "Live issue"
     assert calls == ["123"]
+    assert (await client.get(library)).json()["provider_links"] == links
 
 
 async def test_issue_comparison_requires_exact_parent_and_number_and_explicit_api_fetch(

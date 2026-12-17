@@ -37,7 +37,7 @@ from pullbox.core.metadata_identity import (
 from pullbox.core.metroninfo import MAX_METRONINFO_FIELD_LENGTH
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_arcs import IssueArcList
-from pullbox.schemas.metadata_issue_links import IssueWebLinks
+from pullbox.schemas.metadata_issue_links import IssueWebLinks, ProviderIssueLink
 from pullbox.schemas.metadata_issue_prices import IssuePriceList
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
 from pullbox.schemas.metadata_labels import IssueLabels, IssueTextList, MetronTitleList
@@ -423,6 +423,8 @@ class MetadataSnapshot(BaseModel):
     values: MetadataValues
     origins: tuple[FieldOrigin, ...] = ()
     observed_identities: tuple[ExternalIdentityRef, ...] = ()
+    reference_pages: tuple[ProviderIssueLink, ...] = Field(default=(), exclude_if=lambda v: not v)
+    primary_provider: IdentityNamespace | None = Field(default=None, exclude_if=lambda v: v is None)
     diagnostics: tuple[str, ...] = ()
 
     @property

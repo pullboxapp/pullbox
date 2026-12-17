@@ -44,7 +44,7 @@ from pullbox.schemas.issue_metadata_editor import EditorXmlField
 from pullbox.schemas.metadata_issue_arcs import comicinfo_arcs
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
-from pullbox.services.archive_metadata_links import DocumentLinks
+from pullbox.services.archive_metadata_links import DocumentLinks, project_issue_pages
 from pullbox.services.archive_metadata_preservation import (
     ArchiveMetadataRenderError as ArchiveMetadataRenderError,
 )
@@ -218,7 +218,7 @@ def render_archive_metadata(
     _render_credits(issue, archive, ci, mi, reviewed="credits" in reviewed_xml_fields)
     if "web_links" in protected:
         try:
-            links = DocumentLinks.read(ci, mi)
+            links = DocumentLinks.read(ci, mi, issue.reference_pages)
             desired_links = issue.values.web_links or ()
             if "web_links" in reviewed_xml_fields:
                 before_links = _document_ids(ci)
@@ -231,6 +231,7 @@ def render_archive_metadata(
             raise
         except ValueError as exc:
             raise ArchiveMetadataRenderError("label_override_changed", "Web") from exc
+    render_issue_pages(ci, mi, issue)
     if protected.intersection(COMICINFO_ONLY_TAGS):
         _render_comicinfo_fields(ci, issue.values, protected, reviewed_xml_fields)
     for barcode, child in NATIVE_BARCODES.items():
@@ -769,6 +770,22 @@ def _render_ids(
                     notes = f"{notes} {token}".strip()
     if notes:
         set_text(ci, "Notes", notes)
+
+
+def render_issue_pages(ci: ET.Element, mi: ET.Element, issue: MetadataSnapshot) -> None:
+    for page in issue.reference_pages:
+        if (
+            not any(
+                i.namespace == page.namespace and i.external_id == page.external_id
+                for i in issue.identities
+            )
+            or page.page(page.namespace, page.external_id, page.url) != page.url
+        ):
+            raise ArchiveMetadataRenderError("unverified_identity", "Web")
+    try:
+        project_issue_pages(ci, mi, issue.reference_pages)
+    except ValueError as exc:
+        raise ArchiveMetadataRenderError("label_override_changed", "Web") from exc
 
 
 def _render_credits(

@@ -449,6 +449,7 @@ class PreparedFileMetadata:
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
     verified_id_additions_only: bool = False
+    verified_reference_fields: frozenset[str] = frozenset()
 
 
 async def prepare_file_metadata(
@@ -1016,6 +1017,13 @@ def review_metadata_pair(
                     else f"Select {row.label} to choose the value to write to {destination}.",
                 )
             )
+    if managed_editor:
+        from pullbox.services.issue_reference_pages import with_reference_pages
+
+        link_edit = editor.edits.get("web_links") if editor else None
+        issue = with_reference_pages(
+            metadata.issues[0], issue, link_edit.primary_provider if link_edit else None
+        )
     conflicts.extend(shared_conflicts)
     ready = all(item.selected is not None for item in conflicts)
     try:
@@ -1272,6 +1280,32 @@ def preview_xml_changes(
     return changes[:200]
 
 
+def verified_reference_fields(
+    files: ArchiveMetadataFiles, issue: MetadataSnapshot, rendered: RenderedArchiveMetadata
+) -> frozenset[str]:
+    """Authorize only a reproducible provider projection, never a truncated preview value."""
+    if not issue.reference_pages:
+        return frozenset()
+    from pullbox.services.archive_metadata_links import project_issue_pages
+
+    try:
+        ci, mi = preserved_roots(files, allow_price_review=True)
+        project_issue_pages(ci, mi, issue.reference_pages)
+    except ValueError:
+        return frozenset()
+    fields: set[str] = set()
+    for root, payload, path in (
+        (ci, rendered.comicinfo, "ComicInfo/Web[1]"),
+        (mi, rendered.metroninfo, "MetronInfo/URLs[1]/"),
+    ):
+        expected = _fields(ET.tostring(root, encoding="utf-8"))
+        actual = _fields(payload)
+        keys = {key for key in expected.keys() | actual.keys() if key.startswith(path)}
+        if all(expected.get(key) == actual.get(key) for key in keys):
+            fields.update(keys)
+    return frozenset(fields)
+
+
 def _only_verified_id_additions(
     mi: ET.Element, verified: tuple[ExternalIdentityRef, ...], changes: list[FileMetadataChange]
 ) -> bool:
@@ -1520,6 +1554,8 @@ def _prepare(
             effective_editor=effective,
         )
     changes, equivalent_alias_changes = _xml_changes(files, rendered)
+    verified_urls = verified_reference_fields(files, issue, rendered)
+    other_changes = [c for c in changes if c.field not in verified_urls]
     confirm_adult = bool(
         effective
         and "age_rating" in effective.edits
@@ -1579,7 +1615,7 @@ def _prepare(
                 and not removal
                 and not conflicts
                 and not choices
-                and _only_requested_changes(effective, editor_fields, changes)
+                and _only_requested_changes(effective, editor_fields, other_changes)
                 if revision and effective
                 else None
             ),
@@ -1598,8 +1634,11 @@ def _prepare(
         preserve_genre_variants=preserve_genre_variants,
         comicinfo_corrections=corrections,
         equivalent_alias_changes=equivalent_alias_changes,
+        verified_reference_fields=verified_urls,
         verified_id_additions_only=automatic_pair
-        and _only_verified_id_additions(roots[1], binding.metadata.issues[0].identities, changes),
+        and _only_verified_id_additions(
+            roots[1], binding.metadata.issues[0].identities, other_changes
+        ),
     )
 
 

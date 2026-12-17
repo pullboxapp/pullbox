@@ -20,6 +20,7 @@ from pullbox.services.issue_file_metadata import (
     _fields,
     equivalent_comicinfo_alias_changes,
     equivalent_format_change,
+    verified_reference_fields,
 )
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 
@@ -38,12 +39,16 @@ def stable_propagation_evidence(value: RefreshEntityState | ArchiveMetadataTarge
 
 
 def canonical_snapshot(state: RefreshEntityState, kind: MetadataEntityKind) -> MetadataSnapshot:
-    return MetadataSnapshot(
+    from pullbox.services.issue_reference_pages import with_reference_pages
+
+    snapshot = MetadataSnapshot(
         entity_kind=kind,
+        primary_provider=state.baseline.primary_provider if state.baseline else None,
         identities=state.identities,
         values=state.values,
         origins=state.baseline.origins if state.baseline else (),
     )
+    return with_reference_pages(state, snapshot)
 
 
 def prepare_projection(
@@ -117,6 +122,7 @@ def prepare_projection(
             unchanged=not changes,
         ),
         equivalent_alias_changes=aliases,
+        verified_reference_fields=verified_reference_fields(files, issue, pair),
         equivalent_format_change=equivalent_format_change(
             bound, formats["ComicInfo.xml"], formats["MetronInfo.xml"]
         ),

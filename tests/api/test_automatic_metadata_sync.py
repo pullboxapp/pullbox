@@ -1529,7 +1529,14 @@ async def test_embedded_id_needs_exact_linked_catalog_evidence(
                     and linked.external_id == "42"
                     and linked.verification_state == "verified"
                 ), report["targets"]
-                assert report["counts"] == {"current": 1}, report["targets"]
+                assert report["counts"] == {"written": 1}, report["targets"]
+                with ZipFile(path) as archive:
+                    url = "https://comicvine.gamespot.com/issue/4000-12345/"
+                    assert fromstring(archive.read("ComicInfo.xml")).findtext("Web") == url
+                    assert fromstring(archive.read("MetronInfo.xml")).findtext("URLs/URL") == url
+                    assert archive.read("page.jpg") == b"page bytes"
+                original = path.read_bytes(), path.stat().st_mtime_ns
+                assert (await refresh(sid))["counts"] == {"current": 1}
             else:
                 assert not linked
                 assert report["counts"] == {"attention": 1}
@@ -1731,7 +1738,10 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
             assert opened.preview.ready
             assert {c.field for c in opened.preview.changes} == {
                 "ComicInfo/Notes[1]",
+                "ComicInfo/Web[1]",
                 "MetronInfo/CoverDate[1]",
+                "MetronInfo/URLs[1]/URL[1]",
+                "MetronInfo/URLs[1]/URL[1]/@primary",
             }
             assert await refresh_issue(iid) == "review"
             assert path.read_bytes() == before
@@ -1832,8 +1842,14 @@ async def test_issue_refresh_only_appends_missing_verified_ids(
             return
         with ZipFile(path) as archive:
             assert archive.read("page.jpg") == b"page bytes"
-            assert archive.read("ComicInfo.xml") == original
+            url = "https://www.comics.org/issue/987/"
+            assert archive.read("ComicInfo.xml") == original.replace(
+                b"</ComicInfo>", f"<Web>{url}</Web></ComicInfo>".encode()
+            )
             mi = fromstring(archive.read("MetronInfo.xml"))
+            assert [(node.text, node.attrib) for node in mi.findall("URLs/URL")] == [
+                (url, {"primary": "true"})
+            ]
             assert [(node.text, node.attrib) for node in mi.findall("IDS/ID")] == [
                 (primary.text, primary.attrib),
                 ("987", {"source": "Grand Comics Database"}),

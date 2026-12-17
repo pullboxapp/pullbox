@@ -465,6 +465,47 @@ def test_embedded_arcs_reopen_with_optional_positions_and_lock(authed_page, seed
     expect(dialog.get_by_label("Arc position 2", exact=True)).to_have_value("")
 
 
+def test_issue_verified_pages_are_separate_from_custom_links(authed_page, seeded_server):
+    page = authed_page
+    comicvine = "https://comicvine.gamespot.com/issue/4000-1181743/"
+    metron = "https://metron.cloud/issue/absolute-superman-2025-21/"
+    saved = []
+
+    def library(route):
+        if route.request.method == "PATCH":
+            saved.append(route.request.post_data_json)
+        route.fulfill(
+            json={
+                "revision": "c" * 64,
+                "values": {},
+                "protected_fields": [],
+                "source_labels": {},
+                "provider_links": [
+                    {"namespace": "comicvine", "url": comicvine, "primary": True},
+                    {"namespace": "metron", "url": metron, "primary": False},
+                ],
+            }
+        )
+
+    page.route("**/issues/2/metadata-editor/library", library)
+    page.goto(f"{seeded_server}/issues/2")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    links = dialog.get_by_role("region", name="Reference links")
+    expect(links.get_by_text("Saved source: Verified providers", exact=True)).to_be_visible()
+    expect(links.get_by_role("link", name=metron)).to_have_attribute("href", metron)
+    expect(links.get_by_label("Reference URL 1", exact=True)).to_have_value("")
+    cv = links.get_by_label("Primary link: Comic Vine")
+    expect(cv).to_be_checked()
+    links.get_by_label("Primary link: Metron").check()
+    expect(cv).not_to_be_checked()
+    dialog.get_by_role("button", name="Save changes", exact=True).click()
+    expect(dialog).to_be_hidden()
+    assert saved[0]["edits"] == {
+        "web_links": {"source": "library", "protect": False, "primary_provider": "metron"}
+    }
+
+
 def test_issue_primary_link_follows_url_and_can_be_unset(authed_page, seeded_server):
     page = authed_page
     page.goto(f"{seeded_server}/issues/2")
@@ -481,10 +522,15 @@ def test_issue_primary_link_follows_url_and_can_be_unset(authed_page, seeded_ser
         save.click()
         expect(dialog).to_be_hidden()
         edit.click()
-        extra.click()
+        expect(extra).to_have_attribute("aria-expanded", "false")
 
     edit.click()
-    extra.click()
+    expect(extra).to_have_attribute("aria-expanded", "false")
+    expect(
+        dialog.get_by_role("region", name="Reference links").get_by_label(
+            "Reference URL 1", exact=True
+        )
+    ).to_be_visible()
     url.fill("https://publisher.example/edition")
     first.check()
     dialog.get_by_role("button", name="Add link entry", exact=True).click()

@@ -8,6 +8,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, 
 
 from pullbox.core.comicinfo_sanitizer import references_stale_retailer
 from pullbox.core.comicinfo_text import descriptive_text
+from pullbox.core.metadata_identity import IdentityNamespace
 
 _PROVIDER_HOSTS = (
     "comicvine.gamespot.com",
@@ -55,6 +56,44 @@ def protected_reference(url: str) -> bool:
     except ValueError:
         return True
     return any(host == h or host.endswith("." + h) for h in _PROVIDER_HOSTS)
+
+
+class ProviderIssueLink(BaseModel):
+    """Server-generated public issue page, never an editable URL or identity claim."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    namespace: IdentityNamespace
+    external_id: str = Field(pattern=r"^[1-9][0-9]{0,254}$")
+    url: str
+    primary: bool = False
+
+    def matches(self, url: str) -> bool:
+        # Comic Vine's title slug can change without changing the issue's identity.
+        if self.namespace is IdentityNamespace.COMICVINE:
+            return bool(
+                re.fullmatch(
+                    rf"https://comicvine\.gamespot\.com/[a-zA-Z0-9_-]+/4000-{self.external_id}/?",
+                    url,
+                )
+            )
+        return self.url.removesuffix("/") == url.removesuffix("/")
+
+    @classmethod
+    def page(cls, namespace: IdentityNamespace, identifier: str, address: str | None) -> str | None:
+        if namespace is IdentityNamespace.COMICVINE:
+            return f"https://comicvine.gamespot.com/issue/4000-{identifier}/"
+        if namespace is IdentityNamespace.GCD:
+            return f"https://www.comics.org/issue/{identifier}/"
+        if not address or len(address) > 2048:
+            return None
+        prefix = (
+            "https://metron.cloud/issue/"
+            if namespace is IdentityNamespace.METRON
+            else f"https://leagueofcomicgeeks.com/comic/{identifier}/"
+        )
+        if re.fullmatch(re.escape(prefix) + r"[a-zA-Z0-9][a-zA-Z0-9_-]*/?", address):
+            return address
+        return None
 
 
 class IssueWebLink(BaseModel):

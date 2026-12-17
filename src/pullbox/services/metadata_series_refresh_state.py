@@ -1,6 +1,6 @@
 """Bounded, immutable library read set for source-aware refresh."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,8 +20,10 @@ from pullbox.models.metadata_identity import (
 )
 from pullbox.models.publisher import Imprint, Publisher
 from pullbox.models.series import IssueCatalogState
+from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_snapshot import ContentRating, MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import CatalogExcludedIssue, SourcePolicyRead
+from pullbox.services.issue_reference_pages import issue_pages
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
     accepted_series_groups,
@@ -90,6 +92,9 @@ class RefreshEntityState:
     event_id: int
     comicvine_id: int | None
     overrides: frozenset[str] = frozenset()
+    # Fetching a detail can populate its address cache during the identity recheck.
+    # File approvals independently bind the rendered bytes and the complete read set.
+    provider_links: tuple[ProviderIssueLink, ...] = field(default=(), compare=False)
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -280,13 +285,16 @@ async def read_series_refresh_state(
     if issue_ids is not None and {issue.id for issue, _, _, _ in members} != set(issue_ids):
         raise ValueError("Requested issues no longer belong to this series.")
     issue_claims: dict[int, list[tuple[ExternalIdentityRef, IdentityVerificationState, int]]] = {}
-    for claim in await session.scalars(
-        select(IssueExternalIdentity)
-        .join(Issue, Issue.id == IssueExternalIdentity.issue_id)
-        .where(issue_filter)
-        .order_by(IssueExternalIdentity.identity_namespace)
-        .execution_options(populate_existing=True)
-    ):
+    issue_identities = list(
+        await session.scalars(
+            select(IssueExternalIdentity)
+            .join(Issue, Issue.id == IssueExternalIdentity.issue_id)
+            .where(issue_filter)
+            .order_by(IssueExternalIdentity.identity_namespace)
+            .execution_options(populate_existing=True)
+        )
+    )
+    for claim in issue_identities:
         issue_claims.setdefault(claim.issue_id, []).append(
             (
                 ExternalIdentityRef(
@@ -353,6 +361,15 @@ async def read_series_refresh_state(
     arc_references = await read_arc_references(session, member_ids)
     title_entries = await read_title_entries(session, member_ids)
     ratings = await read_ratings(session, member_ids)
+    # Connection-test timestamps do not affect authority. Everything that can
+    # affect provider selection remains part of the read set, including revision.
+    policies = tuple(
+        item.model_copy(
+            update={"last_tested_at": None, "last_success_at": None, "last_status": None}
+        )
+        for item in await read_source_policies(session)
+    )
+    pages = await issue_pages(session, parent, issue_identities, policies)
     issues = []
     for issue, issue_revision, issue_payload, imprint in members:
         previous = _baseline(issue_payload, MetadataEntityKind.ISSUE)
@@ -464,16 +481,9 @@ async def read_series_refresh_state(
                 tuple(issue_claims.get(issue.id, ())),
                 events.get(issue.id, 0),
                 issue.comicvine_id,
+                provider_links=pages.get(issue.id, ()),
             )
         )
-    # Connection-test timestamps do not affect authority. Everything that can
-    # affect provider selection remains part of the read set, including revision.
-    policies = tuple(
-        item.model_copy(
-            update={"last_tested_at": None, "last_success_at": None, "last_status": None}
-        )
-        for item in await read_source_policies(session)
-    )
     return SeriesRefreshState(
         parent,
         tuple(issues),
