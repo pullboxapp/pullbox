@@ -21,6 +21,7 @@ class SeriesLinkIdentity(BaseModel):
     namespace: IdentityNamespace
     external_id: str
     state: IdentityVerificationState
+    page_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SeriesLinkSource(BaseModel):

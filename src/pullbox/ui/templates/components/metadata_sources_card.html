@@ -12,7 +12,13 @@
 {% macro provider_row(name="", external_id="", status="Linked", tone="success", alpine_identity=false) %}
   <span class="inline-flex flex-wrap items-center gap-1 text-[11px] font-medium" data-provider-row>
     {% if alpine_identity %}
-      <span x-text="label(identity.namespace) + ' ' + identity.external_id"></span>
+      <template x-if="identity.state === 'verified' && identity.page_url">
+        <a class="text-pb-accent underline" :href="identity.page_url" target="_blank" rel="noopener noreferrer"
+           x-text="label(identity.namespace) + ' ' + identity.external_id"></a>
+      </template>
+      <template x-if="identity.state !== 'verified' || !identity.page_url">
+        <span x-text="label(identity.namespace) + ' ' + identity.external_id"></span>
+      </template>
       <span class="pill" :class="identity.state === 'verified' ? 'pill-success' : 'pill-warning'"
             x-text="identity.state === 'verified' ? 'Linked' : 'Needs review'"></span>
     {% else %}

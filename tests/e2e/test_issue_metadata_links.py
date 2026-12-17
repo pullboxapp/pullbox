@@ -115,7 +115,12 @@ def test_issue_provider_review_and_refresh_without_page_reload(
             "cover_date": "2024-01-01",
         },
         "identities": [
-            {"namespace": "gcd", "external_id": "500", "state": "verified"},
+            {
+                "namespace": "gcd",
+                "external_id": "500",
+                "state": "verified",
+                "page_url": "https://www.comics.org/issue/500/",
+            },
             {"namespace": "comicvine", "external_id": "800", "state": "stale"},
         ],
         "sources": [{"source": "metron_api", "label": "Metron", "series_external_id": "42"}],
@@ -204,6 +209,11 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     panel = page.get_by_test_id("issue-metadata-links")
     expect(panel.get_by_role("heading", name="Metadata Sources", exact=True)).to_be_visible()
     rows = panel.locator("[data-provider-row]")
+    link = rows.get_by_role("link", name="GCD 500", exact=True)
+    expect(link).to_have_attribute("href", "https://www.comics.org/issue/500/")
+    expect(link).to_have_attribute("target", "_blank")
+    expect(link).to_have_attribute("rel", "noopener noreferrer")
+    expect(rows.filter(has_text="ComicVine 800").get_by_role("link")).to_have_count(0)
     expect(rows.filter(has_text="GCD 500").locator(".pill-success")).to_have_text("Linked")
     expect(rows.filter(has_text="ComicVine 800").locator(".pill-warning")).to_have_text(
         "Needs review"
@@ -254,6 +264,7 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     dialog.get_by_role("button", name="Link this issue").click()
     expect(dialog).to_be_hidden()
     expect(panel.get_by_text("Metron 1", exact=False)).to_be_visible()
+    expect(rows.filter(has_text="Metron 1").get_by_role("link")).to_have_count(0)
     expect(panel.get_by_role("status")).to_contain_text("Filled 1 missing library field.")
     expect(page.get_by_text("Values from linked provider", exact=True)).to_be_visible()
     assert not refresh_requests

@@ -647,6 +647,13 @@ async def test_issue_fetch_reuses_only_identical_linked_details(
     library = url.removesuffix("/sources") + "/library"
     links = (await client.get(library)).json()["provider_links"]
     assert [page["url"] for page in links] == [page_url]
+    panel = await client.get(f"/api/v1/issues/{issue_target}/metadata-links")
+    assert panel.status_code == 200
+    assert [
+        (row["namespace"], row["external_id"], row["page_url"])
+        for row in panel.json()["identities"]
+    ] == [(page["namespace"], page["external_id"], page["url"]) for page in links]
+    assert not calls
     warm = issue_row(
         title="Different parent",
         series_external_id="888",

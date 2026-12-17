@@ -181,7 +181,12 @@ async def _registry(session: AsyncSession, *, gcd_api_enabled: bool) -> Metadata
 
 
 async def read_issue_links(
-    session: AsyncSession, issue_id: int, *, gcd_api_enabled: bool, locg_enabled: bool = False
+    session: AsyncSession,
+    issue_id: int,
+    *,
+    gcd_api_enabled: bool,
+    locg_enabled: bool = False,
+    include_page_urls: bool = False,
 ) -> IssueLinksRead:
     state = await _state(session, issue_id)
     issue = state.issues[0]
@@ -213,10 +218,21 @@ async def read_issue_links(
         parent_identities=state.series.identities,
     )
     verified = {ref.namespace for ref in issue.identities} & parents.keys()
+    # Cached page addresses are for display, not part of link approval fingerprints.
+    pages = (
+        {(p.namespace, p.external_id): p.url for p in issue.provider_links}
+        if include_page_urls
+        else {}
+    )
     return IssueLinksRead(
         current=_context_from_state(state, MetadataSource.METRON_API).current,
         identities=[
-            SeriesLinkIdentity(namespace=ref.namespace, external_id=ref.external_id, state=status)
+            SeriesLinkIdentity(
+                namespace=ref.namespace,
+                external_id=ref.external_id,
+                state=status,
+                page_url=pages.get((ref.namespace, ref.external_id)),
+            )
             for ref, status, _ in issue.claims
             if status is not None
         ],
