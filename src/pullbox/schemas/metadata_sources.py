@@ -184,6 +184,19 @@ class ProviderTokenHint(BaseModel):
     suffix: str | None = Field(max_length=5)
 
 
+class LocgPriority(BaseModel):
+    """Ordering only. LOCG access is configured independently of the API registry."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    priority: int = Field(ge=0, le=1000, strict=True)
+    domain_priorities: dict[MetadataDomain, Annotated[int, Field(ge=0, le=1000, strict=True)]]
+
+    def rank(self, domain: MetadataDomain) -> int:
+        if domain not in (MetadataDomain.CORE, MetadataDomain.ARTWORK):
+            return 1001
+        return self.domain_priorities.get(domain, self.priority)
+
+
 class SourcePolicyRead(BaseModel):
     source: MetadataSource
     identity_namespace: IdentityNamespace
@@ -197,6 +210,12 @@ class SourcePolicyRead(BaseModel):
     last_success_at: datetime | None = None
     last_status: SourceStatus | None = None
     configuration_status: SourceStatus | None = None
+    locg_priority: LocgPriority | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    def prefers_locg(self, domain: MetadataDomain) -> bool:
+        return self.locg_priority is not None and self.locg_priority.rank(
+            domain
+        ) < self.domain_priorities.get(domain, self.priority)
 
 
 class GcdSignInRequest(BaseModel):
@@ -210,23 +229,38 @@ class GcdSignInRequest(BaseModel):
         self.password = SecretStr("")
 
 
+type PrioritySource = MetadataSource | Literal["locg"]
+
+
 class SourcePriorityWrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    order: list[MetadataSource] = Field(min_length=5, max_length=5)
+    order: list[PrioritySource] = Field(min_length=5, max_length=6)
     revisions: dict[MetadataSource, Annotated[int, Field(ge=0, lt=2**63, strict=True)]]
-    domain_orders: dict[MetadataDomain, list[MetadataSource]] = Field(default_factory=dict)
+    domain_orders: dict[MetadataDomain, list[PrioritySource]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def complete_orders(self) -> Self:
-        sources = set(MetadataSource)
-        if set(self.order) != sources or set(self.revisions) != sources:
+        sources: set[PrioritySource] = set(MetadataSource)
+        if "locg" in self.order:
+            sources.add("locg")
+        if (
+            len(self.order) != len(sources)
+            or set(self.order) != sources
+            or set(self.revisions) != set(MetadataSource)
+        ):
             raise ValueError("Include every metadata source exactly once with its saved revision")
         for domain, order in self.domain_orders.items():
-            allowed = sources - (
-                {MetadataSource.GCD_LOCAL} if domain is MetadataDomain.ARTWORK else set()
-            )
+            allowed = sources.copy()
+            if domain not in (MetadataDomain.CORE, MetadataDomain.ARTWORK):
+                allowed.discard("locg")
+            if domain is MetadataDomain.ARTWORK:
+                allowed.discard(MetadataSource.GCD_LOCAL)
             # Clients predating signed artwork did not offer GCD API in this domain.
-            if domain is MetadataDomain.ARTWORK and MetadataSource.GCD_API_V2 not in order:
+            if (
+                domain is MetadataDomain.ARTWORK
+                and "locg" not in sources
+                and MetadataSource.GCD_API_V2 not in order
+            ):
                 allowed.discard(MetadataSource.GCD_API_V2)
             if len(order) != len(allowed) or set(order) != allowed:
                 raise ValueError("Include every eligible source exactly once in each domain order")

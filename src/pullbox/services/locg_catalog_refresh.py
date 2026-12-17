@@ -1,6 +1,7 @@
 """Read a complete linked LOCG catalog, then apply it under the normal refresh locks."""
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -24,6 +25,7 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
 )
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
+from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.locg_budget import MIN_INTERVAL
 from pullbox.services.locg_issue_linking import catalog_request
@@ -50,14 +52,16 @@ class Catalog:
     selection: CatalogSelection
     profile: tuple[datetime, SeriesHit] | None
 
-    def supplement_series(self, snapshot: MetadataSnapshot) -> MetadataSnapshot:
+    def supplement_series(
+        self, snapshot: MetadataSnapshot, policies: Sequence[SourcePolicyRead]
+    ) -> MetadataSnapshot:
         if not self.profile:
             return snapshot
         checked, hit = self.profile
         fields: dict[str, object] = {"title": hit.title, "publisher": hit.publisher}
         if not snapshot.values.year_end or (hit.year and hit.year <= snapshot.values.year_end):
             fields["year_start"] = hit.year
-        return supplement(snapshot, fields, checked)
+        return supplement(snapshot, fields, checked, policies)
 
 
 async def read_catalog(
@@ -108,11 +112,12 @@ async def read_profile(
     catalog: Catalog,
     snapshot: MetadataSnapshot,
     *,
+    policies: Sequence[SourcePolicyRead],
     cache_first: bool = False,
 ) -> tuple[Catalog, str | None]:
     # A title search is not catalog evidence. Only request descriptive values
-    # when there is a field that this lower-priority provider can supply.
-    if not any(eligible(snapshot, key) for key in ("title", "publisher", "year_start")):
+    # when there is a field that this provider can supply at its saved priority.
+    if not any(eligible(snapshot, key, policies) for key in ("title", "publisher", "year_start")):
         return catalog, None
     parent = catalog.selection.series
     try:

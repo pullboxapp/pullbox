@@ -311,7 +311,7 @@ function metadataSourceSettings(seed, csrf) {
   const clone = value => JSON.parse(JSON.stringify(value));
   const labels = {
     comicvine_local: 'ComicVine Local Catalog', comicvine_api: 'ComicVine API',
-    metron_api: 'Metron', gcd_local: 'GCD Local Database', gcd_api_v2: 'GCD API',
+    metron_api: 'Metron', gcd_local: 'GCD Local Database', gcd_api_v2: 'GCD API', locg: 'LOCG',
   };
   return {
     sources: clone(seed), savedSources: clone(seed), order: [], domainOrders: {},
@@ -516,7 +516,10 @@ function metadataSourceSettings(seed, csrf) {
       this.refreshHealth();
     },
     eligible(domain) {
-      return this.order.filter(source => domain !== 'artwork' || source !== 'gcd_local');
+      return this.order.filter(source => {
+        if (source === 'locg') return domain === 'core' || domain === 'artwork';
+        return domain !== 'artwork' || source !== 'gcd_local';
+      });
     },
     accept(data) {
       this.sources = clone(data);
@@ -524,13 +527,17 @@ function metadataSourceSettings(seed, csrf) {
       this.restoreOrder(data);
     },
     restoreOrder(data) {
-      this.order = data.map(item => item.source);
+      // LOCG participates in priority, not API credential or connection-test rows.
+      const locg = data.find(item => item.locg_priority)?.locg_priority;
+      const ranked = [...data, {source: 'locg', priority: 1001, domain_priorities: {}, ...locg}];
+      ranked.sort((a, b) => a.priority - b.priority || a.source.localeCompare(b.source));
+      this.order = ranked.map(item => item.source);
       this.domainOrders = {};
       for (const domain of Object.keys(this.domains)) {
         if (data.some(item => Object.hasOwn(item.domain_priorities, domain))) {
           this.domainOrders[domain] = this.eligible(domain).sort((a, b) => {
-            const left = data.find(item => item.source === a);
-            const right = data.find(item => item.source === b);
+            const left = ranked.find(item => item.source === a);
+            const right = ranked.find(item => item.source === b);
             return (left.domain_priorities[domain] ?? left.priority) -
               (right.domain_priorities[domain] ?? right.priority) || a.localeCompare(b);
           });

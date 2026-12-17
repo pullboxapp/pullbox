@@ -62,7 +62,8 @@ def ordered(choices: list[Choice], policies: list[SourcePolicyRead]) -> tuple[Ch
         for p in policies
         if p.enabled
     }
-    rank.update(comic=-1, locg=1001)
+    locg = next((p.locg_priority for p in policies if p.locg_priority), None)
+    rank.update(comic=-1, locg=locg.rank(MetadataDomain.ARTWORK) if locg else 1001)
     result = []
     used = set()
     for candidate in sorted(choices, key=lambda c: (rank.get(c.provider, 1002), c.provider)):

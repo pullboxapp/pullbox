@@ -268,9 +268,24 @@ async def test_catalog_date_requires_active_generation_and_exact_issue(cached, s
         ).proposal_count
 
 
-async def test_configured_catalog_wins_and_cleared_fields_stay_empty(cached, sec_db, catalog):
+@pytest.mark.parametrize("prefer_locg", [False, True])
+async def test_configured_catalog_wins_and_cleared_fields_stay_empty(
+    cached, sec_db, catalog, prefer_locg
+):
+    from pullbox.schemas.metadata_sources import SourcePriorityWrite
+    from pullbox.services.metadata_sources import read_source_policies, save_source_priorities
+
     sid = await seed(sec_db, 5)
     async with sec_db.begin() as db:
+        if prefer_locg:
+            policies = await read_source_policies(db)
+            await save_source_priorities(
+                db,
+                SourcePriorityWrite(
+                    order=["locg", *(p.source for p in policies)],
+                    revisions={p.source: p.revision for p in policies},
+                ),
+            )
         attrs = dict(
             identity_namespace="locg", verification_state="verified", evidence_kind="user_selection"
         )
@@ -295,8 +310,8 @@ async def test_configured_catalog_wins_and_cleared_fields_stay_empty(cached, sec
     async with sec_db() as db:
         result = await preview_series_enrichment(db, sid, catalog=CACHED)
         assert {p.key: p.value for p in result.records[1].proposals} == {
-            "description": "Catalog summary",
-            "page_count": "37",
+            "description": "Fallback" if prefer_locg else "Catalog summary",
+            "page_count": "88" if prefer_locg else "37",
             "store_date": DATE.isoformat(),
         }
         assert not result.records[5].proposals

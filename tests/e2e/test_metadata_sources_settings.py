@@ -292,7 +292,7 @@ def test_metadata_priorities_save_reload_and_domain_reset(authed_page, seeded_se
     global_order = card.get_by_test_id("metadata-order-global")
     rows = global_order.locator("[data-source-row]")
     initial = rows.locator("[data-source-label]").all_text_contents()
-    assert len(initial) == 5
+    assert len(initial) == 6 and initial.count("LOCG") == 1
     down = global_order.locator('[data-order-direction="down"]')
     down.first.press("Enter")
     expected = [initial[1], initial[0], *initial[2:]]
@@ -300,11 +300,27 @@ def test_metadata_priorities_save_reload_and_domain_reset(authed_page, seeded_se
     expect(
         global_order.get_by_role("button", name=f"Move {initial[0]} down", exact=True)
     ).to_be_focused()
+    # This module shares a seeded library across browser tests.
+    index = expected.index("LOCG")
+    for _ in range(index):
+        global_order.get_by_role("button", name="Move LOCG up").click()
+    expected.insert(0, expected.pop(index))
     card.get_by_text("Advanced domain priorities", exact=True).click()
+    for domain, label in [("issues", "Issue catalogs"), ("story_arcs", "Story arcs")]:
+        toggle = card.get_by_label(f"Use a separate order for {label}")
+        toggle.check()
+        order = card.get_by_test_id(f"metadata-order-{domain}")
+        expect(order.locator("[data-source-row]")).to_have_count(5)
+        expect(order.get_by_text("LOCG", exact=True)).to_have_count(0)
+        toggle.uncheck()
+    card.get_by_label("Use a separate order for Core metadata").check()
+    core = card.get_by_test_id("metadata-order-core")
+    core.get_by_role("button", name="Move LOCG down").click()
     card.get_by_label("Use a separate order for Artwork").check()
     artwork = card.get_by_test_id("metadata-order-artwork")
-    expect(artwork.locator("[data-source-row]")).to_have_count(4)
-    artwork.locator('[data-order-direction="down"]').first.click()
+    expect(artwork.locator("[data-source-row]")).to_have_count(5)
+    for _ in range(2):
+        artwork.get_by_role("button", name="Move LOCG down").click()
     with page.expect_response("**/api/v1/metadata/priorities") as saved:
         card.get_by_role("button", name="Save metadata priority", exact=True).click()
     assert saved.value.status == 200
@@ -312,9 +328,15 @@ def test_metadata_priorities_save_reload_and_domain_reset(authed_page, seeded_se
     page.reload()
     expect(rows.locator("[data-source-label]")).to_have_text(expected)
     card.get_by_text("Advanced domain priorities", exact=True).click()
+    expect(core.locator("[data-source-label]").nth(1)).to_have_text("LOCG")
+    expect(artwork.locator("[data-source-label]").nth(2)).to_have_text("LOCG")
+    card.get_by_label("Use a separate order for Core metadata").uncheck()
     expect(card.get_by_label("Use a separate order for Artwork")).to_be_checked()
     card.get_by_label("Use a separate order for Artwork").uncheck()
+    for _ in range(index):
+        global_order.get_by_role("button", name="Move LOCG down").click()
     global_order.locator('[data-order-direction="up"]').nth(1).click()
+    expect(rows.locator("[data-source-label]")).to_have_text(initial)
     with page.expect_response("**/api/v1/metadata/priorities") as saved:
         card.get_by_role("button", name="Save metadata priority", exact=True).click()
     assert saved.value.status == 200
@@ -482,7 +504,7 @@ def test_metadata_save_keeps_controls_and_focus_while_pending(authed_page, seede
     assert button.evaluate("node => node.keepThisButton") is True
     expect(card.get_by_role("button", name="Reset", exact=True)).to_be_disabled()
     expect(card.get_by_test_id("metadata-order-global").locator("[data-source-row]")).to_have_count(
-        5
+        6
     )
 
 

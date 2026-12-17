@@ -17,7 +17,9 @@ from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.config import SystemConfig
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.schemas.metadata_sources import (
+    LocgPriority,
     MetadataDomain,
+    PrioritySource,
     SourceOutcome,
     SourcePolicyRead,
     SourcePolicyWrite,
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
 
 # A separate encrypted slot keeps beta and production tokens apart on upgrades and downgrades.
 _GCD_PRODUCTION_SETTING = "gcd_www_comics_org_api_token"
+_LOCG_PRIORITY = "metadata_locg_priority"
 
 
 class SourceConfigurationConflictError(ValueError):
@@ -69,13 +72,26 @@ def default_policy(source: MetadataSource) -> SourcePolicyRead:
     )
 
 
+def _locg_order(value: str | None) -> LocgPriority | None:
+    if value:
+        try:
+            return LocgPriority.model_validate_json(value)
+        except ValidationError:
+            # Never promote LOCG on an unreadable setting.
+            return None
+    return None
+
+
 async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
-    rows = {
-        row.source: row
-        for row in await session.scalars(
-            select(MetadataSourceConfig).execution_options(populate_existing=True)
+    # Read both parts of the order in one snapshot, including during a concurrent save.
+    setting = select(SystemConfig.value).where(SystemConfig.key == _LOCG_PRIORITY).scalar_subquery()
+    records = (
+        await session.execute(
+            select(MetadataSourceConfig, setting).execution_options(populate_existing=True)
         )
-    }
+    ).all()
+    rows = {row.source: row for row, _ in records}
+    locg = _locg_order(records[0][1]) if records else None
     configured = set(
         await session.scalars(
             select(SystemConfig.key).where(
@@ -126,6 +142,9 @@ async def read_source_policies(session: AsyncSession) -> list[SourcePolicyRead]:
                 policy.last_success_at = policy.last_tested_at = policy.last_status = None
         else:
             policy.credential_configured = bool(row and row.credential_secret)
+        # A refresh may filter its runtime to just one source. Keep the same
+        # ordering context even when the other providers aren't being queried.
+        policy.locg_priority = locg
         result.append(policy)
     return sorted(result, key=lambda item: (item.priority, item.source.value))
 
@@ -354,6 +373,40 @@ async def record_source_health(
     return result.scalar_one_or_none() is not None
 
 
+async def _save_locg_order(session: AsyncSession, body: SourcePriorityWrite) -> None:
+    # Keep the five registered sources on their existing 10-point scale.
+    # An older client can reorder those five without losing LOCG's position.
+    existing = await session.get(SystemConfig, _LOCG_PRIORITY, populate_existing=True)
+    if "locg" in body.order:
+        order = LocgPriority(
+            priority=body.order.index("locg") * 10 + 5,
+            domain_priorities={
+                domain: items.index("locg") * 10 + 5
+                for domain, items in body.domain_orders.items()
+                if "locg" in items
+            },
+        )
+    elif existing and (previous := _locg_order(existing.value)):
+        order = LocgPriority(
+            priority=previous.priority,
+            domain_priorities={
+                key: value
+                for key, value in previous.domain_priorities.items()
+                if key in body.domain_orders
+            },
+        )
+    else:
+        return
+    if existing is None:
+        existing = SystemConfig(key=_LOCG_PRIORITY, value_type="json")
+        session.add(existing)
+    existing.value = order.model_dump_json()
+
+
+def _registered_rank(order: list[PrioritySource], source: MetadataSource) -> int:
+    return ([item for item in order if item != "locg"].index(source) + 1) * 10
+
+
 async def save_source_priorities(
     session: AsyncSession, body: SourcePriorityWrite
 ) -> list[SourcePolicyRead]:
@@ -381,6 +434,8 @@ async def save_source_priorities(
                     raise SourceConfigurationConflictError(
                         "Source settings changed; reload before saving"
                     )
+            # This setting shares the same transaction and all five revision checks.
+            await _save_locg_order(session, body)
             # Missing default rows follow the same lock order as existing rows.
             for source in sorted(MetadataSource):
                 row = rows.get(source.value)
@@ -389,9 +444,9 @@ async def save_source_priorities(
                         source=source.value, enabled=default_policy(source).enabled
                     )
                     session.add(row)
-                row.priority = (body.order.index(source) + 1) * 10
+                row.priority = _registered_rank(body.order, source)
                 row.domain_priorities = {
-                    domain.value: (order.index(source) + 1) * 10
+                    domain.value: _registered_rank(order, source)
                     for domain, order in body.domain_orders.items()
                     if source in order
                 }

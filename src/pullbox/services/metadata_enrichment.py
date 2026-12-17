@@ -577,14 +577,16 @@ async def _preview_record(
         )
 
     snapshot = fetched.snapshot
+    if locg:
+        snapshot = locg_enrichment.fill(
+            snapshot, locg, missing, [runtime.policy for runtime in reader.runtime.values()]
+        )
     changes = _proposals(snapshot, missing, frozenset(reader.runtime), cached=bool(cached))
     if locg:
-        remaining = missing.difference(p.key for p in changes)
-        snapshot = locg_enrichment.fill(snapshot, locg, remaining)
         labels = _ENRICH_ISSUE if parent else _SERIES
         for origin in snapshot.origins:
             key = origin.field
-            if key in remaining and key in locg and origin.copied_from == "locg":
+            if key in missing and key in locg and origin.copied_from == "locg":
                 changes.append(
                     Proposal(
                         key, labels[key], _display(getattr(snapshot.values, key)), "LOCG (cached)"

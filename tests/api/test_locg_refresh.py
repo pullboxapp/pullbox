@@ -445,6 +445,128 @@ async def mixed(book, authenticated_client, sec_db):
     return book
 
 
+async def set_locg_priority(client, *, prefer_core=True):
+    sources = (await client.get("/api/v1/metadata/sources")).json()
+    others = [item["source"] for item in sources]
+    result = await client.put(
+        "/api/v1/metadata/priorities",
+        headers=csrf(client),
+        json={
+            "order": ["locg", *others],
+            "domain_orders": {} if prefer_core else {"core": [*others, "locg"]},
+            "revisions": {item["source"]: item["revision"] for item in sources},
+        },
+    )
+    assert result.status_code == 200, result.text
+
+
+async def test_locg_priority_protects_saved_details_and_respects_core_override(
+    mixed, authenticated_client, sec_db, monkeypatch
+):
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    client = authenticated_client
+    data = issue_row(
+        issue_number_text="18",
+        issue_number_key="18",
+        page_count=36,
+        description="Metron summary",
+        list_choices={"characters": ("Bruce Wayne",)},
+    )
+
+    async def metron(self, source, external_id):
+        return MetadataFetch(status=SourceStatus.OK, data=data)
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    reader.issue_details.return_value = IssueDetails(
+        page_count=28, description="LOCG summary", characters=("Batman",)
+    )
+
+    async def check(pages, summary, characters, source):
+        result = await refresh_issue(client, iid)
+        assert result.status_code == 200, result.text
+        async with sec_db() as db:
+            saved = (await read_series_refresh_state(db, sid)).issues[0]
+            assert saved.values.page_count == pages
+            assert saved.values.description == summary
+            assert saved.values.characters == characters
+            for field in ("description", "page_count", "characters"):
+                origin = next(o for o in saved.baseline.origins if o.field == field)
+                assert not origin.user_override
+                assert (origin.copied_from or origin.source) == source
+
+    await check(36, "Metron summary", ("Bruce Wayne",), "metron_api")
+    await set_locg_priority(client)
+    await check(28, "LOCG summary", ("Batman",), "locg")
+    reader.issue_details.side_effect = LocgPausedError(600)
+    await check(28, "LOCG summary", ("Batman",), "locg")
+    await set_locg_priority(client, prefer_core=False)
+    await check(36, "Metron summary", ("Bruce Wayne",), "metron_api")
+
+
+async def test_unlocked_editor_selection_survives_lower_priority_refresh(
+    mixed, authenticated_client, monkeypatch
+):
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, _, iid = mixed
+    client = authenticated_client
+    data = issue_row(
+        issue_number_text="18",
+        issue_number_key="18",
+        page_count=36,
+        description="Metron summary",
+        list_choices={"characters": ("Bruce Wayne",)},
+    )
+
+    async def metron(self, source, external_id):
+        return MetadataFetch(status=SourceStatus.OK, data=data)
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    editor = f"/api/v1/issues/{iid}/metadata-editor"
+    assert (await refresh_issue(client, iid)).status_code == 200
+    rows = (await client.get(editor + "/sources")).json()["sources"]
+    row = next(r for r in rows if r["source"] == "locg")
+    saved = (await client.get(editor + "/library")).json()
+    assert saved["values"]["page_count"] == "36"
+    response = await client.patch(
+        editor + "/library",
+        headers=csrf(client),
+        json={
+            "library_revision": saved["revision"],
+            "edits": {
+                "page_count": {
+                    "source": "custom",
+                    "value": row["values"]["page_count"],
+                    "protect": False,
+                    "selection": {"source": "locg", "proof": row["proofs"]["page_count"]},
+                },
+                "description": {"source": "custom", "value": "My summary", "protect": True},
+                "characters": {"source": "clear", "protect": True},
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    await set_locg_priority(client)
+    reader.issue_details.return_value = IssueDetails(
+        description="LOCG summary", characters=("Batman",)
+    )
+    for enabled in (True, False):
+        monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", enabled)
+        result = await refresh_issue(client, iid)
+        assert result.status_code == 200, result.text
+        saved = (await client.get(editor + "/library")).json()
+        assert saved["values"]["page_count"] == ("28" if enabled else "36")
+        assert "page_count" not in saved["protected_fields"]
+        assert saved["values"]["description"] == "My summary"
+        assert not saved["values"].get("characters")
+
+
 async def test_series_sync_keeps_metron_and_caches_locg_alternatives(
     mixed, authenticated_client, sec_app, sec_db, monkeypatch
 ):
@@ -521,9 +643,9 @@ async def test_no_eligible_locg_detail_cannot_hide_another_providers_failure(
     assert not reader.mock_calls
 
 
-@pytest.mark.parametrize("paused", [True, False])
-async def test_prefer_metron_keep_working_when_locg_paused(
-    mixed, authenticated_client, sec_db, monkeypatch, paused
+@pytest.mark.parametrize("paused,prefer_locg", [(True, False), (False, False), (False, True)])
+async def test_linked_series_refresh_uses_priority_and_keeps_working_when_locg_paused(
+    mixed, authenticated_client, sec_db, monkeypatch, paused, prefer_locg
 ):
     from pullbox.schemas.metadata_sources import MetadataFetch, MetadataPage, SourceStatus
     from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -550,9 +672,12 @@ async def test_prefer_metron_keep_working_when_locg_paused(
     monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
     monkeypatch.setattr(MetadataSourceRegistry, "issues", catalog)
     monkeypatch.setattr(MetadataSourceRegistry, "series", profile)
+    if prefer_locg:
+        await set_locg_priority(client)
     if paused:
         reader.catalog.side_effect = LocgPausedError(200)
-    else:
+    elif not prefer_locg:
+        # The multi-page fixture lacks a verified slug for issue 18.
         pages(reader)
     result = await refresh(client, sid)
     assert result.status_code == 200, result.text
@@ -561,10 +686,11 @@ async def test_prefer_metron_keep_working_when_locg_paused(
     result = await refresh_issue(client, iid)
     assert result.status_code == 200, result.text
     assert ("paused" in str(result.json()["notices"])) == paused
+    assert reader.issue_details.await_count == int(prefer_locg)
     async with sec_db() as db:
         state = await read_series_refresh_state(db, sid, issue_ids=(iid,))
-        assert state.series.values.publisher == "Metron publisher"
-        assert state.issues[0].values.page_count == 36
+        assert state.series.values.publisher == ("DC" if prefer_locg else "Metron publisher")
+        assert state.issues[0].values.page_count == (28 if prefer_locg else 36)
         assert (state.issues[0].values.store_date == DAY) == (not paused)
 
 

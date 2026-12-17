@@ -207,7 +207,7 @@ async def test_search_cache_reused_after_restart_but_expires_after_30_days(tmp_p
 
 def test_artwork_priority_excludes_disabled_and_keeps_local_file_first():
     from pullbox.core.metadata_identity import MetadataSource
-    from pullbox.schemas.metadata_sources import MetadataDomain
+    from pullbox.schemas.metadata_sources import LocgPriority, MetadataDomain
     from pullbox.services.cover_sources import Choice, ordered
     from pullbox.services.metadata_sources import default_policy
 
@@ -233,6 +233,14 @@ def test_artwork_priority_excludes_disabled_and_keeps_local_file_first():
         "metron_api",
         "comicvine_api",
         "locg",
+    ]
+    for p in policies:
+        p.locg_priority = LocgPriority(priority=50, domain_priorities={MetadataDomain.ARTWORK: 0})
+    assert [c.provider for c in ordered(candidates, policies)] == [
+        "comic",
+        "locg",
+        "metron_api",
+        "comicvine_api",
     ]
 
 

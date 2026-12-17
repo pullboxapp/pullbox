@@ -1,5 +1,6 @@
 """Optional, interactive LOCG reads. Never register a website reader for scheduled work."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -16,6 +17,7 @@ from pullbox.providers.metadata.locg import (
     LocgProxyError,
 )
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
+from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services import locg_issue_editor
 from pullbox.services.editor_observations import issue_bindings
 from pullbox.services.issue_metadata_editor import custom_issue_value
@@ -31,29 +33,38 @@ _RELATIONSHIPS = ("credits", "characters")
 AUTOMATIC_DETAIL_FIELDS = frozenset((*_DETAIL_FIELDS, *_RELATIONSHIPS))
 
 
-def eligible(snapshot: MetadataSnapshot, field: str) -> bool:
-    """LOCG is a fallback, below configured providers and explicit protections."""
+def eligible(
+    snapshot: MetadataSnapshot, field: str, policies: Sequence[SourcePolicyRead] = ()
+) -> bool:
+    """Only compete with ranked provider values, never unowned or protected data."""
     prior = next((o for o in snapshot.origins if o.field == field), None)
     if prior and (prior.user_override or prior.embedded_documents):
         return False
     if any(d.startswith(f"archive:{snapshot.entity_kind}:{field}:") for d in snapshot.diagnostics):
         return False
-    return missing_metadata_value(getattr(snapshot.values, field)) or bool(
-        prior and prior.provider_managed and prior.copied_from == "locg"
-    )
+    if missing_metadata_value(getattr(snapshot.values, field)):
+        return True
+    if not prior:
+        return False
+    if prior.provider_managed and prior.copied_from == "locg":
+        return True
+    return any(p.source == prior.managed_source and p.prefers_locg(prior.domain) for p in policies)
 
 
-def can_supply_detail(snapshot: MetadataSnapshot) -> bool:
-    return any(eligible(snapshot, field) for field in AUTOMATIC_DETAIL_FIELDS)
+def can_supply_detail(snapshot: MetadataSnapshot, policies: Sequence[SourcePolicyRead]) -> bool:
+    return any(eligible(snapshot, field, policies) for field in AUTOMATIC_DETAIL_FIELDS)
 
 
 def supplement(
-    snapshot: MetadataSnapshot, fields: dict[str, object], checked: datetime
+    snapshot: MetadataSnapshot,
+    fields: dict[str, object],
+    checked: datetime,
+    policies: Sequence[SourcePolicyRead] = (),
 ) -> MetadataSnapshot:
     values = snapshot.values.model_dump()
     origins = {o.field: o for o in snapshot.origins}
     for field, value in fields.items():
-        if missing_metadata_value(value) or not eligible(snapshot, field):
+        if missing_metadata_value(value) or not eligible(snapshot, field, policies):
             continue
         values[field] = value
         origins[field] = FieldOrigin(

@@ -390,7 +390,11 @@ async def refresh_series_catalog_from_sources(
                     )
                 if supplemental and locg and not notice:
                     supplemental, notice = await locg_catalog_refresh.read_profile(
-                        locg, supplemental, snapshot, cache_first=cache_first
+                        locg,
+                        supplemental,
+                        snapshot,
+                        policies=before.policies if replace_managed else (),
+                        cache_first=cache_first,
                     )
         except TimeoutError:
             notice = "LOCG metadata check timed out. Try again later."
@@ -434,7 +438,9 @@ async def refresh_series_catalog_from_sources(
                 )
             snapshot = enrich_series_snapshot(snapshot, rechecked_facts, now=now)
             if supplemental:
-                snapshot = supplemental.supplement_series(snapshot)
+                snapshot = supplemental.supplement_series(
+                    snapshot, current.policies if replace_managed else ()
+                )
             if profile:
                 await remember_metron_series_page(session, series_id, profile)
             if link_metron_ids and profile and profile.cross_identities:

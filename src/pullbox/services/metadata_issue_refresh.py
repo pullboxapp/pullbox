@@ -184,7 +184,7 @@ async def refresh_issue_from_sources(
     result = IssueRefreshRead(issue_id=issue_id, outcomes=failures, notices=notices)
     detail = None
     comparison_only = experimental is not None and not locg_refresh.can_supply_detail(
-        fetched.snapshot
+        fetched.snapshot, before.policies
     )
     # Priority controls what can be applied, not which alternatives the editor can show.
     # A comparison alone must not turn a failed primary refresh into a success.
@@ -281,7 +281,9 @@ async def refresh_issue_from_sources(
                     "changed_link", "The LOCG issue link changed. Retry the refresh."
                 )
             if not comparison_only:
-                snapshot = locg_refresh.supplement(snapshot, detail.values, detail.checked)
+                snapshot = locg_refresh.supplement(
+                    snapshot, detail.values, detail.checked, current.policies
+                )
             await experimental.remember(session)
         if metron and additions:
             await attach_links(

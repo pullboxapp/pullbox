@@ -7,7 +7,13 @@ from pydantic import ValidationError
 
 from pullbox.core.featured_names import APPEARANCE_FIELDS, APPEARANCE_GROUP
 from pullbox.core.issue_numbers import parse_issue_number_text
-from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import (
+    ExternalIdentityRef,
+    IdentityNamespace,
+    MetadataEntityKind,
+    MetadataSource,
+)
+from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
@@ -272,6 +278,17 @@ def assemble_metadata(
                     and prior is not None
                     and prior.derivation == "catalog"
                     and value == existing
+                ):
+                    break
+                # A verified LOCG editor choice is managed, not an unranked custom value.
+                # A failed or selective refresh must not demote its saved provenance.
+                if (
+                    prior
+                    and prior.provider_managed
+                    and prior.copied_from == "locg"
+                    and policy[source].prefers_locg(domain)
+                    and any(ref.namespace is IdentityNamespace.LOCG for ref in identities)
+                    and locg_enabled()
                 ):
                     break
                 may_replace = (

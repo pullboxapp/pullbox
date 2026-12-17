@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models.metadata_source import MetadataSourceConfig
-from pullbox.schemas.metadata_sources import SourcePolicyWrite, SourcePriorityWrite
+from pullbox.schemas.metadata_sources import MetadataDomain, SourcePolicyWrite, SourcePriorityWrite
 from pullbox.services.metadata_sources import (
     SourceConfigurationConflictError,
     read_source_policies,
@@ -57,6 +57,46 @@ async def test_order_roundtrip_preserves_secrets_config_and_health(identity_prob
         assert rows["metron_api"].last_status == "ok" and rows["metron_api"].enabled
         assert not rows["gcd_api_v2"].enabled
         assert [item.source for item in await read_source_policies(session)] == payload.order
+
+
+async def test_locg_order_shares_revision_guard_and_survives_legacy_reorder(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as session:
+        before = await read_source_policies(session)
+        assert all(p.locg_priority is None for p in before)
+        draft = SourcePriorityWrite(
+            order=["locg", *MetadataSource],
+            revisions={p.source: p.revision for p in before},
+            domain_orders={"core": [*MetadataSource, "locg"]},
+        )
+        saved = await save_source_priorities(session, draft)
+    async with factory.begin() as session:
+        assert await read_source_policies(session) == saved
+        assert all(not p.prefers_locg(MetadataDomain.CORE) for p in saved)
+        assert all(p.prefers_locg(MetadataDomain.ARTWORK) for p in saved)
+        assert [p.enabled for p in saved] == [p.enabled for p in before]
+        with pytest.raises(SourceConfigurationConflictError):
+            await save_source_priorities(
+                session, draft.model_copy(update={"order": [*MetadataSource, "locg"]})
+            )
+        assert await read_source_policies(session) == saved
+        legacy = await save_source_priorities(session, write(saved))
+        assert all(p.prefers_locg(MetadataDomain.CORE) for p in legacy)
+        assert all(p.prefers_locg(MetadataDomain.ARTWORK) for p in legacy)
+
+
+@pytest.mark.parametrize("domain", ["issues", "story_arcs", "core", "artwork"])
+def test_locg_rejects_unsupported_or_incomplete_domain_orders(domain):
+    order = [*MetadataSource, "locg"]
+    domain_order = order if domain in ("issues", "story_arcs") else list(MetadataSource)
+    if domain == "artwork":
+        domain_order.remove(MetadataSource.GCD_LOCAL)
+    with pytest.raises(ValidationError):
+        SourcePriorityWrite(
+            order=order,
+            revisions=dict.fromkeys(MetadataSource, 0),
+            domain_orders={domain: domain_order},
+        )
 
 
 async def test_stale_order_rolls_back_every_row_even_when_caller_commits(identity_probe_db):

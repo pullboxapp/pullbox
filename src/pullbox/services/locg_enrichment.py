@@ -1,5 +1,6 @@
-"""Offline LOCG fallback for a bounded enrichment selection, never a live reader."""
+"""Offline LOCG evidence for a bounded enrichment selection, never a live reader."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models.series import SeriesType
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
+from pullbox.schemas.metadata_sources import SourcePolicyRead
 from pullbox.services import locg_cache, locg_refresh
 from pullbox.services.editor_observations import issue_bindings_for
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
@@ -80,9 +82,12 @@ async def read_cached(
 
 
 def fill(
-    snapshot: MetadataSnapshot, evidence: Evidence, missing: frozenset[str]
+    snapshot: MetadataSnapshot,
+    evidence: Evidence,
+    missing: frozenset[str],
+    policies: Sequence[SourcePolicyRead],
 ) -> MetadataSnapshot:
-    """Configured providers win. Reject dates inconsistent with a newly supplied end year."""
+    """Rank proposals for original gaps only, never replace existing library values."""
     for key, (checked, value) in evidence.items():
         if key not in missing:
             continue
@@ -93,5 +98,5 @@ def fill(
             and value > snapshot.values.year_end
         ):
             continue
-        snapshot = locg_refresh.supplement(snapshot, {key: value}, checked)
+        snapshot = locg_refresh.supplement(snapshot, {key: value}, checked, policies)
     return snapshot
