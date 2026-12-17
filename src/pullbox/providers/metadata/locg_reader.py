@@ -7,7 +7,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -39,9 +39,9 @@ from pullbox.providers.metadata.locg import (
 from pullbox.providers.metadata.search_thumbnail import ThumbnailCache, read_thumbnail
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
+from pullbox.services.locg_budget import ARTWORK_INTERVAL, ArtworkDeferredError, Operation
 from pullbox.services.locg_budget import HOURLY_LIMIT as _HOURLY_LIMIT
 from pullbox.services.locg_budget import MIN_INTERVAL as _MIN_INTERVAL
-from pullbox.services.locg_budget import Operation
 from pullbox.services.locg_cache import LocgStore
 
 logger = structlog.get_logger(__name__)
@@ -634,6 +634,8 @@ class LocgPreviewReader:
         self._cover_next = 0.0
         self._cover_lock = asyncio.Lock()
         self._covers_paused_until = 0.0
+        self._covers_denied = False
+        self._pending_cover_result: tuple[datetime, int | None, float, bool] | None = None
 
     async def aclose(self) -> None:
         async with self._lock:
@@ -645,53 +647,110 @@ class LocgPreviewReader:
     async def thumbnail(self, cover_id: int) -> bytes | None:
         """Read only static cover assets, never an issue detail page or a supplied URL."""
 
-        return await self._covers.get(
-            ("locg", cover_id, "medium"), lambda: self._artwork(cover_id, full=False)
-        )
+        requested = False
+
+        async def fetch() -> bytes | None:
+            nonlocal requested
+            requested = True
+            try:
+                return await self._artwork(cover_id, full=False)
+            except ArtworkDeferredError:
+                # A search card can keep its placeholder. Only library repairs queue.
+                return None
+
+        pixels = await self._covers.get(("locg", cover_id, "medium"), fetch)
+        if pixels and not requested and self._store:
+            await self._store.artwork.hit()
+        return pixels
 
     async def library_cover(self, cover_id: int) -> bytes | None:
         return await self._artwork(cover_id, full=True)
 
+    async def _record_cover_result(self) -> None:
+        # If the ledger was busy, persist the previous response before any new CDN request.
+        if self._store and self._pending_cover_result:
+            started, status, pause, valid = self._pending_cover_result
+            await self._store.artwork.finish(started, status, pause=pause, valid=valid)
+            self._pending_cover_result = None
+
     async def _artwork(self, cover_id: int, *, full: bool) -> bytes | None:
         if not 0 < cover_id < 10**18:
             return None
-        root = _COVER_ROOT.removesuffix("medium-") if full else _COVER_ROOT
-        if full:
-            root += "large-"
         async with self._cover_lock:
+            if self._covers_denied:
+                raise ArtworkDeferredError("access")
+            if not self._store:
+                remaining = max(self._paused_until, self._covers_paused_until) - self._clock()
+                if remaining > 0:
+                    raise ArtworkDeferredError(
+                        "cooldown", datetime.now(UTC) + timedelta(seconds=remaining)
+                    )
             if (delay := self._cover_next - self._clock()) > 0:
                 await asyncio.sleep(delay)
-            if self._stopped or self._clock() < max(self._paused_until, self._covers_paused_until):
-                return None
             try:
+                await self._record_cover_result()
+                if self._stopped:
+                    raise ArtworkDeferredError("metadata")
                 if self._store:
                     state = await self._store.diagnostics()
                     if state.hold or state.paused_until:
-                        return None
-                transport = httpx.AsyncHTTPTransport(
-                    proxy=_require_proxy().proxy(), trust_env=False
-                )
-                async with (
-                    asyncio.timeout(10),
-                    httpx.AsyncClient(
-                        transport=transport, trust_env=False, follow_redirects=False, timeout=8
-                    ) as client,
-                    client.stream(
-                        "GET",
-                        f"{root}{cover_id}.jpg",
-                        headers={"Accept": "image/jpeg", "Accept-Encoding": "identity"},
-                    ) as response,
-                ):
-                    if response.status_code in (401, 403, 429) or response.status_code >= 500:
-                        pause = retry_after_seconds(
-                            response.headers.get("Retry-After"), default=_THROTTLE_SECONDS
+                        raise ArtworkDeferredError(
+                            "metadata", None if state.hold else state.paused_until
                         )
-                        self._covers_paused_until = self._clock() + max(_THROTTLE_SECONDS, pause)
-                    return await read_thumbnail(response, allow_jpg=True, full=full)
-            except (httpx.HTTPError, OSError, RuntimeError, ImportError, ValueError):
-                return None
-            finally:
-                self._cover_next = self._clock() + 2
+                return await self._download_artwork(cover_id, full=full)
+            except LocgProxyError:
+                raise ArtworkDeferredError("proxy") from None
+            except CatalogPreviewError:
+                raise ArtworkDeferredError("history") from None
+
+    async def _download_artwork(self, cover_id: int, *, full: bool) -> bytes | None:
+        root = _COVER_ROOT.removesuffix("medium-") + "large-" if full else _COVER_ROOT
+        ledger = self._store.artwork if self._store else None
+        started = await ledger.reserve(full=full, check_route=_require_proxy) if ledger else None
+        status = None
+        pause = 0.0
+        pixels = None
+        try:
+            transport = httpx.AsyncHTTPTransport(proxy=_require_proxy().proxy(), trust_env=False)
+            async with (
+                asyncio.timeout(10),
+                httpx.AsyncClient(
+                    transport=transport, trust_env=False, follow_redirects=False, timeout=8
+                ) as client,
+                client.stream(
+                    "GET",
+                    f"{root}{cover_id}.jpg",
+                    headers={"Accept": "image/jpeg", "Accept-Encoding": "identity"},
+                ) as response,
+            ):
+                status = response.status_code
+                if status in (401, 403, 429) or status >= 500:
+                    pause = max(
+                        _THROTTLE_SECONDS,
+                        retry_after_seconds(
+                            response.headers.get("Retry-After"), default=_THROTTLE_SECONDS
+                        ),
+                    )
+                else:
+                    pixels = await read_thumbnail(response, allow_jpg=True, full=full)
+        except LocgProxyError:
+            raise
+        except (httpx.HTTPError, OSError, RuntimeError, ImportError, ValueError):
+            pause = _THROTTLE_SECONDS
+        finally:
+            if ledger and started:
+                self._pending_cover_result = started, status, pause, pixels is not None
+                await self._record_cover_result()
+            else:
+                self._covers_denied = status in (401, 403)
+                self._covers_paused_until = self._clock() + pause
+            self._cover_next = self._clock() + ARTWORK_INTERVAL
+        if status in (401, 403):
+            raise ArtworkDeferredError("access")
+        if pause:
+            now = ledger.now() if ledger else datetime.now(UTC)
+            raise ArtworkDeferredError("cooldown", now + timedelta(seconds=pause))
+        return pixels
 
     async def series(self, query: str) -> SeriesPage:
         page = await self._read(query, None)

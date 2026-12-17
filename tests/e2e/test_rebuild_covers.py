@@ -1,6 +1,7 @@
 """Preview and repair a series with an exact, shared cover, entirely offline."""
 
 import io
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -20,7 +21,7 @@ pytestmark = pytest.mark.e2e
 def linked_covers(seeded_server, monkeypatch, tmp_path, request):
     first = request.node.callspec.params.get("first")
     title = f"Legacy {first}" if first else "Artwork Monthly"
-    offset = {None: 0, "series": 100, "issue": 200}[first]
+    offset = {None: 0, "series": 100, "issue": 200, "paused": 300}[first]
 
     async def seed():
         factory = get_session_factory()
@@ -60,6 +61,67 @@ def linked_covers(seeded_server, monkeypatch, tmp_path, request):
     monkeypatch.setattr(cover_resolver, "resolve_covers_dir", covers)
     monkeypatch.setattr("pullbox.services.cover_cache_service.resolve_covers_dir", covers)
     return sid, iid, fetch
+
+
+@pytest.mark.parametrize("first", ["paused"])
+def test_paused_cover_job_and_separate_usage(
+    authed_page, seeded_server, linked_covers, monkeypatch, first
+):
+    from pullbox.api.v1 import locg_links
+    from pullbox.core import metadata_proxy
+    from pullbox.providers.metadata.locg import LocgDiscovery
+    from pullbox.services.locg_budget import ArtworkDeferredError
+    from pullbox.services.locg_cache import LocgStore
+
+    sid, _, fetch = linked_covers
+    monkeypatch.setattr(
+        metadata_proxy,
+        "_active",
+        metadata_proxy.ProxySettings(enabled=True, host="proxy.test", locg=True),
+    )
+
+    now = datetime.now(UTC)
+
+    async def prepare():
+        store = LocgStore(get_session_factory(), now=lambda: now)
+        await store.artwork.hit()
+        started = await store.artwork.reserve(full=True, check_route=metadata_proxy.locg_proxy)
+        await store.artwork.finish(started, 403, pause=900, valid=False)
+        return store
+
+    store = seeded_server.run_on_server(prepare())
+    reader = AsyncMock()
+    discovery = LocgDiscovery(reader, store=store)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    fetch.side_effect = ArtworkDeferredError("access")
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
+    page.get_by_role("button", name="Rebuild 2 covers").click()
+    expect(page.get_by_text("2 waiting for LOCG", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel rebuild")).to_be_visible()
+    page.get_by_role("link", name="LOCG settings").click()
+    card = page.get_by_test_id("locg-diagnostics")
+    expect(card).to_contain_text("0 of 60")
+    expect(card).to_contain_text("1 full-size")
+    expect(card).to_contain_text("1 thumbnail cache hit")
+    expect(card).to_contain_text("HTTP 403")
+    expect(card).to_contain_text("Next artwork request no earlier than")
+    expect(card).to_contain_text("Artwork paused")
+    expect(card.get_by_role("button", name="Resume LOCG", exact=True)).to_have_count(0)
+    resume = card.get_by_role("button", name="Resume artwork")
+    expect(resume).to_be_disabled()
+    card.get_by_role("checkbox", name="I confirmed artwork access is restored").check()
+    assert_no_axe_violations(
+        page, name="locg-artwork", include=["[data-testid='locg-diagnostics']"]
+    )
+    now += timedelta(minutes=20)
+    fetch.side_effect = None
+    resume.click()
+    expect(card.get_by_text("Artwork access confirmed", exact=False)).to_be_visible()
+    assert not seeded_server.run_on_server(store.artwork.diagnostics()).hold
+    page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
+    expect(page.get_by_text("2 saved", exact=True)).to_be_visible(timeout=10000)
+    assert not reader.mock_calls
 
 
 @pytest.mark.parametrize("first", ["series", "issue"])

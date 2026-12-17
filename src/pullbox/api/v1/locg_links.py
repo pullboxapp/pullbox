@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.core.exceptions import ValidationError
+from pullbox.core.metadata_proxy import locg_proxy
 from pullbox.providers.metadata.locg import (
     CatalogPendingError,
     CatalogPreviewError,
@@ -92,6 +93,7 @@ class ResumeAccess(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     hold: str = Field(pattern=r"^[a-f0-9]{32}$")
     confirmed: bool
+    scope: Literal["metadata", "artwork"] = "metadata"
 
 
 @router.post("/metadata/locg/resume")
@@ -103,11 +105,16 @@ async def resume_access(
     store = discovery(request).store
     if not store:
         raise HTTPException(409, "LOCG request history is unavailable.")
+    if body.scope == "artwork" and locg_proxy() is None:
+        raise HTTPException(409, "Enable the LOCG proxy route before resuming artwork.")
+    ledger = store.artwork if body.scope == "artwork" else store
     try:
-        if not await store.resume(body.hold):
+        if not await ledger.resume(body.hold):
             raise HTTPException(409, "The LOCG pause changed. Reload Metadata settings.")
     except CatalogPreviewError as exc:
         raise HTTPException(503, str(exc)) from exc
+    if queue := getattr(request.app.state, "cover_queue", None):
+        queue.wake()
     return {"resumed": True}
 
 

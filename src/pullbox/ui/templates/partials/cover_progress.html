@@ -1,10 +1,25 @@
 <div role="status" class="flex flex-wrap items-center gap-3 text-sm text-pb-text-sec"
-     {% if status.pending %}hx-get="{{ url }}/progress?series_id={{ series_id }}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
-  <strong class="text-pb-text">{{ 'Rebuilding' if status.pending else 'Cancelled' if status.cancelled else 'Last rebuild' }}</strong>
+     {% if status.pending %}hx-get="{{ url }}/progress?series_id={{ series_id }}" hx-trigger="load delay:{{ 15 if polling|default(false) and status.waiting == status.pending else 2 }}s" hx-swap="outerHTML"{% endif %}>
+  <strong class="text-pb-text">{{ 'Paused' if status.pending and status.waiting == status.pending else 'Rebuilding' if status.pending else 'Cancelled' if status.cancelled else 'Last rebuild' }}</strong>
   <span>{{ status.saved }} saved</span>
   {% if status.skipped %}<span class="text-pb-warning">{{ status.skipped }} skipped</span>{% endif %}
   {% if status.pending %}
     <progress value="{{ status.total - status.pending }}" max="{{ status.total }}" aria-label="Covers processed"></progress>
     <span>{{ status.pending }} remaining</span>
+    {% if status.waiting %}
+      <span class="text-pb-warning">{{ status.waiting }} waiting for LOCG</span>
+      <div class="w-full space-y-2">
+        {% if status.retry_at %}
+          <p>Automatic retry no earlier than <time datetime="{{ status.retry_at }}" x-data="{}" x-text="_pb.formatFull($el.dateTime)">{{ status.retry_at }}</time>.</p>
+        {% elif status.wait_reason == 'proxy' %}
+          <p>Enable the LOCG proxy route to continue. Saved covers are unchanged.</p>
+        {% elif status.wait_reason == 'history' %}
+          <p>Request history is unavailable. Pullbox will recheck it automatically.</p>
+        {% else %}
+          <p>Confirm access in Metadata settings to continue. Saved covers are unchanged.</p>
+        {% endif %}
+        <a href="/settings?tab=metadata#locg-diagnostics" class="btn-ghost btn-sm">LOCG settings</a>
+      </div>
+    {% endif %}
   {% endif %}
 </div>

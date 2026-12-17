@@ -67,10 +67,11 @@ def test_metadata_proxy_settings(authed_page, seeded_server):
 def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeypatch):
     from pullbox.api.v1 import locg_links
     from pullbox.providers.metadata.locg import LocgDiscovery
-    from pullbox.services.locg_budget import Budget
+    from pullbox.services.locg_budget import ArtworkUsage, Budget
 
     reader, store = AsyncMock(), AsyncMock()
     store.diagnostics.return_value = Budget(attempts=[])
+    store.artwork.diagnostics.return_value = ArtworkUsage()
     discovery = LocgDiscovery(reader, store=store)
     monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
     page = authed_page
@@ -78,7 +79,9 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
     settings.goto("metadata")
     diagnostics = page.get_by_test_id("locg-diagnostics")
     expect(diagnostics).to_contain_text("Live lookups off")
-    expect(diagnostics).to_contain_text("30 minutes")
+    expect(diagnostics).to_contain_text("24 hours")
+    expect(diagnostics).to_contain_text("30 seconds")
+    expect(diagnostics).to_contain_text("2 seconds apart")
     expect(diagnostics).to_contain_text("30 days")
     diagnostics.get_by_role("link", name="Configure proxy").click()
     proxy = page.get_by_test_id("metadata-proxy")

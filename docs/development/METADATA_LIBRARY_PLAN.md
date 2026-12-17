@@ -164,6 +164,15 @@ an available source. Recheck the file and source before publishing. Jobs
 resume after restart; cancellation leaves completed repairs in place.
 No comic files, provider links or metadata preferences are changed.
 
+LOCG artwork has a separate persistent request history. Settings shows
+thumbnail attempts, full-size attempts and search thumbnail cache hits.
+Library covers served from disk do not count as provider requests.
+After HTTP 429 or a server error, keep repairs pending for at least 15
+minutes and respect longer Retry-After delays. HTTP 401 or 403 also requires
+explicit artwork access confirmation in Settings > Metadata. Neither
+confirmation clears the other request type's hold or shortens a cooldown.
+Other providers can continue while LOCG waits.
+
 ### Linking a provider to an existing series
 
 Only **Link this series** checks the selected provider's full paginated issue

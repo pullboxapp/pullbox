@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
@@ -32,25 +32,37 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 HOURLY_LIMIT = 60
+ARTWORK_INTERVAL = 2
 _LEDGER = "locg-budget-v1"
 type Operation = Literal["Search", "Catalog", "Issue details", "Editions", "Issue counts"]
 
 
-class Budget(BaseModel):
+class _Usage(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    attempts: list[AwareDatetime] = Field(max_length=HOURLY_LIMIT)
     next_send: AwareDatetime | None = None
     paused_until: AwareDatetime | None = None
     active_until: AwareDatetime | None = None
     hold: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     last_attempt: AwareDatetime | None = None
     last_status: int | None = None
-    # Older ledgers recorded the status alone. Do not infer a cause for those denials.
-    challenge_confirmed: bool | None = Field(default=None, strict=True)
-    operation: Operation | None = None
     last_success: AwareDatetime | None = None
     cache_hits: int = Field(default=0, ge=0)
     total: int = Field(default=0, ge=0)
+
+    def trim(self, now: datetime) -> None:
+        if self.active_until and now >= self.active_until:
+            self.active_until = None
+        if self.next_send and now >= self.next_send:
+            self.next_send = None
+        if self.paused_until and now >= self.paused_until:
+            self.paused_until = None
+
+
+class Budget(_Usage):
+    attempts: list[AwareDatetime] = Field(max_length=HOURLY_LIMIT)
+    # Older ledgers recorded the status alone. Do not infer a cause for those denials.
+    challenge_confirmed: bool | None = Field(default=None, strict=True)
+    operation: Operation | None = None
 
     @property
     def used(self) -> int:
@@ -69,13 +81,8 @@ class Budget(BaseModel):
         )
 
     def trim(self, now: datetime) -> None:
+        super().trim(now)
         self.attempts = [stamp for stamp in self.attempts if stamp > now - timedelta(hours=1)]
-        if self.active_until and now >= self.active_until:
-            self.active_until = None
-        if self.next_send and now >= self.next_send:
-            self.next_send = None
-        if self.paused_until and now >= self.paused_until:
-            self.paused_until = None
 
     @property
     def last_denial(self) -> str:
@@ -94,22 +101,43 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-class LocgLedger:
+class ArtworkDeferredError(Exception):
+    """A provider gate, not a missing cover. No URLs or provider text in jobs."""
+
+    def __init__(
+        self,
+        reason: Literal["cooldown", "access", "metadata", "proxy", "history"],
+        until: datetime | None = None,
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.until = until
+
+
+class ArtworkUsage(_Usage):
+    thumbnails: int = Field(default=0, ge=0)
+
+
+class _Ledger[T: (Budget, ArtworkUsage)]:
+    kind: ClassVar[str]
+    model: type[T]
+    initial: ClassVar[dict[str, object]]
+
     def __init__(
         self, factory: async_sessionmaker[AsyncSession], *, now: Callable[[], datetime] = _now
     ):
         self.factory = factory
         self.now = now
 
-    @staticmethod
-    def _key() -> dict[str, str]:
-        return dict(provider_name="locg", cache_kind=_LEDGER, cache_key="shared")
+    @classmethod
+    def _key(cls) -> dict[str, str]:
+        return dict(provider_name="locg", cache_kind=cls.kind, cache_key="shared")
 
-    async def diagnostics(self) -> Budget:
+    async def diagnostics(self) -> T:
         try:
             async with asyncio.timeout(3), self.factory() as db:
                 row = await db.scalar(select(Entry).filter_by(**self._key()))
-                data = Budget.model_validate(row.payload) if row else Budget(attempts=[])
+                data = self.model.model_validate(row.payload if row else self.initial)
                 data.trim(self.now())
                 return data
         except (SQLAlchemyError, TimeoutError, ValidationError) as exc:
@@ -118,7 +146,7 @@ class LocgLedger:
             ) from exc
 
     @asynccontextmanager
-    async def _locked(self) -> AsyncIterator[Budget]:
+    async def _locked(self) -> AsyncIterator[T]:
         # Acquire SQLite's writer slot (or the PostgreSQL row lock) before reading.
         # Never hold either during a wait or network request.
         try:
@@ -130,7 +158,7 @@ class LocgLedger:
                     .values(
                         **self._key(),
                         request={},
-                        payload={"attempts": []},
+                        payload=self.initial,
                         fetched_at=now,
                         expires_at=datetime.max.replace(tzinfo=UTC),
                     )
@@ -139,7 +167,7 @@ class LocgLedger:
                 row = (
                     await db.scalars(select(Entry).filter_by(**self._key()).with_for_update())
                 ).one()
-                data = Budget.model_validate(row.payload)
+                data = self.model.model_validate(row.payload)
                 data.trim(self.now())
                 yield data
                 row.payload = data.model_dump(mode="json")
@@ -163,6 +191,56 @@ class LocgLedger:
         except CatalogPreviewError:
             # An unavailable counter must not turn a cache hit into a network call.
             return
+
+
+class ArtworkLedger(_Ledger[ArtworkUsage]):
+    kind = "locg-artwork-budget-v1"
+    model = ArtworkUsage
+    initial: ClassVar[dict[str, object]] = {}
+
+    async def reserve(self, *, full: bool, check_route: Callable[[], object]) -> datetime:
+        async with self._locked() as data:
+            now = self.now()
+            if data.hold:
+                raise ArtworkDeferredError("access")
+            if until := data.paused_until or data.active_until or data.next_send:
+                raise ArtworkDeferredError("cooldown", until)
+            check_route()
+            data.total += 1
+            if not full:
+                data.thumbnails += 1
+            data.last_attempt = now
+            data.last_status = None
+            # Survive a killed worker without letting the next reader overlap its timeout.
+            data.active_until = now + timedelta(seconds=15)
+            return now
+
+    async def finish(
+        self, started: datetime, status: int | None, *, pause: float, valid: bool
+    ) -> None:
+        async with self._locked() as data:
+            now = self.now()
+            if data.last_attempt == started:
+                data.active_until = None
+                data.last_status = status
+            data.next_send = now + timedelta(seconds=ARTWORK_INTERVAL)
+            if valid:
+                data.last_success = now
+            if pause:
+                data.paused_until = max(data.paused_until or now, now + timedelta(seconds=pause))
+            if status in (401, 403):
+                data.hold = uuid4().hex
+                data.last_status = status
+
+
+class LocgLedger(_Ledger[Budget]):
+    kind = _LEDGER
+    model = Budget
+    initial: ClassVar[dict[str, object]] = {"attempts": []}
+
+    @property
+    def artwork(self) -> ArtworkLedger:
+        return ArtworkLedger(self.factory, now=self.now)
 
     async def reserve(
         self, operation: Operation, *, check_route: Callable[[], object] | None = None

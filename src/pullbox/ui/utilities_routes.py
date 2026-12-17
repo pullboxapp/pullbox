@@ -998,7 +998,7 @@ async def cover_progress(
     return _templates().TemplateResponse(
         request,
         "partials/cover_progress.html",
-        _ctx(request, user, status=status, series_id=series_id, url=_ARTWORK),
+        _ctx(request, user, status=status, series_id=series_id, url=_ARTWORK, polling=True),
     )
 
 

@@ -551,6 +551,39 @@ async def test_manual_resume_is_bound_to_current_hold_and_preserves_quota(
     assert factory.call_count == 2
 
 
+async def test_artwork_resume_only_clears_current_artwork_hold(
+    sec_db, sec_app, authenticated_client, proxy, monkeypatch
+):
+    from pullbox.core import metadata_proxy
+
+    store = storage(sec_db)
+    sec_app.state.locg_discovery = LocgDiscovery(AsyncMock(), store=store)
+    await store.finish(await store.reserve("Search"), 403, hold=True)
+    metadata = await store.diagnostics()
+    started = await store.artwork.reserve(full=True, check_route=lambda: proxy)
+    await store.artwork.finish(started, 403, pause=1200, valid=False)
+    artwork = await store.artwork.diagnostics()
+
+    async def resume(hold, confirmed=True):
+        return await authenticated_client.post(
+            "/api/v1/metadata/locg/resume",
+            json={"scope": "artwork", "confirmed": confirmed, "hold": hold},
+            headers=csrf(authenticated_client),
+        )
+
+    assert (await resume(artwork.hold, False)).status_code == 422
+    assert (await resume(metadata.hold)).status_code == 409
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata_proxy, "_active", None)
+        assert (await resume(artwork.hold)).status_code == 409
+    assert (await resume(artwork.hold)).status_code == 200
+    assert (await resume(artwork.hold)).status_code == 409
+    current = await store.artwork.diagnostics()
+    assert current.hold is None and current.paused_until == artwork.paused_until
+    assert current.total == 1
+    assert await store.diagnostics() == metadata
+
+
 async def test_missing_slugged_page_is_not_logged_as_success(sec_db, transport):
     _, get = transport
     get.side_effect = response({}, 404)

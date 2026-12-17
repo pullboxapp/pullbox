@@ -323,8 +323,11 @@ reader and `PULLBOX_METADATA_LOCG_EXPERIMENTAL_ENABLED=true`, select **LOCG
 (experimental)** to allow on-demand lookups and cover images. Unlike the
 other providers, LOCG never connects directly. Turning off its switch or
 the proxy stops live requests but keeps saved values available. Check
-**Settings > Metadata > LOCG** for usage and pauses. Changing the proxy
-does not reset the request limit or clear an access hold.
+**Settings > Metadata > LOCG** for separate metadata and artwork request
+counts, cache hits and pauses. Queued covers retry automatically after
+temporary errors. After an artwork access denial, verify that access is
+restored, then choose **Resume artwork**. Changing the proxy does not reset
+the request limit or clear an access hold.
 
 ### Try v2 metadata without rewriting comics
 

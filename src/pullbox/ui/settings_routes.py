@@ -299,15 +299,20 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         from pullbox.services.metadata_source_status import source_status
 
         if discovery and discovery.store:
-            from pullbox.services.locg_budget import HOURLY_LIMIT, MIN_INTERVAL
+            from pullbox.services.locg_budget import ARTWORK_INTERVAL, HOURLY_LIMIT, MIN_INTERVAL
 
             ctx["locg_routed"] = locg_proxy() is not None
             ctx["locg_hourly_limit"] = HOURLY_LIMIT
             ctx["locg_min_interval"] = MIN_INTERVAL
+            ctx["locg_artwork_interval"] = ARTWORK_INTERVAL
             try:
                 ctx["locg_usage"] = await discovery.store.diagnostics()
             except CatalogPreviewError as exc:
                 ctx["locg_error"] = str(exc)
+            try:
+                ctx["locg_artwork"] = await discovery.store.artwork.diagnostics()
+            except CatalogPreviewError:
+                ctx["locg_artwork"] = None
         elif get_settings().metadata_locg_experimental_enabled:
             ctx["locg_error"] = (
                 "The experimental LOCG reader is unavailable. Check the optional provider packages."
