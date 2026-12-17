@@ -51,10 +51,20 @@ _FORBIDDEN_HEADERS = frozenset(
 class DirectResolverError(RuntimeError):
     """Classified resolver failure containing no source or auth secrets."""
 
-    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        browser_navigations: int | None = None,
+        browser_resources: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.browser_navigations = browser_navigations
+        self.browser_resources = browser_resources
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +88,8 @@ class DirectResolverResult:
     html: str = field(repr=False)
     cookies: tuple[DirectResolverCookie, ...] = field(repr=False)
     user_agent: str | None = field(default=None, repr=False)
+    browser_navigations: int | None = None
+    browser_resources: int | None = None
 
 
 class _ResolverCookieModel(BaseModel):
@@ -115,6 +127,47 @@ class _TrawlNativeResponse(BaseModel):
     cookies: list[_ResolverCookieModel] = Field(default_factory=list, max_length=200)
     user_agent: str | None = Field(default=None, alias="userAgent", max_length=2_000)
     status_code: int = Field(alias="statusCode", ge=100, le=599)
+
+
+def _trawl_counts(data: object) -> tuple[int | None, int | None]:
+    """Count reported events, not distinct URLs. The resolver can omit or cap its log."""
+    events = data.get("networkLogs") if isinstance(data, dict) else None
+    if not isinstance(events, list) or not events:
+        return None, None
+    navigations = 0
+    for event in events:
+        if not isinstance(event, dict) or event.get("entryType") not in ("navigation", "resource"):
+            return None, None
+        if event["entryType"] == "navigation":
+            navigations += 1
+    return navigations, len(events) - navigations
+
+
+def _source_blocked(counts: tuple[int | None, int | None]) -> DirectResolverError:
+    return DirectResolverError(
+        "resolver_source_blocked",
+        "The source blocked the browser request. Check access before trying again.",
+        browser_navigations=counts[0],
+        browser_resources=counts[1],
+    )
+
+
+def _check_trawl_failure(content: bytes) -> None:
+    # Native TRAWL reports some source denials as HTTP 500. Only the final
+    # attempt is authoritative; never classify or expose arbitrary error text.
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return
+    timings = data.get("timings") if isinstance(data, dict) else None
+    if not isinstance(timings, list) or not timings:
+        return
+    last = timings[-1]
+    if not isinstance(last, dict) or last.get("status") != "blocked":
+        return
+    tier = last.get("tier")
+    if type(tier) is int and 1 <= tier <= 4:
+        raise _source_blocked(_trawl_counts(data))
 
 
 class ResolverCircuitBreaker:
@@ -301,7 +354,10 @@ class DirectResolverClient:
             )
             raise
         except DirectResolverError as exc:
-            if exc.code not in {
+            if exc.code == "resolver_source_blocked":
+                # The resolver responded normally, including during a half-open probe.
+                await self._breaker.record_success()
+            elif exc.code not in {
                 "resolver_busy",
                 "resolver_circuit_open",
                 "resolver_pool_exhausted",
@@ -317,6 +373,8 @@ class DirectResolverClient:
                 duration_ms=round((time.monotonic() - started_at) * 1000, 2),
                 outcome=exc.code,
                 retryable=exc.retryable,
+                browser_navigations=exc.browser_navigations,
+                browser_resources=exc.browser_resources,
             )
             raise
 
@@ -328,6 +386,8 @@ class DirectResolverClient:
             duration_ms=round((time.monotonic() - started_at) * 1000, 2),
             outcome="success",
             status_code=result.status_code,
+            browser_navigations=result.browser_navigations,
+            browser_resources=result.browser_resources,
         )
         return result
 
@@ -370,24 +430,32 @@ class DirectResolverClient:
             "maxTimeout": round(self._timeout_seconds * 1000),
             "skipHttp": True,
             "maxTier": 3,
+            "networkLogs": True,
         }
         content = await self._post_json(endpoint, path="/scrape", payload=payload)
         try:
-            decoded = _TrawlNativeResponse.model_validate(json.loads(content))
-        except (json.JSONDecodeError, UnicodeDecodeError, ValidationError) as exc:
+            data = json.loads(content)
+            decoded = _TrawlNativeResponse.model_validate(data)
+        except (ValueError, RecursionError):
+            # Validation tracebacks can include resource URLs, cookies and page contents.
             raise DirectResolverError(
                 "resolver_malformed_response",
                 "Resolver did not return a compatible TRAWL response.",
-            ) from exc
+            ) from None
 
-        return await self._validated_result(
+        counts = _trawl_counts(data)
+        result = await self._validated_result(
             url=decoded.url,
             status_code=decoded.status_code,
             html=decoded.html,
             cookies=decoded.cookies,
             user_agent=decoded.user_agent,
             declared_domains=declared_domains,
+            browser_counts=counts,
         )
+        if result.status_code in (401, 403):
+            raise _source_blocked(counts)
+        return result
 
     async def _post_json(
         self,
@@ -448,6 +516,8 @@ class DirectResolverClient:
             raise DirectResolverError(
                 "resolver_rate_limited", "Resolver is rate limited.", retryable=True
             )
+        if path == "/scrape" and response.status_code == 500:
+            _check_trawl_failure(content)
         if response.status_code >= 400:
             raise DirectResolverError(
                 "resolver_unavailable",
@@ -465,6 +535,7 @@ class DirectResolverClient:
         cookies: Sequence[_ResolverCookieModel],
         user_agent: str | None,
         declared_domains: tuple[str, ...],
+        browser_counts: tuple[int | None, int | None] = (None, None),
     ) -> DirectResolverResult:
         try:
             returned_target = await validate_resolver_target(
@@ -491,6 +562,8 @@ class DirectResolverClient:
                 for cookie in cookies
             ),
             user_agent=user_agent,
+            browser_navigations=browser_counts[0],
+            browser_resources=browser_counts[1],
         )
 
     async def _validate_endpoint(self) -> ValidatedProviderEndpoint:

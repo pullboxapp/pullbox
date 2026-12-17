@@ -212,6 +212,10 @@ class TorznabTransport:
                         challenge_category=challenge_category,
                     )
                 except DirectResolverError as exc:
+                    if exc.code == "resolver_source_blocked":
+                        raise TorznabTransportError(
+                            "The Torznab source blocked the browser request. Check source access."
+                        ) from exc
                     last_error = exc
                     continue
 

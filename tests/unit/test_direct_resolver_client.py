@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import traceback
 from typing import TYPE_CHECKING
 
 import httpx
@@ -107,6 +108,7 @@ async def test_resolver_posts_trawl_native_scrape_request_and_returns_solution()
             "maxTimeout": 60000,
             "skipHttp": True,
             "maxTier": 3,
+            "networkLogs": True,
         }
         return httpx.Response(
             200,
@@ -126,6 +128,11 @@ async def test_resolver_posts_trawl_native_scrape_request_and_returns_solution()
                 "statusCode": 200,
                 "tier": 3,
                 "sessionCached": False,
+                "networkLogs": [
+                    {"name": "https://source.example/login?key=private", "entryType": "navigation"},
+                    {"name": "https://source.example/icon", "entryType": "resource"},
+                    {"name": "https://source.example/icon", "entryType": "resource"},
+                ],
                 "timings": [],
                 "totalMs": 1250,
                 "proxyUsed": False,
@@ -150,8 +157,108 @@ async def test_resolver_posts_trawl_native_scrape_request_and_returns_solution()
     assert result.status_code == 200
     assert "solved-token" in result.html
     assert result.user_agent == "Trawl Browser"
+    assert result.browser_navigations == 1
+    assert result.browser_resources == 2
+    assert "key=private" not in repr(result)
     assert result.cookies[0].name == "cf_clearance"
     assert COOKIE_SECRET not in repr(result)
+
+
+@pytest.mark.parametrize(
+    ("status", "details", "blocked"),
+    [
+        (500, {"timings": [{"tier": 3, "status": "blocked", "durationMs": 1048}]}, True),
+        (
+            500,
+            {"timings": [{"tier": 2, "status": "blocked"}, {"tier": 3, "status": "error"}]},
+            False,
+        ),
+        (500, {"timings": [{"status": "blocked"}]}, False),
+        (500, {"timings": []}, False),
+        (500, {"timings": "blocked"}, False),
+        (503, {"timings": [{"tier": 3, "status": "blocked"}]}, False),
+        (200, {"url": "https://source.example/", "html": "denied", "statusCode": 403}, True),
+    ],
+)
+async def test_trawl_distinguishes_source_block_from_resolver_outage(
+    status: int, details: dict[str, object], blocked: bool
+) -> None:
+    def response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"error": "blocked: private-value", **details})
+
+    breaker = ResolverCircuitBreaker(failure_threshold=1)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as http_client:
+        client = DirectResolverClient(
+            endpoint="http://trawl:8191",
+            allow_private_http=True,
+            endpoint_resolver=_resolve_private,
+            target_resolver=_resolve_public,
+            http_client=http_client,
+            circuit_breaker=breaker,
+        )
+        with capture_logs() as logs, pytest.raises(DirectResolverError) as error:
+            await client.solve_trawl_native(
+                "https://source.example/login",
+                declared_domains=("source.example",),
+                challenge_category="artifact_host_login",
+            )
+
+    assert error.value.code == ("resolver_source_blocked" if blocked else "resolver_unavailable")
+    assert error.value.retryable is not blocked
+    assert breaker.state == ("closed" if blocked else "open")
+    assert "private-value" not in str(error.value) + str(logs)
+    assert logs[-1]["browser_navigations"] is None
+    assert logs[-1]["browser_resources"] is None
+
+
+@pytest.mark.parametrize("network", [None, [], "invalid", [{"entryType": "resource"}, {}]])
+async def test_trawl_incomplete_reporting_never_invents_a_request_count(network: object) -> None:
+    data: dict[str, object] = {
+        "url": "https://source.example/",
+        "html": "ok",
+        "statusCode": 200,
+    }
+    if network is not None:
+        data["networkLogs"] = network
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=data))
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = DirectResolverClient(
+            endpoint="http://trawl:8191",
+            allow_private_http=True,
+            endpoint_resolver=_resolve_private,
+            target_resolver=_resolve_public,
+            http_client=http_client,
+        )
+        with capture_logs() as logs:
+            result = await client.solve_trawl_native(
+                "https://source.example/login",
+                declared_domains=("source.example",),
+                challenge_category="artifact_host_login",
+            )
+    assert logs[-1]["browser_navigations"] is None
+    assert logs[-1]["browser_resources"] is None
+    assert result.browser_navigations is None and result.browser_resources is None
+
+
+async def test_malformed_trawl_response_does_not_expose_network_log_in_trace() -> None:
+    response = {"networkLogs": [{"name": "https://private.invalid/?token=redact-me"}]}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=response))
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = DirectResolverClient(
+            endpoint="http://trawl:8191",
+            allow_private_http=True,
+            endpoint_resolver=_resolve_private,
+            target_resolver=_resolve_public,
+            http_client=http_client,
+        )
+        with pytest.raises(DirectResolverError) as error:
+            await client.solve_trawl_native(
+                "https://source.example/",
+                declared_domains=("source.example",),
+                challenge_category="offline",
+            )
+    assert error.value.code == "resolver_malformed_response"
+    assert "redact-me" not in "".join(traceback.format_exception(error.value))
 
 
 async def test_trawl_native_classifies_pool_exhaustion_without_opening_circuit() -> None:

@@ -191,6 +191,10 @@ async def _solve_datanodes_login(
 
 
 def _datanodes_login_failure(exc: Exception) -> ArtifactHostResolutionError:
+    if getattr(exc, "code", None) == "resolver_source_blocked":
+        return challenge_required(
+            "DataNodes blocked the browser request. Check access to DataNodes before retrying."
+        )
     if bool(getattr(exc, "retryable", False)):
         return ArtifactHostResolutionError(
             code="artifact_host_resolver_unavailable",

@@ -1051,6 +1051,38 @@ async def test_trawl_host_adapter_never_falls_back_to_other_resolver_kinds(
     assert _ChainResolverClient.chain_seen == [("http://trawl:8191", "trawl_native")]
 
 
+async def test_trawl_host_adapter_preserves_source_block(
+    db_session: AsyncSession,
+) -> None:
+    _ChainResolverClient.chain_seen = []
+    _ChainResolverClient.errors = {
+        "http://first:8191": DirectResolverError("resolver_source_blocked", "Source blocked.")
+    }
+    db_session.add(
+        DirectResolverConfig(
+            name="TRAWL",
+            resolver_kind=DirectResolverKind.TRAWL,
+            endpoint="http://first:8191",
+            enabled=True,
+            state=DirectResolverState.HEALTHY,
+            allow_private_http=True,
+        )
+    )
+    await db_session.commit()
+    with pytest.raises(DirectResolverServiceError) as error:
+        await resolve_for_trawl_host_adapter(
+            db_session,
+            target_url="https://source.example/login",
+            adapter_id="test",
+            declared_domains=("source.example",),
+            challenge_category="artifact_host_login",
+            client_factory=_chain_factory,
+        )
+    assert error.value.code == "resolver_source_blocked"
+    assert not error.value.retryable
+    assert _ChainResolverClient.chain_seen == [("http://first:8191", "trawl_native")]
+
+
 async def test_trawl_host_adapter_preserves_retryable_pool_exhaustion(
     db_session: AsyncSession,
 ) -> None:

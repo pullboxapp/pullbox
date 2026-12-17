@@ -748,7 +748,7 @@ async def _resolve_with_chain(
             )
         except DirectResolverError as exc:
             last_error = exc
-            if exc.code == "resolver_target_rejected":
+            if exc.code in {"resolver_target_rejected", "resolver_source_blocked"}:
                 raise DirectResolverServiceError(exc.code, str(exc)) from exc
         finally:
             await client.aclose()

@@ -77,6 +77,17 @@ async def test_composition_registers_every_closed_host_and_closes_http_client(
     assert runtime.closed is True
 
 
+def test_datanodes_reports_source_block_not_bad_resolver_health() -> None:
+    from pullbox.composition import services
+
+    failure = services._datanodes_login_failure(
+        DirectResolverServiceError("resolver_source_blocked", "Blocked.")
+    )
+    assert failure.retryable is False
+    assert failure.intervention is True
+    assert "DataNodes blocked" in failure.message
+
+
 def test_datanodes_pool_exhaustion_is_a_retryable_resolver_failure() -> None:
     from pullbox.composition import services
 

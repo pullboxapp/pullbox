@@ -14,6 +14,7 @@ from pullbox.models.direct_acquisition import DirectResolverKind
 from pullbox.providers.base import SearchQuery
 from pullbox.providers.direct.resolver import (
     DirectResolverCookie,
+    DirectResolverError,
     DirectResolverResult,
 )
 from pullbox.providers.indexer.torznab import TorznabIndexer
@@ -110,6 +111,31 @@ async def test_challenge_uses_ranked_resolvers_without_disclosing_api_key() -> N
     assert [event.attempt for event in progress] == [1, 2]
     assert all(event.total == 2 for event in progress)
     assert all(request.url.params["apikey"] == "never-send-this" for request in requests)
+
+
+@pytest.mark.asyncio
+async def test_source_block_is_terminal_for_manual_torznab() -> None:
+    blocked = AsyncMock(side_effect=DirectResolverError("resolver_source_blocked", "Blocked."))
+    fallback = AsyncMock(return_value=_solution())
+    handler = AsyncMock(
+        return_value=httpx.Response(
+            503, text="<title>Just a moment...</title><div id='cf-chl-widget'></div>"
+        )
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        transport = TorznabTransport(
+            resolver_options=(_resolver(4, "TRAWL", blocked), _resolver(5, "Other", fallback)),
+            http_client=client,
+        )
+        with pytest.raises(TorznabTransportError, match="blocked"):
+            await transport.get_text(
+                "https://blocked.example/api",
+                params={"t": "caps"},
+                challenge_category="torznab_caps",
+            )
+    blocked.assert_awaited_once()
+    fallback.assert_not_awaited()
+    handler.assert_awaited_once()
 
 
 @pytest.mark.asyncio
