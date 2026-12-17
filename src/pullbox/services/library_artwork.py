@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -14,6 +14,7 @@ import structlog
 from sqlalchemy import Select, select
 
 from pullbox.config import get_settings
+from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, Series
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.services import cover_files, cover_resolver, cover_sources
@@ -198,7 +199,7 @@ class CoverQueue:
 
     async def preview(self, series_id: int) -> Plan:
         async with self.factory() as db:
-            return await _plan(db, series_id, self.locg is not None)
+            return await _plan(db, series_id, self.locg is not None and locg_enabled())
 
     async def enqueue(self, plan: Plan) -> None:
         if not plan.repairs:
@@ -257,7 +258,7 @@ class CoverQueue:
     async def queue_series_cover(self, sid: int) -> bool:
         """A routine series refresh/backfill must not schedule an entire catalog."""
         async with self.factory() as db:
-            plan = await _plan(db, sid, self.locg is not None, iid=0)
+            plan = await _plan(db, sid, self.locg is not None and locg_enabled(), iid=0)
         if not plan.repairs:
             return False
         await self.enqueue(plan)
@@ -281,7 +282,11 @@ class CoverQueue:
                 or not any(row[0] == iid for row in last.payload["pending"])
             ):
                 plan = await _plan(
-                    db, sid, self.locg is not None, iid=iid, share_representative=True
+                    db,
+                    sid,
+                    self.locg is not None and locg_enabled(),
+                    iid=iid,
+                    share_representative=True,
                 )
         if plan:
             if not plan.repairs:
@@ -400,11 +405,18 @@ class CoverQueue:
                 async with self.factory() as db:
                     current = await _plan(db, sid, self.locg is not None, iid=iid)
                 item = next((i for i in current.items if i.iid == iid), None)
+                if item and item.token != token:
+                    # A repair queued while LOCG was off must not gain a new fallback.
+                    item = replace(
+                        item, sources=tuple(s for s in item.sources if s.provider != "locg")
+                    )
                 if item and item.token == token and item.eligible:
                     if item.reason == "Reconnect":
                         success = await self._save(sid, item, None)
                     else:
                         for choice in item.sources:
+                            if choice.provider == "locg" and not locg_enabled():
+                                raise ArtworkDeferredError("disabled")
                             if wait is not None and choice.provider == "locg":
                                 raise ArtworkDeferredError(wait.reason, wait.until)
                             if previous and previous[:2] == (sid, choice):
@@ -469,7 +481,9 @@ class CoverQueue:
             job = await db.scalar(_work(sid).with_for_update())
             if not job or [item.iid, item.token] not in job.payload["pending"]:
                 return False
-            current = await _plan(db, sid, self.locg is not None, iid=item.iid, writing=True)
+            current = await _plan(
+                db, sid, any(s.provider == "locg" for s in item.sources), iid=item.iid, writing=True
+            )
             if item not in current.items:
                 return False
             if data is not None:

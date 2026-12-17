@@ -1,6 +1,6 @@
 """Access is independent from network configuration. No live provider requests."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -112,6 +112,17 @@ async def test_failed_commit_does_not_change_access(client, db_session, monkeypa
     with pytest.raises(RuntimeError, match="failed"):
         await client.put(ACCESS, json={"enabled": True})
     assert routes.locg_route() is None
+
+
+async def test_access_changes_wake_queues_after_commit(client, app):
+    covers = app.state.cover_queue = Mock()
+    sync = app.state.series_sync = Mock()
+    observed = []
+    covers.wake.side_effect = lambda: observed.append(routes.locg_enabled())
+    for enabled in (True, False, True):
+        assert (await client.put(ACCESS, json={"enabled": enabled})).is_success
+    assert observed == [True, False, True]
+    assert sync.changed.set.call_count == 3
 
 
 async def test_route_test_uses_saved_path_never_calls_locg(client, monkeypatch):

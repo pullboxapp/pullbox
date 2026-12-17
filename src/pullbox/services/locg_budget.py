@@ -128,7 +128,7 @@ class ArtworkDeferredError(Exception):
 
     def __init__(
         self,
-        reason: Literal["cooldown", "access", "metadata", "proxy", "history"],
+        reason: Literal["cooldown", "access", "metadata", "proxy", "history", "disabled"],
         until: datetime | None = None,
     ) -> None:
         super().__init__(reason)

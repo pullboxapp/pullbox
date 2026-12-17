@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
+from pullbox.core import metadata_proxy
 from pullbox.models import Series
 from pullbox.providers.metadata.locg import CatalogPreviewError
 from pullbox.providers.metadata.locg_reader import LocgPreviewReader
@@ -77,7 +78,9 @@ async def test_retry_after_preserves_untried_covers_across_restart(artwork, code
 
 
 @pytest.mark.parametrize("code", [401, 403])
-async def test_denial_requires_matching_confirmation_and_survives_restart(artwork, code):
+async def test_denial_requires_matching_confirmation_and_survives_restart(
+    artwork, code, monkeypatch
+):
     store, sid, _, _, restart, clock, requests, replies = artwork
     replies[0] = code
     reader, worker = restart()
@@ -94,6 +97,11 @@ async def test_denial_requires_matching_confirmation_and_survives_restart(artwor
     assert not (await store.diagnostics()).hold
     state = await store.artwork.diagnostics()
     assert state.hold and state.last_status == code
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
+    assert (await worker.drain()).reason == "disabled"
+    metadata_proxy.activate_locg(True)
+    assert (await worker.drain()).reason == "access"
+    assert len(requests) == 1
     assert await store.artwork.resume(state.hold)
     assert not await store.artwork.resume(state.hold)
     await worker.drain()
@@ -173,6 +181,65 @@ async def test_disabled_reader_preserves_waiting_repairs_and_allows_other_provid
     assert (await worker.status(other.id))["saved"] == 1
     assert (await worker.status(sid))["pending"] == 2
     assert len(requests) == 1
+
+
+async def test_disabling_live_access_parks_queued_covers_until_enabled(artwork, monkeypatch):
+    store, sid, iid, folder, restart, _, requests, replies = artwork
+    reader, worker = restart()
+    await worker.queue_added(sid)
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
+    wait = await worker.drain()
+    assert wait and wait.reason == "disabled" and wait.until is None
+    state = await worker.status(sid)
+    assert state["pending"] == state["waiting"] == 2 and not state["skipped"]
+    assert not (await worker.preview(sid)).repairs
+    assert not await worker.queue_series_cover(sid)
+    assert not await worker.ensure(sid, iid)
+    assert not requests and (await store.artwork.diagnostics()).total == 0
+    assert (folder / "series.jpg").read_bytes() == jpeg((156, 240))
+    replies[:] = [200]
+    metadata_proxy.activate_locg(True)
+    await worker.drain()
+    assert (await worker.status(sid))["saved"] == 2
+    assert requests == ["large-7938850.jpg"]
+    await reader.aclose()
+
+
+async def test_disable_does_not_invalidate_mixed_cover_repairs(artwork, monkeypatch):
+    store, sid, _, _, restart, _, requests, _ = artwork
+    reader, worker = restart()
+    async with store.factory.begin() as db:
+        (await db.get(Series, sid)).cover_url = "https://comicvine.gamespot.com/a.jpg"
+    source = AsyncMock(return_value=jpeg())
+    monkeypatch.setattr("pullbox.services.cover_sources.ProviderArtworkClient.fetch_cover", source)
+    await worker.queue_added(sid)
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
+    await worker.drain()
+    state = await worker.status(sid)
+    assert state["saved"] == state["pending"] == state["waiting"] == 1
+    assert state["wait_reason"] == "disabled"
+    source.assert_awaited_once()
+    assert not requests
+    await reader.aclose()
+
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_enabling_locg_does_not_expand_an_approved_cover_plan(artwork, monkeypatch, found):
+    store, sid, _, _, restart, _, requests, _ = artwork
+    reader, worker = restart()
+    async with store.factory.begin() as db:
+        (await db.get(Series, sid)).cover_url = "https://comicvine.gamespot.com/a.jpg"
+    source = AsyncMock(return_value=jpeg() if found else None)
+    monkeypatch.setattr("pullbox.services.cover_sources.ProviderArtworkClient.fetch_cover", source)
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
+    assert await worker.queue_added(sid) == 1
+    metadata_proxy.activate_locg(True)
+    await worker.drain()
+    state = await worker.status(sid)
+    assert state["saved" if found else "skipped"] == 1 and not state["pending"]
+    source.assert_awaited_once()
+    assert not requests
+    await reader.aclose()
 
 
 async def test_queue_wakes_itself_after_cooldown(library):

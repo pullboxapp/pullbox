@@ -19,9 +19,10 @@ pytestmark = pytest.mark.e2e
 
 @pytest.fixture
 def linked_covers(seeded_server, monkeypatch, tmp_path, request):
+    monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
     first = request.node.callspec.params.get("first")
     title = f"Legacy {first}" if first else "Artwork Monthly"
-    offset = {None: 0, "series": 100, "issue": 200, "paused": 300}[first]
+    offset = {None: 0, "series": 100, "issue": 200, "paused": 300, "disabled": 400}[first]
 
     async def seed():
         factory = get_session_factory()
@@ -61,6 +62,32 @@ def linked_covers(seeded_server, monkeypatch, tmp_path, request):
     monkeypatch.setattr(cover_resolver, "resolve_covers_dir", covers)
     monkeypatch.setattr("pullbox.services.cover_cache_service.resolve_covers_dir", covers)
     return sid, iid, fetch
+
+
+@pytest.mark.parametrize("first", ["disabled"])
+def test_disabled_locg_parks_without_polling(
+    authed_page, seeded_server, linked_covers, monkeypatch, first
+):
+    sid, _, fetch = linked_covers
+
+    async def prepare():
+        factory = get_session_factory()
+        async with factory() as db:
+            worker = library_artwork.active_queue(db.bind)
+        plan = await worker.preview(sid)
+        monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", False)
+        await worker.enqueue(plan)
+
+    seeded_server.run_on_server(prepare())
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/rebuild-cover-cache?series_id={sid}")
+    status = page.get_by_role("status").filter(has_text="LOCG is disabled")
+    expect(status).to_contain_text("2 waiting for LOCG")
+    assert status.get_attribute("hx-get") is None
+    expect(page.get_by_role("button", name="Cancel rebuild")).to_be_visible()
+    fetch.assert_not_awaited()
+    page.get_by_role("button", name="Cancel rebuild").click()
+    expect(page.get_by_text("Cancelled", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("first", ["paused"])

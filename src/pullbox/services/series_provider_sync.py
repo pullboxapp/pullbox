@@ -16,6 +16,7 @@ from sqlalchemy import Select, func, select
 from pullbox.config import get_settings
 from pullbox.core.exceptions import NotFoundError
 from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
@@ -59,6 +60,10 @@ class _Work(BaseModel):
     last: int = 0
     waits: int = 0
     due: datetime | None = None
+    waiting_for_locg: bool = False
+
+    def deadline(self, reader: LocgDiscovery | None) -> datetime | None:
+        return None if self.waiting_for_locg and reader is None else self.due
 
     def notice(self, message: str) -> None:
         if message not in self.progress.notices:
@@ -186,6 +191,10 @@ class SeriesSyncQueue:
         self.changed = asyncio.Event()
         self.task: asyncio.Task[None] | None = None
 
+    @property
+    def _reader(self) -> LocgDiscovery | None:
+        return self.locg if locg_enabled() else None
+
     def start(self) -> None:
         self.changed.set()
         self.task = asyncio.create_task(self._run(), name="series-provider-sync")
@@ -211,7 +220,7 @@ class SeriesSyncQueue:
                         .order_by(Entry.fetched_at)
                     )
                     for row in rows:
-                        due = _Work.model_validate(row.payload).due
+                        due = _Work.model_validate(row.payload).deadline(self._reader)
                         if not due or due <= now:
                             sid = int(row.cache_key)
                             break
@@ -232,8 +241,12 @@ class SeriesSyncQueue:
                 return
             checkpoint = row.payload
             work = _Work.model_validate(checkpoint)
-            if work.due and work.due > datetime.now(UTC):
+            due = work.deadline(self._reader)
+            if due and due > datetime.now(UTC):
                 return
+            if work.waiting_for_locg and self._reader is None:
+                work.waits = 0
+            work.waiting_for_locg = False
             work.due = None
             progress = work.progress
             phase = progress.phase
@@ -242,6 +255,10 @@ class SeriesSyncQueue:
                     select(Series.created_at).where(Series.id == sid)
                 ) or work.parents != await _parents(db, sid):
                     raise ValueError("Series changed")
+                if "locg" in work.parents and self._reader is None:
+                    work.notice(
+                        "LOCG is disabled. Its lookups were skipped. Saved links are unchanged."
+                    )
                 if phase == "catalog":
                     await self._catalog(db, sid, work)
                 elif phase == "issues":
@@ -259,6 +276,7 @@ class SeriesSyncQueue:
                         "Provider still unavailable. Check Metadata settings before resuming."
                     )
                 else:
+                    work.waiting_for_locg = isinstance(wait, LocgPausedError)
                     work.due = datetime.now(UTC) + timedelta(seconds=max(1, wait.seconds))
             except Exception as exc:
                 await db.rollback()
@@ -285,17 +303,21 @@ class SeriesSyncQueue:
             await self.manager.dispatch_next()
 
     async def _catalog(self, db: AsyncSession, sid: int, work: _Work) -> None:
+        if self._reader is None and work.parents.keys() == {"locg"}:
+            work.progress.phase = "issues"
+            return
         try:
             result = await refresh_series_catalog_from_sources(
                 db,
                 sid,
                 link_metron_ids=True,
                 defer_unverified=True,
-                locg=self.locg,
+                locg=self._reader,
                 cache_first=True,
                 stepwise=True,
             )
         except CatalogPendingError as pending:
+            work.waiting_for_locg = True
             work.due = datetime.now(UTC) + timedelta(
                 seconds=int(str(pending.progress["wait_seconds"]))
             )
@@ -325,24 +347,24 @@ class SeriesSyncQueue:
             work.progress.phase = "files"
             return
         iid, number = item
-        verified = await db.scalar(
-            select(IssueExternalIdentity.id)
-            .where(
-                IssueExternalIdentity.issue_id == iid,
-                IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
-                IssueExternalIdentity.identity_namespace.in_(work.parents.keys()),
+        verified = set(
+            await db.scalars(
+                select(IssueExternalIdentity.identity_namespace).where(
+                    IssueExternalIdentity.issue_id == iid,
+                    IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+                    IssueExternalIdentity.identity_namespace.in_(work.parents.keys()),
+                )
             )
-            .limit(1)
         )
         if not verified:
             work.review(str(number))
-        else:
+        elif verified != {"locg"} or self._reader is not None:
             try:
                 result = await refresh_issue_from_sources(
                     db,
                     iid,
                     gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
-                    locg=self.locg,
+                    locg=self._reader,
                     cache_first=work.linked,
                     series_sync=True,
                 )

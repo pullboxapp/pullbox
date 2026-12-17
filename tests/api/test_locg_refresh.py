@@ -433,6 +433,64 @@ async def test_prefer_metron_keep_working_when_locg_paused(
         assert (state.issues[0].values.store_date == DAY) == (not paused)
 
 
+async def test_disable_during_locg_wait_finishes_without_false_review(
+    book, sec_app, sec_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.core import metadata_proxy
+    from pullbox.services import series_provider_sync as sync
+
+    reader, sid, _ = book
+    reader.issue_details.side_effect = LocgPausedError(600)
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), artwork, sec_app.state.locg_discovery)
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None)
+    await queue.step(sid)
+    async with sec_db() as db:
+        assert (await sync.status(db, sid)).waiting
+    reader.reset_mock()
+    monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
+    await queue.step(sid)
+    await queue.step(sid)
+    async with sec_db() as db:
+        state = await sync.status(db, sid)
+        assert state.phase == "finished" and not state.review and not state.waiting
+        assert any("LOCG is disabled" in message for message in state.notices)
+    assert not reader.mock_calls
+
+
+async def test_disabled_locg_does_not_block_queued_metron_updates(
+    mixed, sec_app, sec_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), AsyncMock(), sec_app.state.locg_discovery)
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None)
+    monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", False)
+    metron = AsyncMock(
+        return_value=MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(issue_number_text="18", issue_number_key="18", page_count=36),
+        )
+    )
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    await queue.step(sid)
+    async with sec_db() as db:
+        assert (await db.get(Issue, iid)).page_count == 36
+        assert not (await sync.status(db, sid)).review
+    assert not reader.mock_calls
+
+
 async def test_interactive_series_refresh_captures_verified_relationships_and_queues_covers(
     book, authenticated_client, sec_app, sec_db, monkeypatch
 ):

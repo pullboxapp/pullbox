@@ -21,6 +21,7 @@ def jpeg(size=(640, 960)):
 
 @pytest.fixture
 async def library(async_engine, tmp_path, monkeypatch):
+    monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
     factory = async_sessionmaker(async_engine, expire_on_commit=False)
     monkeypatch.setattr(
         "pullbox.services.cover_resolver.resolve_covers_dir", AsyncMock(return_value=tmp_path)

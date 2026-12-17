@@ -98,6 +98,10 @@ async def configure_locg_access(
 
     reader = discovery(request, allow_disabled=True)
     await metadata_proxy.save_locg_access(session, body.enabled)
+    if covers := getattr(request.app.state, "cover_queue", None):
+        covers.wake()
+    if sync := getattr(request.app.state, "series_sync", None):
+        sync.changed.set()
     if not body.enabled:
         await reader.aclose()
     return metadata_proxy.public_locg_access()
