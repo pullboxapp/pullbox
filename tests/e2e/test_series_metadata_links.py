@@ -137,7 +137,14 @@ def test_provider_review_search_pagination_and_confirmation(
     }
     data = {
         "current": current,
-        "identities": [{"namespace": "gcd", "external_id": "2999", "state": "verified"}],
+        "identities": [
+            {
+                "namespace": "gcd",
+                "external_id": "2999",
+                "state": "verified",
+                "page_url": "https://www.comics.org/series/2999/",
+            }
+        ],
         "sources": [{"source": "metron_api", "label": "Metron"}],
     }
     page.route("**/api/v1/series/1/metadata-links", lambda route: route.fulfill(json=data))
@@ -222,6 +229,10 @@ def test_provider_review_search_pagination_and_confirmation(
     page.evaluate("theme => applyTheme(theme)", theme)
     card = page.get_by_test_id("series-metadata-links")
     expect(card).to_contain_text("GCD 2999")
+    provider = card.get_by_role("link", name="GCD 2999", exact=True)
+    expect(provider).to_have_attribute("href", "https://www.comics.org/series/2999/")
+    expect(provider).to_have_attribute("target", "_blank")
+    expect(provider).to_have_attribute("rel", "noopener noreferrer")
     expect(card.get_by_role("heading", name="Metadata Sources", exact=True)).to_be_visible()
     expect(card.locator("[data-provider-row] .pill-success")).to_have_text("Linked")
     card.evaluate("node => { node.keepThisCard = true; }")

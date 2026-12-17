@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy import select
 
@@ -32,9 +32,13 @@ KIND = MetadataEntityKind.STORY_ARC
 LABELS = {"comicvine": "Comic Vine", "metron": "Metron", "gcd": "GCD", "locg": "LOCG"}
 
 
-async def arc_identities(
-    session: AsyncSession, arc: StoryArc
-) -> dict[str, tuple[str, State | None]]:
+class ArcIdentity(NamedTuple):
+    external_id: str
+    state: State | None
+    source_url: str | None
+
+
+async def arc_identities(session: AsyncSession, arc: StoryArc) -> dict[str, ArcIdentity]:
     bindings = list(
         await session.scalars(
             select(StoryArcExternalIdentity).where(
@@ -43,19 +47,21 @@ async def arc_identities(
             )
         )
     )
-    result = {b.source: (b.external_id, b.verification_state) for b in bindings}
+    result = {
+        b.source: ArcIdentity(b.external_id, b.verification_state, b.source_url) for b in bindings
+    }
     # Legacy Comic Vine claims predate verification state. Never override a stale
     # or conflicting explicit claim with the compatibility column.
     if arc.comicvine_id and "comicvine" not in result:
-        result["comicvine"] = (str(arc.comicvine_id), State.VERIFIED)
+        result["comicvine"] = ArcIdentity(str(arc.comicvine_id), State.VERIFIED, None)
     return result
 
 
 async def verified_ids(session: AsyncSession, arc: StoryArc) -> dict[str, str]:
     return {
-        ns: key
-        for ns, (key, state) in (await arc_identities(session, arc)).items()
-        if state is State.VERIFIED
+        ns: identity.external_id
+        for ns, identity in (await arc_identities(session, arc)).items()
+        if identity.state is State.VERIFIED
     }
 
 

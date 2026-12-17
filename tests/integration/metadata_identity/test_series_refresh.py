@@ -223,6 +223,38 @@ async def seed(factory, *, count=1):
     return series_id, issue_id, data
 
 
+async def test_series_provider_page_survives_add_and_refresh_without_a_warm_cache(
+    identity_probe_db,
+):
+    from pullbox.services.series_metadata_links import read_series_links
+
+    _, factory, _ = identity_probe_db
+    data = bundle(numbers=("1",))
+    first = "https://metron.cloud/series/example/"
+    updated = "https://metron.cloud/series/example-1998/"
+    data.series.resource_url = first
+    async with factory.begin() as session:
+        series_id = (await adopt_source_series_bundle(session, data)).series.id
+    for address, expected in (
+        (None, first),
+        (updated, updated),
+        ("https://metron.cloud/issue/not-a-series/", updated),
+    ):
+        if address:
+            data.series.resource_url = address
+            adapter = RefreshAdapter(data)
+            async with factory() as session:
+                await refresh_series_from_sources(
+                    session, series_id, registry=refresh_registry(adapter)
+                )
+                await session.commit()
+        async with factory() as session:
+            card = await read_series_links(
+                session, series_id, gcd_api_enabled=False, include_page_urls=True
+            )
+            assert card.identities[0].page_url == expected
+
+
 async def test_native_refresh_updates_managed_values_and_adds_complete_lettered_catalog(
     identity_probe_db,
 ):

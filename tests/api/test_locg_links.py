@@ -144,6 +144,24 @@ async def seed_releases(db, *items, upcoming=False):
         )
 
 
+async def test_series_card_uses_only_matching_cached_locg_series_page(
+    paused, target, authenticated_client, sec_db
+):
+    reader, series, _ = target
+    page = "https://leagueofcomicgeeks.com/comics/series/42/book"
+    await seed_releases(
+        sec_db,
+        release(series={"locg_series_id": 42, "locg_url": page}),
+        release(series={"locg_series_id": 42, "locg_url": page.replace("/42/", "/43/")}),
+        release(series={"locg_series_id": 43, "locg_url": page + "-other"}),
+        release(series={"locg_series_id": 42, "locg_url": page + "?token=private"}),
+    )
+    panel = (await authenticated_client.get(series)).json()
+    locg = next(i for i in panel["identities"] if i["namespace"] == "locg")
+    assert locg.get("page_url") == page
+    assert not reader.mock_calls
+
+
 @pytest.mark.parametrize("upcoming", [False, True])
 async def test_cached_release_link_requires_review_without_live_access(
     paused, authenticated_client, sec_db, upcoming

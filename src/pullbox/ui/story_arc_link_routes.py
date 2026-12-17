@@ -17,6 +17,7 @@ from pullbox.schemas.metadata_arc_catalog import ArcCatalogSelection
 from pullbox.schemas.metadata_sources import SourceStatus, StoryArcPreviewQuery
 from pullbox.services.metadata_arc_catalog import GcdLocalRevalidationError, StoryArcSourceError
 from pullbox.services.metadata_identity_review import apply_identity_review
+from pullbox.services.metadata_provider_pages import provider_page
 from pullbox.services.story_arc_catalog_identity import require_catalog_source_revision
 from pullbox.services.story_arc_catalog_types import StoryArcCatalogError, StoryArcCatalogPreview
 from pullbox.services.story_arc_link_compare import chapter_keys, compare_catalog
@@ -263,6 +264,12 @@ async def arc_links(
         "partials/story_arc_provider_links.html",
         arc=arc,
         linked=linked,
+        provider_pages={
+            provider: await provider_page(
+                session, "story_arc", provider, link.external_id, link.state, link.source_url
+            )
+            for provider, link in linked.items()
+        },
         labels=LABELS,
         suggestions=pending,
         reported=await reporting_providers(session, arc_id, pending),

@@ -176,6 +176,24 @@ async def test_metron_series_confirmation_links_previewed_ids_atomically(
         assert all(r.revision == 1 and r.verification_state == "verified" for r in links)
         assert (await session.get(Series, link_target)).comicvine_id == 500
     assert {ref["external_id"] for ref in data["additional_links"]} == {"500", "601"}
+    async with sec_db.begin() as session:
+        for claim in await session.scalars(select(SeriesExternalIdentity)):
+            if claim.identity_namespace is Namespace.METRON:
+                claim.resource_url = "https://metron.cloud/series/provider-series-1986/"
+    panel = (await authenticated_client.get(url(link_target))).json()
+    assert {i["namespace"]: i.get("page_url") for i in panel["identities"]} == {
+        "comicvine": "https://comicvine.gamespot.com/volume/4050-500/",
+        "gcd": "https://www.comics.org/series/601/",
+        "metron": "https://metron.cloud/series/provider-series-1986/",
+    }
+    async with sec_db.begin() as session:
+        for claim in await session.scalars(select(SeriesExternalIdentity)):
+            if claim.identity_namespace is Namespace.METRON:
+                claim.resource_url = "https://metron.cloud/issue/wrong-entity/"
+            else:
+                claim.verification_state = "stale"
+    panel = (await authenticated_client.get(url(link_target))).json()
+    assert all("page_url" not in i for i in panel["identities"])
 
 
 @pytest.mark.parametrize("change", ["policy", "target", "owner", "source_revision", "other_link"])

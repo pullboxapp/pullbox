@@ -296,6 +296,8 @@ async def test_search_to_link_existing_arc_without_suggestion(
         )
     panel = await client.get(f"/story-arcs/{arc_id}/provider-links")
     assert "Metron 4" in panel.text and "Needs review" in panel.text
+    assert 'href="https://comicvine.gamespot.com/story-arc/4045-56465/"' in panel.text
+    assert 'href="https://metron.cloud/' not in panel.text
     blocked = await client.get(candidate, headers=headers)
     assert 'name="fingerprint"' not in blocked.text
 
@@ -304,7 +306,8 @@ async def test_arc_link_suggestion_is_not_a_verified_refresh_source(
     authenticated_client, arc_command_setup, sec_db, monkeypatch
 ):
     fixture = arc_command_setup
-    fixture["arc_links"] = {"cv_id": 56465}
+    page = "https://metron.cloud/arc/native-arc/"
+    fixture["arc_links"] = {"cv_id": 56465, "resource_url": page}
     snapshot = await preview(authenticated_client, fixture)
     added = await authenticated_client.post(
         BASE, json=decision(fixture, snapshot), headers=csrf(authenticated_client)
@@ -315,6 +318,9 @@ async def test_arc_link_suggestion_is_not_a_verified_refresh_source(
     assert panel.status_code == 200
     assert "Comic Vine" in panel.text and "56465" in panel.text and "Review link" in panel.text
     assert "Metron" in panel.text and "Linked" in panel.text
+    assert f'href="{page}"' in panel.text
+    assert 'target="_blank"' in panel.text and 'rel="noopener noreferrer"' in panel.text
+    assert 'href="https://comicvine.gamespot.com/' not in panel.text
     async with sec_db() as session:
         assert (await session.scalars(select(StoryArcExternalIdentity.source))).all() == ["metron"]
 

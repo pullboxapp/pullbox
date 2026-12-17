@@ -1,8 +1,8 @@
 {% from "components/metadata_sources_card.html" import provider_row %}
 <div class="flex flex-wrap items-center gap-2">
-  {% for provider, (key, state) in linked|dictsort %}
-    {{ provider_row(labels.get(provider, provider), key, "Linked" if state == "verified" else "Needs review",
-                    "success" if state == "verified" else "warning") }}
+  {% for provider, link in linked|dictsort %}
+    {{ provider_row(labels.get(provider, provider), link.external_id, "Linked" if link.state == "verified" else "Needs review",
+                    "success" if link.state == "verified" else "warning", page_url=provider_pages.get(provider)) }}
   {% endfor %}
   {% for claim in suggestions %}
     <div class="flex flex-wrap items-center gap-2">

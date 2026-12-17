@@ -9,7 +9,7 @@
   </div>
 {% endmacro %}
 
-{% macro provider_row(name="", external_id="", status="Linked", tone="success", alpine_identity=false) %}
+{% macro provider_row(name="", external_id="", status="Linked", tone="success", alpine_identity=false, page_url=none) %}
   <span class="inline-flex flex-wrap items-center gap-1 text-[11px] font-medium" data-provider-row>
     {% if alpine_identity %}
       <template x-if="identity.state === 'verified' && identity.page_url">
@@ -22,7 +22,11 @@
       <span class="pill" :class="identity.state === 'verified' ? 'pill-success' : 'pill-warning'"
             x-text="identity.state === 'verified' ? 'Linked' : 'Needs review'"></span>
     {% else %}
-      <span>{{ name }} {{ external_id }}</span>
+      {% if page_url and tone == "success" %}
+        <a class="text-pb-accent underline" href="{{ page_url }}" target="_blank" rel="noopener noreferrer">{{ name }} {{ external_id }}</a>
+      {% else %}
+        <span>{{ name }} {{ external_id }}</span>
+      {% endif %}
       <span class="pill {{ 'pill-success' if tone == 'success' else 'pill-warning' }}">{{ status }}</span>
     {% endif %}
   </span>

@@ -45,6 +45,7 @@ from pullbox.services.metadata_identity_review import (
     preview_identity_review,
     record_identity_observation,
 )
+from pullbox.services.metadata_provider_pages import provider_page, remember_metron_series_page
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime, read_source_policies
@@ -118,14 +119,31 @@ async def _supports_locg_series(session: AsyncSession, series_id: int) -> bool:
 
 
 async def read_series_links(
-    session: AsyncSession, series_id: int, *, gcd_api_enabled: bool, locg_enabled: bool = False
+    session: AsyncSession,
+    series_id: int,
+    *,
+    gcd_api_enabled: bool,
+    locg_enabled: bool = False,
+    include_page_urls: bool = False,
 ) -> SeriesLinksRead:
     current = await _current(session, series_id)
+    policies = await read_source_policies(session)
     identities = [
         SeriesLinkIdentity(
             namespace=item.identity_namespace,
             external_id=item.external_id,
             state=item.verification_state,
+            page_url=await provider_page(
+                session,
+                "series",
+                item.identity_namespace.value,
+                item.external_id,
+                item.verification_state,
+                item.resource_url,
+                policies=policies,
+            )
+            if include_page_urls
+            else None,
         )
         for item in await session.scalars(
             select(SeriesExternalIdentity)
@@ -134,9 +152,7 @@ async def read_series_links(
         )
     ]
     owned = {item.namespace for item in identities}
-    sources = describe_source_policies(
-        await read_source_policies(session), gcd_api_enabled=gcd_api_enabled
-    )
+    sources = describe_source_policies(policies, gcd_api_enabled=gcd_api_enabled)
     return SeriesLinksRead(
         current=current,
         identities=identities,
@@ -328,6 +344,7 @@ async def confirm_series_and_issues(
 
         summary, matches = await link_existing_issues(session, series_id, check)
         if not summary.unavailable and check.catalog is not None:
+            await remember_metron_series_page(session, series_id, check.catalog.series)
             try:
                 async with metadata_write_scope(session):
                     filled = await fill_linked_metadata(

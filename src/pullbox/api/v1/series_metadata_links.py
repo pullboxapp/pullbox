@@ -332,6 +332,7 @@ async def links(
         series_id,
         gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         locg_enabled=locg_links.get_discovery(request) is not None,
+        include_page_urls=True,
     )
 
 

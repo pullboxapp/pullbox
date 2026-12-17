@@ -51,6 +51,7 @@ from pullbox.services.metadata_locg_enrichment import (
     read_issue_release_facts,
     read_series_release_facts,
 )
+from pullbox.services.metadata_provider_pages import remember_metron_series_page
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import fetch_metadata_snapshot
 from pullbox.services.metadata_series_adoption import (
@@ -434,6 +435,8 @@ async def refresh_series_catalog_from_sources(
             snapshot = enrich_series_snapshot(snapshot, rechecked_facts, now=now)
             if supplemental:
                 snapshot = supplemental.supplement_series(snapshot)
+            if profile:
+                await remember_metron_series_page(session, series_id, profile)
             if link_metron_ids and profile and profile.cross_identities:
                 additions = new_links_from_claims(
                     profile.cross_identities, MetadataEntityKind.SERIES, current.series.claims

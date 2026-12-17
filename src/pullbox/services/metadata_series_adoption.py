@@ -61,6 +61,7 @@ from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_identity_attachment import attach_verified_identities
 from pullbox.services.metadata_identity_review import record_identity_observation
+from pullbox.services.metadata_provider_pages import remember_metron_series_page
 from pullbox.services.metadata_series_artwork import with_representative_cover
 from pullbox.services.metadata_service import MetadataService, classify_issue_metadata
 from pullbox.services.metadata_source_reads import source_id
@@ -620,6 +621,7 @@ async def _adopt(
             "metadata_series_add_existing", series_id=series.id, source=profile.source.value
         )
         return SeriesAdoptionResult(series, False)
+    await remember_metron_series_page(session, series.id, profile)
     for offset in range(0, len(bundle.issues), 200):
         members = []
         for metadata, (number, text), issue_snapshot in zip(
