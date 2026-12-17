@@ -1,4 +1,4 @@
-"""General settings control the API and artwork route without exposing saved secrets."""
+"""Metadata settings control the API and artwork route without exposing saved secrets."""
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.e2e
 
 def test_metadata_proxy_settings(authed_page, seeded_server):
     page = authed_page
-    SettingsPage(page, seeded_server).goto("general")
+    SettingsPage(page, seeded_server).goto("metadata")
     card = page.get_by_test_id("metadata-proxy")
     toggle = card.get_by_role("switch", name="Enable proxy")
     expect(toggle).not_to_be_checked()
@@ -64,6 +64,53 @@ def test_metadata_proxy_settings(authed_page, seeded_server):
         assert response.ok
 
 
+def test_locg_diagnostics_follow_saved_route(authed_page, seeded_server, monkeypatch):
+    from pullbox.api.v1 import locg_links
+    from pullbox.providers.metadata.locg import LocgDiscovery
+    from pullbox.services.locg_budget import ArtworkUsage, Budget
+
+    store = AsyncMock()
+    store.diagnostics.return_value = Budget(attempts=[])
+    store.artwork.diagnostics.return_value = ArtworkUsage()
+    discovery = LocgDiscovery(AsyncMock(), store=store)
+    monkeypatch.setattr(locg_links, "get_discovery", lambda request: discovery)
+    page = authed_page
+    SettingsPage(page, seeded_server).goto("metadata")
+    diagnostics = page.get_by_test_id("locg-diagnostics")
+    route = page.get_by_test_id("locg-trawl")
+    toggle = route.get_by_role("switch", name="Route LOCG through TRAWL")
+    save = route.get_by_role("button", name="Save route")
+    try:
+        toggle.click()
+        save.click()
+        expect(route.get_by_role("status")).to_contain_text("now routes through TRAWL")
+        enabled = diagnostics.get_by_text("Enabled via TRAWL", exact=True)
+        expect(enabled).to_be_visible()
+        page.reload()
+        expect(enabled).to_be_visible()
+        diagnostics.get_by_role("link", name="Configure proxy").click()
+        expect(route).to_be_in_viewport()
+        store.diagnostics.return_value = Budget(attempts=[], hold="a" * 32, last_status=403)
+        page.reload()
+        expect(diagnostics.get_by_text("Live lookups paused")).to_be_visible()
+        expect(enabled).not_to_be_visible()
+        page.route("**/metadata/locg/resume", lambda route: route.fulfill(json={"resumed": True}))
+        diagnostics.get_by_role("checkbox", name="I confirmed access is restored").check()
+        diagnostics.get_by_role("button", name="Resume LOCG").click()
+        expect(enabled).to_be_visible()
+        toggle.click()
+        save.click()
+        expect(diagnostics.get_by_text("Live lookups off")).to_be_visible()
+        expect(enabled).not_to_be_visible()
+    finally:
+        response = page.request.put(
+            seeded_server + "/api/v1/config/locg-trawl",
+            data={"enabled": False},
+            headers={"X-CSRF-Token": page.evaluate("readCsrfTokenFromBody()")},
+        )
+        assert response.ok
+
+
 def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeypatch):
     from pullbox.api.v1 import locg_links
     from pullbox.providers.metadata.locg import LocgDiscovery
@@ -96,6 +143,7 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
     try:
         save.click()
         expect(proxy.get_by_role("status")).to_contain_text("saved")
+        expect(diagnostics.get_by_text("Enabled via metadata proxy")).to_be_visible()
         settings.goto("metadata")
         expect(diagnostics).to_contain_text("Enabled via metadata proxy")
         store.diagnostics.return_value = Budget(

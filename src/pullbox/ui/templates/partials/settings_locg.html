@@ -25,26 +25,30 @@
     <p role="alert" class="text-sm text-pb-danger" x-show="error" x-text="error"></p>
   </div>
 {% endmacro %}
+{% set initial_route = 'trawl' if metadata_proxy.locg_via_trawl else 'proxy' if locg_routed else '' %}
 {% call section_card(title="LOCG (experimental)", eyebrow="On-demand metadata", title_style="plain", body_class="p-0") %}
   <div id="locg-diagnostics" class="settings-rows settings-rows-align-end" data-testid="locg-diagnostics"
-       x-data="{ resumed: false, artworkResumed: false }">
+       x-data="{ resumed: false, artworkResumed: false, route: '{{ initial_route }}' }"
+       @locg-trawl-saved.window="route = $event.detail.enabled ? 'trawl' : ''"
+       @metadata-proxy-saved.window="route = $event.detail.trawl ? 'trawl' : $event.detail.locg ? 'proxy' : ''">
     {% if locg_error is defined %}
       <div class="p-5">{% call inline_alert(tone="warning") %}{{ locg_error }}{% endcall %}</div>
     {% else %}
       {% call settings_row(label="League of Comic Geeks", title_tag="span",
-          help="Live lookups and cover images require the metadata proxy. Opening a Series or Issue editor uses saved values only.") %}
+          help="Live lookups require TRAWL or the metadata proxy. Opening a Series or Issue editor uses saved values only.") %}
         <div class="flex flex-wrap items-center justify-end gap-3 text-sm">
-          {% if not locg_routed %}
-            <span class="text-pb-text-sec">Live lookups off</span>
-          {% elif locg_usage.hold %}
-            <span class="text-pb-warning" x-show="!resumed">Live lookups paused</span>
-            <span class="text-pb-success" x-show="resumed" x-cloak>Enabled via metadata proxy</span>
-          {% elif locg_usage.paused_until or locg_usage.used >= locg_hourly_limit %}
-            <span class="text-pb-warning">Waiting for the next request window</span>
-          {% else %}
-            <span class="text-pb-success">Enabled via metadata proxy</span>
+          <span class="text-pb-text-sec" x-show="!route" x-cloak>Live lookups off</span>
+          {% if locg_usage.hold %}
+            <span class="text-pb-warning" x-show="route && !resumed" x-cloak>Live lookups paused</span>
           {% endif %}
-          <a href="/settings?tab=general#metadata-proxy" class="btn-ghost">Configure proxy</a>
+          {% if locg_usage.paused_until or locg_usage.used >= locg_hourly_limit %}
+            <span class="text-pb-warning" x-show="route{% if locg_usage.hold %} && resumed{% endif %}" x-cloak>Waiting for the next request window</span>
+          {% else %}
+            <span class="text-pb-success" x-show="route{% if locg_usage.hold %} && resumed{% endif %}" x-cloak
+                  x-text="route === 'trawl' ? 'Enabled via TRAWL' : 'Enabled via metadata proxy'"></span>
+          {% endif %}
+          <a href="#{{ 'locg-trawl' if initial_route == 'trawl' else 'metadata-proxy' }}"
+             :href="route === 'trawl' ? '#locg-trawl' : '#metadata-proxy'" class="btn-ghost">Configure proxy</a>
         </div>
       {% endcall %}
       {% call settings_row(label="Metadata requests", help="One metadata request at a time. Pullbox waits at least " ~ locg_min_interval ~ " seconds after each response. Changing the proxy does not reset limits or clear a pause.") %}
@@ -81,12 +85,10 @@
               {{ locg_usage.message }}
             {% endif %}
             Saved comparisons remain available.
-            {% if locg_routed %}Queued covers can continue once limits allow. Resuming does not reset the request limit.
-            {% else %}Enable the LOCG proxy route before resuming.{% endif %}
+            <span x-show="route">Queued covers can continue once limits allow. Resuming does not reset the request limit.</span>
+            <span x-show="!route">Enable an LOCG route before resuming.</span>
           {% endcall %}
-          {% if locg_routed %}
-          {{ resume_control('metadata', locg_usage.hold) }}
-          {% endif %}
+          <template x-if="route">{{ resume_control('metadata', locg_usage.hold) }}</template>
         </div>
         <p class="p-5 text-sm text-pb-success" x-cloak x-show="resumed" role="status">Live lookups resumed. Existing request limits still apply.</p>
       {% endif %}
@@ -102,12 +104,11 @@
             {% if locg_artwork.paused_until %}
               <p class="text-pb-warning">Next artwork request no earlier than {{ timestamp(locg_artwork.paused_until) }}.</p>
             {% endif %}
-            {% if not locg_routed %}
-              <p>Live artwork off. Saved images are still available.</p>
-            {% elif locg_usage.hold %}
-              <p x-show="!resumed" class="text-pb-warning">Artwork is also waiting for metadata access.</p>
+            <p x-show="!route" x-cloak>Live artwork off. Saved images are still available.</p>
+            {% if locg_usage.hold %}
+              <p x-show="route && !resumed" x-cloak class="text-pb-warning">Artwork is also waiting for metadata access.</p>
             {% elif locg_usage.paused_until %}
-              <p class="text-pb-warning">Artwork is waiting for the metadata pause to end.</p>
+              <p x-show="route" x-cloak class="text-pb-warning">Artwork is waiting for the metadata pause to end.</p>
             {% endif %}
           {% else %}
             <p class="text-pb-warning">Artwork request history is unavailable. Queued covers will wait.</p>
@@ -118,10 +119,10 @@
         <div class="space-y-3 p-5" x-show="!artworkResumed">
           {% call inline_alert(tone="warning") %}
             Artwork paused after HTTP {{ locg_artwork.last_status }}. Verify artwork access before resuming.
-            {% if locg_routed %}Queued covers will continue when limits allow.
-            {% else %}Enable the LOCG proxy route before resuming.{% endif %}
+            <span x-show="route">Queued covers will continue when limits allow.</span>
+            <span x-show="!route">Enable an LOCG route before resuming.</span>
           {% endcall %}
-          {% if locg_routed %}{{ resume_control('artwork', locg_artwork.hold) }}{% endif %}
+          <template x-if="route">{{ resume_control('artwork', locg_artwork.hold) }}</template>
         </div>
         <p class="p-5 text-sm text-pb-success" x-cloak x-show="artworkResumed" role="status">Artwork access confirmed. Existing pauses and request limits still apply.</p>
       {% endif %}

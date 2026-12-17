@@ -238,9 +238,9 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
         # DB-backed settings (logging, backup, etc.)
         result = await session.execute(select(SystemConfig).order_by(SystemConfig.key))
         rows = {row.key: row for row in result.scalars()}
-        ctx["metadata_proxy"] = metadata_proxy.public_settings(
-            metadata_proxy.read_settings(rows.pop(metadata_proxy.KEY, None))
-        )
+        # Network routes live on the Metadata tab. Never echo their stored values here.
+        for key in (metadata_proxy.KEY, metadata_proxy.TRAWL_KEY, metadata_proxy.TRAWL_PROXY_KEY):
+            rows.pop(key, None)
         ctx["configs"] = {key: row.value for key, row in rows.items()}
 
         identity = await load_app_identity_settings(session)
@@ -286,8 +286,18 @@ async def load_settings_tab(request: Request, session: DbSession, tab: str) -> d
 
         ctx["arc_file_defaults"] = await load_story_arc_file_defaults(session)
     elif tab == "metadata":
+        from pullbox.services import metadata_proxy
+
         result = await session.execute(select(SystemConfig).order_by(SystemConfig.key))
-        ctx["configs"] = {c.key: c.value for c in result.scalars().all()}
+        rows = {row.key: row for row in result.scalars()}
+        shared = metadata_proxy.read_settings(rows.pop(metadata_proxy.KEY, None))
+        ctx["metadata_proxy"] = metadata_proxy.public_settings(shared)
+        ctx["locg_trawl"] = metadata_proxy.public_trawl(
+            metadata_proxy.read_trawl(rows.pop(metadata_proxy.TRAWL_KEY, None)),
+            metadata_proxy.read_trawl_proxy(rows.pop(metadata_proxy.TRAWL_PROXY_KEY, None)),
+            shared,
+        )
+        ctx["configs"] = {key: row.value for key, row in rows.items()}
         # Resolve and obfuscate the ComicVine API key for display
         from pullbox.core.comicvine_key import get_comicvine_api_key, obfuscate_api_key
 

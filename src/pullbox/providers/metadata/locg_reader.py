@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 import re
+import ssl
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
@@ -18,7 +20,13 @@ import structlog
 from pullbox.config import get_settings
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.featured_names import MAX_NAMES, list_choices
-from pullbox.core.metadata_proxy import ProxySettings, locg_proxy
+from pullbox.core.metadata_proxy import (
+    LocgRoute,
+    ProxySettings,
+    TrawlRoute,
+    locg_proxy,
+    trawl_upstream,
+)
 from pullbox.core.provider_cooldown import retry_after_seconds
 from pullbox.providers.metadata.locg import (
     CATALOG_ROW_LIMIT,
@@ -452,13 +460,52 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     )
 
 
-def _require_proxy() -> ProxySettings:
+def _require_proxy() -> LocgRoute:
     route = locg_proxy()
     if route is None:
         raise LocgProxyError(
-            "Live LOCG lookups are off. Enable LOCG under Settings > General > Metadata proxy."
+            "Live LOCG lookups are off. Route LOCG through TRAWL or the Metadata proxy "
+            "in Settings > Metadata."
         )
     return route
+
+
+_CA_UNREADABLE = (
+    "Pullbox can't read TRAWL's CA certificate. Check the CA path in Settings > Metadata."
+)
+
+
+def _require_upstream(route: LocgRoute) -> ProxySettings | None:
+    """The proxy behind TRAWL in proxy mode. A missing one is a configuration problem."""
+    if not (isinstance(route, TrawlRoute) and route.proxied):
+        return None
+    upstream = trawl_upstream(route)
+    if upstream is None:
+        raise LocgProxyError("Choose the proxy TRAWL should leave through in Settings > Metadata.")
+    if upstream.scheme not in ("http", "https"):
+        raise LocgProxyError("LOCG through TRAWL needs an HTTP or HTTPS proxy, not SOCKS5.")
+    return upstream
+
+
+def _require_ca(route: LocgRoute) -> str | None:
+    """TRAWL re-signs TLS. A missing CA is a configuration problem, not an LOCG outage."""
+    if route.ca_file is None or (isinstance(route, TrawlRoute) and route.proxied):
+        return None
+    if not (os.path.isfile(route.ca_file) and os.access(route.ca_file, os.R_OK)):
+        raise LocgProxyError(_CA_UNREADABLE)
+    return route.ca_file
+
+
+def _artwork_route(route: LocgRoute) -> tuple[httpx.Proxy, ssl.SSLContext | bool]:
+    """Covers come from S3, not LOCG. In TRAWL proxy mode they use the proxy directly."""
+    if (upstream := _require_upstream(route)) is not None:
+        return upstream.proxy(), True
+    if (ca_file := _require_ca(route)) is None:
+        return route.proxy(), True
+    try:
+        return route.proxy(), ssl.create_default_context(cafile=ca_file)
+    except (OSError, ssl.SSLError):
+        raise LocgProxyError(_CA_UNREADABLE) from None
 
 
 class _LocgSession:
@@ -467,11 +514,13 @@ class _LocgSession:
     def __init__(self, browser_profile: bool) -> None:
         self._browser_profile = browser_profile
         self._client: Any = None
-        self._proxy: ProxySettings | None = None
+        self._proxy: LocgRoute | None = None
+        self._upstream: ProxySettings | None = None
 
     async def aclose(self) -> None:
         client, self._client = self._client, None
         self._proxy = None
+        self._upstream = None
         if client is not None:
             try:
                 await client.close()
@@ -479,29 +528,40 @@ class _LocgSession:
                 # Preserve the original denial or cancellation, never log transport details.
                 logger.warning("locg_session_close_failed")
 
-    async def active_proxy(self) -> ProxySettings:
+    async def active_proxy(self) -> LocgRoute:
         try:
             proxy = _require_proxy()
         except LocgProxyError:
             await self.aclose()
             raise
-        # The frozen settings object is replaced on activation, including credential changes.
-        if self._proxy is not None and self._proxy is not proxy:
+        # The frozen settings objects are replaced on activation, including credential changes.
+        upstream = trawl_upstream(proxy) if isinstance(proxy, TrawlRoute) else None
+        if self._proxy is not None and (self._proxy is not proxy or self._upstream is not upstream):
             await self.aclose()
             proxy = _require_proxy()
         return proxy
 
-    def client(self, proxy: ProxySettings) -> Any:
+    def client(self, proxy: LocgRoute) -> Any:
         if self._client is not None:
+            return self._client
+        if (upstream := _require_upstream(proxy)) is not None:
+            from pullbox.providers.metadata.locg_trawl import TrawlApiSession
+
+            assert isinstance(proxy, TrawlRoute)
+            self._client = TrawlApiSession(proxy, upstream)
+            self._proxy, self._upstream = proxy, upstream
             return self._client
         curl = import_module("curl_cffi")
         requests = import_module("curl_cffi.requests")
+        ca_file = _require_ca(proxy)
         scheme, host, port = proxy.endpoint
         route = httpx.URL(scheme="socks5h" if scheme == "socks5" else scheme, host=host, port=port)
+        user, _ = proxy.auth
         # Explicit NOPROXY prevents host environment exclusions from enabling direct traffic.
         self._client = requests.AsyncSession(
             proxy=str(route),
-            proxy_auth=proxy.auth if proxy.username else None,
+            proxy_auth=proxy.auth if user else None,
+            verify=ca_file or True,
             trust_env=False,
             curl_options={curl.CurlOpt.NOPROXY: b""},
             retry=0,
@@ -516,7 +576,7 @@ class _LocgSession:
 async def _fetch(
     query: str,
     series_id: int | None,
-    proxy: ProxySettings,
+    proxy: LocgRoute,
     session: _LocgSession,
     offset: int | None = None,
     *,
@@ -558,7 +618,7 @@ class _MissingIssueError(Exception):
 
 
 async def _download(
-    proxy: ProxySettings,
+    proxy: LocgRoute,
     session: _LocgSession,
     *,
     params: list[tuple[str, str]] | None = None,
@@ -713,7 +773,8 @@ class LocgPreviewReader:
         pause = 0.0
         pixels = None
         try:
-            transport = httpx.AsyncHTTPTransport(proxy=_require_proxy().proxy(), trust_env=False)
+            route, verify = _artwork_route(_require_proxy())
+            transport = httpx.AsyncHTTPTransport(proxy=route, verify=verify, trust_env=False)
             async with (
                 asyncio.timeout(10),
                 httpx.AsyncClient(
@@ -806,7 +867,7 @@ class LocgPreviewReader:
             return _parse(raw, series_id, offset, standard=standard)
 
     @asynccontextmanager
-    async def _paced(self, operation: Operation) -> AsyncIterator[ProxySettings]:
+    async def _paced(self, operation: Operation) -> AsyncIterator[LocgRoute]:
         async with self._lock:
             if self._stopped:
                 raise LocgDeniedError(

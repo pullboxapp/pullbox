@@ -1,4 +1,5 @@
 {#- Settings: Metadata tab -#}
+{% from "components/dropdown_select.html" import dropdown_select %}
 {% from "components/settings_shell.html" import field_note, inline_alert, section_card, settings_footer, settings_row, ui_icon %}
 
 <div class="space-y-6 pt-6">
@@ -13,6 +14,10 @@
   </div>
   {% include "partials/settings_gcd_api.html" %}
   {% include "partials/settings_gcd_local.html" %}
+  {% include "partials/settings_metadata_proxy.html" %}
+  {% if locg_available|default(false) %}
+    {% include "partials/settings_locg_trawl.html" %}
+  {% endif %}
   {% if locg_usage is defined or locg_error is defined %}
     {% include "partials/settings_locg.html" %}
   {% endif %}

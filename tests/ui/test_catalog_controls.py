@@ -98,6 +98,8 @@ async def test_metadata_settings_provider_card_order(
         "Metron access",
         *(["GCD API access"] if gcd_api_enabled else []),
         "GCD local database",
+        "Metadata proxy",
+        "Metadata cache",
     ]
 
 

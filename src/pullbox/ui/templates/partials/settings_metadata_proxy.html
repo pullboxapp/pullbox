@@ -5,7 +5,8 @@
     <span class="toggle-switch"></span>
   </label>
 {% endmacro %}
-<div id="metadata-proxy" x-data='metadataProxySettings({{ metadata_proxy|default({})|tojson }})' data-testid="metadata-proxy">
+<div id="metadata-proxy" x-data='metadataProxySettings({{ metadata_proxy|default({})|tojson }})' data-testid="metadata-proxy"
+     @locg-trawl-saved.window="trawlSaved($event.detail)">
   {% call section_card(title="Metadata proxy", eyebrow="Network", title_style="plain", body_class="p-0") %}
     <form @submit.prevent="submitProxy(false)" autocomplete="off">
       <div class="settings-rows settings-rows-align-end">
@@ -52,8 +53,17 @@
           {% endfor %}
           {% if locg_available|default(false) %}
             {% call settings_row(label="LOCG (experimental)", label_for="metadata-proxy-locg",
-                help="LOCG requires this proxy for live lookups and cover images. Turning it off keeps saved values available and never connects directly.") %}
-              {{ proxy_toggle("locg", "LOCG (experimental)") }}
+                help="LOCG requires this proxy for live lookups and cover images. Turning it off keeps saved values available and never connects directly. When the TRAWL route below is on, LOCG uses TRAWL instead.") %}
+              <div class="flex flex-col items-end gap-1">
+                <label class="relative inline-flex items-center">
+                  <input type="checkbox" role="switch" aria-label="LOCG (experimental)" id="metadata-proxy-locg"
+                         class="peer toggle-input toggle-input-overlay" x-model="draft.locg" :disabled="busy || saved.locg_via_trawl">
+                  <span class="toggle-switch"></span>
+                </label>
+                <p class="text-xs text-pb-muted" x-show="saved.locg_via_trawl" x-cloak data-testid="metadata-proxy-locg-trawl-note">
+                  LOCG routes through TRAWL. Turn that route off to use this proxy for LOCG.
+                </p>
+              </div>
             {% endcall %}
           {% endif %}
         </div>
@@ -82,7 +92,7 @@
 </div>
 <script>
 function metadataProxySettings(saved) {
-  function fields({credentials_saved, warning, unreadable, ...base}) {
+  function fields({credentials_saved, warning, unreadable, locg_via_trawl, ...base}) {
     return {...base, username: '', password: '', clear_credentials: Boolean(unreadable)};
   }
   return {
@@ -102,6 +112,15 @@ function metadataProxySettings(saved) {
     resetProxy() {
       this.draft = fields(this.saved);
       this.message = this.problem = '';
+    },
+    trawlSaved(detail) {
+      if (detail.metadata_proxy) {
+        this.saved = detail.metadata_proxy;
+        this.resetProxy();
+        this.message = 'LOCG now routes through TRAWL, so this proxy no longer handles LOCG.';
+      } else {
+        this.saved = {...this.saved, locg_via_trawl: Boolean(detail.enabled)};
+      }
     },
     async submitProxy(test) {
       if (this.busy || !this.ready) return;
@@ -124,6 +143,9 @@ function metadataProxySettings(saved) {
           this.saved = result;
           this.resetProxy();
           this.message = 'Proxy settings saved.';
+          window.dispatchEvent(new CustomEvent('metadata-proxy-saved', {
+            detail: {locg: result.enabled && result.locg, trawl: result.locg_via_trawl}
+          }));
         }
       } catch {
         this.problem = 'Could not reach Pullbox. Check the connection and try again.';

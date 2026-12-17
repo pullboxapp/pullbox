@@ -13,6 +13,28 @@ logger = structlog.get_logger(__name__)
 LABELS = {"comicvine": "Comic Vine", "metron": "Metron", "gcd": "GCD API"}
 
 
+def _normalize_host(value: str) -> str:
+    host = value.strip().lower()
+    if not host:
+        return ""
+    if "%" in host or len(host) > 253:
+        raise ValueError("Invalid proxy host")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split(".")
+        if all(re.fullmatch(r"(?:0x[\da-f]+|\d+)", label) for label in labels) or not all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels
+        ):
+            raise ValueError("Use a hostname without a scheme, port or path") from None
+        return host
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    if address.is_link_local or address.is_multicast or address.is_unspecified:
+        raise ValueError("Invalid proxy address")
+    return str(address)
+
+
 class ProxySettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
@@ -30,25 +52,7 @@ class ProxySettings(BaseModel):
     @field_validator("host")
     @classmethod
     def normalize_host(cls, value: str) -> str:
-        host = value.strip().lower()
-        if not host:
-            return ""
-        if "%" in host or len(host) > 253:
-            raise ValueError("Invalid proxy host")
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            labels = host.split(".")
-            if all(re.fullmatch(r"(?:0x[\da-f]+|\d+)", label) for label in labels) or not all(
-                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels
-            ):
-                raise ValueError("Use a hostname without a scheme, port or path") from None
-            return host
-        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-            address = address.ipv4_mapped
-        if address.is_link_local or address.is_multicast or address.is_unspecified:
-            raise ValueError("Invalid proxy address")
-        return str(address)
+        return _normalize_host(value)
 
     @model_validator(mode="after")
     def validate_route(self) -> "ProxySettings":
@@ -77,11 +81,92 @@ class ProxySettings(BaseModel):
         url = httpx.URL(scheme=self.scheme, host=self.host, port=self.port)
         return httpx.Proxy(url, auth=self.auth if self.username else None)
 
+    @property
+    def ca_file(self) -> str | None:
+        """The shared proxy relays TLS end to end, so the system trust store applies."""
+        return None
+
+
+TRAWL_CA_FILE = "/config/trawl-ca/ca.crt"
+
+
+class TrawlRoute(BaseModel):
+    """LOCG through an operator-run TRAWL instance, separate from the shared proxy.
+
+    ``direct``: Pullbox uses TRAWL's forward proxy (``port``). TRAWL terminates TLS and
+    re-signs responses, so Pullbox must trust its CA (``ca_file``). TRAWL reaches LOCG
+    from its own network.
+
+    ``proxy``: Pullbox calls TRAWL's API (``api_port``) in one named session. TRAWL leaves
+    through Pullbox's forwarder (``forwarder_port``), which adds the upstream proxy's
+    credentials, because TRAWL's browser cannot authenticate to a proxy itself.
+    The forward proxy and API have no credentials. Keep TRAWL on a private network.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    enabled: bool = False
+    host: str = "trawl"
+    port: int = 8192
+    ca_file: str = TRAWL_CA_FILE
+    mode: Literal["direct", "proxy"] = "direct"
+    proxy_source: Literal["metadata", "dedicated"] = "dedicated"
+    api_port: int = 8191
+    forwarder_port: int = 8193
+
+    @field_validator("host")
+    @classmethod
+    def normalize_host(cls, value: str) -> str:
+        return _normalize_host(value)
+
+    @field_validator("ca_file")
+    @classmethod
+    def validate_ca_file(cls, value: str) -> str:
+        path = value.strip()
+        if (
+            not path.startswith("/")
+            or len(path) > 1024
+            or not path.isprintable()
+            or "/../" in f"{path}/"
+        ):
+            raise ValueError("Enter the absolute path of TRAWL's CA certificate")
+        return path
+
+    @model_validator(mode="after")
+    def validate_route(self) -> "TrawlRoute":
+        if not all(1 <= port <= 65535 for port in (self.port, self.api_port, self.forwarder_port)):
+            raise ValueError("Invalid port")
+        if self.enabled and not self.host:
+            raise ValueError("Enter the TRAWL host")
+        return self
+
+    @property
+    def proxied(self) -> bool:
+        return self.mode == "proxy"
+
+    @property
+    def auth(self) -> tuple[str, str]:
+        return "", ""
+
+    @property
+    def endpoint(self) -> tuple[str, str, int]:
+        return "http", self.host, self.port
+
+    def proxy(self) -> httpx.Proxy:
+        return httpx.Proxy(httpx.URL(scheme="http", host=self.host, port=self.port))
+
+
+LocgRoute = ProxySettings | TrawlRoute
+
 
 # Like the display settings, load once before workers start and swap only after commit.
 # None means a saved route was unreadable, NOT permission to connect directly.
 _active: ProxySettings | None = ProxySettings()
 _failures: dict[str, str] = {}
+# None means a saved TRAWL route was unreadable. LOCG then stops rather than falling back.
+_trawl: TrawlRoute | None = TrawlRoute()
+# LOCG's own upstream for TRAWL proxy mode. None means the saved secret was unreadable.
+_trawl_proxy: ProxySettings | None = ProxySettings()
 
 
 def activate(settings: ProxySettings | None) -> None:
@@ -90,12 +175,39 @@ def activate(settings: ProxySettings | None) -> None:
     _failures.clear()
 
 
+def activate_trawl(route: TrawlRoute | None) -> None:
+    global _trawl
+    _trawl = route
+
+
+def activate_trawl_proxy(settings: ProxySettings | None) -> None:
+    global _trawl_proxy
+    _trawl_proxy = settings
+
+
+def trawl_upstream(route: TrawlRoute) -> ProxySettings | None:
+    """The proxy TRAWL leaves through in proxy mode, or None when it is not usable."""
+    if not route.proxied:
+        return None
+    upstream = _active if route.proxy_source == "metadata" else _trawl_proxy
+    return upstream if upstream and upstream.enabled and upstream.host else None
+
+
 def warning() -> str:
     return " ".join(_failures.values())
 
 
-def locg_proxy() -> ProxySettings | None:
-    """LOCG has no direct route, even when other providers use the proxy."""
+def locg_proxy() -> LocgRoute | None:
+    """LOCG has no direct route, even when other providers use the proxy.
+
+    An enabled TRAWL route takes precedence over the shared proxy's LOCG switch.
+    An unreadable TRAWL route stops LOCG instead of silently changing its route.
+    """
+    trawl = _trawl
+    if trawl is None:
+        return None
+    if trawl.enabled:
+        return trawl
     route = _active
     return route if route and route.enabled and route.locg else None
 

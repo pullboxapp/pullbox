@@ -1,0 +1,196 @@
+{# LOCG through an operator-run TRAWL. Shown only when experimental LOCG is enabled. #}
+{% macro trawl_input(key, label, model, type="text", width="w-full max-w-sm", placeholder="", mono=false, help="") %}
+  {% call settings_row(label=label, label_for="locg-trawl-" ~ key, help=help) %}
+    <input id="locg-trawl-{{ key }}" class="input-pb {{ width }}{{ ' font-mono' if mono }}" type="{{ type }}"
+           {% if type == "number" %}min="1" max="65535" x-model.number="{{ model }}"{% else %}x-model="{{ model }}" maxlength="1024"{% endif %}
+           placeholder="{{ placeholder }}" :disabled="busy" spellcheck="false" autocapitalize="none">
+  {% endcall %}
+{% endmacro %}
+<div id="locg-trawl" x-data='locgTrawlSettings({{ locg_trawl|default({})|tojson }})' data-testid="locg-trawl">
+  {% call section_card(title="LOCG challenge resolver", eyebrow="Network", title_style="plain", body_class="p-0") %}
+    <form @submit.prevent="submitTrawl(false)" autocomplete="off">
+      <div class="settings-rows settings-rows-align-end">
+        {% call settings_row(label="Route LOCG through TRAWL", label_for="locg-trawl-enabled",
+            help="Send LOCG lookups through TRAWL, which handles browser challenges. Other metadata providers keep using the Metadata proxy. If TRAWL is unavailable, LOCG pauses and never connects directly.") %}
+          <label class="relative inline-flex items-center">
+            <input type="checkbox" role="switch" aria-label="Route LOCG through TRAWL" id="locg-trawl-enabled"
+                   class="peer toggle-input toggle-input-overlay" x-model="draft.enabled" :disabled="busy">
+            <span class="toggle-switch"></span>
+          </label>
+        {% endcall %}
+      </div>
+      <div x-show="draft.enabled" x-cloak>
+        <div class="settings-rows settings-rows-align-end">
+          {{ trawl_input("host", "TRAWL host", "draft.host", placeholder="trawl",
+              help="The TRAWL container's name on a shared Docker network, or its address. No scheme, port or path.") }}
+          {% call settings_row(label="How TRAWL reaches LOCG", label_for="locg-trawl-mode",
+              help="Directly uses TRAWL's own network. Through a proxy sends TRAWL's traffic through an HTTP or HTTPS proxy you choose.") %}
+            {{ dropdown_select(
+              name="locg_trawl_mode", options=[("direct", "Directly from TRAWL"), ("proxy", "Through a proxy (experimental)")],
+              value=locg_trawl.mode|default("direct"), trigger_id="locg-trawl-mode", trigger_testid="locg-trawl-mode",
+              local_model="draft.mode", disabled_expression="busy", class_name="w-72"
+            ) }}
+          {% endcall %}
+        </div>
+
+        <div x-show="draft.mode === 'direct'" x-cloak class="settings-rows settings-rows-align-end">
+          {{ trawl_input("port", "Forward proxy port", "draft.port", type="number", width="w-32",
+              help="TRAWL's MITM port (MITM_PORT), 8192 by default. Not the 8191 API port.") }}
+          {{ trawl_input("ca", "CA certificate", "draft.ca_file", placeholder="/config/trawl-ca/ca.crt", mono=true,
+              help="Path inside the Pullbox container to TRAWL's ca.crt. Mount only that file, read-only.") }}
+        </div>
+
+        <div x-show="draft.mode === 'proxy'" x-cloak>
+          <div class="px-5 pt-4">
+            {% call field_note(tone="warning", icon="warning") %}
+              Experimental. Running TRAWL through a proxy may not work with every proxy. Cloudflare may challenge more often, and you may need to rotate or change proxies. A static ISP or sticky residential proxy works best. Expect a few seconds per LOCG lookup.
+            {% endcall %}
+          </div>
+          <div class="settings-rows settings-rows-align-end">
+            {{ trawl_input("api-port", "TRAWL API port", "draft.api_port", type="number", width="w-32",
+                help="TRAWL's API port, 8191 by default.") }}
+            {% call settings_row(label="Proxy for LOCG", label_for="locg-trawl-source",
+                help="Use a separate proxy for LOCG, or the Metadata proxy above.") %}
+              {{ dropdown_select(
+                name="locg_trawl_proxy_source", options=[("dedicated", "Separate LOCG proxy"), ("metadata", "Metadata proxy")],
+                value=locg_trawl.proxy_source|default("dedicated"), trigger_id="locg-trawl-source", trigger_testid="locg-trawl-source",
+                local_model="draft.proxy_source", disabled_expression="busy", class_name="w-56"
+              ) }}
+            {% endcall %}
+          </div>
+          <div x-show="draft.proxy_source === 'metadata' && !saved.metadata_proxy_ready" x-cloak class="px-5 pb-2">
+            <p class="text-sm text-pb-warning">Enable an HTTP or HTTPS Metadata proxy first. SOCKS5 proxies can't be used for LOCG through TRAWL.</p>
+          </div>
+          <div x-show="draft.proxy_source === 'dedicated'" x-cloak class="settings-rows settings-rows-align-end">
+            {% call settings_row(label="Proxy type", label_for="locg-trawl-proxy-type",
+                help="HTTP or HTTPS. SOCKS5 isn't supported here.") %}
+              {{ dropdown_select(
+                name="locg_trawl_proxy_scheme", options=[("http", "HTTP"), ("https", "HTTPS")],
+                value=(locg_trawl.proxy.scheme if locg_trawl.proxy is defined else "http"), trigger_id="locg-trawl-proxy-type",
+                trigger_testid="locg-trawl-proxy-scheme", local_model="draft.proxy.scheme", disabled_expression="busy", class_name="w-48"
+              ) }}
+            {% endcall %}
+            {{ trawl_input("proxy-host", "Proxy host", "draft.proxy.host", placeholder="proxy.example.com",
+                help="Hostname or IP address without a scheme, port or path.") }}
+            {{ trawl_input("proxy-port", "Proxy port", "draft.proxy.port", type="number", width="w-32") }}
+            {% for field in ("username", "password") %}
+              {% call settings_row(label="Proxy " ~ field, label_for="locg-trawl-proxy-" ~ field) %}
+                <input id="locg-trawl-proxy-{{ field }}" class="input-pb w-full max-w-sm" type="{{ 'password' if field == 'password' else 'text' }}"
+                       autocomplete="{{ 'new-password' if field == 'password' else 'off' }}" spellcheck="false" autocapitalize="none"
+                       :placeholder="saved.proxy.credentials_saved && !draft.proxy.clear_credentials ? '(set — leave blank to keep)' : 'Optional'"
+                       x-model="draft.proxy.{{ field }}" :disabled="busy || draft.proxy.clear_credentials" maxlength="255">
+              {% endcall %}
+            {% endfor %}
+            {% call settings_row(label="Remove saved credentials", label_for="locg-trawl-proxy-clear",
+                attrs='x-show="saved.proxy.credentials_saved" x-cloak') %}
+              <label class="relative inline-flex items-center">
+                <input type="checkbox" role="switch" aria-label="Remove saved credentials" id="locg-trawl-proxy-clear"
+                       class="peer toggle-input toggle-input-overlay" x-model="draft.proxy.clear_credentials" :disabled="busy">
+                <span class="toggle-switch"></span>
+              </label>
+            {% endcall %}
+          </div>
+          <div class="settings-rows settings-rows-align-end">
+            {{ trawl_input("forwarder-port", "Pullbox forwarder port", "draft.forwarder_port", type="number", width="w-32",
+                help="TRAWL's browser can't sign in to a proxy, so Pullbox listens on this port for TRAWL only and adds the credentials. It accepts only TRAWL's address and only reaches LOCG. Don't publish this port.") }}
+          </div>
+        </div>
+
+        <div class="px-5 pb-4">
+          {% call field_note() %}
+            Test connection checks TRAWL and, in proxy mode, the proxy. It never sends a request to LOCG. Keep TRAWL on a private network.
+          {% endcall %}
+        </div>
+      </div>
+      <div class="px-5 pb-4" x-show="message || problem || saved.warning || caMissing" x-cloak>
+        <p class="text-sm text-pb-warning" x-show="saved.warning" x-text="saved.warning"></p>
+        <p class="text-sm text-pb-warning" x-show="caMissing" x-cloak>Pullbox can't read the CA certificate at this path yet. LOCG lookups pause until it can.</p>
+        <p class="text-sm text-pb-danger" role="alert" x-show="problem" x-text="problem"></p>
+        <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message"></p>
+      </div>
+      {% call settings_footer(align="end") %}
+        <div class="settings-footer-actions ml-auto justify-end">
+          <button type="button" class="btn-ghost" x-show="dirty" x-cloak @click="resetTrawl()" :disabled="busy">Reset</button>
+          <button type="button" class="btn-ghost" x-show="draft.enabled" x-cloak @click="submitTrawl(true)"
+                  :disabled="busy || !ready" x-text="busy === 'test' ? 'Testing...' : 'Test connection'">Test connection</button>
+          <button type="submit" class="btn-primary" :disabled="busy || !dirty || !ready"
+                  x-text="busy === 'save' ? 'Saving...' : 'Save route'">Save route</button>
+        </div>
+      {% endcall %}
+    </form>
+  {% endcall %}
+</div>
+<script>
+function locgTrawlSettings(saved) {
+  function fields(state) {
+    const p = state.proxy || {};
+    return {
+      enabled: state.enabled, host: state.host, port: state.port, ca_file: state.ca_file,
+      mode: state.mode || 'direct', proxy_source: state.proxy_source || 'dedicated',
+      api_port: state.api_port || 8191, forwarder_port: state.forwarder_port || 8193,
+      proxy: {scheme: p.scheme || 'http', host: p.host || '', port: p.port || 8080,
+              username: '', password: '', clear_credentials: false},
+    };
+  }
+  return {
+    saved, draft: fields(saved), busy: false, message: '', problem: '',
+    init() {
+      this.$watch('draft', () => {
+        if (this.dirty) { this.message = ''; this.problem = ''; }
+      });
+    },
+    get dirty() {
+      return this.saved.unreadable || JSON.stringify(this.draft) !== JSON.stringify(fields(this.saved));
+    },
+    get ready() {
+      const d = this.draft;
+      if (!d.enabled) return true;
+      if (!d.host.trim()) return false;
+      if (d.mode === 'direct') return Boolean(d.port && d.ca_file.trim().startsWith('/'));
+      if (!d.api_port || !d.forwarder_port) return false;
+      if (d.proxy_source === 'metadata') return Boolean(this.saved.metadata_proxy_ready);
+      return Boolean(d.proxy.host.trim() && d.proxy.port);
+    },
+    get caMissing() {
+      return this.saved.enabled && this.saved.mode === 'direct' && !this.saved.ca_readable && !this.dirty;
+    },
+    resetTrawl() {
+      this.draft = fields(this.saved);
+      this.message = this.problem = '';
+    },
+    body() {
+      const {proxy, ...route} = this.draft;
+      if (route.mode !== 'proxy' || route.proxy_source !== 'dedicated') return route;
+      const upstream = {...proxy};
+      if (upstream.clear_credentials) upstream.username = upstream.password = '';
+      return {...route, proxy: upstream};
+    },
+    async submitTrawl(test) {
+      if (this.busy || !this.ready) return;
+      this.busy = test ? 'test' : 'save';
+      this.message = this.problem = '';
+      try {
+        const response = await fetch('/api/v1/config/locg-trawl' + (test ? '/test' : ''), {
+          method: test ? 'POST' : 'PUT',
+          headers: {'Content-Type': 'application/json', 'X-CSRF-Token': readCsrfTokenFromBody()},
+          body: JSON.stringify(this.body()),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          this.problem = result.error?.message || result.detail || 'Check the TRAWL settings and try again.';
+        } else if (test) {
+          this.message = result.message;
+        } else {
+          const {metadata_proxy, ...state} = result;
+          this.saved = state;
+          this.resetTrawl();
+          this.message = this.saved.enabled ? 'LOCG now routes through TRAWL.' : 'TRAWL route saved and off.';
+          window.dispatchEvent(new CustomEvent('locg-trawl-saved', {detail: {enabled: state.enabled, metadata_proxy}}));
+        }
+      } catch {
+        this.problem = 'Could not reach Pullbox. Check the connection and try again.';
+      } finally { this.busy = false; }
+    },
+  };
+}
+</script>

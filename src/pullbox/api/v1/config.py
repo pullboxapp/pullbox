@@ -100,6 +100,8 @@ async def configure_proxy(
         draft = metadata_proxy.resolve_draft(raw, saved)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    if draft.locg and not (saved and saved.locg) and metadata_proxy.trawl_enabled():
+        raise HTTPException(422, "LOCG is routed through TRAWL. Turn off that route first.")
     if draft.locg and not (saved and saved.locg):
         from pullbox.api.v1.locg_links import get_discovery
 
@@ -114,6 +116,74 @@ async def configure_proxy(
         return {"message": "Proxy connection succeeded. Provider tokens were not tested."}
     await metadata_proxy.save_proxy(session, row, draft)
     return metadata_proxy.public_settings(draft)
+
+
+@router.get("/locg-trawl")
+async def trawl_status(_user: InteractiveOperatorUser, session: DbSession) -> dict[str, Any]:
+    row = await session.get(SystemConfig, metadata_proxy.TRAWL_KEY)
+    proxy_row = await session.get(SystemConfig, metadata_proxy.TRAWL_PROXY_KEY)
+    return metadata_proxy.public_trawl(
+        metadata_proxy.read_trawl(row), metadata_proxy.read_trawl_proxy(proxy_row)
+    )
+
+
+@router.put("/locg-trawl")
+@router.post("/locg-trawl/test")
+async def configure_trawl(
+    request: Request, _user: InteractiveOperatorUser, session: DbSession
+) -> dict[str, Any]:
+    """Route LOCG through an operator-run TRAWL, directly or through a proxy."""
+    from pullbox.api.v1.locg_links import get_discovery
+
+    raw = await request.body()
+    if (
+        len(raw) > 8192
+        or request.headers.get("content-type", "").split(";")[0] != "application/json"
+    ):
+        raise HTTPException(422, "Invalid TRAWL settings.")
+    row = await session.get(SystemConfig, metadata_proxy.TRAWL_KEY)
+    proxy_row = await session.get(SystemConfig, metadata_proxy.TRAWL_PROXY_KEY)
+    saved = metadata_proxy.read_trawl(row)
+    saved_proxy = metadata_proxy.read_trawl_proxy(proxy_row)
+    try:
+        draft, proxy = metadata_proxy.resolve_trawl(raw, saved_proxy)
+        if saved_proxy is None and proxy is None and draft.proxied:
+            raise ValueError("Re-enter the LOCG proxy before using it.")
+        upstream = (
+            metadata_proxy.check_upstream(draft, proxy if proxy is not None else saved_proxy)
+            if draft.enabled
+            else None
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    discovery = get_discovery(request)
+    if draft.enabled and not (saved and saved.enabled) and discovery is None:
+        raise HTTPException(422, "Experimental LOCG is not enabled on this instance.")
+    if request.method == "POST":
+        if not draft.host:
+            raise HTTPException(422, "Enter the TRAWL host to test the connection.")
+        await session.rollback()
+        if problem := await metadata_proxy.test_trawl_connection(draft, upstream):
+            raise HTTPException(502, problem)
+        if draft.proxied:
+            return {"message": "TRAWL and the LOCG proxy both answered. No LOCG request was made."}
+        return {"message": "TRAWL connection succeeded. No LOCG request was made."}
+    shared_row = await session.get(SystemConfig, metadata_proxy.KEY)
+    try:
+        released = metadata_proxy.release_shared_locg(
+            metadata_proxy.read_settings(shared_row), draft
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    await metadata_proxy.save_trawl(
+        session, row, draft, proxy_row, proxy, shared_row=shared_row, released=released
+    )
+    if saved and saved.enabled and not draft.enabled and discovery is not None:
+        await discovery.aclose()
+    result = metadata_proxy.public_trawl(draft, proxy if proxy is not None else saved_proxy)
+    if released is not None:
+        result["metadata_proxy"] = metadata_proxy.public_settings(released)
+    return result
 
 
 @router.get("/naming", response_model=NamingSettingsState)

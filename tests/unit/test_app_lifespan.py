@@ -21,10 +21,11 @@ _LIFESPAN_EVENTS: list[str] = []
 class _FakeSession:
     async def get(self, model: type[object], key: str) -> None:
         from pullbox.models.config import SystemConfig
-        from pullbox.services.metadata_proxy import KEY
+        from pullbox.services.metadata_proxy import KEY, TRAWL_KEY, TRAWL_PROXY_KEY
 
-        assert model is SystemConfig and key == KEY
-        _LIFESPAN_EVENTS.append("metadata_proxy_read")
+        assert model is SystemConfig and key in (KEY, TRAWL_KEY, TRAWL_PROXY_KEY)
+        if key == KEY:
+            _LIFESPAN_EVENTS.append("metadata_proxy_read")
         return None
 
     async def __aenter__(self) -> _FakeSession:
