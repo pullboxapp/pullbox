@@ -6,11 +6,12 @@ import asyncio
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Select, func, select
 
 from pullbox.config import get_settings
@@ -18,12 +19,18 @@ from pullbox.core.exceptions import NotFoundError
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, Series
-from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.metadata_identity import SeriesExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import CatalogPendingError, LocgPausedError
 from pullbox.schemas.metadata_snapshot import MetadataValues  # noqa: TC001 - runtime Pydantic model
-from pullbox.schemas.series_metadata_links import SeriesSyncStatus
-from pullbox.services.metadata_issue_refresh import ProviderWaitError, refresh_issue_from_sources
+from pullbox.schemas.series_metadata_links import LookupFailure, SeriesSyncStatus
+from pullbox.services import series_lookup
+from pullbox.services.locg_budget import DetailTiming
+from pullbox.services.metadata_issue_refresh import (
+    IssueRefreshConflictError,
+    ProviderWaitError,
+    refresh_issue_from_sources,
+)
 from pullbox.services.metadata_series_refresh import (
     SeriesRefreshError,
     refresh_series_catalog_from_sources,
@@ -61,6 +68,8 @@ class _Work(BaseModel):
     waits: int = 0
     due: datetime | None = None
     waiting_for_locg: bool = False
+    targets: list[series_lookup.LookupTarget] = Field(default_factory=list)
+    pending: list[series_lookup.LookupTarget] = Field(default_factory=list)
 
     def deadline(self, reader: LocgDiscovery | None) -> datetime | None:
         return None if self.waiting_for_locg and reader is None else self.due
@@ -69,10 +78,21 @@ class _Work(BaseModel):
         if message not in self.progress.notices:
             self.progress.notices.append(message)
 
-    def review(self, number: str) -> None:
-        self.progress.review += 1
-        if len(self.progress.examples) < 5:
-            self.progress.examples.append(number)
+    def record(self, iid: int, problems: list[LookupFailure]) -> None:
+        state = self.progress
+        if state.retrying:
+            state.failures = [
+                item for item in state.failures if item.issue_id != iid or not item.retryable
+            ]
+        state.failures.extend(problems)
+        if state.retrying:
+            by_issue = {item.issue_id: item.number for item in state.failures}
+            state.review = len(by_issue)
+            state.examples = list(by_issue.values())[:5]
+        elif problems:
+            state.review += 1
+            if len(state.examples) < 5:
+                state.examples.append(problems[0].number)
 
 
 def _rows() -> Select[Entry]:
@@ -87,6 +107,7 @@ async def _row(db: AsyncSession, sid: int, *, lock: bool = False) -> Entry | Non
 def _save(row: Entry, work: _Work) -> None:
     progress = work.progress
     progress.waiting = work.due is not None
+    progress.can_retry = bool(work.targets) and progress.phase == "finished"
     row.request = {"active": not progress.paused and progress.phase not in _END}
     row.payload = work.model_dump(mode="json", exclude_none=True)
     row.fetched_at = datetime.now(UTC)
@@ -145,18 +166,61 @@ async def enqueue(
     db.add(row)
 
 
-async def status(db: AsyncSession, sid: int) -> SeriesSyncStatus | None:
+async def status(
+    db: AsyncSession, sid: int, *, queue: SeriesSyncQueue | None = None
+) -> SeriesSyncStatus | None:
     row = await _row(db, sid)
     if not row or row.expires_at <= datetime.now(UTC):
         return None
     work = _Work.model_validate(row.payload)
     if work.created != await db.scalar(select(Series.created_at).where(Series.id == sid)):
         return None
+    await _previous_run(db, sid, row, work)
+    state = work.progress
+    if (
+        state.phase == "issues"
+        and not state.paused
+        and queue is not None
+        and queue.spacing(state.run_id)
+    ):
+        # Short in-flight waits are not durable pauses. Don't write to the
+        # checkpoint here: a concurrent change would discard the worker's result.
+        state.waiting = True
+        state.wait_reason = "Waiting for LOCG request spacing"
     return work.progress
 
 
+async def _previous_run(db: AsyncSession, sid: int, row: Entry, work: _Work) -> None:
+    # Project legacy results on read without modifying the saved checkpoint.
+    state = work.progress
+    if (
+        state.phase != "finished"
+        or "failures" in row.payload["progress"]
+        or not state.review
+        or "locg" not in work.parents
+        or not locg_enabled()
+        or work.parents != await _parents(db, sid)
+    ):
+        return
+    work.targets = await series_lookup.legacy_targets(
+        db, sid, work.parents["locg"], state, row.fetched_at
+    )
+    state.failures = [
+        LookupFailure(
+            issue_id=item.issue_id,
+            number=item.number,
+            provider="LOCG",
+            code="legacy",
+            message="No saved issue details. The earlier refresh did not record the reason.",
+            retryable=True,
+        )
+        for item in work.targets
+    ]
+    state.can_retry = bool(work.targets)
+
+
 async def control(
-    db: AsyncSession, sid: int, run_id: str, action: Literal["pause", "resume", "cancel"]
+    db: AsyncSession, sid: int, run_id: str, action: Literal["pause", "resume", "cancel", "retry"]
 ) -> SeriesSyncStatus:
     row = await _row(db, sid, lock=True)
     if not row or row.expires_at <= datetime.now(UTC):
@@ -164,12 +228,37 @@ async def control(
     work = _Work.model_validate(row.payload)
     if (
         work.progress.run_id != run_id
-        or work.progress.phase in _END
+        or (action != "retry" and work.progress.phase in _END)
         or work.created != await db.scalar(select(Series.created_at).where(Series.id == sid))
     ):
         raise ValueError("Synchronization changed. Reload this series.")
     work.progress.paused = action == "pause"
-    if action == "cancel":
+    if action == "retry":
+        await _previous_run(db, sid, row, work)
+        if (
+            work.progress.phase != "finished"
+            or not work.targets
+            or work.parents != await _parents(db, sid)
+        ):
+            raise ValueError("No failed lookups to retry for these links. Reload this series.")
+        work.pending, work.targets = work.targets, []
+        work.progress.run_id = uuid4().hex
+        work.progress.retrying = True
+        work.progress.phase = "issues"
+        work.progress.done = 0
+        work.progress.total = len(work.pending)
+        work.progress.files_queued = False
+        work.progress.covers_queued = 0
+        work.waits = 0
+        work.due = None
+        logger.info(
+            "series_lookup_retry_queued",
+            series_id=sid,
+            run_id=work.progress.run_id,
+            prior_run_id=run_id,
+            issues=len(work.pending),
+        )
+    elif action == "cancel":
         work.progress.phase = "cancelled"
         work.due = None
     _save(row, work)
@@ -190,6 +279,11 @@ class SeriesSyncQueue:
         self.locg = locg
         self.changed = asyncio.Event()
         self.task: asyncio.Task[None] | None = None
+        self._lookups: dict[str, DetailTiming] = {}
+
+    def spacing(self, run_id: str) -> bool:
+        timing = self._lookups.get(run_id)
+        return timing is not None and timing.spacing
 
     @property
     def _reader(self) -> LocgDiscovery | None:
@@ -249,6 +343,7 @@ class SeriesSyncQueue:
             work.waiting_for_locg = False
             work.due = None
             progress = work.progress
+            progress.wait_reason = None
             phase = progress.phase
             try:
                 if work.created != await db.scalar(
@@ -270,6 +365,14 @@ class SeriesSyncQueue:
             except (LocgPausedError, ProviderWaitError) as wait:
                 await db.rollback()
                 work.waits += 1
+                if isinstance(wait, ProviderWaitError):
+                    progress.wait_reason = f"{wait.provider} rate limit"
+                elif wait.status == 429:
+                    progress.wait_reason = "LOCG rate limit (HTTP 429)"
+                elif wait.status:
+                    progress.wait_reason = f"LOCG provider pause (HTTP {wait.status})"
+                else:
+                    progress.wait_reason = "LOCG request cooldown"
                 if work.waits > 3:
                     progress.paused = True
                     work.notice(
@@ -281,7 +384,11 @@ class SeriesSyncQueue:
             except Exception as exc:
                 await db.rollback()
                 logger.warning(
-                    "series_sync_stopped", series_id=sid, phase=phase, error=type(exc).__name__
+                    "series_sync_stopped",
+                    series_id=sid,
+                    run_id=progress.run_id,
+                    phase=phase,
+                    error=type(exc).__name__,
                 )
                 progress.phase = "failed"
                 work.notice(
@@ -335,50 +442,128 @@ class SeriesSyncQueue:
         work.progress.phase = "issues"
 
     async def _issue(self, db: AsyncSession, sid: int, work: _Work) -> None:
-        item = (
-            await db.execute(
-                select(Issue.id, Issue.issue_number_text)
-                .where(Issue.series_id == sid, Issue.id > work.cursor, Issue.id <= work.last)
-                .order_by(Issue.id)
-                .limit(1)
-            )
-        ).first()
-        if not item:
+        progress = work.progress
+        target = work.pending[progress.done] if progress.retrying else None
+        stmt = select(Issue.id, Issue.issue_number_text).where(Issue.series_id == sid)
+        if target:
+            stmt = stmt.where(Issue.id == target.issue_id)
+        else:
+            stmt = stmt.where(Issue.id > work.cursor, Issue.id <= work.last).order_by(Issue.id)
+        item = (await db.execute(stmt.limit(1))).first()
+        if item is None and target is None:
             work.progress.phase = "files"
             return
-        iid, number = item
-        verified = set(
-            await db.scalars(
-                select(IssueExternalIdentity.identity_namespace).where(
-                    IssueExternalIdentity.issue_id == iid,
-                    IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
-                    IssueExternalIdentity.identity_namespace.in_(work.parents.keys()),
+        if target:
+            iid, number = target.issue_id, target.number
+        else:
+            assert item is not None
+            iid, number = item.id, str(item.issue_number_text)
+        verified = await series_lookup.links(db, iid, work.parents)
+        log = logger.bind(
+            series_id=sid, issue_id=iid, run_id=progress.run_id, retry=progress.retrying
+        )
+        started = monotonic()
+        timing = DetailTiming()
+        access_deferred = False
+        problems: list[LookupFailure] = []
+
+        def review(code: str, message: str) -> None:
+            problems.append(
+                LookupFailure(
+                    issue_id=iid, number=number, provider="Pullbox", code=code, message=message
                 )
             )
-        )
-        if not verified:
-            work.review(str(number))
-        elif verified != {"locg"} or self._reader is not None:
+
+        if target and (item is None or not target.matches(str(item.issue_number_text), verified)):
+            review(
+                "changed_link", "The issue or its provider link changed. Review the current links."
+            )
+        elif not verified:
+            review("no_link", "No verified issue link. Use Link provider on the issue.")
+        elif target and "locg" in target.sources and self._reader is None:
+            review("disabled", "LOCG is disabled. Check Metadata settings.")
+        elif set(verified) != {"locg"} or self._reader is not None:
+            self._lookups[progress.run_id] = timing
             try:
-                result = await refresh_issue_from_sources(
-                    db,
-                    iid,
-                    gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
-                    locg=self._reader,
-                    cache_first=work.linked,
-                    series_sync=True,
-                )
+                with structlog.contextvars.bound_contextvars(
+                    series_id=sid, issue_id=iid, run_id=progress.run_id
+                ):
+                    result = await refresh_issue_from_sources(
+                        db,
+                        iid,
+                        gcd_api_enabled=get_settings().metadata_gcd_api_v2_enabled,
+                        locg=self._reader,
+                        cache_first=work.linked or bool(target),
+                        series_sync=True,
+                        only_sources=frozenset(target.sources) if target else None,
+                        locg_timing=timing,
+                    )
                 if result.notices:
-                    work.review(str(number))
+                    problems, retry = series_lookup.failures(result, number, timing, verified)
+                    if retry.sources:
+                        work.targets.append(retry)
                 if result.locg_deferral:
-                    work.progress.locg_access = result.locg_deferral
-            except (ValueError, NotFoundError):
+                    access_deferred = True
+                    progress.locg_access = result.locg_deferral
+                    log.warning(
+                        "series_lookup_access_deferred",
+                        provider="LOCG",
+                        reason=result.locg_deferral,
+                        http_status=timing.status,
+                        rate_wait_ms=round(timing.wait * 1000),
+                    )
+            except (ProviderWaitError, LocgPausedError) as wait:
+                log.info(
+                    "series_lookup_wait",
+                    provider=wait.provider if isinstance(wait, ProviderWaitError) else "LOCG",
+                    wait_seconds=int(wait.seconds),
+                    attempt=work.waits + 1,
+                    http_status=timing.status,
+                    rate_wait_ms=round(timing.wait * 1000),
+                )
+                raise
+            except (ValueError, NotFoundError) as exc:
                 await db.rollback()
-                work.review(str(number))
+                log = log.bind(error=type(exc).__name__)
+                if isinstance(exc, IssueRefreshConflictError):
+                    review(exc.code, str(exc))
+                elif isinstance(exc, NotFoundError):
+                    review("not_found", "The library issue is no longer available.")
+                elif isinstance(exc.__cause__, TimeoutError):
+                    review("timeout", "The provider refresh timed out. Try again later.")
+                else:
+                    review(
+                        "validation",
+                        "The issue or provider data could not be verified. Review the issue links.",
+                    )
+            finally:
+                self._lookups.pop(progress.run_id, None)
+        work.record(iid, problems)
+        elapsed = monotonic() - started
+        log = log.bind(
+            elapsed_ms=round(elapsed * 1000),
+            rate_wait_ms=round(timing.wait * 1000),
+            locg_lookup_ms=round((timing.elapsed - timing.wait) * 1000),
+            locg_operation=timing.operation,
+        )
+        for problem in problems:
+            log.warning(
+                "series_lookup_failed",
+                provider=problem.provider,
+                reason=problem.code,
+                retryable=problem.retryable,
+                http_status=timing.status if problem.provider == "LOCG" else None,
+            )
+        if not problems and not access_deferred and (target or timing.operation):
+            log.info("series_lookup_complete", http_status=timing.status)
         work.cursor = iid
-        work.progress.done += 1
-        if work.cursor == work.last:
-            work.progress.phase = "files"
+        progress.done += 1
+        if target:
+            if progress.done == progress.total:
+                progress.phase = "finished"
+                work.pending.clear()
+        elif work.cursor == work.last:
+            progress.phase = "files"
 
     async def _files(self, db: AsyncSession, sid: int, work: _Work) -> None:
         await db.rollback()

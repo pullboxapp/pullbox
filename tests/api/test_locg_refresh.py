@@ -693,6 +693,243 @@ async def series_run(book, authenticated_client, sec_app, sec_db, monkeypatch):
     return run
 
 
+async def test_parser_diagnostics_identify_sync_without_retaining_html(
+    book, series_run, monkeypatch
+):
+    import structlog
+
+    from pullbox.providers.metadata import locg_reader
+
+    pytest.importorskip("selectolax.parser")
+    reader, sid, iid = book
+    monkeypatch.setattr(
+        locg_reader, "logger", structlog.wrap_logger(None, cache_logger_on_first_use=False)
+    )
+    markup = (
+        b'<link rel="canonical" href="/comic/1511525/absolute-batman-18">'
+        b'<div class="series-meta"><a href="/comics/series/178012/book">Book</a></div>'
+        b"<h1>Absolute Batman #18</h1><h1>private-content #19</h1>"
+    )
+    reader.issue_details.side_effect = lambda parent, row: locg_reader._parse_detail(
+        markup, parent, row
+    )
+    with structlog.testing.capture_logs(
+        processors=[structlog.contextvars.merge_contextvars]
+    ) as logs:
+        progress = await series_run()
+    entry = next(item for item in logs if item["event"] == "locg_issue_detail_rejected")
+    assert (entry["run_id"], entry["series_id"], entry["issue_id"]) == (progress.run_id, sid, iid)
+    assert entry["reason"] == "conflicting_heading" and entry["conflicting_headings"] == 1
+    assert "private-content" not in str(entry) and "/comic/" not in str(entry)
+    assert "run_id" not in structlog.contextvars.get_contextvars()
+
+
+async def test_series_sync_retry_only_failed_details(
+    book, series_run, authenticated_client, sec_app, sec_db, monkeypatch
+):
+    import structlog
+    from structlog.testing import capture_logs
+
+    from pullbox.services import series_provider_sync
+
+    monkeypatch.setattr(
+        series_provider_sync, "logger", structlog.wrap_logger(None, cache_logger_on_first_use=False)
+    )
+    reader, sid, iid = book
+    reader.issue_details.side_effect = TimeoutError("private-proxy-address")
+    with capture_logs() as events:
+        progress = await series_run()
+    assert progress.review == 1 and progress.can_retry
+    (failure,) = progress.failures
+    assert failure.number == "18" and failure.provider == "LOCG"
+    assert failure.code == "timeout" and "timed out" in failure.message
+    assert "private-proxy-address" not in progress.model_dump_json() + str(events)
+    log = next(item for item in events if item["event"] == "series_lookup_failed")
+    assert (log["series_id"], log["issue_id"], log["run_id"]) == (sid, iid, progress.run_id)
+    assert log["reason"] == "timeout" and log["rate_wait_ms"] == 0
+    assert log["elapsed_ms"] >= 0
+    reader.reset_mock()
+    reader.issue_details.side_effect = None
+    url = f"/api/v1/series/{sid}/metadata-sync"
+    body = {"run_id": progress.run_id, "action": "retry"}
+    client = authenticated_client
+    response = await client.post(url, json=body, headers=csrf(client))
+    assert response.status_code == 200 and response.json()["retrying"]
+    assert response.json()["run_id"] != progress.run_id
+    assert (await client.post(url, json=body, headers=csrf(client))).status_code == 409
+    queue = sec_app.state.series_sync
+    await queue.step(sid)
+    result = (await client.get(url)).json()
+    assert result["phase"] == "finished" and result["done"] == result["total"] == 1
+    assert not result["failures"] and not result["can_retry"] and not result["review"]
+    reader.issue_details.assert_awaited_once()
+    reader.catalog.assert_not_awaited()
+    queue.artwork.queue_added.assert_awaited_once()
+    async with sec_db() as db:
+        assert (await db.get(Issue, iid)).page_count == 28
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_series_sync_rate_spacing_is_not_request_time(
+    book, series_run, sec_db, monkeypatch, authenticated_client, timeout
+):
+    import asyncio
+
+    from pullbox.services import locg_refresh
+    from pullbox.services.locg_cache import LocgStore
+
+    store = LocgStore(sec_db)
+    reader, sid, _ = book
+    reserving = asyncio.Event()
+    monkeypatch.setattr(locg_refresh, "DETAIL_TIMEOUT", 0.25)
+    monkeypatch.setattr("pullbox.services.locg_budget.MIN_INTERVAL", 0.45)
+
+    async def slow_slot(*args):
+        await store.finish(await store.reserve("Catalog"), 200)
+        reserving.set()
+        started = await store.reserve("Issue details")
+        try:
+            await asyncio.sleep(1 if timeout else 0.05)
+        finally:
+            await store.finish(started, None if timeout else 200)
+        return IssueDetails(page_count=32)
+
+    reader.issue_details.side_effect = slow_slot
+    task = asyncio.create_task(series_run())
+    url = f"/api/v1/series/{sid}/metadata-sync"
+    await asyncio.wait_for(reserving.wait(), 5)
+    try:
+        for _ in range(12):
+            state = (await authenticated_client.get(url)).json()
+            if state["waiting"]:
+                break
+            await asyncio.sleep(0.01)
+        assert state["waiting"] and "spacing" in state["wait_reason"]
+        assert not state["failures"]
+    finally:
+        progress = await task
+    assert not progress.waiting and progress.wait_reason is None
+    if timeout:
+        assert progress.can_retry and progress.failures[0].code == "timeout"
+    else:
+        assert not progress.review and not progress.failures
+    assert (await store.diagnostics()).total == 2
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_series_sync_legacy_missing_details_are_bound_to_the_verified_issue(
+    book, series_run, sec_db, sec_app, changed
+):
+    from pullbox.services import series_provider_sync as sync
+
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(IssueExternalIdentity)
+            .where(IssueExternalIdentity.issue_id == iid)
+            .values(resource_url="https://leagueofcomicgeeks.com/comic/1511525/absolute-batman-18")
+        )
+    reader.issue_details.side_effect = TimeoutError()
+    progress = await series_run()
+    async with sec_db.begin() as db:
+        row = await sync._row(db, sid)
+        previous = dict(row.payload)
+        previous.pop("targets", None)
+        summary = dict(previous["progress"])
+        summary.pop("failures", None)
+        summary.pop("can_retry", None)
+        summary.update(locg_unreleased=1, locg_examples=["27"])
+        row.payload = {**previous, "progress": summary}
+    async with sec_db.begin() as db:
+        state = await sync.status(db, sid)
+        assert state.can_retry and [item.code for item in state.failures] == ["legacy"]
+        assert not db.dirty
+        state = await sync.control(db, sid, progress.run_id, "retry")
+        assert state.total == 1 and state.locg_examples == ["27"]
+    if changed:
+        async with sec_db.begin() as db:
+            await db.execute(
+                update(IssueExternalIdentity)
+                .where(IssueExternalIdentity.issue_id == iid)
+                .values(revision=2)
+            )
+    reader.reset_mock()
+    reader.issue_details.side_effect = None
+    await sec_app.state.series_sync.step(sid)
+    async with sec_db() as db:
+        state = await sync.status(db, sid)
+        assert state.phase == "finished" and not state.can_retry
+        if changed:
+            assert state.failures[0].code == "changed_link"
+            reader.issue_details.assert_not_awaited()
+        else:
+            assert not state.failures
+            reader.issue_details.assert_awaited_once()
+    reader.catalog.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failed", ["locg", "metron_api"])
+async def test_series_sync_mixed_retry_does_not_read_successful_sources(
+    mixed, sec_db, sec_app, monkeypatch, failed
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.locg_cache import LocgStore
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    good = MetadataFetch(
+        status=SourceStatus.OK,
+        data=issue_row(
+            issue_number_text="18", issue_number_key="18", page_count=32, description="Primary"
+        ),
+    )
+    metron = AsyncMock(
+        return_value=good if failed == "locg" else MetadataFetch(status=SourceStatus.TIMEOUT)
+    )
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    if failed == "locg":
+        store = LocgStore(sec_db)
+
+        async def unverified(*args):
+            await store.finish(await store.reserve("Issue details"), 200)
+            return None
+
+        reader.issue_details.side_effect = unverified
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), artwork, sec_app.state.locg_discovery)
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None)
+    await queue.step(sid)
+    await queue.step(sid)
+    async with sec_db.begin() as db:
+        progress = await sync.status(db, sid)
+        assert progress.can_retry and progress.review == 1
+        (problem,) = progress.failures
+        if failed == "locg":
+            assert problem.code == "unverified_response" and "HTTP 200" in problem.message
+        else:
+            assert problem.code == "timeout" and "Metron" in problem.provider
+        await sync.control(db, sid, progress.run_id, "retry")
+    metron.reset_mock()
+    metron.return_value = good
+    reader.reset_mock()
+    reader.issue_details.side_effect = None
+    await queue.step(sid)
+    assert metron.await_count == int(failed == "metron_api")
+    assert reader.issue_details.await_count == int(failed == "locg")
+    artwork.queue_added.assert_awaited_once()
+    async with sec_db() as db:
+        progress = await sync.status(db, sid)
+        assert progress.phase == "finished" and not progress.review
+        issue = await db.get(Issue, iid)
+        assert issue.page_count == 32 and issue.description == "Primary"
+
+
 @pytest.mark.parametrize("offset", [1, 0, -1])
 async def test_series_sync_reads_locg_details_regardless_of_store_date(
     book, series_run, sec_db, offset

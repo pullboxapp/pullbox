@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import uuid4
@@ -38,6 +40,35 @@ HOURLY_LIMIT = 60
 ARTWORK_INTERVAL = 2
 _LEDGER = "locg-budget-v1"
 type Operation = Literal["Search", "Catalog", "Issue details", "Editions", "Issue counts"]
+
+
+@dataclass
+class DetailTiming:
+    wait: float = 0
+    elapsed: float = 0
+    spacing: bool = False
+    status: int | None = None
+    operation: Operation | None = None
+    failure: str | None = None
+
+
+# The ledger is shared across operations. Only extend the calling lookup's deadline,
+# never a concurrent lookup's, and only by the actual admission delay requested.
+_detail: ContextVar[tuple[asyncio.Timeout, DetailTiming] | None] = ContextVar(
+    "locg_detail", default=None
+)
+
+
+@asynccontextmanager
+async def detail_timeout(seconds: float, timing: DetailTiming) -> AsyncIterator[None]:
+    start = asyncio.get_running_loop().time()
+    async with asyncio.timeout(seconds) as budget:
+        token = _detail.set((budget, timing))
+        try:
+            yield
+        finally:
+            timing.elapsed = asyncio.get_running_loop().time() - start
+            _detail.reset(token)
 
 
 def access_kind(status: int | None, confirmed: bool | None) -> LocgAccess:
@@ -297,9 +328,27 @@ class LocgLedger(_Ledger[Budget]):
                     data.challenge_confirmed = None
                     # A killed process leaves a bounded lease longer than the HTTP timeout.
                     data.active_until = now + timedelta(seconds=90)
+                    if trace := _detail.get():
+                        trace[1].operation = operation
+                        trace[1].status = None
                     return now
                 delay = (data.next_send - now).total_seconds()
-            await asyncio.sleep(delay)
+            trace = _detail.get()
+            if trace is None:
+                await asyncio.sleep(delay)
+                continue
+            budget, timing = trace
+            if delay > MIN_INTERVAL:
+                raise LocgPausedError(delay)
+            if (deadline := budget.when()) is not None:
+                budget.reschedule(deadline + delay)
+            start = asyncio.get_running_loop().time()
+            timing.spacing = True
+            try:
+                await asyncio.sleep(delay)
+            finally:
+                timing.spacing = False
+                timing.wait += asyncio.get_running_loop().time() - start
 
     async def finish(
         self,
@@ -310,6 +359,8 @@ class LocgLedger(_Ledger[Budget]):
         hold: bool = False,
         challenge_confirmed: bool | None = None,
     ) -> None:
+        if trace := _detail.get():
+            trace[1].status = status
         async with self._locked() as data:
             now = self.now()
             current = bool(data.attempts) and data.attempts[-1] == started

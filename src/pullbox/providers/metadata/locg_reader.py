@@ -365,53 +365,151 @@ def _credits(grids: list[Any]) -> MetadataCredits | None:
         return None
 
 
+_EDITION_TERM = re.compile(
+    r"\b(?:issue|variant|printing|reprint|edition|annual|omnibus|facsimile|"
+    r"tpb|hardcover|vol(?:ume)?|cover [a-z])\b"
+)
+_CONTENT_HEADINGS = (
+    ".listing-description h1, .review-content h1, .review-body h1, .review-text h1, "
+    "#reviews h1, .user-review h1, .comment-body h1, .comment-content h1, .post-content h1"
+)
+
+
 def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> IssueDetails | None:
     tree = import_module("selectolax.parser").HTMLParser(bytes(raw))
     headings = tree.css("h1")
-    if len(headings) != 1:
-        return None
-    heading = " ".join(headings[0].text().split()).casefold()
-    # Check the selected publication and its series, not links to related comics.
     addresses = tree.css('link[rel="canonical"], meta[property="og:url"]')
-    for link in addresses:
-        url = link.attributes.get("href") or link.attributes.get("content") or ""
+    parents = tree.css(
+        '.series-meta a[href*="/comics/series/"], .header-intro a[href*="/comics/series/"]'
+    )
+    navigation = tree.css(".comic-cover-view .series-pagination > a.series")
+
+    title = row.title.casefold()
+    texts = [" ".join(h.text().split()).casefold() for h in headings]
+    # Prose can refer to any issue. It cannot confirm or contradict the title.
+    # A variant heading cannot establish the main issue's identity either.
+    variants = {h.mem_id for h in tree.css(".variants h1")}
+    content = {h.mem_id for h in tree.css(_CONTENT_HEADINGS)}
+    main = [
+        text
+        for h, text in zip(headings, texts, strict=True)
+        if h.mem_id not in variants and h.mem_id not in content
+    ]
+    expected = title
+    # Snapshot the evidence before removing variant subtrees for field extraction.
+    issue_urls = [
+        node.attributes.get("href") or node.attributes.get("content") or "" for node in addresses
+    ]
+    series = [node.attributes.get("href") or "" for node in (*parents, *navigation)]
+    evidence = {node.mem_id for node in (*parents, *navigation)}
+
+    def conflicts() -> list[str]:
+        return [
+            text
+            for text in main
+            if text != expected and (re.search(r"[#\d]", text) or _EDITION_TERM.search(text))
+        ]
+
+    def report(reason: str, detail: IssueDetails | None = None) -> None:
+        # Only counts, public numeric identities and comparisons. Never log page
+        # content, user-entered titles, URLs or query strings.
+        def ids(urls: list[str], path: str) -> list[int]:
+            pattern = (
+                rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/{path}/([0-9]{{1,10}})(?:[/?#]|$)"
+            )
+            return sorted({int(m[1]) for url in urls if (m := re.match(pattern, url))})[:8]
+
+        other_links = tree.css(f'a[href*="/comics/series/{parent_id}/"]')
+        competing = conflicts()
+        emit = logger.info if detail is not None else logger.warning
+        emit(
+            "locg_issue_detail_verified" if detail is not None else "locg_issue_detail_rejected",
+            parser_version=2,
+            reason=reason,
+            locg_series_id=parent_id,
+            locg_issue_id=row.id,
+            linked_address=isinstance(row, LinkedPublication),
+            response_bytes=len(raw),
+            headings=len(headings),
+            variant_headings=len(variants),
+            content_headings=len(content),
+            matching_headings=main.count(expected),
+            conflicting_headings=len(competing),
+            conflict_has_issue_marker=any("#" in t for t in competing),
+            conflict_has_number=any(re.search(r"\d", t) for t in competing),
+            conflict_contains_title=any(expected in t for t in competing),
+            conflict_has_edition_term=any(_EDITION_TERM.search(t) for t in competing),
+            heading_matches=title in texts,
+            heading_starts_with_title=any(t.startswith(title) for t in texts),
+            addresses=len(addresses),
+            issue_ids=ids(issue_urls, "comic"),
+            address_has_query=any("?" in url for url in issue_urls),
+            parent_links=len(parents),
+            navigators=len(navigation),
+            parent_ids=ids(series, "comics/series"),
+            other_parent_links=sum(node.mem_id not in evidence for node in other_links),
+            has_release_date=tree.css_first(".release-date") is not None,
+            fields=sorted(k for k in IssueDetails.model_fields if getattr(detail, k) is not None)
+            if detail is not None
+            else [],
+        )
+
+    if not main:
+        report("heading_count" if not headings else "no_main_heading")
+        return None
+    if len(headings) > 1 and not addresses:
+        report("missing_issue_evidence")
+        return None
+    # Check the selected publication and its series, not links to related comics.
+    for url in issue_urls:
         if isinstance(row, LinkedPublication) and not re.fullmatch(
             rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comic/{row.id}/{row.slug}/?", url
         ):
+            report("linked_address")
             return None
         if not re.fullmatch(
             rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comic/{row.id}(?:/[\w-]+)?/?", url
         ):
+            report("issue_address")
             return None
-    parents = tree.css(
-        '.series-meta a[href*="/comics/series/"], .header-intro a[href*="/comics/series/"]'
-    )
     # The cover navigator labels its parent simply "Series". Require an issue
     # URL to corroborate it, and never use that generic label as the series title.
-    navigation = tree.css(".comic-cover-view .series-pagination > a.series")
     if len(navigation) > 1 or (not parents and not (navigation and addresses)):
+        report("multiple_navigators" if len(navigation) > 1 else "missing_parent_evidence")
         return None
     if any(
         not re.fullmatch(
             rf"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?/comics/series/{parent_id}(?:/[\w-]+)?/?",
-            link.attributes.get("href") or "",
+            url,
         )
-        for link in (*parents, *navigation)
+        for url in series
     ):
+        report("parent_address")
         return None
 
-    if heading != row.title.casefold():
+    if expected not in main:
         # A custom library title is not authority to relax a catalog match. A
         # saved address must be corroborated by the page and its parent link.
         if not isinstance(row, LinkedPublication) or not addresses:
+            report(
+                "catalog_heading"
+                if not isinstance(row, LinkedPublication)
+                else "missing_issue_evidence"
+            )
             return None
         names = {" ".join(link.text().split()).casefold() for link in parents}
-        if (
-            len(names) != 1
-            or not (name := names.pop())
-            or heading != f"{name} #{row.expected_number}".casefold()
-        ):
+        if len(names) != 1 or not (name := names.pop()):
+            report("linked_heading")
             return None
+        expected = f"{name} #{row.expected_number}".casefold()
+        if expected not in main:
+            report("linked_heading")
+            return None
+    # Repeating a title or adding a section heading is harmless only when the
+    # issue URL and parent agree and no heading identifies another edition.
+    if conflicts():
+        report("conflicting_heading")
+        return None
 
     pages = None
     price = None
@@ -442,7 +540,7 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         )
         credits = _credits(grids)
         characters, universes = _appearances(scope)
-    return IssueDetails(
+    detail = IssueDetails(
         credits=credits,
         characters=characters,
         universes=universes,
@@ -459,6 +557,9 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         upc=extra.get("upc"),
         isbn=extra.get("isbn"),
     )
+    if len(headings) > 1:
+        report("multiple_headings", detail)
+    return detail
 
 
 def _require_proxy() -> LocgRoute:

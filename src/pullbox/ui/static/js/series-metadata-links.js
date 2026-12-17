@@ -56,8 +56,10 @@ function seriesMetadataLinks(seriesId) {
       const run = this.seriesRun;
       if (!run) return "";
       const count = run.done + " of " + run.total + " issues checked";
-      if (run.paused) return "Synchronization paused. " + count + ".";
-      if (run.waiting) return "Waiting for the provider. " + count + ". Pullbox will resume automatically.";
+      if (run.paused) return "Synchronization paused. " + (run.wait_reason ? run.wait_reason + ". " : "") + count + ".";
+      if (run.waiting) return (run.wait_reason || "Waiting for the provider") + ". " + count + ". Pullbox will resume automatically.";
+      if (run.retrying && run.phase === "issues") return "Retrying failed lookups: " + count + ".";
+      if (run.retrying && run.phase === "finished") return "Lookup retry complete. " + count + ".";
       if (run.phase === "catalog") return "Checking linked catalogs and matching issues...";
       if (run.phase === "issues") return "Updating metadata: " + count + ".";
       if (run.phase === "files") return "Checking covers and file synchronization settings...";
@@ -66,6 +68,9 @@ function seriesMetadataLinks(seriesId) {
       return "Metadata check complete. " + count + "." +
         (run.covers_queued ? " Covers queued for repair: " + run.covers_queued + "." : "") +
         (run.files_queued ? " Comic file checks queued." : "");
+    },
+    syncFailureLabel(item) {
+      return "#" + item.number + " · " + item.provider + ": " + item.message;
     },
     locgDeferredLabel() {
       const run = this.seriesRun;

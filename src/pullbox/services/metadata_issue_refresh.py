@@ -19,7 +19,7 @@ from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
-from pullbox.services.locg_budget import access_kind
+from pullbox.services.locg_budget import DetailTiming, access_kind
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -42,9 +42,18 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 logger = structlog.get_logger(__name__)
 
 
+class IssueRefreshConflictError(ValueError):
+    """An operator-safe explanation from local validation, never provider error text."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        self.code = code
+        super().__init__(detail)
+
+
 class ProviderWaitError(Exception):
-    def __init__(self, seconds: int) -> None:
+    def __init__(self, seconds: int, provider: str = "Provider") -> None:
         self.seconds = seconds
+        self.provider = provider
 
 
 async def refresh_issue_from_sources(
@@ -56,6 +65,8 @@ async def refresh_issue_from_sources(
     locg: LocgDiscovery | None = None,
     cache_first: bool = False,
     series_sync: bool = False,
+    only_sources: frozenset[str] | None = None,
+    locg_timing: DetailTiming | None = None,
 ) -> IssueRefreshRead:
     """Read/fetch/revalidate/apply in a caller-owned transaction, never an archive writer."""
     if session.new or session.dirty or session.deleted:
@@ -79,6 +90,13 @@ async def refresh_issue_from_sources(
             total_timeout=60,
         )
     experimental = await locg_refresh.prepare_issue(session, locg, before)
+    if only_sources is not None:
+        if "locg" not in only_sources:
+            experimental = None
+        elif not experimental:
+            raise IssueRefreshConflictError(
+                "changed_link", "LOCG is unavailable or its link changed."
+            )
     await session.rollback()
     try:
         async with asyncio.timeout(65) as budget:
@@ -96,6 +114,7 @@ async def refresh_issue_from_sources(
                 parent_identities=before.series.identities,
                 reviewed_issue_year=before.series.values.year_start,
                 include_issue_contents=True,
+                only_sources=only_sources,
             )
             metron = next(
                 (
@@ -107,7 +126,7 @@ async def refresh_issue_from_sources(
                 None,
             )
             additions: tuple[ExternalIdentityRef, ...] = ()
-            if metron:
+            if metron and only_sources is None:
                 additions = await issue_links(
                     registry,
                     metron,
@@ -128,14 +147,18 @@ async def refresh_issue_from_sources(
         not in {
             SourceStatus.OK,
             SourceStatus.NOT_QUERIED,
-            SourceStatus.DISABLED,
-            SourceStatus.FEATURE_DISABLED,
         }
+        and (
+            only_sources is not None
+            or item.status not in {SourceStatus.DISABLED, SourceStatus.FEATURE_DISABLED}
+        )
     ]
     if series_sync:
         for failure in failures:
             if failure.status is SourceStatus.RATE_LIMITED:
-                raise ProviderWaitError(failure.retry_after_seconds or 60)
+                raise ProviderWaitError(
+                    failure.retry_after_seconds or 60, SOURCE_LABELS[failure.source]
+                )
     notices = []
     for outcome in failures:
         action = source_access_detail(outcome) or (
@@ -153,9 +176,10 @@ async def refresh_issue_from_sources(
         )
         for item in fetched.candidates
     ):
-        raise ValueError(
+        raise IssueRefreshConflictError(
+            "number_mismatch",
             "The provider changed this issue's exact number. Review the match before retrying; "
-            "no metadata was changed."
+            "no metadata was changed.",
         )
     result = IssueRefreshRead(issue_id=issue_id, outcomes=failures, notices=notices)
     detail = None
@@ -172,11 +196,14 @@ async def refresh_issue_from_sources(
     )
     if experimental and (not comparison_only or comparison_needed):
         try:
-            async with asyncio.timeout_at(budget.when()):
+            # A queued detail read has its own bounded budget after the other
+            # providers. A foreground request still honors its overall deadline.
+            async with asyncio.timeout_at(None if series_sync else budget.when()):
                 detail, notice = await locg_refresh.issue_details(
                     experimental,
                     cache_first=cache_first or (series_sync and comparison_only),
                     defer_waits=series_sync,
+                    timing=locg_timing,
                 )
         except LocgDeniedError as exc:
             result.locg_deferral = access_kind(exc.status, exc.challenge_confirmed)
@@ -185,6 +212,10 @@ async def refresh_issue_from_sources(
             notice = "LOCG issue check timed out. Try again later."
         if notice:
             result.notices.append(notice)
+    if series_sync and not fetched.candidates and detail is None and result.notices:
+        # Keep the individual outcomes even if no source succeeded. Do not write
+        # a new baseline for a failed lookup.
+        return result
     if result.locg_deferral and not fetched.candidates:
         # No provider data to write. Preserve other source failures for review.
         return result
@@ -206,9 +237,10 @@ async def refresh_issue_from_sources(
         await session.execute(select(Issue.id).where(Issue.id == issue_id).with_for_update())
         current = await read_series_refresh_state(session, series_id, issue_ids=(issue_id,))
         if before != current:
-            raise ValueError(
+            raise IssueRefreshConflictError(
+                "concurrent_change",
                 "Issue metadata, identities or source settings changed. Retry the refresh; "
-                "no metadata was changed."
+                "no metadata was changed.",
             )
         if any(
             isinstance(item, ProviderIssueRead) and is_gcd_unnumbered(item)
@@ -219,15 +251,17 @@ async def refresh_issue_from_sources(
             session, current.series.identities, now=datetime.now(UTC), lock=True
         )
         if rechecked_facts != release_facts:
-            raise ValueError(
+            raise IssueRefreshConflictError(
+                "expired_release",
                 "Cached release facts changed or expired during refresh. Retry the refresh; "
-                "no metadata was changed."
+                "no metadata was changed.",
             )
         rechecked_issues = await read_issue_release_facts(session, current, rechecked_facts)
         if rechecked_issues != issue_release_facts:
-            raise ValueError(
+            raise IssueRefreshConflictError(
+                "changed_release",
                 "Cached release issue matches changed during refresh. Retry the refresh; "
-                "no metadata was changed."
+                "no metadata was changed.",
             )
         snapshot = enrich_issue_snapshot(
             fetched.snapshot,
@@ -243,7 +277,9 @@ async def refresh_issue_from_sources(
                 or confirmed.binding != experimental.binding
                 or confirmed.linked != experimental.linked
             ):
-                raise ValueError("The LOCG issue link changed. Retry the refresh.")
+                raise IssueRefreshConflictError(
+                    "changed_link", "The LOCG issue link changed. Retry the refresh."
+                )
             if not comparison_only:
                 snapshot = locg_refresh.supplement(snapshot, detail.values, detail.checked)
             await experimental.remember(session)
@@ -276,6 +312,6 @@ async def refresh_issue_from_sources(
         "metadata_issue_source_refreshed",
         issue_id=issue_id,
         series_id=series_id,
-        partial=bool(failures),
+        partial=bool(result.notices or result.locg_deferral),
     )
     return result

@@ -71,11 +71,24 @@ class SeriesLinkReceipt(MetadataLinkReceipt):
 type LocgAccess = Literal["challenge", "denied", "unverified"]
 
 
+class LookupFailure(BaseModel):
+    issue_id: int
+    number: str
+    provider: str
+    code: str
+    message: str
+    retryable: bool = False
+
+
 class SeriesSyncStatus(BaseModel):
     run_id: str
     phase: Literal["catalog", "issues", "files", "finished", "cancelled", "failed"]
     paused: bool = False
     waiting: bool = False
+    wait_reason: str | None = None
+    failures: list[LookupFailure] = Field(default_factory=list)
+    retrying: bool = False
+    can_retry: bool = False
     done: int = 0
     total: int = 0
     review: int = 0
@@ -91,4 +104,4 @@ class SeriesSyncStatus(BaseModel):
 
 class SeriesSyncAction(BaseModel):
     run_id: str = Field(pattern="^[0-9a-f]{32}$")
-    action: Literal["pause", "resume", "cancel"]
+    action: Literal["pause", "resume", "cancel", "retry"]

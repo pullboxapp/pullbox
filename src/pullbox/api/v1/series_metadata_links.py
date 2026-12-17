@@ -385,9 +385,10 @@ async def confirm(
 
 @router.get("/{series_id}/metadata-sync")
 async def sync_status(
-    series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser
+    request: Request, series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser
 ) -> SeriesSyncStatus | None:
-    return await sync.status(session, series_id)
+    queue = getattr(request.app.state, "series_sync", None)
+    return await sync.status(session, series_id, queue=queue)
 
 
 @router.post("/{series_id}/metadata-sync")

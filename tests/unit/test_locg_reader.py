@@ -944,6 +944,171 @@ def detail_html():
     <div class="font-italic">Comic &middot; 28 pages &middot; $4.99 &middot; Card Stock</div>"""
 
 
+@pytest.mark.parametrize(
+    "before,after,linked,reason",
+    [
+        ("<h1>", "<h1>private #2</h1><h1>", False, "conflicting_heading"),
+        ("<h1>Book #1</h1>", "", False, "heading_count"),
+        ("/comic/321/", "/comic/322/", False, "issue_address"),
+        ("book-1", "book-1?token=private", False, "issue_address"),
+        ("book-1", "private", True, "linked_address"),
+        ("series-meta", "related", False, "missing_parent_evidence"),
+        ("/series/42/", "/series/77/", False, "parent_address"),
+        ("Book #1", "Book #1 private", False, "catalog_heading"),
+        ("Book #1", "private #1", True, "linked_heading"),
+        ('rel="canonical"', 'rel="alternate"', True, "missing_issue_evidence"),
+    ],
+)
+def test_detail_rejection_diagnostics_are_structural_only(
+    monkeypatch, before, after, linked, reason
+):
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import LinkedPublication, Publication
+
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    row = (
+        LinkedPublication(id=321, title="private library #1", slug="book-1", expected_number="1")
+        if linked
+        else Publication(id=321, title="Book #1", slug="book-1")
+    )
+    markup = detail_html().replace(before, after) + "<p>private</p>"
+    assert locg_reader._parse_detail(markup.encode(), 42, row) is None
+    log.warning.assert_called_once()
+    assert log.warning.call_args.args == ("locg_issue_detail_rejected",)
+    facts = log.warning.call_args.kwargs
+    assert (facts["reason"], facts["locg_series_id"], facts["locg_issue_id"]) == (reason, 42, 321)
+    assert "private" not in str(facts) and "Book" not in str(facts) and "https:" not in str(facts)
+    if reason == "parent_address":
+        assert facts["parent_ids"] == [77]
+    if reason == "missing_parent_evidence":
+        assert facts["other_parent_links"] == 1
+    if reason == "catalog_heading":
+        assert facts["heading_starts_with_title"]
+
+
+@pytest.mark.parametrize(
+    "other", ["<h1>Book #1</h1>", "<h1>private announcement</h1>", "<h1></h1>"]
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_detail_requires_corroborated_issue_among_multiple_headings(monkeypatch, other, first):
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import Publication
+
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    main = "<h1>Book #1</h1>"
+    markup = detail_html().replace(main, other + main if first else main + other)
+    markup = markup.replace(
+        '<div class="series-meta"><a href="/comics/series/42/book">Book</a></div>',
+        '<meta property="og:url" content="/comic/321/book-1">'
+        '<div class="comic-cover-view"><div class="series-pagination">'
+        '<a class="series" href="/comics/series/42/book">Series</a></div></div>',
+    )
+    detail = locg_reader._parse_detail(markup.encode(), 42, row)
+    assert detail is not None and (detail.page_count, detail.price) == (28, "$4.99")
+    log.warning.assert_not_called()
+    log.info.assert_called_once()
+    assert log.info.call_args.args == ("locg_issue_detail_verified",)
+    facts = log.info.call_args.kwargs
+    assert facts["matching_headings"] == (2 if main == other else 1)
+    assert facts["parent_ids"] == [42] and facts["issue_ids"] == [321]
+    assert "page_count" in facts["fields"]
+    assert all(value not in str(facts) for value in ("private", "Book", "https:", "$4.99"))
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("Book #1", "Other #1"),
+        ("<h1>", "<h1>Book #2</h1><h1>"),
+        ("<h1>", "<h1>Book #1A</h1><h1>"),
+        ("<h1>", "<h1>Book #1 second printing</h1><h1>"),
+        ("<h1>", "<h1>Variant Cover</h1><h1>"),
+        ("<h1>", "<h1>Other Issue 2</h1><h1>"),
+        ('rel="canonical"', 'rel="alternate"'),
+        ("<h1>", '<meta property="og:url" content="/comic/322/book-2"><h1>'),
+        ("/comic/321/", "/comic/322/"),
+        ("series-meta", "related"),
+        ("/series/42/", "/series/43/"),
+        ("<h1>Book #1</h1>", '<div class="variants"><h1>Book #1</h1></div>'),
+    ],
+)
+def test_multiple_headings_do_not_override_identity_or_edition_evidence(before, after):
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata.locg import Publication
+    from pullbox.providers.metadata.locg_reader import _parse_detail
+
+    markup = detail_html().replace(before, after) + "<h1>Announcement</h1>"
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    assert _parse_detail(markup.encode(), 42, row) is None
+
+
+@pytest.mark.parametrize(
+    "section", ["listing-description", "review-content", "review-body", "comment-body"]
+)
+def test_content_headings_are_never_identity_evidence(section, monkeypatch):
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import Publication
+
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    content = f'<div class="{section}"><h1>private review of Book #2</h1></div>'
+    markup = content + detail_html()
+    assert locg_reader._parse_detail(markup.encode(), 42, row) is not None
+    assert log.info.call_args.kwargs["content_headings"] == 1
+    assert "private review" not in str(log.info.call_args)
+    for bad in (
+        markup.replace("Book #1", "Book #3").replace("private review of Book #2", "Book #1"),
+        markup.replace("/comic/321/", "/comic/322/"),
+        markup.replace("/series/42/", "/series/77/"),
+        markup + "<h1>Book #1B</h1>",
+    ):
+        assert locg_reader._parse_detail(bad.encode(), 42, row) is None
+
+
+def test_linked_multi_heading_requires_exact_address_and_verified_title():
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata.locg import LinkedPublication
+    from pullbox.providers.metadata.locg_reader import _parse_detail
+
+    row = LinkedPublication(id=321, title="Custom #1", slug="book-1", expected_number="1")
+    markup = detail_html() + "<h1>Announcement</h1>"
+    assert _parse_detail(markup.encode(), 42, row) is not None
+    for invalid in (
+        markup.replace("book-1", "wrong-slug"),
+        markup.replace("Book #1", "Book #2"),
+        markup.replace(">Book</a>", ">Other</a>"),
+        markup.replace("Announcement", "Custom #1"),
+    ):
+        assert _parse_detail(invalid.encode(), 42, row) is None
+
+
+def test_detail_navigation_diagnostics_do_not_relax_verification(monkeypatch):
+    pytest.importorskip("selectolax.parser")
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import Publication
+
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    assert locg_reader._parse_detail(detail_html().encode(), 42, row) is not None
+    log.warning.assert_not_called()
+    nav = '<a class="series" href="/comics/series/42/book">Series</a>'
+    markup = detail_html() + (
+        f'<div class="comic-cover-view"><div class="series-pagination">{nav}{nav}</div></div>'
+    )
+    assert locg_reader._parse_detail(markup.encode(), 42, row) is None
+    facts = log.warning.call_args.kwargs
+    assert facts["reason"] == "multiple_navigators" and facts["navigators"] == 2
+    assert facts["parent_ids"] == [42]
+
+
 def test_detail_reads_only_explicit_character_cards_for_enrichment():
     pytest.importorskip("selectolax.parser")
     from pullbox.providers.metadata.locg import Publication

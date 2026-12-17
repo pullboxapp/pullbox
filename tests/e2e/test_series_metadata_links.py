@@ -296,6 +296,55 @@ def test_provider_review_search_pagination_and_confirmation(
     assert not errors
 
 
+def test_series_sync_retry_failed_lookups(authed_page, seeded_server):
+    page = authed_page
+    status = {
+        "run_id": "a" * 32,
+        "phase": "finished",
+        "total": 28,
+        "done": 28,
+        "review": 2,
+        "examples": ["8", "2"],
+        "can_retry": True,
+        "failures": [
+            {"number": "8", "provider": "LOCG", "message": "Issue details timed out."},
+            {
+                "number": "2",
+                "provider": "LOCG",
+                "message": "HTTP 200, details could not be verified.",
+            },
+        ],
+    }
+    posts = []
+
+    def sync(route):
+        if route.request.method == "POST":
+            posts.append(route.request.post_data_json)
+            status.update(
+                phase="issues",
+                total=2,
+                done=0,
+                retrying=True,
+                can_retry=False,
+                waiting=True,
+                wait_reason="LOCG request cooldown",
+            )
+        route.fulfill(json=status)
+
+    page.route("**/api/v1/series/1/metadata-sync", sync)
+    SeriesDetailPage(page, seeded_server).goto(1)
+    panel = page.get_by_test_id("series-sync-status")
+    expect(panel).to_contain_text("#8 · LOCG: Issue details timed out.")
+    expect(panel).to_contain_text("#2 · LOCG: HTTP 200")
+    expect(panel).not_to_contain_text("Check issue links")
+    retry = panel.get_by_role("button", name="Retry failed lookups")
+    retry.click()
+    expect(panel).to_contain_text("LOCG request cooldown")
+    expect(panel).to_contain_text("0 of 2 issues checked")
+    expect(retry).not_to_be_visible()
+    assert posts == [{"run_id": "a" * 32, "action": "retry"}]
+
+
 def test_series_sync_can_pause_resume_and_cancel(authed_page, seeded_server):
     page = authed_page
     status = {"run_id": "1" * 32, "phase": "issues", "total": 28, "done": 2, "notices": []}

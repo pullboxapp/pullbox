@@ -64,6 +64,7 @@ async def fetch_metadata_snapshot(
     reviewed_issue_year: int | None = None,
     include_issue_contents: bool = False,
     cache_first: bool = False,
+    only_sources: frozenset[str] | None = None,
 ) -> MetadataRefreshSnapshot:
     """Fetch only attached identities and stop each domain at its first usable value.
 
@@ -137,6 +138,9 @@ async def fetch_metadata_snapshot(
     outcomes = {}
     remaining = set()
     for source in reader.runtime:
+        # Retain all ranking policies and identities, but only perform the failed reads.
+        if only_sources is not None and source.value not in only_sources:
+            continue
         if source.identity_namespace not in known:
             continue
         status = reader._unavailable(source, capability=capability)
