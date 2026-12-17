@@ -41,6 +41,7 @@ from pullbox.services.series_sidecar import sync_refreshed_series_sidecars
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from pullbox.core.metadata_identity import ExternalIdentityRef
     from pullbox.providers.metadata.locg import LocgDiscovery
     from pullbox.services.cover_sources import Factory
     from pullbox.services.library_artwork import CoverQueue
@@ -112,6 +113,55 @@ def _save(row: Entry, work: _Work) -> None:
     row.payload = work.model_dump(mode="json", exclude_none=True)
     row.fetched_at = datetime.now(UTC)
     row.expires_at = row.fetched_at + timedelta(days=30)
+
+
+async def guard_issue_unlink(
+    db: AsyncSession, sid: int, iid: int, *, removed: tuple[ExternalIdentityRef, ...] = ()
+) -> None:
+    """Do not race a running sync or leave a retry referring to the detached link."""
+    from pullbox.services.issue_unlink_library import UnlinkBlockedError
+    from pullbox.services.series_metadata_links import SOURCE_LABELS
+
+    row = await _row(db, sid, lock=bool(removed))
+    if not row or row.expires_at <= datetime.now(UTC):
+        return
+    work = _Work.model_validate(row.payload)
+    if work.progress.phase not in _END:
+        raise UnlinkBlockedError("Finish or cancel the series metadata refresh before unlinking.")
+    if not removed:
+        return
+    namespaces = {r.namespace.value for r in removed}
+    labels = {
+        label for source, label in SOURCE_LABELS.items() if source.identity_namespace in namespaces
+    }
+    if "locg" in namespaces:
+        labels.add("LOCG")
+    changed = False
+    for targets in (work.pending, work.targets):
+        for target in targets:
+            if target.issue_id == iid:
+                prior = target.sources
+                target.sources = {
+                    k: v
+                    for k, v in target.sources.items()
+                    if series_lookup.namespace(k) not in namespaces
+                }
+                changed |= target.sources != prior
+        targets[:] = [t for t in targets if t.issue_id != iid or t.sources]
+    progress = work.progress
+    original = progress.failures
+    progress.failures = [
+        f for f in progress.failures if f.issue_id != iid or f.provider not in labels
+    ]
+    if progress.failures != original:
+        if not any(f.issue_id == iid for f in progress.failures):
+            progress.review = max(progress.review - 1, 0)
+            numbers = {f.number for f in original if f.issue_id == iid}
+            progress.examples = [n for n in progress.examples if n not in numbers]
+        changed = True
+    if changed:
+        progress.can_retry = bool(work.targets) and progress.phase == "finished"
+        row.payload = work.model_dump(mode="json", exclude_none=True)
 
 
 async def _parents(db: AsyncSession, sid: int) -> dict[str, str]:

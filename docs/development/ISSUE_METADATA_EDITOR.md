@@ -551,6 +551,31 @@ history stay untouched. The utility item records that result in the same databas
 transaction so a restarted worker cannot release a newer override. If the preview
 contains an actual XML change, the normal reviewed archive write still applies.
 
+### Unlink an Issue Provider
+
+Use the unlink icon beside a verified provider in **Metadata Sources**. The
+preview does not fetch provider data or change the issue. Check which links,
+values, story records and XML documents will change. A link supplied solely by
+the selected Metron match is included; independently verified links stay.
+Cancel to leave everything untouched.
+
+**Unlink provider** removes the selected issue evidence and its cached details.
+Only values still attributable to that provider are eligible for removal.
+The preview can offer replacement values from recent, verified comparisons
+for the same issue and parent, in metadata priority order. Locked and locally
+edited values stay. The issue number, shared creators, parent series,
+`series.json`, other issues and shared provider catalogs are not deletion
+targets. The operation cannot reconstruct overwritten values with unknown
+provenance. Identity history retains the rejection to prevent automatic relinking.
+
+For a managed CBZ/ZIP, Pullbox rechecks the file and library against the
+preview, then stages and verifies any necessary edits to ComicInfo.xml and
+MetronInfo.xml through the archive publication journal. A comic without
+matching embedded changes is not rewritten. Incomplete XML pairs requiring
+edits, conflicting identities, unsafe or referenced files, and changed
+previews block the operation rather than silently unlinking only the database.
+An issue without a registered comic can be unlinked directly in the library.
+
 ### Manual Import
 
 When **Import File** finds a descriptive disagreement, the default choices

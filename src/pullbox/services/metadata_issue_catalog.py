@@ -20,7 +20,10 @@ from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_meta
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
 from pullbox.services.metadata_identity_attachment import attach_verified_identities
-from pullbox.services.metadata_identity_review import record_identity_observation
+from pullbox.services.metadata_identity_review import (
+    record_identity_observation,
+    unlinked_issue_ids,
+)
 from pullbox.services.metadata_locg_enrichment import IssueReleaseFacts, enrich_issue_snapshot
 from pullbox.services.metadata_series_adoption import (
     SourceIssueBatch as SourceIssueBatch,
@@ -101,6 +104,7 @@ async def apply_issue_batch(
             "Review the catalog; existing issues and files were kept."
         )
     by_number = {item.values.issue_number_text: item for item in state.issues}
+    unlinked = await unlinked_issue_ids(session, state.series.local_id)
     prepared = []
     unproven: list[ProviderIssueRead] = []
     release_by_issue = {item.local_id: item for item in release_facts}
@@ -109,6 +113,15 @@ async def apply_issue_batch(
             source.identity_namespace, MetadataEntityKind.ISSUE, metadata.external_id
         )
         existing = by_identity.get(identity)
+        local_match = existing or by_number.get(text)
+        if local_match and (excluded := unlinked.get(local_match.local_id)):
+            if identity in excluded:
+                continue
+            metadata = metadata.model_copy(
+                update={
+                    "cross_identities": [r for r in metadata.cross_identities if r not in excluded]
+                }
+            )
         if reconcile_crosswalks:
             # Native membership plus a verified local crosswalk proves overlap;
             # equal issue numbers alone never authorize attachment.

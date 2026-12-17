@@ -137,7 +137,11 @@ async def finalize_archive_publication(
         await require_import_archive_owner(session, plan)
         await revalidate_archive_metadata_target(session, plan.target)
         modified_at = await _file_work(lambda stop: _check_output(receipt, inspection))
-        if plan.propagation_fields is None and not plan.identity_only:
+        if plan.unlink is not None:
+            from pullbox.services.issue_unlink_library import apply_unlink
+
+            await apply_unlink(session, plan.target.binding.metadata, plan.unlink, plan.issue)
+        elif plan.propagation_fields is None and not plan.identity_only:
             await apply_bound_archive_metadata(
                 session, plan.target.binding, plan.series, plan.issue, issue_only=plan.issue_only
             )
@@ -169,6 +173,7 @@ async def record_verified_archive_file(
     file.has_comicinfo = True
     if (
         not plan.identity_only
+        and plan.unlink is None
         and plan.propagation_fields is None
         and "download_metadata_preserved" in (file.naming_snapshot or {})
     ):

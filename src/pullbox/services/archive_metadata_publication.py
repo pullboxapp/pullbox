@@ -21,6 +21,7 @@ from pullbox.core.archive_metadata import read_archive_metadata
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.schemas.archive_publication_owner import ImportArchiveOwner
+from pullbox.schemas.issue_unlink import UnlinkIntent
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataTarget,
@@ -64,6 +65,7 @@ class ArchivePublicationPlan(BaseModel):
     metadata_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     issue_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     identity_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    unlink: UnlinkIntent | None = Field(default=None, exclude_if=lambda v: v is None)
     propagation_fields: frozenset[str] | None = None
     previous_catalog_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     file_page_count: int | None = Field(
@@ -76,6 +78,21 @@ class ArchivePublicationPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_projection(self) -> "ArchivePublicationPlan":
+        if self.unlink is not None:
+            prior = self.target.binding.metadata.issues[0].identities
+            if (
+                not self.issue_only
+                or self.import_owner
+                or self.metadata_job_id
+                or self.identity_only
+                or self.propagation_fields is not None
+                or self.previous_catalog_count
+                or self.legacy_artist_projection
+                or self.legacy_series_title
+                or not set(self.unlink.removed) <= set(prior)
+                or tuple(r for r in prior if r not in self.unlink.removed) != self.issue.identities
+            ):
+                raise ValueError("Invalid issue unlink plan")
         if self.identity_only and (
             self.import_owner
             or self.propagation_fields is not None
@@ -223,6 +240,7 @@ async def prepare_archive_publication(
     legacy_artist_projection: bool = False,
     identity_only: bool = False,
     preserve_genre_variants: bool = False,
+    unlink: UnlinkIntent | None = None,
 ) -> ArchivePublicationPlan:
     """Hash verified evidence outside DB sessions; change only the private stage mode."""
     return await _file_work(
@@ -237,6 +255,7 @@ async def prepare_archive_publication(
             legacy_artist_projection,
             identity_only,
             preserve_genre_variants,
+            unlink,
         )
     )
 
@@ -252,6 +271,7 @@ def _prepare(
     legacy_artist_projection: bool = False,
     identity_only: bool = False,
     preserve_genre_variants: bool = False,
+    unlink: UnlinkIntent | None = None,
 ) -> ArchivePublicationPlan:
     _check_cancelled(stop)
     bound = target.binding.metadata
@@ -260,7 +280,7 @@ def _prepare(
         series.entity_kind is not MetadataEntityKind.SERIES
         or issue.entity_kind is not MetadataEntityKind.ISSUE
         or series.identities != bound.series.identities
-        or issue.identities != bound.issues[0].identities
+        or (unlink is None and issue.identities != bound.issues[0].identities)
         or staged.source_path != target.path
         or staged.source_fingerprint != target.fingerprint
         or staged.path.parent.parent != target.path.parent
@@ -278,7 +298,20 @@ def _prepare(
     if legacy_artist_projection:
         files = replace(files, legacy_artist_projection=True)
     try:
-        if identity_only:
+        if unlink is not None:
+            from pullbox.services.issue_unlink_xml import unlink_pair
+            from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
+
+            original = read_archive_metadata(
+                target.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES, inspect_pages=True
+            )
+            pair = unlink_pair(
+                series,
+                canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE),
+                issue,
+                original,
+            )
+        elif identity_only:
             original = read_archive_metadata(
                 target.path, "cbz", max_solid_scan_bytes=_MAX_PLAN_BYTES
             )
@@ -327,6 +360,8 @@ def _prepare(
         previous_catalog_count=previous_catalog_count,
         legacy_artist_projection=legacy_artist_projection,
         identity_only=identity_only,
+        issue_only=unlink is not None,
+        unlink=unlink,
     )
     _encode(plan)
     return plan
@@ -491,7 +526,15 @@ async def publish_archive_publication(
 
             await require_unowned_metadata_file(session, plan.target.binding.library_file_id)
         await revalidate_archive_metadata_target(session, plan.target)
-        if plan.propagation_fields is None and not plan.identity_only:
+        if plan.unlink is not None:
+            from pullbox.services.issue_unlink_library import project_unlink
+
+            approved = await project_unlink(
+                session, plan.target.binding.metadata, plan.unlink.removed[0], plan.unlink.actor_id
+            )
+            if approved != (plan.unlink, plan.issue):
+                raise ArchivePublicationError("approval_changed")
+        elif plan.propagation_fields is None and not plan.identity_only:
             member = plan.target.binding.metadata.issues[0]
             await check_archive_credits(
                 session, member.local_id, member.values.credits, plan.issue.values.credits

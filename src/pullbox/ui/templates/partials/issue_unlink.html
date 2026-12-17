@@ -1,0 +1,56 @@
+{% from "components/provider_link_dialog.html" import dialog_panel %}
+<template x-teleport="body">
+  <div class="modal-shell" style="align-items: center; padding: 1rem" x-cloak x-show="unlinkTarget"
+       @keydown.escape.window="closeUnlink()" @keydown.tab.window="if (unlinkTarget) trapFocus($event, $refs.unlinkDialog)">
+    <div class="modal-backdrop" @click="closeUnlink()"></div>
+    {% call dialog_panel("unlink-issue-title", "Unlink issue provider", "closeUnlink()", "unlinkSaving",
+                         {"role":"dialog", "aria-modal":"true", "aria-labelledby":"unlink-issue-title", "tabindex":"-1", "x-ref":"unlinkDialog"}) %}
+      <div class="modal-body min-h-0 space-y-4 p-5 text-sm text-pb-text-sec" :aria-busy="unlinkSaving || (!unlinkReview && !unlinkError)">
+        <p class="font-semibold text-pb-text" x-text="unlinkTarget && label(unlinkTarget.namespace) + ' ' + unlinkTarget.external_id + ' · ' + current.series_title + ' #' + current.issue_number_text"></p>
+        <p x-show="!unlinkReview && !unlinkError" role="status">Checking linked metadata and comic file...</p>
+        <p x-show="unlinkError" x-text="unlinkError" class="text-pb-warning" role="alert"></p>
+        <template x-if="unlinkReview">
+          <div class="space-y-4">
+            <p>Only this issue will change. The series, series.json and other issues stay as they are.</p>
+            <p x-show="unlinkReview.removed.length > 1" class="text-pb-warning">
+              Also unlinking matches supplied only by this provider:
+              <span x-text="unlinkReview.removed.slice(1).map(r => label(r.namespace) + ' ' + r.external_id).join(', ')"></span>
+            </p>
+            <dl class="space-y-3">
+              {% for key,heading in [("cleared","Clear provider values"),("preserved","Keep locked or local values")] %}
+              <div x-show="unlinkReview.{{ key }}.length">
+                <dt class="font-semibold text-pb-text">{{ heading }}</dt>
+                <dd x-text="unlinkFields(unlinkReview.{{ key }})"></dd>
+              </div>
+              {% endfor %}
+              <div x-show="unlinkReview.replaced.length">
+                <dt class="font-semibold text-pb-text">Replace from remaining providers</dt>
+                <template x-for="item in unlinkReview.replacements || []" :key="item.field">
+                  <dd class="mt-2">
+                    <span class="font-medium text-pb-text" x-text="unlinkFields([item.field]) + ' (' + item.source + ')'"></span>
+                    <p class="whitespace-pre-wrap break-words" x-text="item.value"></p>
+                  </dd>
+                </template>
+              </div>
+              <div x-show="unlinkReview.stories">
+                <dt class="font-semibold text-pb-text">Remove provider story records</dt>
+                <dd x-text="unlinkReview.stories"></dd>
+              </div>
+              <div>
+                <dt class="font-semibold text-pb-text">Comic file</dt>
+                <dd class="break-words" x-text="unlinkReview.file_name || 'No comic file. Library only.'"></dd>
+                <dd x-show="unlinkReview.file_name" x-text="unlinkReview.documents.length ? 'Update ' + unlinkReview.documents.join(' and ') + '. Comic pages stay unchanged.' : 'No file changes needed.'"></dd>
+              </div>
+            </dl>
+            <p>Pullbox will remove the provider references and cached issue details. It will remember this decision to prevent automatic relinking.</p>
+          </div>
+        </template>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn-ghost btn-sm" @click="closeUnlink()" :disabled="unlinkSaving">Cancel</button>
+        <button type="button" class="btn-danger btn-sm" @click="confirmUnlink()" :disabled="!unlinkReview || !!unlinkError || unlinkSaving"
+                x-text="unlinkSaving ? 'Unlinking...' : 'Unlink provider'"></button>
+      </footer>
+    {% endcall %}
+  </div>
+</template>

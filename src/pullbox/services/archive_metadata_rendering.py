@@ -111,6 +111,7 @@ def render_archive_metadata(
     reviewed_xml_fields: frozenset[EditorXmlField] = frozenset(),
     propagation_fields: frozenset[str] | None = None,
     identity_only: bool = False,
+    unlink_issue: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
 ) -> RenderedArchiveMetadata:
     """Render both documents from bound snapshots; this is not write permission.
@@ -119,6 +120,12 @@ def render_archive_metadata(
     metadata into these snapshots, and authorize the eventual file operation.
     Previous managed baselines authorize refresh only while XML is unchanged.
     """
+    if unlink_issue:
+        from pullbox.services.issue_unlink_xml import unlink_pair
+
+        if previous_issue is None or identity_only or propagation_fields is not None:
+            raise ArchiveMetadataRenderError("invalid_baseline")
+        return unlink_pair(series, previous_issue, issue, files)
     if identity_only:
         from pullbox.services.issue_provider_id_review import corrected_pair
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 from typing import Annotated
+from zipfile import BadZipFile
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from sqlalchemy import JSON, Text, cast, select, type_coerce
@@ -11,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
 from pullbox.api.v1 import locg_links
 from pullbox.core.exceptions import ValidationError
+from pullbox.core.file_safety import FileSafetyError
 from pullbox.models.operation_progress import OperationProgress, OperationProgressType
 from pullbox.schemas.issue_file_metadata import (
     FileMetadataApproval,
@@ -30,6 +32,7 @@ from pullbox.schemas.issue_metadata_links import (
     IssueLinksRead,
     IssueRefreshRead,
 )
+from pullbox.schemas.issue_unlink import UnlinkApproval, UnlinkPreview, UnlinkRequest
 from pullbox.schemas.metadata_sources import (
     Comparison,
     IssueComparisonRequest,
@@ -38,6 +41,8 @@ from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
 )
 from pullbox.schemas.series_metadata_links import MetadataLinkReceipt, SeriesLinkConfirm
+from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
+from pullbox.services.archive_metadata_preservation import ArchiveMetadataRenderError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.issue_editor_sources import compare_issue_sources
 from pullbox.services.issue_file_metadata import file_metadata_error, prepare_file_metadata
@@ -53,13 +58,63 @@ from pullbox.services.issue_metadata_links import (
     read_issue_links,
 )
 from pullbox.services.issue_metadata_override_release import released_override
+from pullbox.services.issue_unlink import issue_unlink
+from pullbox.services.issue_unlink_library import STALE, UnlinkBlockedError
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
+from pullbox.utilities.executors.archive_metadata_staging import ArchiveMetadataStagingError
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.models import JobType, UtilityJob, UtilityJobItem
 from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
 router = APIRouter(prefix="/issues", tags=["issues"])
 LocalId = Annotated[int, Path(gt=0, lt=2**63)]
+
+
+async def _unlink(
+    session: DbSession, issue_id: int, actor: int, body: UnlinkRequest
+) -> UnlinkPreview:
+    try:
+        return await issue_unlink(session, issue_id, actor, body)
+    except UnlinkBlockedError as exc:
+        detail = str(exc)
+    except ArchiveMetadataBindingError as exc:
+        detail = {
+            "source_changed": STALE,
+            "issue_changed": STALE,
+            "unsafe_path": "The comic path is unsafe or linked. Check the library folder.",
+            "reference_only": "This comic is reference-only. Pullbox cannot update its XML.",
+            "readonly_source": "Check write permissions on the comic and its folder.",
+            "import_operation_active": "Finish the current import before unlinking.",
+            "identity_requires_review": "Review this issue's provider links before unlinking.",
+        }.get(exc.code, "Unlink requires a verified issue and a writable, managed CBZ or ZIP.")
+    except ArchiveMetadataRenderError as exc:
+        detail = (
+            "The file contains conflicting or unverified IDs. Review its provider links first."
+            if exc.code in ("identity_conflict", "unverified_identity")
+            else "Check ComicInfo.xml and MetronInfo.xml. The file cannot be safely updated."
+        )
+    except ArchiveMetadataStagingError:
+        detail = "Could not prepare a verified copy. Check available space and preview again."
+    except (FileSafetyError, BadZipFile, OSError):
+        detail = "Cannot safely update this comic. Check permissions and archive limits."
+    except (ValueError, IntegrityError):
+        detail = "Cannot safely reconcile this metadata. Check the file and preview again."
+    await session.rollback()
+    raise HTTPException(409, detail)
+
+
+@router.post("/{issue_id}/metadata-links/unlink/preview")
+async def preview_unlink(
+    issue_id: LocalId, body: UnlinkRequest, session: DbSession, user: InteractiveOperatorUser
+) -> UnlinkPreview:
+    return await _unlink(session, issue_id, user.id, body)
+
+
+@router.post("/{issue_id}/metadata-links/unlink/confirm")
+async def confirm_unlink(
+    issue_id: LocalId, body: UnlinkApproval, session: DbSession, user: InteractiveOperatorUser
+) -> UnlinkPreview:
+    return await _unlink(session, issue_id, user.id, body)
 
 
 @router.get("/{issue_id}/metadata-links", response_model=IssueLinksRead)

@@ -235,6 +235,46 @@ function issueMetadataLinks(issueId) {
   return {
     ...metadataEntityLinks("issues", issueId),
     comparing: null,
+    unlinkTarget: null, unlinkReview: null, unlinkError: "", unlinkSaving: false, unlinkVersion: 0,
+    unlinkFields(fields) {
+      const names = { credits: "Creator credits", description: "Summary", image_url: "Cover", page_count: "Catalog page count", web_links: "Reference links" };
+      return fields.map(key => names[key] || key[0].toUpperCase() + key.slice(1).replaceAll("_", " ")).join(", ");
+    },
+    async previewUnlink(identity, button) {
+      if (this.unlinkTarget || this.open || this.busy || this.refreshingIssue) return;
+      const version = ++this.unlinkVersion;
+      this.trigger = button;
+      this.unlinkTarget = { namespace: identity.namespace, external_id: identity.external_id };
+      this.unlinkReview = null;
+      this.unlinkError = "";
+      this.$nextTick(() => this.$refs.unlinkDialog.focus({ preventScroll: true }));
+      try {
+        const result = await this.request("/api/v1/issues/" + issueId + "/metadata-links/unlink/preview", this.unlinkTarget);
+        if (version === this.unlinkVersion && !this.disposed) this.unlinkReview = result;
+      } catch (error) {
+        if (version === this.unlinkVersion && !this.disposed) this.unlinkError = error.message;
+      }
+    },
+    closeUnlink() {
+      if (this.unlinkSaving || !this.unlinkTarget) return;
+      this.unlinkVersion++;
+      this.unlinkTarget = null;
+      this.unlinkReview = null;
+      this.$nextTick(() => this.trigger?.focus({ preventScroll: true }));
+    },
+    async confirmUnlink() {
+      if (!this.unlinkReview || this.unlinkSaving || this.unlinkError) return;
+      this.unlinkSaving = true;
+      try {
+        await this.request("/api/v1/issues/" + issueId + "/metadata-links/unlink/confirm",
+          { ...this.unlinkTarget, review_key: this.unlinkReview.review_key });
+        if (!this.disposed) window.location.reload();
+      } catch (error) {
+        this.unlinkSaving = false;
+        this.unlinkReview = null;
+        this.unlinkError = error.message;
+      }
+    },
     async compareEmbedded(detail) {
       if (detail.id !== issueId || this.disposed || this.open || this.busy) return;
       if (this.loading || this.linksUnavailable) await this.load();
@@ -675,14 +715,14 @@ function metadataEntityLinks(kind, localId) {
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { if (!this.disposed) this.refreshingIssue = false; }
     },
-    trapFocus: function (event) {
-      if (!this.open) return;
-      var elements = Array.from(this.$refs.linkDialog.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex="0"]')).filter(el => el.getClientRects().length > 0);
+    trapFocus: function (event, dialog = this.open && this.$refs.linkDialog) {
+      if (!dialog) return;
+      var elements = Array.from(dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex="0"]')).filter(el => el.getClientRects().length > 0);
       var first = elements[0], last = elements[elements.length - 1];
       if (!first) { event.preventDefault(); return; }
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === this.$refs.reviewHeading || document.activeElement === this.$refs.linkDialog)) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === this.$refs.reviewHeading || document.activeElement === dialog)) {
         event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === this.$refs.linkDialog)) { event.preventDefault(); first.focus(); }
+      } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === dialog)) { event.preventDefault(); first.focus(); }
     },
   };
 }

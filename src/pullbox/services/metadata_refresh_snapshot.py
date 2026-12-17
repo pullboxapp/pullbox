@@ -65,6 +65,7 @@ async def fetch_metadata_snapshot(
     include_issue_contents: bool = False,
     cache_first: bool = False,
     only_sources: frozenset[str] | None = None,
+    excluded_crosslinks: frozenset[ExternalIdentityRef] = frozenset(),
 ) -> MetadataRefreshSnapshot:
     """Fetch only attached identities and stop each domain at its first usable value.
 
@@ -212,6 +213,14 @@ async def fetch_metadata_snapshot(
             raise MetadataAssemblyError("Source metadata requires review before refresh.")
         if result.status is SourceStatus.OK and result.data is not None:
             candidate = result.data
+            if excluded_crosslinks and isinstance(candidate, ProviderIssueRead):
+                candidate = candidate.model_copy(
+                    update={
+                        "cross_identities": [
+                            r for r in candidate.cross_identities if r not in excluded_crosslinks
+                        ]
+                    }
+                )
             if (
                 reviewed_issue_year is not None
                 and isinstance(candidate, ProviderIssueRead)

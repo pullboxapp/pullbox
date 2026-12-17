@@ -9,6 +9,53 @@ from tests.e2e.pages.provider_link import assert_metadata_card_layout
 pytestmark = pytest.mark.e2e
 
 
+def test_issue_unlink_requires_a_current_preview(authed_page, seeded_server):
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 750})
+    base = "**/api/v1/issues/1/metadata-links"
+    ref = {"namespace": "metron", "external_id": "123"}
+    data = {
+        "current": {"issue_number_text": "1"},
+        "sources": [],
+        "identities": [{**ref, "state": "verified"}],
+    }
+    preview = {
+        "removed": [ref, {"namespace": "gcd", "external_id": "500"}],
+        "cleared": ["credits"],
+        "preserved": ["title"],
+        "replaced": [],
+        "file_name": "Sample.cbz",
+        "documents": ["MetronInfo.xml"],
+        "stories": 0,
+        "review_key": "a" * 64,
+    }
+    requests = []
+    page.route(base, lambda route: route.fulfill(json=data))
+    page.route(base + "/unlink/preview", lambda route: route.fulfill(json=preview))
+
+    def confirm(route):
+        requests.append(route.request.post_data_json)
+        data["identities"] = []
+        route.fulfill(json=preview)
+
+    page.route(base + "/unlink/confirm", confirm)
+    page.goto(f"{seeded_server}/issues/1")
+    button = page.get_by_role("button", name="Unlink Metron 123")
+    button.click(timeout=5000)
+    dialog = page.get_by_role("dialog", name="Unlink issue provider")
+    expect(dialog).to_contain_text("GCD 500")
+    expect(dialog).to_contain_text("Sample.cbz")
+    expect(dialog).to_contain_text("Creator credits")
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    expect(button).to_be_focused()
+    assert not requests
+    button.click()
+    dialog.get_by_role("button", name="Unlink provider", exact=True).click()
+    expect(page.get_by_text("No verified provider links yet.", exact=True)).to_be_visible()
+    assert requests == [{**ref, "review_key": preview["review_key"]}]
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("tron", 1280)])
 def test_issue_card_leaves_field_provenance_to_the_editor(authed_page, seeded_server, theme, width):
     page = authed_page

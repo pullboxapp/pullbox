@@ -643,6 +643,74 @@ async def _confirm(session: AsyncSession, request: IdentityEventRequest) -> None
         )
 
 
+async def unlinked_issue_ids(
+    session: AsyncSession, series_id: int, issue_id: int | None = None
+) -> dict[int, set[ExternalIdentityRef]]:
+    """Only explicit unlinks, never pending conflicts or another issue's decisions."""
+    from pullbox.models.metadata_identity import IssueIdentityEvent as Event
+
+    query = (
+        select(
+            Event.issue_id,
+            Event.identity_namespace,
+            Event.external_id,
+            Event.verification_state,
+            Event.request_json,
+        )
+        .join(Issue, Issue.id == Event.issue_id)
+        .where(
+            Issue.series_id == series_id, Event.evidence_kind == IdentityEvidenceKind.USER_SELECTION
+        )
+        .order_by(Event.id)
+    )
+    if issue_id is not None:
+        query = query.where(Event.issue_id == issue_id)
+    result: dict[int, set[ExternalIdentityRef]] = {}
+    for iid, namespace, external_id, state, payload in await session.execute(query):
+        ref = ExternalIdentityRef(namespace, MetadataEntityKind.ISSUE, external_id)
+        if state == State.REJECTED and json.loads(payload)["origin"].get("record_kind") == "issue":
+            result.setdefault(iid, set()).add(ref)
+        elif iid in result:
+            result[iid].discard(ref)
+    return result
+
+
+async def reject_verified_issue_link(
+    session: AsyncSession, issue_id: int, identity: ExternalIdentityRef, actor_id: int, digest: str
+) -> None:
+    """Record a deliberate unlink so automation cannot reattach the same claim."""
+    from uuid import uuid4
+
+    from pullbox.core.metadata_identity_events import (
+        IdentityEvidenceLocator,
+        IdentityEvidenceRecordKind,
+    )
+
+    owner = await _owner(session, MetadataEntityKind.ISSUE, issue_id, identity.namespace)
+    if (
+        identity.entity_kind is not MetadataEntityKind.ISSUE
+        or owner is None
+        or owner.external_id != identity.external_id
+        or owner.verification_state != State.VERIFIED
+    ):
+        raise IdentityAttachmentConflictError("The linked issue changed.")
+    request = IdentityEventRequest(
+        uuid4(),
+        issue_id,
+        Action.REJECT,
+        IdentityEventEvidence(
+            ExactIdentityEvidence(identity, IdentityEvidenceKind.USER_SELECTION),
+            digest,
+            locator=IdentityEvidenceLocator(IdentityEvidenceRecordKind.ISSUE, issue_id),
+        ),
+        actor=IdentityEventActor.USER,
+        actor_user_id=actor_id,
+        review_revision=owner.revision,
+    )
+    await _reject(session, request)
+    await _append(session, request, State.REJECTED)
+
+
 async def _reject(session: AsyncSession, request: IdentityEventRequest) -> None:
     identity = request.evidence.claim.identity
     kind, namespace = identity.entity_kind, identity.namespace

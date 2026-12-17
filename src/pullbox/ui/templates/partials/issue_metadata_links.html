@@ -6,7 +6,7 @@
       <p x-show="loading" class="text-sm text-pb-text-sec">Loading linked providers...</p>
       <div class="flex flex-wrap items-center gap-2" x-cloak x-show="!loading && !linksUnavailable">
         <template x-for="identity in identities" :key="identity.namespace">
-          {{ provider_row(alpine_identity=true) }}
+          {{ provider_row(alpine_identity=true, unlink=true) }}
         </template>
         <span x-show="!identities.length" class="text-sm text-pb-text-sec">No verified provider links yet.</span>
       </div>
@@ -16,6 +16,7 @@
       <button type="button" class="btn-primary btn-sm" @click="refreshIssueMetadata()" :disabled="loading || linksUnavailable || refreshingIssue || !canRefresh">Refresh metadata</button>
     {% endif %}
   {% endcall %}
+  {% include "partials/issue_unlink.html" %}
   {% if can_edit_file_metadata %}
     {% include "partials/issue_file_metadata.html" %}
   {% endif %}
