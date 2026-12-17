@@ -73,8 +73,8 @@ function seriesMetadataLinks(seriesId) {
       const examples = run.locg_examples || [];
       const list = examples.length ? ": #" + examples.join(", #") : "";
       const more = examples.length && run.locg_unreleased > examples.length ? " and more" : "";
-      return "Unreleased issues (" + run.locg_unreleased + ")" + list + more +
-        ". LOCG details deferred. Refresh metadata on or after each Store date.";
+      return "LOCG details skipped in this run" + list + more +
+        ". Use Refresh metadata again to include them.";
     },
     async readSync(action = null) {
       if (this.disposed || this.syncBusy) return;

@@ -370,11 +370,7 @@ class SeriesSyncQueue:
                 )
                 if result.notices:
                     work.review(str(number))
-                if result.locg_deferral == "unreleased":
-                    work.progress.locg_unreleased += 1
-                    if len(work.progress.locg_examples) < 5:
-                        work.progress.locg_examples.append(str(number))
-                elif result.locg_deferral:
+                if result.locg_deferral:
                     work.progress.locg_access = result.locg_deferral
             except (ValueError, NotFoundError):
                 await db.rollback()

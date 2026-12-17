@@ -125,6 +125,10 @@ standalone edition and records LOCG as its source. A year alone is not a date.
 This does not set Cover date or Publication date, use variant dates or request
 individual issue pages.
 
+Series metadata refresh checks verified LOCG issue details regardless of Store
+date. Upcoming issues follow the same cache, request limits and access holds
+as published issues.
+
 LOCG uses one shared metadata request at a time, at least 30 seconds after
 the previous response, and a rolling limit of 60 attempts per hour. Static
 covers and search thumbnails share one separate download slot with at least

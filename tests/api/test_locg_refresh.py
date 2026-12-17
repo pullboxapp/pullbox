@@ -568,24 +568,28 @@ async def test_prefer_metron_keep_working_when_locg_paused(
         assert (state.issues[0].values.store_date == DAY) == (not paused)
 
 
+@pytest.mark.parametrize("store_date", [None, date(2099, 1, 1)])
 async def test_disable_during_locg_wait_finishes_without_false_review(
-    book, sec_app, sec_db, monkeypatch
+    book, sec_app, sec_db, monkeypatch, store_date
 ):
     from unittest.mock import AsyncMock
 
     from pullbox.core import metadata_proxy
     from pullbox.services import series_provider_sync as sync
 
-    reader, sid, _ = book
+    reader, sid, iid = book
     reader.issue_details.side_effect = LocgPausedError(600)
     artwork = AsyncMock()
     artwork.queue_added.return_value = 0
     queue = sync.SeriesSyncQueue(sec_db, AsyncMock(), artwork, sec_app.state.locg_discovery)
     async with sec_db.begin() as db:
+        (await db.get(Issue, iid)).store_date = store_date
         await sync.enqueue(db, sid, "test", linked=False, before=None)
     await queue.step(sid)
     async with sec_db() as db:
-        assert (await sync.status(db, sid)).waiting
+        progress = await sync.status(db, sid)
+        assert progress.waiting and progress.done == 0 and not progress.locg_unreleased
+    reader.issue_details.assert_awaited_once()
     reader.reset_mock()
     monkeypatch.setattr(metadata_proxy, "_locg_enabled", False)
     await queue.step(sid)
@@ -690,7 +694,9 @@ async def series_run(book, authenticated_client, sec_app, sec_db, monkeypatch):
 
 
 @pytest.mark.parametrize("offset", [1, 0, -1])
-async def test_series_sync_defers_only_unreleased_locg_details(book, series_run, sec_db, offset):
+async def test_series_sync_reads_locg_details_regardless_of_store_date(
+    book, series_run, sec_db, offset
+):
     from datetime import UTC, datetime, timedelta
 
     reader, _, iid = book
@@ -702,14 +708,14 @@ async def test_series_sync_defers_only_unreleased_locg_details(book, series_run,
     )
     reader.issue_details.return_value = IssueDetails(page_count=28, release_date=day.isoformat())
     progress = await series_run()
-    assert reader.issue_details.await_count == int(offset <= 0)
+    reader.issue_details.assert_awaited_once()
+    assert reader.issue_details.await_args.args[1].id == issue.id
     assert progress.review == 0 and not progress.locg_access
-    assert progress.locg_unreleased == int(offset > 0)
-    assert progress.locg_examples == (["18"] if offset > 0 else [])
+    assert not progress.locg_unreleased and not progress.locg_examples
     async with sec_db() as db:
         saved = await db.get(Issue, iid)
         assert saved.store_date == day
-        assert saved.page_count == (None if offset > 0 else 28)
+        assert saved.page_count == 28
 
 
 @pytest.mark.parametrize(
@@ -784,7 +790,7 @@ async def test_series_sync_persisted_challenge_preserves_other_source_outcomes(
     assert await store.diagnostics() == held and not reader.mock_calls
 
 
-async def test_series_sync_after_restart_uses_exact_catalog_date_not_cover_or_variant(book, sec_db):
+async def test_series_sync_after_restart_uses_cached_catalog_for_upcoming_issue(book, sec_db):
     from datetime import UTC, datetime, timedelta
     from unittest.mock import AsyncMock
 
@@ -796,6 +802,9 @@ async def test_series_sync_after_restart_uses_exact_catalog_date_not_cover_or_va
     tomorrow = datetime.now(UTC).date() + timedelta(days=1)
     page = reader.catalog.return_value
     variant, issue = page.items
+    reader.issue_details.return_value = IssueDetails(
+        page_count=32, release_date=tomorrow.isoformat()
+    )
     await store.save_page(
         page.model_copy(
             update={
@@ -816,5 +825,8 @@ async def test_series_sync_after_restart_uses_exact_catalog_date_not_cover_or_va
     await queue.step(sid)
     async with sec_db() as db:
         progress = await sync.status(db, sid)
-        assert progress.locg_unreleased == 1 and not progress.review
-    assert not reader.mock_calls
+        assert not progress.locg_unreleased and not progress.review
+        assert (await db.get(Issue, iid)).page_count == 32
+    reader.catalog.assert_not_awaited()
+    reader.issue_details.assert_awaited_once()
+    assert reader.issue_details.await_args.args[1].id == issue.id

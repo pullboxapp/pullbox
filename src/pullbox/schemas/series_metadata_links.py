@@ -81,6 +81,7 @@ class SeriesSyncStatus(BaseModel):
     review: int = 0
     examples: list[str] = Field(default_factory=list)
     locg_access: LocgAccess | None = None
+    # Retain progress from runs started before upcoming issues became eligible.
     locg_unreleased: int = 0
     locg_examples: list[str] = Field(default_factory=list)
     notices: list[str] = Field(default_factory=list)

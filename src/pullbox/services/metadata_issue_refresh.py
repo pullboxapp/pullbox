@@ -79,11 +79,6 @@ async def refresh_issue_from_sources(
             total_timeout=60,
         )
     experimental = await locg_refresh.prepare_issue(session, locg, before)
-    catalog_date = (
-        await locg_refresh.catalog_date(session, experimental)
-        if series_sync and experimental
-        else None
-    )
     await session.rollback()
     try:
         async with asyncio.timeout(65) as budget:
@@ -176,18 +171,13 @@ async def refresh_issue_from_sources(
         and experimental.is_fresh(experimental.last[0])
     )
     if experimental and (not comparison_only or comparison_needed):
-        store_date = catalog_date or fetched.snapshot.values.store_date
-        future = series_sync and store_date is not None and store_date > datetime.now(UTC).date()
         try:
             async with asyncio.timeout_at(budget.when()):
                 detail, notice = await locg_refresh.issue_details(
                     experimental,
                     cache_first=cache_first or (series_sync and comparison_only),
                     defer_waits=series_sync,
-                    cache_only=future,
                 )
-                if future and not detail and not notice:
-                    result.locg_deferral = "unreleased"
         except LocgDeniedError as exc:
             result.locg_deferral = access_kind(exc.status, exc.challenge_confirmed)
             notice = None

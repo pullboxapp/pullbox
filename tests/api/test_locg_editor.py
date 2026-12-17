@@ -73,6 +73,21 @@ async def fetch(client, editor, **body):
     return response.json()["sources"][0]
 
 
+def assert_only_verified_page_added(original, current):
+    assert original["provider_links"] == []
+    assert current == {
+        **original,
+        "provider_links": [
+            {
+                "namespace": "locg",
+                "external_id": "1511525",
+                "url": "https://leagueofcomicgeeks.com/comic/1511525/absolute-batman-18",
+                "primary": True,
+            }
+        ],
+    }
+
+
 async def test_locg_explicit_fetch_and_saved_origin(linked, authenticated_client, sec_db, sec_app):
     reader, editor = linked
     client = authenticated_client
@@ -87,7 +102,7 @@ async def test_locg_explicit_fetch_and_saved_origin(linked, authenticated_client
     assert row["source"] == "locg" and row["label"] == "LOCG"
     assert row["values"] == {"store_date": "2026-03-11", "page_count": "28"}
     assert "$4.99" in row["notice"]
-    assert (await client.get(editor + "/library")).json() == original
+    assert_only_verified_page_added(original, (await client.get(editor + "/library")).json())
     reader.catalog.assert_awaited_once_with(178012, 0)
     reader.issue_details.assert_awaited_once()
     assert reader.issue_details.await_args.args[1].id == 1511525
@@ -191,7 +206,7 @@ async def test_locg_appearance_sources_bind_the_exact_lists(linked, authenticate
     assert cached["structured"] == row["structured"]
     assert cached["field_labels"] == row["field_labels"]
     assert cached["values"] == row["values"]
-    assert (await client.get(editor + "/library")).json() == original
+    assert_only_verified_page_added(original, (await client.get(editor + "/library")).json())
 
     async def save(names, universes):
         edits = {

@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +16,7 @@ from pullbox.providers.metadata.locg import (
     LocgPausedError,
 )
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
-from pullbox.services import locg_cache, locg_issue_editor
+from pullbox.services import locg_issue_editor
 from pullbox.services.editor_observations import issue_bindings
 from pullbox.services.issue_metadata_editor import custom_issue_value
 from pullbox.services.metadata_assembly import missing_metadata_value
@@ -76,19 +76,6 @@ async def prepare_issue(
     return await locg_issue_editor.prepare(session, reader, state, bindings)
 
 
-async def catalog_date(session: AsyncSession, editor: locg_issue_editor.LocgEditor) -> date | None:
-    """Only an exact issue in a current catalog can override the library date for scheduling."""
-    reader = editor.reader
-    if reader.has_link_catalog(editor.parent) or not reader.store:
-        return reader.catalog_store_date(editor.parent, editor.number, editor.external_id)
-    # A resumed job may have lost the in-memory catalog.
-    dates = await locg_cache.peek_dates(
-        session, editor.parent.id, {editor.external_id: editor.number}, reader.store.now()
-    )
-    found = dates.get(editor.external_id)
-    return found[1] if found else None
-
-
 @dataclass(frozen=True)
 class IssueResult:
     checked: datetime
@@ -110,9 +97,7 @@ async def issue_details(
     *,
     cache_first: bool = False,
     defer_waits: bool = False,
-    cache_only: bool = False,
 ) -> tuple[IssueResult | None, str | None]:
-    # Unreleased issues may use a fresh verified comparison, never a new request.
     try:
         async with asyncio.timeout(35):
             result = await editor.reader.editor_issue(
@@ -121,8 +106,7 @@ async def issue_details(
                 editor.external_id,
                 editor.binding,
                 linked=editor.linked,
-                revalidate=not (cache_first or cache_only),
-                cache_only=cache_only,
+                revalidate=not cache_first,
             )
     except LocgDeniedError as exc:
         if defer_waits:
@@ -143,8 +127,6 @@ async def issue_details(
             "in Edit metadata to verify this issue.",
         )
     if result is None:
-        if cache_only:
-            return None, None
         return None, "LOCG could not verify this issue and edition. Check the provider link."
     checked, detail = result.observation
     values = detail_values(detail)

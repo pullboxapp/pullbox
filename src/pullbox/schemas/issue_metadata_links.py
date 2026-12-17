@@ -53,7 +53,7 @@ class IssueLinkPreview(BaseModel):
 
 
 class IssueRefreshRead(BaseModel):
-    locg_deferral: LocgAccess | Literal["unreleased"] | None = Field(default=None, exclude=True)
+    locg_deferral: LocgAccess | None = Field(default=None, exclude=True)
     file_sync: Literal["queued", "review", "current"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
