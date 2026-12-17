@@ -170,7 +170,9 @@ async def test_recheck_locg_before_applying(cached, sec_db, monkeypatch, case):
         assert (await db.get(Issue, iid)).page_count is None
 
 
-async def test_cached_locg_appearances_are_explicit_lists_and_apply_offline(cached, sec_db):
+async def test_cached_locg_characters_apply_offline_without_character_card_universes(
+    cached, sec_db
+):
     sid, iid = cached
     detail = IssueDetails.model_validate(
         {"characters": ["Jo", "Sam"], "universes": [{"name": "Earth-01"}], "page_count": 30}
@@ -181,7 +183,6 @@ async def test_cached_locg_appearances_are_explicit_lists_and_apply_offline(cach
         result = await preview_series_enrichment(db, sid, catalog=CACHED, fields=fields)
         assert [(p.key, p.value, p.source) for p in result.records[0].proposals] == [
             ("characters", "Jo; Sam", "LOCG (cached)"),
-            ("universes", "Earth-01", "LOCG (cached)"),
         ]
         await apply_series_enrichment(
             db, sid, 1, 8, result.confirmation(8), catalog=CACHED, fields=fields

@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
 from pullbox.core.archive_metadata_fields import normalize_comicinfo_aliases
 from pullbox.core.comicinfo_text import descriptive_text
+from pullbox.core.featured_names import APPEARANCE_FIELDS
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
 from pullbox.schemas.issue_file_metadata import (
@@ -25,7 +26,9 @@ from pullbox.schemas.metadata_issue_universes import UNIVERSE_LIST, IssueUnivers
 from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, selectable_labels
 from pullbox.schemas.metadata_snapshot import (
     ContentRating,
+    FieldOrigin,
     MetadataSnapshot,
+    MetadataValues,
     SharedAgeRating,
     paired_rating,
 )
@@ -208,17 +211,36 @@ def embedded_labels(root: ET.Element, path: str) -> tuple[str, ...]:
     return tuple((n.text or "").strip() for n in root.findall(path))
 
 
-def character_sync_state(
-    ci: ET.Element, mi: ET.Element, saved: tuple[str, ...] | None
-) -> Literal["current", "fill", "conflict"]:
-    """An absent roster can be filled, but an existing one is not a merge target."""
-    if not saved:
-        return "current"
-    ci_path, mi_path = LABEL_XML_PATHS["characters"]
-    left, right = embedded_labels(ci, ci_path), embedded_labels(mi, mi_path)
-    if (left and left != saved) or (right and right != saved):
-        return "conflict"
-    return "current" if left and right else "fill"
+def appearance_sync_states(
+    ci: ET.Element, mi: ET.Element, saved: MetadataValues, origins: tuple[FieldOrigin, ...]
+) -> dict[str, Literal["fill", "conflict"]]:
+    """Only fill missing lists. Never merge rosters or infer resource IDs from names."""
+    states: dict[str, Literal["fill", "conflict"]] = {}
+    for field in APPEARANCE_FIELDS:
+        names = getattr(saved, field)
+        if not names:
+            continue
+        ci_path, mi_path = LABEL_XML_PATHS[field]
+        left, right = embedded_labels(ci, ci_path), embedded_labels(mi, mi_path)
+        if (left and left != names) or (right and right != names):
+            states[field] = "conflict"
+        elif not left or not right:
+            states[field] = "fill"
+    # Older automatic LOCG imports recorded character-card labels as issue universes.
+    # Keep them in the library without publishing them as confirmed issue metadata.
+    if saved.universes and not any(
+        o.field == "universes" and o.copied_from == "locg" and not o.user_override for o in origins
+    ):
+        try:
+            worlds = embedded_universes(mi)
+        except ValueError:
+            states["universes"] = "conflict"
+        else:
+            if worlds is None:
+                states["universes"] = "fill"
+            elif worlds != saved.universes:
+                states["universes"] = "conflict"
+    return states
 
 
 def set_reviewed_imprint(mi: ET.Element, value: str | None) -> None:

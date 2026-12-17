@@ -112,10 +112,13 @@ class ArchivePublicationPlan(BaseModel):
             raise ValueError("Invalid catalog count correction")
         if self.propagation_fields is not None:
             from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
-            from pullbox.services.series_metadata_propagation_rendering import FIELDS
+            from pullbox.services.series_metadata_propagation_rendering import (
+                FIELDS,
+                INTERNAL_FIELDS,
+            )
 
             bound = self.target.binding.metadata
-            selected = self.propagation_fields - {"issue_count", "characters"}
+            selected = self.propagation_fields - INTERNAL_FIELDS
             if (
                 not selected
                 or not selected <= FIELDS.keys()

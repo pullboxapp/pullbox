@@ -109,10 +109,23 @@ class IssueComparisonRequest(BaseModel):
     locg_cursor: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
+class LocgPriceOption(BaseModel):
+    value: str
+    proof: str
+
+
+class LocgPriceConfirmation(BaseModel):
+    display: str
+    choices: tuple[LocgPriceOption, ...]
+
+
 class LocgComparisonSource(_ComparisonFields):
     # Interactive only, never a scheduler or Story Arc provider.
     source: Literal["locg"] = "locg"
     locg_cursor: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    price_options: LocgPriceConfirmation | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 class Comparison(BaseModel):

@@ -122,16 +122,18 @@ async def interrupted_write_item(
     automatic_only: bool = False,
 ) -> UtilityJobItem | None:
     """Retries retain the publication UUID; worker item IDs are unrelated."""
+    from pullbox.services.series_metadata_propagation_rendering import INTERNAL_FIELDS
+
     try:
         plan = read_plan(json.loads(job.config))
     except (ValueError, TypeError):
         return None
     bound = receipt.plan.target.binding.metadata
     fields = receipt.plan.propagation_fields
-    if fields and (receipt.plan.previous_catalog_count is not None or "characters" in fields):
+    if fields and not fields.isdisjoint(INTERNAL_FIELDS):
         if plan.mode != "sync" or plan.refresh_paths is None:
             return None
-        fields = fields - {"issue_count", "characters"}
+        fields = fields - INTERNAL_FIELDS
     # Only sync may complete a missing pair or preserve an agreed edition format.
     sync_scope = plan.mode == "sync" and (
         (fields is None and receipt.plan.issue_only)

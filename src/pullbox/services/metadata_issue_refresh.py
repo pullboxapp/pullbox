@@ -164,17 +164,25 @@ async def refresh_issue_from_sources(
         )
     result = IssueRefreshRead(issue_id=issue_id, outcomes=failures, notices=notices)
     detail = None
-    locg_not_needed = experimental is not None and not locg_refresh.can_supply_detail(
-        fetched.snapshot, relationships=series_sync
+    comparison_only = experimental is not None and not locg_refresh.can_supply_detail(
+        fetched.snapshot
     )
-    if experimental and not locg_not_needed:
+    # Priority controls what can be applied, not which alternatives the editor can show.
+    # A comparison alone must not turn a failed primary refresh into a success.
+    comparison_needed = not (failures and not fetched.candidates) and not (
+        series_sync
+        and experimental
+        and experimental.last
+        and experimental.is_fresh(experimental.last[0])
+    )
+    if experimental and (not comparison_only or comparison_needed):
         store_date = catalog_date or fetched.snapshot.values.store_date
         future = series_sync and store_date is not None and store_date > datetime.now(UTC).date()
         try:
             async with asyncio.timeout_at(budget.when()):
                 detail, notice = await locg_refresh.issue_details(
                     experimental,
-                    cache_first=cache_first,
+                    cache_first=cache_first or (series_sync and comparison_only),
                     defer_waits=series_sync,
                     cache_only=future,
                 )
@@ -190,7 +198,7 @@ async def refresh_issue_from_sources(
     if result.locg_deferral and not fetched.candidates:
         # No provider data to write. Preserve other source failures for review.
         return result
-    available = locg_not_needed or any(
+    available = comparison_only or any(
         item.status in {SourceStatus.OK, SourceStatus.NOT_QUERIED} for item in fetched.outcomes
     )
     if not fetched.candidates and detail is None and (failures or not available):
@@ -246,7 +254,8 @@ async def refresh_issue_from_sources(
                 or confirmed.linked != experimental.linked
             ):
                 raise ValueError("The LOCG issue link changed. Retry the refresh.")
-            snapshot = locg_refresh.supplement(snapshot, detail.values, detail.checked)
+            if not comparison_only:
+                snapshot = locg_refresh.supplement(snapshot, detail.values, detail.checked)
             await experimental.remember(session)
         if metron and additions:
             await attach_links(

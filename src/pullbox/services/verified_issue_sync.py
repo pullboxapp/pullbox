@@ -198,5 +198,12 @@ def apply_repairs(
 
 
 def repair_fields(corrections: frozenset[str]) -> frozenset[EditorXmlField]:
-    fields: tuple[EditorXmlField, ...] = ("notes", "age_rating", "characters")
+    fields: tuple[EditorXmlField, ...] = (
+        "notes",
+        "age_rating",
+        "characters",
+        "teams",
+        "locations",
+        "universes",
+    )
     return frozenset(field for field in fields if f"issue.{field}" in corrections)

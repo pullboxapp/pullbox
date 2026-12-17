@@ -3,6 +3,7 @@
 from typing import Any
 from uuid import UUID
 
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
 from pullbox.services.issue_file_metadata import (
@@ -138,7 +139,7 @@ async def process_projection(
                 write_fields = write_fields | {"issue_count"}
                 inspect_fields = inspect_fields | {"issue_count"}
             if not pair and plan.refresh_paths is not None:
-                write_fields = write_fields | {"characters"}
+                write_fields = write_fields.union(APPEARANCE_GROUP)
                 ci, mi = "ComicInfo/Format[1]", "MetronInfo/Series[1]/Format[1]"
                 old = {row.field: row.before for row in changes}
                 if (

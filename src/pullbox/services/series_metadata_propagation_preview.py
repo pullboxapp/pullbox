@@ -6,6 +6,7 @@ import json
 from pydantic import TypeAdapter
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.schemas.issue_file_metadata import FileMetadataChange, FileMetadataPreview
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
@@ -61,7 +62,7 @@ def prepare_projection(
             "volume_count",
             "format",
             "publication_titles",
-            "characters",
+            *APPEARANCE_GROUP,
         }
     ) | ({"series_type", "archive_format"} if "format" in fields else set())
     origins = bound.issues[0].baseline.origins if bound.issues[0].baseline else ()

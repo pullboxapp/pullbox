@@ -1,5 +1,14 @@
 {% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison, helper_type, label_type %}
 {% from "components/dropdown_select.html" import dropdown_select %}
+{% macro issue_field_group(collection) %}
+  {% call(place) editor_fields("issue", collection, structured=true) %}
+    {% if place == "extras" %}
+    <template x-for="option in unavailableOptions(field.key)" :key="option.source">
+      <p class="{{ helper_type }}" x-text="option.source + ': ' + option.value + ' (no exact equivalent)'"></p>
+    </template>
+    {% endif %}
+  {% endcall %}
+{% endmacro %}
 <div x-data="issueLibraryEditor({{ issue.id }}, {{ 'true' if can_edit_file_metadata else 'false' }}, {{ metadata_sync|default({})|tojson|forceescape }})" data-testid="issue-library-editor">
   <button type="button" class="btn-ghost btn-sm" aria-haspopup="dialog" @click="show()" @issue-editor-back.window="if ($event.detail === {{ issue.id }}) { $el.focus(); show() }">Edit metadata</button>
   {% set subtitle = issue.series.title ~ ' #' ~ issue.issue_number|issue_num(issue.issue_number_text|default(none)) %}
@@ -84,8 +93,22 @@
         {% endif %}
         <div x-show="!comparingCopies()" class="space-y-4">
         {{ provider_comparison(issue=true) }}
-        {% call(place) editor_fields("issue", "fields().filter(f => !f.additional && !f.xmlRating)") %}
+        {% call(place) editor_fields("issue", "fields().filter(f => !f.appearance && !f.additional && !f.xmlRating)") %}
           {% if place == "extras" %}
+          <template x-if="field.key === 'prices' && drafts.prices.pricePrompt">
+            <div id="locg-price-options" tabindex="-1" role="group" aria-labelledby="locg-price-label"
+                 class="space-y-2" @keydown.escape.stop.prevent="confirmPrice(field, null)">
+              <p id="locg-price-label" class="{{ helper_type }}"
+                 x-text="'LOCG lists ' + drafts.prices.pricePrompt.display + '. Confirm the country and currency, or cancel and enter another price manually.'"></p>
+              <div class="flex flex-wrap gap-2">
+                <template x-for="choice in drafts.prices.pricePrompt.choices" :key="choice.value">
+                  <button type="button" class="btn-ghost btn-sm" :disabled="busy || locked(field)"
+                          @click="confirmPrice(field, choice)" x-text="choice.value"></button>
+                </template>
+                <button type="button" class="btn-ghost btn-sm" @click="confirmPrice(field, null)">Cancel price selection</button>
+              </div>
+            </div>
+          </template>
           <template x-if="field.key === 'gtin' && barcodeSources().length">
             <div class="flex flex-wrap gap-2">
               <template x-for="key in barcodeSources()" :key="key">
@@ -143,6 +166,10 @@
           {% endif %}
           {% endif %}
         {% endcall %}
+        <section aria-labelledby="issue-appearances-heading" class="space-y-3">
+          <h3 id="issue-appearances-heading" class="{{ label_type }}">Appearances</h3>
+          {{ issue_field_group("fields().filter(f => f.appearance)") }}
+        </section>
         </div>
         <template x-if="original && !comparingCopies()">
           <div class="space-y-3">
@@ -153,13 +180,7 @@
             </button>
             <div id="issue-additional-file-fields" :hidden="!additionalOpen">
               <template x-if="additionalOpen">
-                {% call(place) editor_fields("issue", "fields().filter(f => f.additional)", structured=true) %}
-                  {% if place == "extras" %}
-                  <template x-for="option in unavailableOptions(field.key)" :key="option.source">
-                    <p class="{{ helper_type }}" x-text="option.source + ': ' + option.value + ' (no exact equivalent)'"></p>
-                  </template>
-                  {% endif %}
-                {% endcall %}
+                {{ issue_field_group("fields().filter(f => f.additional)") }}
               </template>
             </div>
           </div>

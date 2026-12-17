@@ -32,6 +32,7 @@ from pullbox.core.archive_metadata_fields import (
     xml_credit_role,
 )
 from pullbox.core.comicinfo_text import SINGLE_DOCUMENT
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
 from pullbox.models.library_conversion import LibraryConversion
@@ -64,7 +65,7 @@ from pullbox.services.archive_metadata_binding import (
 from pullbox.services.archive_metadata_finalization import finalize_archive_publication
 from pullbox.services.archive_metadata_preservation import (
     SHARED_FIELD_LABELS,
-    character_sync_state,
+    appearance_sync_states,
     comicinfo_only_rating,
     preserved_roots,
     review_preserved_roots,
@@ -808,7 +809,9 @@ def _for_render(
             and edit.source != "reset"
         )
         if isinstance(editor, RefreshedIssueReview):
-            unlocked.update(editor.refreshed_fields)
+            # A refreshed roster is not authority to replace one. Only the
+            # checked gap corrections above may authorize appearance writes.
+            unlocked.update(set(editor.refreshed_fields).difference(APPEARANCE_GROUP))
     if not unlocked:
         return snapshot
     origins = tuple(
@@ -874,7 +877,7 @@ def review_metadata_pair(
     preserve_genre_variants: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
-    character_conflict: bool = False,
+    appearance_conflicts: frozenset[str] = frozenset(),
     corrections: frozenset[str] = frozenset(),
     roots: tuple[ET.Element, ET.Element] | None = None,
 ) -> tuple[
@@ -961,10 +964,11 @@ def review_metadata_pair(
     )
     if "issue.age_rating" in corrections:
         shared_conflicts = [c for c in shared_conflicts if c.key != "xml.AgeRating"]
-    if character_conflict and not any(c.key == "xml.Characters" for c in shared_conflicts):
-        shared_conflicts.append(
-            FileMetadataConflict(key="xml.Characters", label="Characters", options=[])
-        )
+    for field, xml_key in EDITOR_XML_FIELDS.items():
+        if field in appearance_conflicts and not any(c.key == xml_key for c in shared_conflicts):
+            shared_conflicts.append(
+                FileMetadataConflict(key=xml_key, label=field.capitalize(), options=[])
+            )
     for editor_field, key in EDITOR_XML_FIELDS.items() if editor else ():
         if editor_field in reviewed_xml_fields:
             shared_conflicts = [c for c in shared_conflicts if c.key != key]
@@ -1129,6 +1133,8 @@ _EDITOR_XML_PATHS = {
     "ComicInfo/Genre[1]": "genres",
     "ComicInfo/Tags[1]": "tags",
     "ComicInfo/Characters[1]": "characters",
+    "ComicInfo/Teams[1]": "teams",
+    "ComicInfo/Locations[1]": "locations",
     "ComicInfo/AlternateNumber[1]": "alternate_number",
     "ComicInfo/AlternateCount[1]": "alternate_count",
     "ComicInfo/Manga[1]": "manga",
@@ -1188,6 +1194,14 @@ def xml_changes_match(requested: set[str], changes: list[FileMetadataChange]) ->
             field = "tags"
         if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
             field = "characters"
+        if re.fullmatch(r"MetronInfo/Teams\[1\]/Team\[\d+\]", change.field):
+            field = "teams"
+        if re.fullmatch(r"MetronInfo/Locations\[1\]/Location\[\d+\]", change.field):
+            field = "locations"
+        if re.fullmatch(
+            r"MetronInfo/Universes\[1\]/Universe\[\d+\]/(?:Name|Designation)\[1\]", change.field
+        ):
+            field = "universes"
         if re.fullmatch(r"MetronInfo/Prices\[1\]/Price\[\d+\](?:/@country)?", change.field):
             field = "prices"
         if re.fullmatch(
@@ -1371,13 +1385,17 @@ def _prepare(
         or bool(managed and managed.library_revision and "genres" not in managed.edits)
     )
     fill_gaps = not converts and (suggest or (automatic_pair and editor is None))
-    character_conflict = False
-    if managed_sync and not (editor and "characters" in editor.edits):
-        saved = binding.metadata.issues[0].values.characters
-        status = character_sync_state(*roots, saved)
-        character_conflict = status == "conflict"
-        if status == "fill" and saved == issue.values.characters:
-            corrections = corrections | {"issue.characters"}
+    appearance_conflicts = set()
+    if managed_sync:
+        saved_issue = binding.metadata.issues[0]
+        origins = saved_issue.baseline.origins if saved_issue.baseline else ()
+        for name, status in appearance_sync_states(*roots, saved_issue.values, origins).items():
+            if editor and name in editor.edits:
+                continue
+            if status == "conflict":
+                appearance_conflicts.add(name)
+            elif getattr(saved_issue.values, name) == getattr(issue.values, name):
+                corrections = corrections | {f"issue.{name}"}
     repeated: dict[str, tuple[str, ...]] = {}
     if fill_gaps:
         for tag in ("Characters", "Locations"):
@@ -1404,7 +1422,7 @@ def _prepare(
             publisher_id_removal=removal,
             corrections=corrections,
             fill_rating=fill_gaps,
-            character_conflict=character_conflict,
+            appearance_conflicts=frozenset(appearance_conflicts),
             roots=roots,
         )
     )

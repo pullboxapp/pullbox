@@ -53,8 +53,7 @@ async def read_cached(
         for issue in state.issues
         if (identifier := _verified(issue))
         and issue.values.issue_number_text
-        and gaps[issue.local_id]
-        & {"description", "page_count", "store_date", "credits", "characters", "universes"}
+        and gaps[issue.local_id] & locg_refresh.AUTOMATIC_DETAIL_FIELDS
     }
     if not members:
         return results

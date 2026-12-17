@@ -12,11 +12,13 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.providers.metadata.locg import (
     CatalogPage,
     IssueDetails,
+    LocgDiscovery,
     LocgPausedError,
     Publication,
     SeriesHit,
     SeriesPage,
 )
+from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
 from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
 from tests.api.test_locg_editor import linked as linked
 from tests.api.test_metadata_sources_api import csrf, policy
@@ -157,8 +159,26 @@ async def test_issue_refresh_checks_upstream_even_with_a_cached_verified_pair(
     reader.series.assert_not_awaited()
 
 
-async def test_no_lookup_when_every_eligible_field_has_local_data(
-    book, authenticated_client, sec_db
+async def protect_relationships(client, iid):
+    endpoint = f"/api/v1/issues/{iid}/metadata-editor/library"
+    revision = (await client.get(endpoint)).json()["revision"]
+    response = await client.patch(
+        endpoint,
+        headers=csrf(client),
+        json={
+            "library_revision": revision,
+            "edits": {
+                "credits": {"source": "custom", "value": "Local | writer", "protect": True},
+                "characters": {"source": "clear", "protect": True},
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("queued", [True, False])
+async def test_complete_issue_still_gets_editor_details_without_overwriting_values(
+    book, authenticated_client, sec_db, series_run, queued
 ):
     reader, _, iid = book
     async with sec_db.begin() as db:
@@ -166,9 +186,68 @@ async def test_no_lookup_when_every_eligible_field_has_local_data(
         issue.page_count = 48
         issue.store_date = DAY
         issue.description = "My summary"
+    await protect_relationships(authenticated_client, iid)
+    reader.issue_details.return_value = IssueDetails(
+        price="$4.99", page_count=28, description="Alternative", characters=("Batman",)
+    )
+    if queued:
+        assert not (await series_run()).review
+    else:
+        result = await refresh_issue(authenticated_client, iid)
+        assert result.status_code == 200, result.text
+    editor = f"/api/v1/issues/{iid}/metadata-editor"
+    row = (await authenticated_client.get(editor + "/sources")).json()["sources"][0]
+    assert row["values"]["page_count"] == "28"
+    assert row["values"]["characters"] == "Batman"
+    assert row["price_options"]
+    saved = (await authenticated_client.get(editor + "/library")).json()
+    assert saved["values"]["page_count"] == "48"
+    assert saved["values"]["description"] == "My summary"
+    assert not saved["values"].get("characters") and not saved["values"].get("prices")
+    if queued:
+        # A repeated series comparison can reuse the verified observation after a restart.
+        async with sec_db() as db:
+            await refresh_issue_from_sources(
+                db, iid, gcd_api_enabled=False, locg=LocgDiscovery(reader), series_sync=True
+            )
+    reader.issue_details.assert_awaited_once()
+
+
+@pytest.mark.parametrize("missing", ["credits", "characters"])
+async def test_issue_refresh_checks_missing_relationships_with_complete_scalar_data(
+    book, authenticated_client, sec_db, missing
+):
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        issue = await db.get(Issue, iid)
+        issue.description, issue.page_count, issue.store_date = "Existing", 32, DAY
+    endpoint = f"/api/v1/issues/{iid}/metadata-editor/library"
+    keep = "characters" if missing == "credits" else "credits"
+    response = await authenticated_client.patch(
+        endpoint,
+        headers=csrf(authenticated_client),
+        json={
+            "library_revision": (await authenticated_client.get(endpoint)).json()["revision"],
+            "edits": {keep: {"source": "clear", "protect": True}},
+        },
+    )
+    assert response.status_code == 200, response.text
+    reader.issue_details.return_value = IssueDetails.model_validate(
+        {
+            "characters": ["Jo"],
+            "universes": [{"name": "Other Earth"}],
+            "credits": [{"name": "Test Creator", "role": "writer"}],
+            "page_count": 24,
+        }
+    )
     result = await refresh_issue(authenticated_client, iid)
     assert result.status_code == 200, result.text
-    assert not reader.mock_calls
+    reader.issue_details.assert_awaited_once()
+    async with sec_db() as db:
+        item = (await read_series_refresh_state(db, sid)).issues[0]
+        assert getattr(item.values, missing) and not getattr(item.values, keep)
+        assert not item.values.universes and item.values.page_count == 32
+        assert any(o.field == keep and o.user_override for o in item.baseline.origins)
 
 
 async def test_denied_issue_refresh_never_falls_back_to_expired_comparison(
@@ -177,7 +256,7 @@ async def test_denied_issue_refresh_never_falls_back_to_expired_comparison(
     from datetime import UTC, datetime, timedelta
 
     from pullbox.models.metadata_identity import IssueProviderObservation
-    from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery
+    from pullbox.providers.metadata.locg import LocgDeniedError
     from tests.api.test_locg_editor import fetch
 
     reader, _, iid = book
@@ -366,6 +445,61 @@ async def mixed(book, authenticated_client, sec_db):
     return book
 
 
+async def test_series_sync_keeps_metron_and_caches_locg_alternatives(
+    mixed, authenticated_client, sec_app, sec_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    data = issue_row(
+        issue_number_text="18",
+        issue_number_key="18",
+        page_count=32,
+        store_date=DAY,
+        description="Primary",
+        list_choices={"characters": ("Bruce Wayne",)},
+        universe_choices=(IssueUniverseEntry(name="Absolute Universe"),),
+        credits=(MetadataCredit(name="Primary writer", role="Writer"),),
+    )
+    monkeypatch.setattr(
+        MetadataSourceRegistry,
+        "issue",
+        AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=data)),
+    )
+    reader.issue_details.return_value = IssueDetails(
+        characters=("Batman",),
+        price="$4.99",
+        page_count=48,
+        description="Alternative",
+        universes=(IssueUniverseEntry(name="Earth-0"),),
+    )
+    async with sec_db() as db:
+        await refresh_issue_from_sources(
+            db, iid, gcd_api_enabled=False, locg=sec_app.state.locg_discovery, series_sync=True
+        )
+        await db.commit()
+    async with sec_db() as db:
+        saved = (await read_series_refresh_state(db, sid)).issues[0]
+        assert saved.values.page_count == 32 and saved.values.description == "Primary"
+        assert saved.values.characters == ("Bruce Wayne",)
+        assert saved.values.universes == data.universe_choices
+        assert saved.values.credits[0].name == "Primary writer"
+        assert not saved.values.prices
+    url = f"/api/v1/issues/{iid}/metadata-editor/sources"
+    sources = (await authenticated_client.get(url)).json()["sources"]
+    row = next(item for item in sources if item["source"] == "locg")
+    assert row["values"]["characters"] == "Batman"
+    assert row["field_labels"]["universes"] == "LOCG (character cards)"
+    assert row["price_options"]["display"] == "$4.99"
+    reader.issue_details.assert_awaited_once()
+
+
 async def test_no_eligible_locg_detail_cannot_hide_another_providers_failure(
     mixed, authenticated_client, sec_db, monkeypatch
 ):
@@ -381,6 +515,7 @@ async def test_no_eligible_locg_detail_cannot_hide_another_providers_failure(
         return MetadataFetch(status=SourceStatus.TIMEOUT)
 
     monkeypatch.setattr(MetadataSourceRegistry, "issue", offline)
+    await protect_relationships(authenticated_client, iid)
     result = await refresh_issue(authenticated_client, iid)
     assert result.status_code == 409 and "Metron" in result.text
     assert not reader.mock_calls
@@ -520,10 +655,11 @@ async def test_interactive_series_refresh_captures_verified_relationships_and_qu
     async with sec_db() as db:
         item = (await read_series_refresh_state(db, sid)).issues[0]
         assert item.local_id == iid and item.values.characters == ("Bruce Wayne",)
-        assert item.values.universes[0].name == "Absolute Universe"
+        assert not item.values.universes
         assert item.values.credits[0].name == "Test Creator"
         origins = {o.field: o.copied_from for o in item.baseline.origins}
-        assert all(origins[key] == "locg" for key in ("credits", "characters", "universes"))
+        assert all(origins[key] == "locg" for key in ("credits", "characters"))
+        assert "universes" not in origins
 
 
 @pytest.fixture
@@ -608,7 +744,6 @@ async def test_series_sync_persisted_challenge_preserves_other_source_outcomes(
 ):
     from unittest.mock import AsyncMock
 
-    from pullbox.providers.metadata.locg import LocgDiscovery
     from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
     from pullbox.services import series_provider_sync as sync
     from pullbox.services.locg_cache import LocgStore
@@ -653,7 +788,6 @@ async def test_series_sync_after_restart_uses_exact_catalog_date_not_cover_or_va
     from datetime import UTC, datetime, timedelta
     from unittest.mock import AsyncMock
 
-    from pullbox.providers.metadata.locg import LocgDiscovery
     from pullbox.services import series_provider_sync as sync
     from pullbox.services.locg_cache import LocgStore
 

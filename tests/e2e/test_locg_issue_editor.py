@@ -63,6 +63,7 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     fetch = dialog.get_by_role("button", name="Fetch provider values")
     expect(fetch).to_be_enabled()
+    expect(dialog.get_by_text("LOCG: No issue details cached", exact=False)).to_be_visible()
     reader.catalog.assert_not_awaited()
     posts = []
     page.on(
@@ -77,17 +78,29 @@ def test_explicit_locg_choice_and_saved_source(authed_page, seeded_server, monke
     expect(dialog.get_by_text("Provider comparison finished.", exact=True)).to_be_visible(
         timeout=8000
     )
+    prices = dialog.get_by_label("New Cover prices", exact=True)
+    price_menu = dialog.get_by_role("button", name="Compare Cover prices sources")
+    price_menu.click()
+    dialog.get_by_role("menuitem", name="LOCG: $4.99").click()
+    expect(prices).to_have_value("")
+    dialog.get_by_role("button", name="Cancel price selection").click()
+    expect(prices).to_have_value("")
+    price_menu.click()
+    dialog.get_by_role("menuitem", name="LOCG: $4.99").click()
+    dialog.get_by_role("button", name="US 4.99 USD", exact=True).click()
+    expect(prices).to_have_value("US 4.99 USD")
     compare = dialog.get_by_role("button", name="Compare Catalog page count sources")
     compare.click(timeout=6000)
     dialog.get_by_role("menuitem", name="LOCG: 28").click(timeout=5000)
     field = dialog.get_by_label("New Catalog page count", exact=True)
     expect(field).to_have_value("28")
-    expect(dialog.get_by_text("1 unsaved change", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("2 unsaved changes", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     page.reload()
     edit.click()
-    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(2)
+    expect(prices).to_have_value("US 4.99 USD")
     expect(field).to_have_value("28")
     assert [call.args[1] for call in reader.catalog.await_args_list] == list(range(8))
     assert posts[0] == {} and len(posts) == 8 and all(p.get("locg_cursor") for p in posts[1:])
@@ -185,10 +198,14 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
     edit.click()
     dialog.get_by_role("button", name="Compare Creator credits sources").click(timeout=5000)
     dialog.get_by_role("menuitem", name="LOCG: Jo").click()
-    extra.click()
-    for label in ("Characters", "Universes"):
-        dialog.get_by_role("button", name=f"Compare {label} sources").click(timeout=5000)
-        dialog.get_by_role("menuitem", name="LOCG:").click()
+    appearances = dialog.get_by_role("region", name="Appearances", exact=True)
+    expect(appearances.get_by_role("heading", name="Appearances")).to_be_visible()
+    expect(extra).to_have_attribute("aria-expanded", "false")
+    for label in ("Characters", "Teams", "Locations", "Universes"):
+        expect(appearances.get_by_role("group", name=label, exact=True)).to_be_visible()
+    for label, source in (("Characters", "LOCG:"), ("Universes", "LOCG (character cards):")):
+        appearances.get_by_role("button", name=f"Compare {label} sources").click(timeout=5000)
+        dialog.get_by_role("menuitem", name=source).click()
 
     def check_values():
         expect(dialog.get_by_label("New Creator credits", exact=True)).to_have_value(
@@ -221,7 +238,10 @@ def test_cached_locg_appearances_and_credits_save_and_reopen(
         expect(dialog).to_be_hidden()
     page.reload()
     edit.click()
+    expect(extra).to_have_attribute("aria-expanded", "false")
+    check_values()
     extra.click()
+    expect(dialog.get_by_label("New Scan information", exact=True)).to_be_visible()
     check_values()
     expect(dialog.get_by_text("Saved source: LOCG", exact=True)).to_have_count(3)
     assert not reader.mock_calls

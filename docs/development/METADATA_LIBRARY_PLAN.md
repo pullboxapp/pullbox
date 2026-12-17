@@ -233,13 +233,24 @@ before adding missing numbers. Do not expand standalone editions, add
 variants, or attach an ID to an existing issue by number alone.
 
 Series refresh can fill missing store dates from the catalog and use an
-exact series result for title, start year and publisher. **It never requests
-individual LOCG issue details.** Refresh on a verified issue can use its
-summary, store date and catalog page count. Edition-specific choices stay
-in the editor. Both paths preserve protected blanks and higher-priority
-values and use the ordinary file synchronization checks. Fetch provider
-values prefers fresh cached results. Refresh metadata rechecks eligible
-sources upstream. During an LOCG access hold a complete unexpired catalog
+exact series result for title, start year and publisher. The queued issue
+step and individual issue refresh use the same eligibility check for
+summary, store date, catalog page count, credits and characters. One detail
+lookup can supply all eligible fields. Eligibility controls what may be
+saved, not what the editor can compare. For a released issue with verified
+links, series sync also fetches missing LOCG details when all five fields
+are already populated or protected. These comparison-only lookups reuse
+fresh details and respect the same request budget and access holds.
+Both paths preserve protected blanks and higher-priority values and use
+the ordinary file synchronization checks. Opening the editor never requests
+LOCG details. Fetch provider values prefers fresh cached results. Individual
+Refresh metadata checks upstream.
+
+Edition-specific choices stay in the editor. If a matching What's New
+release confirms the amount and currency, offer its price directly. For a
+bare dollar amount, require an explicit country and currency choice before
+changing the draft. Do not infer a currency, convert the price or fill it
+automatically. During an LOCG access hold a complete unexpired catalog
 can still be used with a notice, without contacting LOCG. A reference-only
 comparison from an earlier failure is not evidence for a refresh.
 
@@ -248,7 +259,7 @@ unchanged. With experimental LOCG enabled, **Local catalogs + cached API
 results** can fill remaining gaps from verified LOCG links after configured
 providers. A matching cached series can supply publisher and start year.
 An exact linked issue can supply its store date from the active catalog or
-summary, store date, catalog page count, creator credits, characters and universes from
+summary, store date, catalog page count, creator credits and characters from
 cached issue details that include those fields.
 Catalog and search evidence expires after 24 hours; issue details after
 30 days. Retained addresses and old editor comparisons are not evidence.
@@ -739,9 +750,19 @@ replace or extend existing lists or repopulate deliberate clears. Keep provider
 provenance, supplied resource IDs where supported, and universe designations.
 Metron can supply all four lists, Comic Vine API the first three, and GCD Local
 characters, teams and universes from structured story records. Experimental
-LOCG uses only cached characters and universes as a fallback. Comic Vine Local
+LOCG uses only cached characters as an appearance fallback. Its universe
+labels belong to character cards, not the issue. Offer them for explicit
+selection in Edit metadata, never automatic refresh or enrichment. Keep
+older unconfirmed LOCG universe values in the library without automatically
+copying them to a comic. Comic Vine Local
 has no cast lists, and GCD API story text is not a typed roster. Do not guess
 roles from free text or request individual character pages.
+
+With comic synchronization enabled, issue and full series refresh can fill
+missing Characters, Teams and Locations in both XML files from the saved
+issue lists. Universes and their designations belong only in MetronInfo.xml.
+Review conflicting lists instead of merging them or transferring provider
+IDs. A series-only edit does not authorize appearance changes.
 
 Changing the selection requires an updated preview before Apply. Keep the
 selection through paging, whole-series jobs, pause, resume and Preview again.

@@ -80,6 +80,7 @@ async def test_locg_explicit_fetch_and_saved_origin(linked, authenticated_client
     opened = (await client.get(editor + "/sources")).json()
     assert opened["can_fetch"]
     assert not opened["sources"][0]["values"]
+    assert "Fetch provider values" in opened["sources"][0]["notice"]
     reader.catalog.assert_not_awaited()
     reader.issue_details.assert_not_awaited()
     row = await fetch(client, editor)
@@ -132,6 +133,43 @@ async def test_locg_explicit_fetch_and_saved_origin(linked, authenticated_client
     assert (await client.get(editor + "/library")).json()["source_labels"]["page_count"] == "LOCG"
 
 
+async def test_locg_price_requires_signed_country_and_currency_choice(linked, authenticated_client):
+    reader, editor = linked
+    client = authenticated_client
+    row = await fetch(client, editor)
+    assert "prices" not in row["values"]
+    assert row["price_options"]["display"] == "$4.99"
+    options = {option["value"]: option["proof"] for option in row["price_options"]["choices"]}
+    assert {"US 4.99 USD", "CA 4.99 CAD"} <= options.keys()
+    original = (await client.get(editor + "/library")).json()
+    assert not original["values"].get("prices")
+
+    async def save(value):
+        return await client.patch(
+            editor + "/library",
+            headers=csrf(client),
+            json={
+                "library_revision": original["revision"],
+                "edits": {
+                    "prices": {
+                        "source": "custom",
+                        "value": value,
+                        "protect": False,
+                        "selection": {"source": "locg", "proof": options["CA 4.99 CAD"]},
+                    }
+                },
+            },
+        )
+
+    for tampered in ("US 4.99 USD", "CA 5.99 CAD", "CA 4.99 USD"):
+        assert (await save(tampered)).status_code == 409
+    response = await save("CA 4.99 CAD")
+    assert response.status_code == 200, response.text
+    assert response.json()["source_labels"]["prices"] == "LOCG"
+    assert response.json()["values"]["prices"] == "CA 4.99 CAD"
+    reader.issue_details.assert_awaited_once()
+
+
 async def test_locg_appearance_sources_bind_the_exact_lists(linked, authenticated_client, sec_app):
     reader, editor = linked
     client = authenticated_client
@@ -147,9 +185,11 @@ async def test_locg_appearance_sources_bind_the_exact_lists(linked, authenticate
         "universes": "Earth (designation: 001)\nElsewhere",
     }
     assert row["structured"] == {"universes": worlds}
+    assert row["field_labels"]["universes"] == "LOCG (character cards)"
     sec_app.state.locg_discovery = LocgDiscovery(reader)
     cached = (await client.get(editor + "/sources")).json()["sources"][0]
     assert cached["structured"] == row["structured"]
+    assert cached["field_labels"] == row["field_labels"]
     assert cached["values"] == row["values"]
     assert (await client.get(editor + "/library")).json() == original
 

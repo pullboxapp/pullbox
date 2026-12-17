@@ -11,14 +11,17 @@ from pullbox.core.archive_metadata_fields import (
     archive_format_label,
     archive_language_code,
 )
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_xml import MetadataXmlError, parse_metadata_xml
 from pullbox.core.metroninfo_schema import validate_metroninfo_xml
+from pullbox.schemas.metadata_labels import LABEL_XML_PATHS
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.schemas.series_publication_titles import MAX_PUBLICATION_TITLES, SeriesPublicationTitle
 from pullbox.services.archive_metadata_preservation import (
+    appearance_sync_states,
     apply_metron_labels,
-    character_sync_state,
+    apply_universes,
     preserved_roots,
     review_preserved_fields,
     set_text,
@@ -44,7 +47,8 @@ FIELDS = {
     "publication_titles": "Alternate publication titles",
 }
 # Full refresh may fill issue-level gaps. Manual series projections must not.
-REFRESH_FIELDS = frozenset(FIELDS) | {"characters"}
+REFRESH_FIELDS = frozenset(FIELDS).union(APPEARANCE_GROUP)
+INTERNAL_FIELDS = frozenset({"issue_count", *APPEARANCE_GROUP})
 
 
 class ProtectedPublicationTitlesError(ArchiveMetadataRenderError):
@@ -111,7 +115,7 @@ def render_series_propagation(
     preserve_file_language: bool = False,
 ) -> RenderedArchiveMetadata:
     # Internal refresh projections are not selectable series fields.
-    selected = fields - {"issue_count", "characters"}
+    selected = fields - INTERNAL_FIELDS
     if not selected or not selected <= FIELDS.keys():
         raise ArchiveMetadataRenderError("invalid_choice")
     if not files.comicinfo.payload or not files.metroninfo.payload:
@@ -148,15 +152,21 @@ def render_series_propagation(
     if conflicts:
         raise ArchiveMetadataRenderError("unreconciled_field", conflicts[0].key)
     ci, mi = preserved_roots(files)
-    if "characters" in fields and (names := issue.values.characters):
-        state = character_sync_state(ci, mi, names)
-        if state == "conflict":
-            raise ArchiveMetadataRenderError("unreconciled_field", "xml.Characters")
-        if state == "fill":
-            if not (ci.findtext("Characters") or "").strip():
-                set_text(ci, "Characters", ", ".join(names))
-            if not mi.findall("Characters/Character"):
-                apply_metron_labels(mi, "Characters/Character", names)
+    if not fields.isdisjoint(APPEARANCE_GROUP):
+        for key, state in appearance_sync_states(ci, mi, issue.values, issue.origins).items():
+            if key not in fields:
+                continue
+            if state == "conflict":
+                raise ArchiveMetadataRenderError("unreconciled_field", f"xml.{key.capitalize()}")
+            if key == "universes":
+                apply_universes(mi, issue.values.universes or ())
+                continue
+            names = getattr(issue.values, key)
+            ci_path, mi_path = LABEL_XML_PATHS[key]
+            if not (ci.findtext(ci_path) or "").strip():
+                set_text(ci, ci_path, ", ".join(names))
+            if not mi.findall(mi_path):
+                apply_metron_labels(mi, mi_path, names)
     titles_only = fields == {"publication_titles"}
     if titles_only:
         # The general writer normalizes legacy IDs and schema hints. A titles-only

@@ -1,4 +1,4 @@
-"""Only the saved issue roster may fill character gaps in managed archives."""
+"""Only the saved issue roster may fill appearance gaps in managed archives."""
 
 from datetime import UTC, datetime
 from zipfile import ZipFile
@@ -9,6 +9,7 @@ from defusedxml.ElementTree import fromstring
 from pullbox.models import LibraryFile
 from pullbox.models.config import SystemConfig
 from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
+from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
 from pullbox.schemas.metadata_snapshot import FieldOrigin, field_domain
 from pullbox.services.issue_file_metadata import prepare_file_metadata
 from pullbox.services.issue_library_editor import issue_editor_state
@@ -24,35 +25,78 @@ from tests.integration.metadata_identity.test_issue_tag_editor import source
 
 pytest_plugins = ["conftest_security"]
 NAMES = ("Superman", "Jo\u00e3o", "Lois Lane")
+WORLDS = (IssueUniverseEntry(name="Earth", designation="001"), IssueUniverseEntry(name="Elsewhere"))
 
 
-async def save_roster(factory, plan, provider):
+async def save_roster(factory, plan, provider, field="characters", *, legacy_world=False):
     issue = plan.issue
     iid = plan.target.binding.metadata.issues[0].local_id
     ids = ("21", "37", "81") if provider in {"metron_api", "comicvine_api", "gcd_local"} else ()
     origin = FieldOrigin(
-        field="characters",
-        domain=field_domain(issue.entity_kind, "characters"),
+        field=field,
+        domain=field_domain(issue.entity_kind, field),
         provider_managed=True,
         copied_from=provider,
         observed_at=datetime.now(UTC),
-        resource_ids=ids,
+        resource_ids=ids if field != "universes" else (),
     )
     snapshot = issue.model_copy(
         update={
-            "values": issue.values.model_copy(update={"characters": NAMES}),
+            "values": issue.values.model_copy(
+                update={field: WORLDS if field == "universes" else NAMES}
+            ),
             "origins": (*issue.origins, origin),
         }
     )
+    if legacy_world:
+        legacy = FieldOrigin(
+            field="universes",
+            domain=field_domain(issue.entity_kind, "universes"),
+            provider_managed=True,
+            copied_from="locg",
+            observed_at=origin.observed_at,
+        )
+        snapshot = snapshot.model_copy(
+            update={
+                "values": snapshot.values.model_copy(update={"universes": WORLDS}),
+                "origins": (*snapshot.origins, legacy),
+            }
+        )
     async with factory.begin() as db:
         await db.merge(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
         await save_metadata_baselines(db, [MetadataBaselineWrite(iid, snapshot)])
     return iid, origin
 
 
+def assert_roster(archive, field):
+    tag = field.capitalize()
+    ci = fromstring(archive.read("ComicInfo.xml"))
+    mi = fromstring(archive.read("MetronInfo.xml"))
+    nodes = mi.findall(f"{tag}/{tag[:-1]}")
+    if field == "universes":
+        assert ci.find(tag) is None
+        assert [(n.findtext("Name"), n.findtext("Designation")) for n in nodes] == [
+            (e.name, e.designation) for e in WORLDS
+        ]
+    else:
+        assert ci.findtext(tag) == ", ".join(NAMES)
+        assert tuple(n.text for n in nodes) == NAMES
+    return nodes
+
+
 @pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.parametrize(
+    "field,legacy_world",
+    [
+        ("characters", False),
+        ("teams", False),
+        ("locations", False),
+        ("universes", False),
+        ("locations", True),
+    ],
+)
 async def test_issue_refresh_syncs_new_and_previously_saved_names(
-    sec_db, tmp_path, refresh_issue, queue, fresh
+    sec_db, tmp_path, refresh_issue, queue, fresh, field, legacy_world
 ):
     async with prepared(sec_db, tmp_path) as (path, staged, plan):
         iid = plan.target.binding.metadata.issues[0].local_id
@@ -65,7 +109,13 @@ async def test_issue_refresh_syncs_new_and_previously_saved_names(
         async with sec_db() as db:
             before = await inspect_issue_sync(db, iid)
             assert before.preview.unchanged, before.preview.changes
-        await save_roster(sec_db, plan, "locg")
+        await save_roster(
+            sec_db,
+            plan,
+            "locg" if field == "characters" else "metron_api",
+            field,
+            legacy_world=legacy_world,
+        )
         async with sec_db() as db:
             manual = await prepare_file_metadata(db, iid, propagation_fields=frozenset({"title"}))
             assert manual.preview.unchanged
@@ -75,12 +125,111 @@ async def test_issue_refresh_syncs_new_and_previously_saved_names(
             assert await refresh_issue(iid) == "queued"
         await queue.dispatch_next()
         with ZipFile(path) as archive:
-            assert fromstring(archive.read("ComicInfo.xml")).findtext("Characters") == ", ".join(
-                NAMES
-            )
-            mi = fromstring(archive.read("MetronInfo.xml"))
-            assert tuple(n.text for n in mi.findall("Characters/Character")) == NAMES
+            assert_roster(archive, field)
+            if legacy_world:
+                assert fromstring(archive.read("MetronInfo.xml")).find("Universes") is None
         assert await refresh_issue(iid) == "current"
+
+
+@pytest.mark.parametrize(
+    ("field", "provider", "existing"),
+    [
+        ("teams", "comicvine_api", "missing-document"),
+        ("teams", "metron_api", "ci"),
+        ("teams", "gcd_local", "mi"),
+        ("locations", "comicvine_api", "mi"),
+        ("locations", "metron_api", "ci"),
+        ("universes", "gcd_local", "missing-document"),
+        ("universes", "metron_api", "neither"),
+    ],
+)
+async def test_series_sync_projects_only_matching_appearances(
+    sec_db, tmp_path, refresh, field, provider, existing
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        if existing != "missing-document":
+            tag = field.capitalize()
+            labels = "".join(
+                f'<{tag[:-1]} id="{i}">{n}</{tag[:-1]}>' for i, n in enumerate(NAMES, 1)
+            )
+            await source(
+                sec_db,
+                plan,
+                path,
+                "",
+                "",
+                ci_extra=f"<{tag}>{', '.join(NAMES)}</{tag}>" if existing == "ci" else "",
+                mi_extra=f"<{tag}>{labels}</{tag}>" if existing == "mi" else "",
+                series_extra="<StartYear>1992</StartYear>",
+            )
+        iid, origin = await save_roster(sec_db, plan, provider, field)
+        result = await refresh(sid)
+        assert result["counts"] == {"written": 1}, result["targets"]
+        with ZipFile(path) as archive:
+            nodes = assert_roster(archive, field)
+            assert [n.get("id") for n in nodes] == (
+                ["1", "2", "3"] if existing == "mi" else [None] * len(nodes)
+            )
+            assert archive.read("page.jpg") == b"page bytes"
+        async with sec_db() as db:
+            assert origin in (await issue_editor_state(db, iid)).issues[0].baseline.origins
+        saved = path.read_bytes(), path.stat().st_mtime_ns
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == saved
+
+
+@pytest.mark.parametrize("field", ["teams", "locations", "universes"])
+async def test_disagreement_blocks_automatic_sync_even_when_both_files_agree(
+    sec_db, tmp_path, refresh, field
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        tag = field.capitalize()
+        value = (
+            "<Name>Earth</Name><Designation>1</Designation>" if field == "universes" else "Other"
+        )
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="" if field == "universes" else f"<{tag}>Other</{tag}>",
+            mi_extra=f'<{tag}><{tag[:-1]} id="31">{value}</{tag[:-1]}></{tag}>',
+        )
+        iid, _ = await save_roster(sec_db, plan, "metron_api", field)
+        original = path.read_bytes()
+        async with sec_db() as db:
+            view = await inspect_issue_sync(db, iid)
+            assert not view.preview.ready
+            assert [c.key for c in view.preview.conflicts].count(f"xml.{tag}") == 1
+            choice = ManagedIssueReview.model_validate(
+                {
+                    "library_revision": issue_library_revision(await issue_editor_state(db, iid)),
+                    "file_revision": view.preview.editor_file_revision,
+                    "edits": {field: {"source": "library", "protect": False}},
+                }
+            )
+            assert (await prepare_file_metadata(db, iid, editor=choice)).preview.ready
+        assert (await refresh(plan.target.binding.metadata.series.local_id))["counts"] == {
+            "attention": 1
+        }
+        assert path.read_bytes() == original
+
+
+async def test_legacy_locg_world_is_preserved_but_not_automatically_published(
+    sec_db, tmp_path, refresh
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid, origin = await save_roster(sec_db, plan, "locg", "universes")
+        sid = plan.target.binding.metadata.series.local_id
+        assert (await refresh(sid))["counts"] == {"written": 1}
+        assert (await refresh(sid))["counts"] == {"current": 1}
+        async with sec_db() as db:
+            item = (await issue_editor_state(db, iid)).issues[0]
+            assert item.values.universes == WORLDS and origin in item.baseline.origins
+        with ZipFile(path) as archive:
+            assert fromstring(archive.read("MetronInfo.xml")).find("Universes") is None
 
 
 @pytest.mark.parametrize(

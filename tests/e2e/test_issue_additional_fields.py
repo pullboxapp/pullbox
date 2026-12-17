@@ -23,7 +23,8 @@ def test_extra_and_regular_fields_one_approval(
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     dialog.get_by_label("New Title", exact=True).fill(title)
-    dialog.get_by_role("button", name="Additional file fields", exact=True).click()
+    extra = dialog.get_by_role("button", name="Additional file fields", exact=True)
+    expect(extra).to_have_attribute("aria-expanded", "false")
     characters = dialog.get_by_label("New Characters", exact=True)
     lock = dialog.get_by_role("button", name="Protect Characters from refresh")
     undo = dialog.get_by_role("button", name="Undo Characters value change")
@@ -60,7 +61,7 @@ def test_extra_and_regular_fields_one_approval(
     )
     page.reload()
     page.get_by_role("button", name="Edit metadata", exact=True).click()
-    dialog.get_by_role("button", name="Additional file fields", exact=True).click()
+    expect(extra).to_have_attribute("aria-expanded", "false")
     expect(characters).to_be_disabled()
     expect(characters).to_have_value("\n".join(names))
     with ZipFile(path) as archive:

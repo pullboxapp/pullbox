@@ -13,6 +13,7 @@ from pullbox.core.archive_metadata_fields import (
     cover_import_credits,
     distinct_penciller_billing,
 )
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import FileFormat, LibraryFileStorageMode
@@ -239,15 +240,15 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
             return False
         names = [c.name for c in credits if "penciller" in c.role.split(", ")]
         return distinct_penciller_billing(change.before, names) == change.after
-    if (
-        change.before is None
-        and change.after is not None
-        and prepared.issue.values.characters
-        and prepared.issue.values.characters
-        == prepared.target.binding.metadata.issues[0].values.characters
-        and xml_changes_match({"characters"}, [change])
-    ):
-        return True
+    if change.before is None and change.after is not None:
+        saved = prepared.target.binding.metadata.issues[0].values
+        if any(
+            getattr(saved, field)
+            and getattr(saved, field) == getattr(prepared.issue.values, field)
+            and xml_changes_match({field}, [change])
+            for field in APPEARANCE_GROUP
+        ):
+            return True
     if "issue.characters" in prepared.comicinfo_corrections:
         if change.field == "ComicInfo/Characters[1]":
             return change.before is not None and change.after is not None
@@ -464,7 +465,7 @@ async def queue_issue_refresh(
     old = before.target.binding.metadata.issues[0].values
     fields = {
         key
-        for key in (*LIBRARY_ISSUE_FIELDS, "characters")
+        for key in (*LIBRARY_ISSUE_FIELDS, *APPEARANCE_GROUP)
         if getattr(old, key) != getattr(current.issues[0].values, key)
     }
     if not await enabled(session):

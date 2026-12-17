@@ -24,7 +24,12 @@ from pullbox.providers.metadata.locg import (
     SeriesHit,
     StaleCatalogCursorError,
 )
-from pullbox.schemas.metadata_sources import LocgComparisonSource, SourceStatus
+from pullbox.schemas.metadata_sources import (
+    LocgComparisonSource,
+    LocgPriceConfirmation,
+    LocgPriceOption,
+    SourceStatus,
+)
 from pullbox.services import editor_observations as observations
 from pullbox.services.issue_metadata_editor import (
     custom_issue_value,
@@ -34,8 +39,10 @@ from pullbox.services.issue_metadata_editor import (
 from pullbox.services.locg_addresses import linked_address, remember_addresses
 from pullbox.services.locg_cache import DETAIL_TTL
 from pullbox.services.locg_releases import base_release, release_choices
-from pullbox.services.metadata_editor_origins import locg_links, sign_comparison
+from pullbox.services.metadata_editor_origins import choice_proof, locg_links, sign_comparison
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+
+_DOLLAR_PRICE = re.compile(r"\$[0-9]{1,5}(?:\.[0-9]{2})?")
 
 
 def locg_choices(detail: IssueDetails) -> dict[str, str]:
@@ -96,6 +103,29 @@ class LocgEditor:
     @property
     def parent_id(self) -> str:
         return str(self.parent.id)
+
+    def is_fresh(self, checked: datetime) -> bool:
+        now = self.reader.store.now() if self.reader.store else datetime.now(UTC)
+        return timedelta(0) <= now - checked < DETAIL_TTL
+
+    def _price_options(self, state: SeriesRefreshState, price: str) -> LocgPriceConfirmation:
+        # The reader only supplies the amount. Bind each explicit confirmation to both links.
+        options = []
+        links = locg_links(state)
+        for country, currency in (("US", "USD"), ("CA", "CAD"), ("AU", "AUD"), ("NZ", "NZD")):
+            value = f"{country} {price[1:]} {currency}"
+            proof = choice_proof(
+                MetadataEntityKind.ISSUE,
+                self.local_id,
+                "prices",
+                value,
+                "locg",
+                self.external_id,
+                self.parent_id,
+                series_links=links,
+            )
+            options.append(LocgPriceOption(value=value, proof=proof))
+        return LocgPriceConfirmation(display=price, choices=tuple(options))
 
     async def _release(self, state: SeriesRefreshState) -> tuple[datetime, dict[str, str]] | None:
         store = self.reader.store
@@ -166,13 +196,7 @@ class LocgEditor:
                 if release and remote:
                     await store.hit()
                 remote = False
-        if (
-            remote
-            and last
-            and not cursor
-            and not force
-            and timedelta(0) <= now - last[0] < DETAIL_TTL
-        ):
+        if remote and last and not cursor and not force and self.is_fresh(last[0]):
             if store:
                 await store.hit()
             if not self.last or last[0] > self.last[0]:
@@ -219,6 +243,8 @@ class LocgEditor:
                 row.status = SourceStatus.UNAVAILABLE
                 row.notice = "LOCG issue details are unavailable. Try again later."
         if not last and not release:
+            if row.status == SourceStatus.NOT_QUERIED and not row.notice:
+                row.notice = "No issue details cached. Choose Fetch provider values to load them."
             return row
         if row.status == SourceStatus.NOT_QUERIED:
             row.status = SourceStatus.OK
@@ -229,15 +255,14 @@ class LocgEditor:
             row.values = locg_choices(detail)
             if worlds := structured_rows(detail.universes):
                 row.structured["universes"] = worlds
+                row.field_labels["universes"] = "LOCG (character cards)"
+        price = last[1].price if last else None
         if release:
             checked, values = release
             # Never attach a release currency to a different issue-page amount.
-            if last and last[1].price and "prices" in values:
+            if price and "prices" in values:
                 amount = values["prices"].split()[0]
-                price = last[1].price
-                if not re.fullmatch(r"\$[0-9]{1,5}(?:\.[0-9]{2})?", price) or Decimal(
-                    price[1:]
-                ) != Decimal(amount):
+                if not _DOLLAR_PRICE.fullmatch(price) or Decimal(price[1:]) != Decimal(amount):
                     del values["prices"]
             for field, value in values.items():
                 if field not in row.values:
@@ -250,10 +275,11 @@ class LocgEditor:
                 )
                 if row.status == SourceStatus.OK:
                     row.notice += " Use Refresh LOCG for full issue details."
-        if last and row.status == SourceStatus.OK and last[1].price and "prices" not in row.values:
+        if price and "prices" not in row.values and _DOLLAR_PRICE.fullmatch(price):
+            row.price_options = self._price_options(state, price)
             row.notice = (
-                (row.notice or "") + f" Cover price {last[1].price} has no currency code."
-                " Confirm before entering it."
+                (row.notice or "") + f" Cover price {price} has no currency code."
+                " Choose a country and currency under Cover prices."
             ).strip()
         sign_comparison(
             row,

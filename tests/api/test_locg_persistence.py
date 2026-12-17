@@ -190,6 +190,7 @@ async def test_release_refresh_is_explicit_and_does_not_replace_detail(
     assert fresh["values"]["page_count"] == "28" and fresh["values"]["store_date"] == "2026-03-11"
     assert fresh["values"]["community_rating"] == "4.4"
     assert fresh["values"]["prices"] == "4.99 USD"
+    assert "price_options" not in fresh
     assert "has no currency code" not in (fresh["notice"] or "")
     assert "store_date" not in fresh["field_labels"]
     reader.catalog.assert_not_awaited()
@@ -207,6 +208,7 @@ async def test_release_price_must_not_disagree_with_detail(
     full = await compare(authenticated_client, editor, locg_refresh=True)
     assert full["values"]["page_count"] == "28"
     assert "prices" not in full["values"] and "$4.99" in full["notice"]
+    assert full["price_options"]["display"] == "$4.99"
 
 
 async def test_variant_only_while_held_reports_denial_without_lookup(

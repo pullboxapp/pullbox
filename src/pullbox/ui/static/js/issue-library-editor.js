@@ -81,19 +81,24 @@ function issueLibraryEditor(id, managed, sync = {}) {
     {key: "credits", label: "Creator credits", input_type: "textarea", max_length: 200000,
       reason: "Enter one creator per line as Name | Role."},
   ];
+  const lineList = (key, label) => ({key, label, input_type: "textarea", reason: "One entry per line."});
+  const appearances = [
+    lineList("characters", "Characters"),
+    lineList("teams", "Teams"),
+    lineList("locations", "Locations"),
+    {key: "universes", label: "Universes", input_type: "universes", row: "universe"},
+  ];
   const additional = [
     {key: "scan_information", label: "Scan information", input_type: "textarea"},
     {key: "community_rating", label: "Community rating", input_type: "text", decimal: true,
       reason: "Enter a score from 0 to 5 with up to two decimal places."},
-    ...[["characters", "Characters"], ["teams", "Teams"], ["locations", "Locations"],
-        ["story_titles", "Story titles"], ["reprints", "Reprints"]].map(([key, label]) => ({
-      key, label, input_type: "textarea", reason: "One entry per line.",
-    })),
+    lineList("story_titles", "Story titles"),
+    lineList("reprints", "Reprints"),
     {key: "web_links", label: "Reference links", input_type: "links", row: "link"},
-    {key: "universes", label: "Universes", input_type: "universes", row: "universe"},
     {key: "story_arcs", label: "Embedded story arcs", input_type: "arcs", row: "arc",
       reason: "These entries do not change your library reading order."},
   ];
+  const appearanceKeys = new Set(appearances.map(field => field.key));
   const extraKeys = new Set(additional.map(field => field.key));
   // Do not compare or parse the formatted labels. Parentheses are valid in names.
   const rowSignature = (field, rows) => JSON.stringify(rows.map(row => {
@@ -114,9 +119,29 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return rows.map(row => ({url: row.url.trim(), primary: row.primary}));
     },
     choose(field, option) {
+      if (option.priceOptions) {
+        if (this.busy || this.locked(field) || field.read_only) return;
+        this.expandedField = null;
+        this.drafts.prices.pricePrompt = option.priceOptions;
+        this.$nextTick(() => document.getElementById("locg-price-options")?.focus());
+        return;
+      }
       if (this.drafts[field.key]?.cleanup && !this.locked(field) && !this.busy) this.undoValue(field);
       if (field.row) option = {...option, value: this.rowsFor(field, option.rows)};
       controls.choose.call(this, field, option);
+    },
+    confirmPrice(field, choice) {
+      this.drafts.prices.pricePrompt = null;
+      if (choice) {
+        this.choose(field, {label: "LOCG", value: choice.value,
+          selection: {source: "locg", proof: choice.proof}});
+      } else {
+        document.getElementById("compare-prices")?.focus();
+      }
+    },
+    toggleProtection(field) {
+      if (field.key === "prices") this.drafts.prices.pricePrompt = null;
+      controls.toggleProtection.call(this, field);
     },
     updateRows(field) {
       const draft = this.drafts[field.key];
@@ -137,6 +162,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return draft;
     },
     directEdit(field, badNumber = false) {
+      if (field.key === "prices") this.drafts.prices.pricePrompt = null;
       if (field.row) return this.updateRows(field);
       controls.directEdit.call(this, field, badNumber);
       if (this.drafts[field.key].cleanup) {
@@ -418,7 +444,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return (row?.options || []).filter(option => option.selectable === false);
     },
     hasExtraChanges() {
-      return this.changes().some(field => field.additional || field.xmlRating);
+      return this.changes().some(field => field.requiresFileReview);
     },
     hiddenSelections() {
       if (this.additionalOpen) return [];
@@ -458,21 +484,24 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     fields() {
       if (!this.original) return [];
-      const fields = [...definitions, ...additional];
+      const fields = [...definitions, ...appearances, ...additional];
       const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
       if (this.mode === "file" && xmlFields.has("issue.age_rating"))
         fields.push({key: "age_rating", label: "File rating", input_type: "text", xmlRating: true});
       return fields.map(field => {
         const row = xmlFields.get("issue." + field.key);
         const isExtra = extraKeys.has(field.key);
+        const appearance = appearanceKeys.has(field.key);
+        const reviewed = isExtra || appearance;
         const inFile = this.mode === "file" && row;
         const values = field.xmlRating ? row.allowed_values || [] : this.original.flag_choices?.[field.key];
         return {
-          ...field, additional: isExtra, editable: true, can_clear: true,
-          read_only: !!(inFile && isExtra && (!row.editable || row.reset_only)),
+          ...field, appearance, additional: isExtra, editable: true, can_clear: true,
+          requiresFileReview: reviewed || !!field.xmlRating,
+          read_only: !!(inFile && reviewed && (!row.editable || row.reset_only)),
           reset_only: !!(inFile && row.reset_only),
           primary_link_locked: !!(inFile && row.primary_link_locked),
-          reason: (inFile && (isExtra || field.xmlRating) && row.reason) || field.reason,
+          reason: (inFile && (reviewed || field.xmlRating) && row.reason) || field.reason,
           options: (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
           current: field.xmlRating ? row.current || "" : this.original.values[field.key] ?? "",
           current_source_label: field.xmlRating ? (row.current_source_label || (row.current ? "Custom" : "None")) : this.savedSourceLabel(field.key),
@@ -489,6 +518,11 @@ function issueLibraryEditor(id, managed, sync = {}) {
     choices(field) {
       const row = this.file?.editor_fields?.find(item => item.key === "issue." + field.key);
       const choices = this.providerChoices(field.key).filter(option => !field.row || option.rows?.length);
+      if (field.key === "prices") {
+        const priceOptions = this.compared.find(provider => provider.source === "locg")?.price_options;
+        if (priceOptions) choices.push({key: "locg", label: "LOCG", priceOptions,
+          displayValue: priceOptions.display + " (choose country and currency)"});
+      }
       for (const option of row?.options || []) {
         if (!option.value || option.selectable === false) continue;
         if (field.row && !option.rows?.length) continue;
@@ -540,7 +574,8 @@ function issueLibraryEditor(id, managed, sync = {}) {
     canSave() {
       if (this.comparingCopies()) return !this.busy && !this.confirmingDiscard && !this.missingCopies().length;
       if (this.mode === "file" && this.file?.provider_ids?.length) return false;
-      return !this.busy && !this.stale && !this.confirmingDiscard && !this.hiddenSelections().length && !this.pendingChoices().length
+      return !this.busy && !this.stale && !this.confirmingDiscard && !this.drafts.prices?.pricePrompt
+        && !this.hiddenSelections().length && !this.pendingChoices().length
         && (this.mode === "file" ? !!this.file && (this.changes().length || this.fileChoiceCount() || !this.file.unchanged)
           : !!this.changes().length && !this.fileChoiceCount())
         && !this.changes().some(field => this.drafts[field.key].badNumber);

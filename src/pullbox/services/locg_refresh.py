@@ -24,6 +24,9 @@ from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
 _LOCG = IdentityNamespace.LOCG
 _DETAIL_FIELDS = ("store_date", "description", "page_count")
+# LOCG universe labels describe individual character cards, not the issue.
+_RELATIONSHIPS = ("credits", "characters")
+AUTOMATIC_DETAIL_FIELDS = frozenset((*_DETAIL_FIELDS, *_RELATIONSHIPS))
 
 
 def eligible(snapshot: MetadataSnapshot, field: str) -> bool:
@@ -38,15 +41,8 @@ def eligible(snapshot: MetadataSnapshot, field: str) -> bool:
     )
 
 
-def can_supply_detail(snapshot: MetadataSnapshot, *, relationships: bool = False) -> bool:
-    return any(
-        eligible(snapshot, field)
-        for field in (
-            (*_DETAIL_FIELDS, "credits", "characters", "universes")
-            if relationships
-            else _DETAIL_FIELDS
-        )
-    )
+def can_supply_detail(snapshot: MetadataSnapshot) -> bool:
+    return any(eligible(snapshot, field) for field in AUTOMATIC_DETAIL_FIELDS)
 
 
 def supplement(
@@ -103,7 +99,7 @@ def detail_values(detail: IssueDetails) -> dict[str, object]:
     """Keep edition-specific values explicit editor choices, including on cache hits."""
     choices = locg_issue_editor.locg_choices(detail)
     values = {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
-    for field in ("credits", "characters", "universes"):
+    for field in _RELATIONSHIPS:
         if selected := getattr(detail, field):
             values[field] = selected
     return values
