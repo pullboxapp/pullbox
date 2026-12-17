@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,11 +11,12 @@ from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     CatalogProgress,
     IssueDetails,
+    LocgDeniedError,
     LocgDiscovery,
     LocgPausedError,
 )
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
-from pullbox.services import locg_issue_editor
+from pullbox.services import locg_cache, locg_issue_editor
 from pullbox.services.editor_observations import issue_bindings
 from pullbox.services.issue_metadata_editor import custom_issue_value
 from pullbox.services.metadata_assembly import missing_metadata_value
@@ -37,8 +38,15 @@ def eligible(snapshot: MetadataSnapshot, field: str) -> bool:
     )
 
 
-def can_supply_detail(snapshot: MetadataSnapshot) -> bool:
-    return any(eligible(snapshot, field) for field in _DETAIL_FIELDS)
+def can_supply_detail(snapshot: MetadataSnapshot, *, relationships: bool = False) -> bool:
+    return any(
+        eligible(snapshot, field)
+        for field in (
+            (*_DETAIL_FIELDS, "credits", "characters", "universes")
+            if relationships
+            else _DETAIL_FIELDS
+        )
+    )
 
 
 def supplement(
@@ -72,6 +80,19 @@ async def prepare_issue(
     return await locg_issue_editor.prepare(session, reader, state, bindings)
 
 
+async def catalog_date(session: AsyncSession, editor: locg_issue_editor.LocgEditor) -> date | None:
+    """Only an exact issue in a current catalog can override the library date for scheduling."""
+    reader = editor.reader
+    if reader.has_link_catalog(editor.parent) or not reader.store:
+        return reader.catalog_store_date(editor.parent, editor.number, editor.external_id)
+    # A resumed job may have lost the in-memory catalog.
+    dates = await locg_cache.peek_dates(
+        session, editor.parent.id, {editor.external_id: editor.number}, reader.store.now()
+    )
+    found = dates.get(editor.external_id)
+    return found[1] if found else None
+
+
 @dataclass(frozen=True)
 class IssueResult:
     checked: datetime
@@ -81,13 +102,21 @@ class IssueResult:
 def detail_values(detail: IssueDetails) -> dict[str, object]:
     """Keep edition-specific values explicit editor choices, including on cache hits."""
     choices = locg_issue_editor.locg_choices(detail)
-    return {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
+    values = {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
+    for field in ("credits", "characters", "universes"):
+        if selected := getattr(detail, field):
+            values[field] = selected
+    return values
 
 
 async def issue_details(
     editor: locg_issue_editor.LocgEditor,
+    *,
+    cache_first: bool = False,
+    defer_waits: bool = False,
+    cache_only: bool = False,
 ) -> tuple[IssueResult | None, str | None]:
-    # Refresh may reuse a verified address, not an earlier detail response.
+    # Unreleased issues may use a fresh verified comparison, never a new request.
     try:
         async with asyncio.timeout(35):
             result = await editor.reader.editor_issue(
@@ -96,9 +125,18 @@ async def issue_details(
                 editor.external_id,
                 editor.binding,
                 linked=editor.linked,
-                revalidate=True,
+                revalidate=not (cache_first or cache_only),
+                cache_only=cache_only,
             )
-    except (LocgPausedError, CatalogPreviewError) as exc:
+    except LocgDeniedError as exc:
+        if defer_waits:
+            raise
+        return None, str(exc)
+    except LocgPausedError as exc:
+        if defer_waits and exc.status not in (401, 403):
+            raise
+        return None, str(exc)
+    except CatalogPreviewError as exc:
         return None, str(exc)
     except (OSError, RuntimeError, ValueError):
         return None, "LOCG issue details are unavailable. Try again later."
@@ -109,6 +147,8 @@ async def issue_details(
             "in Edit metadata to verify this issue.",
         )
     if result is None:
+        if cache_only:
+            return None, None
         return None, "LOCG could not verify this issue and edition. Check the provider link."
     checked, detail = result.observation
     values = detail_values(detail)

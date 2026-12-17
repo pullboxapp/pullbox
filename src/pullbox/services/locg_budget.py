@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -32,10 +32,18 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from pullbox.schemas.series_metadata_links import LocgAccess
+
 HOURLY_LIMIT = 60
 ARTWORK_INTERVAL = 2
 _LEDGER = "locg-budget-v1"
 type Operation = Literal["Search", "Catalog", "Issue details", "Editions", "Issue counts"]
+
+
+def access_kind(status: int | None, confirmed: bool | None) -> LocgAccess:
+    if status == 403 and confirmed is True:
+        return "challenge"
+    return "denied" if status in (401, 403) else "unverified"
 
 
 class _Usage(BaseModel):
@@ -64,6 +72,19 @@ class Budget(_Usage):
     # Older ledgers recorded the status alone. Do not infer a cause for those denials.
     challenge_confirmed: bool | None = Field(default=None, strict=True)
     operation: Operation | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_prior_ledger(cls, data: object) -> object:
+        # Ignore retired lab fields without resetting the pause or request window.
+        retired = ("challenge_issue_id", "browser_views")
+        if isinstance(data, dict) and any(key in data for key in retired):
+            return {k: v for k, v in data.items() if k not in retired}
+        return data
+
+    @property
+    def access_kind(self) -> LocgAccess:
+        return access_kind(self.last_status, self.challenge_confirmed)
 
     @property
     def used(self) -> int:
@@ -180,7 +201,7 @@ class _Ledger[T: (Budget, ArtworkUsage)]:
 
     async def resume(self, hold: str) -> bool:
         async with self._locked() as data:
-            if data.hold != hold:
+            if data.hold != hold or data.active_until:
                 return False
             data.hold = None
             return True

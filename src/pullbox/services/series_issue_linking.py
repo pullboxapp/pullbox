@@ -1,13 +1,14 @@
 """Match an existing series' issues without importing or refreshing their metadata."""
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from pullbox import config
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import (
     ExternalIdentityRef,
@@ -23,9 +24,10 @@ from pullbox.core.metadata_identity_state import (
 from pullbox.models import Issue, Series
 from pullbox.models.issue import IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
-from pullbox.models.series import IssueCatalogState
+from pullbox.models.series import IssueCatalogState, SeriesType
 from pullbox.schemas.metadata_sources import ProviderIssueRead
 from pullbox.schemas.series_metadata_links import IssueLinkSummary
+from pullbox.services.locg_cache import peek_dates
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_identity_attachment import (
     IdentityAttachmentConflictError,
@@ -119,6 +121,67 @@ async def prepare_issue_check(
     return SeriesIssueCheck(before, bundle)
 
 
+async def corroborating_members(
+    db: AsyncSession, series_id: int, members: list[LibraryMember]
+) -> list[LibraryMember]:
+    """Verified, current issue evidence is useful even before its date is saved."""
+    if not config.get_settings().metadata_locg_experimental_enabled or not members:
+        return members
+    parent = await db.scalar(
+        select(SeriesExternalIdentity.external_id)
+        .join(Series)
+        .where(
+            Series.id == series_id,
+            Series.series_type == SeriesType.STANDARD,
+            SeriesExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+            SeriesExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+        )
+    )
+    if not parent or not parent.isdecimal():
+        return members
+    ids = dict(
+        (
+            await db.execute(
+                select(IssueExternalIdentity.issue_id, IssueExternalIdentity.external_id)
+                .join(Issue)
+                .where(
+                    Issue.series_id == series_id,
+                    Issue.issue_type == IssueType.ISSUE,
+                    IssueExternalIdentity.identity_namespace == IdentityNamespace.LOCG,
+                    IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+                )
+            )
+        )
+        .tuples()
+        .all()
+    )
+    dates = await peek_dates(
+        db,
+        int(parent),
+        {ids[m.id]: m.number for m in members if m.id in ids and not m.sale},
+        datetime.now(UTC),
+    )
+    return [
+        replace(m, sale=dates[ids[m.id]][1]) if not m.sale and ids.get(m.id, "") in dates else m
+        for m in members
+    ]
+
+
+def corroborated_ids(members: list[LibraryMember], bundle: SourceSeriesBundle) -> set[str]:
+    """Preflight only. The writer checks ownership, duplicate numbers and all claims again."""
+    counts = Counter(m.number for m in members)
+    unique = {
+        m.number: m for m in members if counts[m.number] == 1 and m.issue_type is IssueType.ISSUE
+    }
+    rows = [(normalize_issue_number_text(row.issue_number_text), row) for row in bundle.issues]
+    row_counts = Counter(n for n, _ in rows)
+    return {
+        row.external_id
+        for n, row in rows
+        if n in unique and row_counts[n] == 1 and _corroborated(unique[n], row)
+    }
+
+
 def _corroborated(member: LibraryMember, row: ProviderIssueRead) -> bool:
     if (
         member.cover
@@ -195,6 +258,7 @@ async def link_existing_issues(
     members = await library_members(session, series_id, lock=True)
     if members != check.before:
         return IssueLinkSummary(unavailable=True), {}
+    members = await corroborating_members(session, series_id, members)
     profile = bundle.series
     parents = dict(
         (

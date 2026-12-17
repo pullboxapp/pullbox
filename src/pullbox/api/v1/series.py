@@ -694,10 +694,13 @@ async def refresh_series(
             status_code=409,
             detail="Initial metadata sync is already in progress.",
         )
+    from pullbox.services import series_provider_sync
     from pullbox.services.metadata_sync import before_sync, queue_series_sync
     from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
     interactive = getattr(request.state, "auth_method", None) in {"session", "local_bypass"}
+    queue = getattr(request.scope.get("app"), "state", None)
+    sync_queue = getattr(queue, "series_sync", None) if interactive else None
     username = _user.username
     before = await before_sync(session, series_id, include_sidecars=True) if interactive else None
     queued = False
@@ -711,15 +714,26 @@ async def refresh_series(
         ) as notices:
             record = await _load_series_response(session, series_id)
             refreshed = SeriesRefreshResponse(**record.model_dump(), notices=notices)
-            if before is not None and (after := await before_sync(session, series_id)) is not None:
+            if sync_queue:
+                await series_provider_sync.enqueue(
+                    session, series_id, username, linked=False, before=before
+                )
+                response.headers["X-Pullbox-Series-Sync"] = "queued"
+            elif (
+                before is not None and (after := await before_sync(session, series_id)) is not None
+            ):
                 queued = await queue_series_sync(
                     session, _get_manager(), username, before, after, check_existing=True
                 )
     except CatalogPendingError as pending:
         return JSONResponse({"catalog_progress": pending.progress}, status_code=202)
+    except series_provider_sync.SyncBusyError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except SeriesRefreshError as exc:
         detail = " ".join((str(exc), *exc.notices))
         raise HTTPException(status_code=409, detail=detail) from exc
+    if sync_queue:
+        sync_queue.changed.set()
     if queued:
         _schedule_dispatch(_get_manager())
     if interactive:

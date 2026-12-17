@@ -278,12 +278,12 @@ def assemble_metadata(
                     replace_managed
                     and prior is not None
                     and (
-                        prior.provider_managed
+                        (prior.provider_managed and prior.managed_source is None)
                         or prior.derivation is not None
                         or prior.passive_release is not None
                         or (
-                            prior.source is not None
-                            and rank(source, domain) <= rank(prior.source, domain)
+                            prior.managed_source is not None
+                            and rank(source, domain) <= rank(prior.managed_source, domain)
                         )
                     )
                 )

@@ -805,6 +805,13 @@ class LocgDiscovery:
                 by_number[number] = row if number not in by_number else None
         return {number: row for number, row in by_number.items() if row is not None}
 
+    def catalog_store_date(self, parent: SeriesHit, number: str, external_id: str) -> date | None:
+        current = self._catalogs.get(parent.id)
+        if not current or current.failure or current.expires <= self._clock():
+            return None
+        hit = current.exact_issue(external_id, number)
+        return hit.store_date if hit else None
+
     def has_link_catalog(self, parent: SeriesHit) -> bool:
         current = self._catalogs.get(parent.id)
         # An empty entry left by a denied first request is not catalog evidence.
@@ -891,6 +898,7 @@ class LocgDiscovery:
         binding: Hashable,
         *,
         revalidate: bool = False,
+        cache_only: bool = False,
         cursor: str | None = None,
         linked: Publication | None = None,
     ) -> CheckedIssue | CatalogProgress | None:
@@ -925,6 +933,8 @@ class LocgDiscovery:
                 if same:
                     await self.store.hit()
                     return CheckedIssue(same)
+            if cache_only:
+                return None
             if not hit and not cursor and not (catalog and catalog.failure):
                 if self.store:
                     hit = await self.store.locator(parent, number, external_id, linked)

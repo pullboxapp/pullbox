@@ -12,13 +12,13 @@
       </div>
     {% else %}
       {% include "partials/series_metadata_editor.html" %}
-      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable || !!catalogStep || continuingLinks || refreshing">Link provider</button>
+      <button type="button" class="btn-ghost btn-sm" x-ref="linkProvider" @click="openLink()" :disabled="loading || linksUnavailable || syncActive() || !!catalogStep || continuingLinks || refreshing">Link provider</button>
       <button
     data-testid="series-action-refresh"
     @refresh-series-catalog.window="$el.click()"
     @click="startSeriesRefresh()"
-    :disabled="refreshing || metadataSyncing || !!catalogStep || continuingLinks || linking"
-    :aria-disabled="refreshing || metadataSyncing || catalogStep || continuingLinks || linking ? 'true' : 'false'"
+    :disabled="refreshing || metadataSyncing || syncActive() || !!catalogStep || continuingLinks || linking"
+    :aria-disabled="refreshing || metadataSyncing || syncActive() || catalogStep || continuingLinks || linking ? 'true' : 'false'"
     :title="metadataSyncing ? 'Initial metadata sync is in progress' : ''"
     {% if metadata_syncing %}disabled aria-disabled="true" title="Initial metadata sync is in progress"{% endif %}
     type="button" class="btn-primary btn-sm"
@@ -39,6 +39,29 @@
   </button>
     {% endif %}
   {% endcall %}
+  <div x-cloak x-show="seriesRun || syncUnavailable" data-testid="series-sync-status" class="space-y-2 text-sm text-pb-text">
+    <div class="flex flex-wrap items-center gap-2">
+      <p aria-live="polite" x-text="syncUnavailable ? 'Could not check synchronization progress.' : syncLabel()"></p>
+      <button type="button" class="btn-ghost btn-sm" x-show="syncUnavailable" @click="readSync()">Retry status</button>
+      <template x-if="syncActive() && !syncUnavailable">
+        <div class="flex items-center gap-2">
+          <button type="button" class="btn-ghost btn-sm" :disabled="syncBusy" @click="readSync(seriesRun.paused ? 'resume' : 'pause')" x-text="seriesRun.paused ? 'Resume sync' : 'Pause sync'"></button>
+          <button type="button" class="btn-ghost btn-sm" :disabled="syncBusy" @click="readSync('cancel')">Cancel sync</button>
+        </div>
+      </template>
+    </div>
+    <p class="text-pb-warning" x-show="seriesRun?.review" x-text="seriesRun?.review ? 'Check issue links or provider availability (' + seriesRun.review + '): #' + seriesRun.examples.join(', #') + (seriesRun.review > seriesRun.examples.length ? ' and more.' : '.') : ''"></p>
+    <template x-if="seriesRun?.locg_access">
+      <p role="status" class="text-pb-warning">
+        <strong x-text="seriesRun.locg_access === 'challenge' ? 'Browser verification required.' : seriesRun.locg_access === 'denied' ? 'Access denied.' : 'Access could not be verified.'"></strong>
+        Some LOCG issue details were skipped. Check
+        <a class="underline" href="/settings?tab=metadata#locg-diagnostics">LOCG settings</a>
+        before refreshing again.
+      </p>
+    </template>
+    <p class="text-pb-text-sec" x-show="seriesRun?.locg_unreleased" x-text="locgDeferredLabel()"></p>
+    <template x-for="notice in seriesRun?.notices || []" :key="notice"><p class="text-pb-warning" x-text="notice"></p></template>
+  </div>
   {% include "partials/series_metadata_propagation.html" %}
   {% include "partials/series_sidecar.html" %}
   {% include "partials/metadata_links_read_error.html" %}
@@ -76,8 +99,7 @@
   </div>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
   {% call entity_link_dialog("series-link-title", "Link metadata provider", "Link this series") %}
-    <p class="text-sm text-pb-text-sec" x-show="source !== 'locg'">Link another provider to fill missing library fields. Existing values, protected blanks and files stay unchanged.</p>
-    <p class="text-sm text-pb-text-sec" x-show="source === 'locg'">Linking checks existing issues against the LOCG catalog. Only confirmed matches will be linked. A number alone is not enough. No metadata or files will change.</p>
+    <p class="text-sm text-pb-text-sec">Linking checks existing issues and adds verified missing issues without downloading comics. Metadata follows your provider priorities, field locks and file sync settings.</p>
     {% include "partials/series_link_picker_fields.html" %}
   {% endcall %}
 </section>

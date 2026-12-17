@@ -286,3 +286,31 @@ async def test_conflicting_provider_crosswalk_cannot_be_linked(
     assert "different" in response.text
     async with sec_db() as session:
         assert await session.scalar(select(func.count()).select_from(SeriesIdentityEvent)) == 0
+
+
+async def test_confirm_queues_one_interactive_sync_and_controls_are_scoped(
+    link_target, authenticated_client, sec_app, monkeypatch
+):
+    from unittest.mock import Mock
+
+    queue = Mock()
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+    client = authenticated_client
+    endpoint = f"/api/v1/series/{link_target}/metadata-sync"
+    proposal = (await preview(client, link_target)).json()
+    assert (await client.get(endpoint)).json() is None
+    for _ in range(2):
+        result = await client.post(
+            url(link_target) + "/confirm", json=confirmation(proposal), headers=csrf(client)
+        )
+        assert result.status_code == 200, result.text
+    queue.changed.set.assert_called_once()
+    status = (await client.get(endpoint)).json()
+    assert status["phase"] == "catalog"
+    assert "owner" not in status and "parents" not in status
+    request = {"run_id": status["run_id"], "action": "pause"}
+    assert (await client.post(endpoint, json=request)).status_code == 403
+    assert (
+        await client.post(endpoint, json=dict(request, run_id="0" * 32), headers=csrf(client))
+    ).status_code == 409
+    assert (await client.post(endpoint, json=request, headers=csrf(client))).json()["paused"]

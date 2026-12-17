@@ -70,7 +70,9 @@ async def write(client, series_id, data):
 def provider_refresh(monkeypatch):
     from pullbox.services import metadata_series_refresh
 
-    async def refresh(session, series_id, *, defer_unverified, link_metron_ids, locg):
+    async def refresh(
+        session, series_id, *, defer_unverified, link_metron_ids, locg, stepwise=False
+    ):
         assert locg is None
         assert defer_unverified and link_metron_ids
         series = await session.get(Series, series_id)
@@ -216,7 +218,9 @@ async def test_refresh_sidecar_boundaries(
         client, headers = unauthenticated_client, {"X-API-Key": sec_api_key}
     if scenario == "refresh-failed":
 
-        async def fail(session, series_id, *, defer_unverified, link_metron_ids, locg):
+        async def fail(
+            session, series_id, *, defer_unverified, link_metron_ids, locg, stepwise=False
+        ):
             assert locg is None
             assert defer_unverified and link_metron_ids
             (await session.get(Series, series_id)).title = "Not committed"

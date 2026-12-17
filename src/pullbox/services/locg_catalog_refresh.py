@@ -61,7 +61,11 @@ class Catalog:
 
 
 async def read_catalog(
-    reader: LocgDiscovery | None, state: SeriesRefreshState, *, stepwise: bool = False
+    reader: LocgDiscovery | None,
+    state: SeriesRefreshState,
+    *,
+    stepwise: bool = False,
+    cache_first: bool = False,
 ) -> tuple[Catalog | None, str | None]:
     parent_id = linked_series(reader, state)
     if not reader or not parent_id:
@@ -79,8 +83,11 @@ async def read_catalog(
     try:
         parent = SeriesHit(id=int(parent_id), title=state.series.values.title or "LOCG")
         async with asyncio.timeout(75):
-            held = reader.store is not None and (await reader.store.diagnostics()).hold is not None
-            selection = await reader.refresh_catalog(parent, stepwise=stepwise, revalidate=not held)
+            usage = await reader.store.diagnostics() if reader.store else None
+            held = bool(usage and usage.hold)
+            selection = await reader.refresh_catalog(
+                parent, stepwise=stepwise, revalidate=not held and not cache_first
+            )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return None, str(exc)
     except (OSError, RuntimeError, ValueError):
@@ -89,15 +96,19 @@ async def read_catalog(
     if any(offered.get(key) != number for key, number in linked.items()):
         return None, "LOCG: a verified issue is missing or renumbered. Review the issue links."
     notice = (
-        "LOCG access is paused. Used the cached LOCG catalog without a live check."
-        if held
+        f"{usage.message} Used the cached LOCG catalog without a live check."
+        if usage and held
         else None
     )
     return Catalog(selection, None), notice
 
 
 async def read_profile(
-    reader: LocgDiscovery, catalog: Catalog, snapshot: MetadataSnapshot
+    reader: LocgDiscovery,
+    catalog: Catalog,
+    snapshot: MetadataSnapshot,
+    *,
+    cache_first: bool = False,
 ) -> tuple[Catalog, str | None]:
     # A title search is not catalog evidence. Only request descriptive values
     # when there is a field that this lower-priority provider can supply.
@@ -107,7 +118,7 @@ async def read_profile(
     try:
         async with asyncio.timeout(MIN_INTERVAL + 20):
             hit = await reader.editor_series(
-                parent.title, str(parent.id), remote=True, revalidate=True
+                parent.title, str(parent.id), remote=True, revalidate=not cache_first
             )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return catalog, str(exc)

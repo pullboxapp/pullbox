@@ -9,7 +9,7 @@ from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKi
 from pullbox.schemas.metadata_identity_review import IdentityReviewRead
 from pullbox.schemas.metadata_snapshot import FieldOrigin
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SeriesPreviewQuery, SourceOutcome
-from pullbox.schemas.series_metadata_links import SeriesLinkIdentity, SeriesLinkSource
+from pullbox.schemas.series_metadata_links import LocgAccess, SeriesLinkIdentity, SeriesLinkSource
 
 
 class IssueLinkCurrent(BaseModel):
@@ -53,6 +53,7 @@ class IssueLinkPreview(BaseModel):
 
 
 class IssueRefreshRead(BaseModel):
+    locg_deferral: LocgAccess | Literal["unreleased"] | None = Field(default=None, exclude=True)
     file_sync: Literal["queued", "review", "current"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

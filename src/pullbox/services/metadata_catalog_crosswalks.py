@@ -17,6 +17,9 @@ async def hydrate_metron_catalog_crosswalks(
     registry: MetadataSourceRegistry,
     state: SeriesRefreshState,
     bundles: tuple[SourceSeriesBundle, ...],
+    *,
+    independently_matched: frozenset[str] = frozenset(),
+    defer_unverified: bool = False,
 ) -> tuple[SourceSeriesBundle, ...]:
     """Fetch proof, never infer a match from an overlapping issue designation.
 
@@ -38,6 +41,7 @@ async def hydrate_metron_catalog_crosswalks(
             row
             for row, (_, text) in zip(bundle.issues, _validate_bundle(bundle), strict=True)
             if text in numbers
+            and row.external_id not in independently_matched
             and not row.cross_identities
             and ExternalIdentityRef(
                 source.identity_namespace, MetadataEntityKind.ISSUE, row.external_id
@@ -45,6 +49,10 @@ async def hydrate_metron_catalog_crosswalks(
             not in known
         ]
         if len(pending) > _MAX_DETAIL_READS:
+            if defer_unverified:
+                # Let the interactive writer report unproven collisions individually.
+                result.append(bundle)
+                continue
             raise IssueCatalogConflictError(
                 "The linked Metron catalog needs more issue identity checks than one refresh "
                 "can safely perform. Review the issue matches; no library metadata was changed."

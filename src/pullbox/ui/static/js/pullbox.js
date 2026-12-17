@@ -20813,7 +20813,7 @@ function seriesDetailPage(config) {
             destination.searchParams.set("series-json", sidecars);
             var counts = self.parseSidecarCounts(response.headers.get("X-Pullbox-Series-Json-Counts"));
             if (counts) destination.searchParams.set("series-json-counts", JSON.stringify(counts));
-          } else if (!notices.length) self.dispatchToast("Metadata refreshed", "success");
+          } else if (!notices.length) self.dispatchToast(response.headers.get("X-Pullbox-Series-Sync") ? "Series checked. Synchronizing issues..." : "Metadata refreshed", "success");
           if (notices.length) {
             // Show this result after reloading the saved series, without putting messages in URLs.
             window.history.replaceState(Object.assign({}, window.history.state, {

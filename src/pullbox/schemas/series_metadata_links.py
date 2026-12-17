@@ -65,3 +65,28 @@ class MetadataLinkReceipt(IdentityReviewReceiptRead):
 
 class SeriesLinkReceipt(MetadataLinkReceipt):
     issue_links: IssueLinkSummary | None = None
+
+
+type LocgAccess = Literal["challenge", "denied", "unverified"]
+
+
+class SeriesSyncStatus(BaseModel):
+    run_id: str
+    phase: Literal["catalog", "issues", "files", "finished", "cancelled", "failed"]
+    paused: bool = False
+    waiting: bool = False
+    done: int = 0
+    total: int = 0
+    review: int = 0
+    examples: list[str] = Field(default_factory=list)
+    locg_access: LocgAccess | None = None
+    locg_unreleased: int = 0
+    locg_examples: list[str] = Field(default_factory=list)
+    notices: list[str] = Field(default_factory=list)
+    files_queued: bool = False
+    covers_queued: int = 0
+
+
+class SeriesSyncAction(BaseModel):
+    run_id: str = Field(pattern="^[0-9a-f]{32}$")
+    action: Literal["pause", "resume", "cancel"]

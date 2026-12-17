@@ -22,6 +22,8 @@ from pullbox.schemas.series_metadata_links import (
     SeriesLinkPreview,
     SeriesLinkReceipt,
     SeriesLinksRead,
+    SeriesSyncAction,
+    SeriesSyncStatus,
 )
 from pullbox.schemas.series_metadata_propagation import (
     PropagationApproval,
@@ -35,7 +37,9 @@ from pullbox.schemas.series_sidecar import (
     SeriesSidecarWriteRead,
 )
 from pullbox.services import series_metadata_propagation as propagation
+from pullbox.services import series_provider_sync as sync
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
+from pullbox.services.metadata_sync import before_sync
 from pullbox.services.series_editor_sources import compare_series_sources
 from pullbox.services.series_metadata_editor import (
     PLAN,
@@ -349,13 +353,17 @@ async def preview(
 
 @router.post("/{series_id}/metadata-links/confirm", response_model=SeriesLinkReceipt)
 async def confirm(
+    request: Request,
     series_id: LocalId,
     body: SeriesLinkConfirm,
     session: DbSession,
     user: InteractiveOperatorUser,
     settings: Settings,
 ) -> SeriesLinkReceipt:
+    queue = getattr(request.app.state, "series_sync", None)
+    username = user.username
     try:
+        before = await before_sync(session, series_id, include_sidecars=True) if queue else None
         receipt = await confirm_series_and_issues(
             session,
             series_id,
@@ -363,8 +371,36 @@ async def confirm(
             user_id=user.id,
             gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
         )
+        if queue and not receipt.replayed:
+            await sync.enqueue(session, series_id, username, linked=True, before=before)
         # The intervention dialog rechecks this link in a separate request immediately.
         await session.commit()
+        if queue and not receipt.replayed:
+            queue.changed.set()
         return receipt
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/{series_id}/metadata-sync")
+async def sync_status(
+    series_id: LocalId, session: DbSession, _user: InteractiveOperatorUser
+) -> SeriesSyncStatus | None:
+    return await sync.status(session, series_id)
+
+
+@router.post("/{series_id}/metadata-sync")
+async def sync_action(
+    request: Request,
+    series_id: LocalId,
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    body: SeriesSyncAction,
+) -> SeriesSyncStatus:
+    try:
+        result = await sync.control(session, series_id, body.run_id, body.action)
+        await session.commit()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    request.app.state.series_sync.changed.set()
+    return result

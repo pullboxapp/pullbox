@@ -15,6 +15,7 @@ from pullbox.providers.metadata.locg import (
     LocgPausedError,
     SeriesHit,
 )
+from pullbox.services import series_provider_sync as sync
 from pullbox.services.locg_issue_linking import check_series_issues
 from pullbox.services.locg_links import (
     LinkChoice,
@@ -25,6 +26,7 @@ from pullbox.services.locg_links import (
     linked_parent,
     series_result,
 )
+from pullbox.services.metadata_sync import before_sync
 
 router = APIRouter(tags=["metadata"])
 LocalId = Annotated[int, Path(gt=0, lt=2**63)]
@@ -225,6 +227,7 @@ async def confirm(
     user: InteractiveOperatorUser,
 ) -> dict[str, object]:
     reader = discovery(request)
+    username = user.username
     try:
         parent = await body.choice(kind, local_id, user.id).confirm(
             session, reader, body.fingerprint
@@ -243,7 +246,23 @@ async def confirm(
                 stepwise=request.headers.get("X-Pullbox-Catalog-Steps") == "1",
             )
         )
+        await _sync_link(request, session, local_id, username, result)
     return result
+
+
+async def _sync_link(
+    request: Request, db: DbSession, sid: int, username: str, result: dict[str, object]
+) -> None:
+    queue = getattr(request.app.state, "series_sync", None)
+    if not queue or "catalog_progress" in result:
+        return
+    try:
+        before = await before_sync(db, sid, include_sidecars=True)
+        await sync.enqueue(db, sid, username, linked=True, before=before)
+        await db.commit()
+        queue.changed.set()
+    except sync.SyncBusyError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/series/{local_id}/metadata-links/locg/continue")
@@ -258,6 +277,7 @@ async def continue_issue_links(
     from pullbox.models import Series
 
     reader = discovery(request)
+    username = _user.username
     series = await session.get(Series, local_id)
     if series is None or int(body.parent_id) >= 2**63:
         raise HTTPException(409, "Check the linked LOCG series before continuing.")
@@ -270,4 +290,5 @@ async def continue_issue_links(
         raise HTTPException(429, str(exc)) from exc
     except CatalogPreviewError as exc:
         raise HTTPException(409, str(exc)) from exc
+    await _sync_link(request, session, local_id, username, result)
     return {"source": "locg", "external_id": body.parent_id, **result}

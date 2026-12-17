@@ -139,8 +139,18 @@ class LocgEditor:
         ):
             last = cached
         store = self.reader.store
-        if store and not last and not self.stale:
-            last = await store.detail(self.parent.id, self.number, self.external_id, self.binding)
+        if store and not self.stale:
+            # Series synchronization can refresh details independently of this editor.
+            # A catalog preview must not supersede a saved linked observation.
+            saved = await store.detail(
+                self.parent.id,
+                self.number,
+                self.external_id,
+                self.binding,
+                bound_only=last is not None,
+            )
+            if saved and (not last or saved[0] > last[0]):
+                last = saved
         release = await self._release(state)
         now = store.now() if store else datetime.now(UTC)
         if store and not cursor and (not last or (release and now - last[0] >= DETAIL_TTL)):

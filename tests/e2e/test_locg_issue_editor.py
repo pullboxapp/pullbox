@@ -371,13 +371,18 @@ def test_cached_release_and_explicit_full_detail(authed_page, seeded_server, mon
 
 
 @pytest.mark.e2e
-def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch):
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch, confirmed):
     from pullbox.core import metadata_proxy
 
+    class IsolatedStore(LocgStore):
+        # The seeded browser server is shared across the two denial cases.
+        kind = f"test-locg-hold-{confirmed}"
+
     async def denied():
-        store = LocgStore(get_session_factory())
+        store = IsolatedStore(get_session_factory())
         started = await store.reserve("Issue details")
-        await store.finish(started, 403, hold=True, challenge_confirmed=True)
+        await store.finish(started, 403, hold=True, challenge_confirmed=confirmed)
         return store
 
     store = seeded_server.run_on_server(denied())
@@ -390,7 +395,13 @@ def test_locg_settings_after_denial(authed_page, seeded_server, monkeypatch):
     expect(card).to_contain_text("1 of 60")
     expect(card).to_contain_text("24 hours")
     expect(card).to_contain_text("HTTP 403")
-    expect(card).to_contain_text("Cloudflare confirmed a browser challenge")
+    if confirmed:
+        expect(card).to_contain_text("Cloudflare confirmed a browser challenge")
+        expect(card).to_contain_text("Browser verification required")
+    else:
+        expect(card).to_contain_text("Access denied")
+        expect(card).to_contain_text("No challenge was confirmed")
+        expect(card).not_to_contain_text("Browser verification required")
     expect(card).to_contain_text("Live lookups off")
     expect(card.get_by_role("button", name="Resume LOCG")).to_have_count(0)
     monkeypatch.setattr(

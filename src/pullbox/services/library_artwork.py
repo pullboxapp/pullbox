@@ -249,8 +249,10 @@ class CoverQueue:
             work.fetched_at = now
         self._wake.set()
 
-    async def queue_added(self, sid: int) -> None:
-        await self.enqueue(await self.preview(sid))
+    async def queue_added(self, sid: int) -> int:
+        plan = await self.preview(sid)
+        await self.enqueue(plan)
+        return len(plan.repairs)
 
     async def queue_series_cover(self, sid: int) -> bool:
         """A routine series refresh/backfill must not schedule an entire catalog."""

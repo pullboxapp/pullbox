@@ -61,7 +61,7 @@
     <div class="rounded-lg border border-pb-border p-3"><p class="text-xs text-pb-text-sec" x-text="candidate && label(candidate.candidate.identity_namespace) + ' ' + candidate.candidate.external_id"></p><p class="text-sm font-semibold text-pb-text" x-text="candidate && candidate.candidate.title"></p><p class="text-sm text-pb-text-sec" x-text="candidate && describe(candidate.candidate)"></p></div>
   </div>
   {% include "partials/metadata_additional_links.html" %}
-  <p class="text-sm text-pb-text-sec" x-show="source !== 'locg'">Check the title, publisher and years. Linking does not combine their issue lists. Pullbox will check existing issues and link only verified matches. A matching number alone is not enough. Missing fields can be filled for the series and those matches without changing files.</p>
+  <p class="text-sm text-pb-text-sec">Check the title, publisher and years. Pullbox links only confirmed matches. A matching number alone is not enough. Missing covers and issue details are checked in the background.</p>
   <p class="text-sm text-pb-warning" x-show="conflict()" x-text="conflict()"></p>
   <button type="button" class="btn-ghost btn-sm" @click="candidate = null; error = ''" :disabled="busy">Back to matches</button>
 </div>

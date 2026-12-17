@@ -378,7 +378,13 @@ class LocgStore(LocgLedger):
         )
 
     async def detail(
-        self, parent: int, number: str, external_id: str, binding: Hashable | None = None
+        self,
+        parent: int,
+        number: str,
+        external_id: str,
+        binding: Hashable | None = None,
+        *,
+        bound_only: bool = False,
     ) -> tuple[datetime, IssueDetails] | None:
         try:
             async with self.factory() as db:
@@ -394,18 +400,27 @@ class LocgStore(LocgLedger):
                 )
                 if row:
                     policy.touch(db, row, self.now())
-                    return _validated_detail(row, parent, number, external_id, binding)
+                    return _validated_detail(
+                        row, parent, number, external_id, binding, bound_only=bound_only
+                    )
         except SQLAlchemyError:
             logger.warning("locg_cached_detail_unavailable")
         return None
 
 
 def _validated_detail(
-    row: Entry, parent: int, number: str, external_id: str, binding: Hashable | None
+    row: Entry,
+    parent: int,
+    number: str,
+    external_id: str,
+    binding: Hashable | None,
+    *,
+    bound_only: bool = False,
 ) -> tuple[datetime, IssueDetails] | None:
     try:
         if (
             row.payload["parent"] == parent
+            and (not bound_only or row.payload["binding"] is not None)
             and row.payload["binding"] in (None, hashlib.sha256(repr(binding).encode()).hexdigest())
             and _matches(Publication.model_validate(row.payload["row"]), number, external_id)
         ):

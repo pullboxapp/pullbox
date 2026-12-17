@@ -98,9 +98,12 @@ def test_locg_only_route_and_metadata_status(authed_page, seeded_server, monkeyp
         expect(proxy.get_by_role("status")).to_contain_text("saved")
         settings.goto("metadata")
         expect(diagnostics).to_contain_text("Enabled via metadata proxy")
-        store.diagnostics.return_value = Budget(attempts=[datetime.now(UTC)] * 60)
+        store.diagnostics.return_value = Budget(
+            attempts=[datetime.now(UTC)] * 60, total=60, cache_hits=9
+        )
         page.reload()
         expect(diagnostics).to_contain_text("60 of 60 requests")
+        expect(diagnostics).to_contain_text("60 requests and 9 cache hits")
         expect(diagnostics).to_contain_text("Waiting for the next request window")
         expect(diagnostics.get_by_role("button", name="Resume LOCG")).to_have_count(0)
         diagnostics.get_by_role("link", name="Configure proxy").click()

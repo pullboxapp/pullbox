@@ -9,15 +9,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.exceptions import NotFoundError
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
-from pullbox.providers.metadata.locg import LocgDiscovery
+from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery
 from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
 from pullbox.services import locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
+from pullbox.services.locg_budget import access_kind
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -40,6 +42,11 @@ from pullbox.services.series_metadata_links import SOURCE_LABELS
 logger = structlog.get_logger(__name__)
 
 
+class ProviderWaitError(Exception):
+    def __init__(self, seconds: int) -> None:
+        self.seconds = seconds
+
+
 async def refresh_issue_from_sources(
     session: AsyncSession,
     issue_id: int,
@@ -47,6 +54,8 @@ async def refresh_issue_from_sources(
     gcd_api_enabled: bool,
     registry: MetadataSourceRegistry | None = None,
     locg: LocgDiscovery | None = None,
+    cache_first: bool = False,
+    series_sync: bool = False,
 ) -> IssueRefreshRead:
     """Read/fetch/revalidate/apply in a caller-owned transaction, never an archive writer."""
     if session.new or session.dirty or session.deleted:
@@ -70,6 +79,11 @@ async def refresh_issue_from_sources(
             total_timeout=60,
         )
     experimental = await locg_refresh.prepare_issue(session, locg, before)
+    catalog_date = (
+        await locg_refresh.catalog_date(session, experimental)
+        if series_sync and experimental
+        else None
+    )
     await session.rollback()
     try:
         async with asyncio.timeout(65) as budget:
@@ -78,7 +92,8 @@ async def refresh_issue_from_sources(
                 MetadataEntityKind.ISSUE,
                 member.identities,
                 now=datetime.now(UTC),
-                requested_fields=ISSUE_FIELDS | {"content_rating"},
+                requested_fields=ISSUE_FIELDS | {"content_rating", *APPEARANCE_GROUP},
+                cache_first=cache_first,
                 current=member.values,
                 previous=member.baseline,
                 overrides=member.overrides,
@@ -122,6 +137,10 @@ async def refresh_issue_from_sources(
             SourceStatus.FEATURE_DISABLED,
         }
     ]
+    if series_sync:
+        for failure in failures:
+            if failure.status is SourceStatus.RATE_LIMITED:
+                raise ProviderWaitError(failure.retry_after_seconds or 60)
     notices = []
     for outcome in failures:
         action = source_access_detail(outcome) or (
@@ -143,23 +162,39 @@ async def refresh_issue_from_sources(
             "The provider changed this issue's exact number. Review the match before retrying; "
             "no metadata was changed."
         )
+    result = IssueRefreshRead(issue_id=issue_id, outcomes=failures, notices=notices)
     detail = None
     locg_not_needed = experimental is not None and not locg_refresh.can_supply_detail(
-        fetched.snapshot
+        fetched.snapshot, relationships=series_sync
     )
     if experimental and not locg_not_needed:
+        store_date = catalog_date or fetched.snapshot.values.store_date
+        future = series_sync and store_date is not None and store_date > datetime.now(UTC).date()
         try:
             async with asyncio.timeout_at(budget.when()):
-                detail, notice = await locg_refresh.issue_details(experimental)
+                detail, notice = await locg_refresh.issue_details(
+                    experimental,
+                    cache_first=cache_first,
+                    defer_waits=series_sync,
+                    cache_only=future,
+                )
+                if future and not detail and not notice:
+                    result.locg_deferral = "unreleased"
+        except LocgDeniedError as exc:
+            result.locg_deferral = access_kind(exc.status, exc.challenge_confirmed)
+            notice = None
         except TimeoutError:
             notice = "LOCG issue check timed out. Try again later."
         if notice:
-            notices.append(notice)
+            result.notices.append(notice)
+    if result.locg_deferral and not fetched.candidates:
+        # No provider data to write. Preserve other source failures for review.
+        return result
     available = locg_not_needed or any(
         item.status in {SourceStatus.OK, SourceStatus.NOT_QUERIED} for item in fetched.outcomes
     )
     if not fetched.candidates and detail is None and (failures or not available):
-        guidance = " ".join(notices) or "Check Metadata settings or try again later."
+        guidance = " ".join(result.notices) or "Check Metadata settings or try again later."
         raise ValueError(
             f"No linked provider could refresh this issue. No metadata was changed. {guidance}"
         )
@@ -240,4 +275,4 @@ async def refresh_issue_from_sources(
         series_id=series_id,
         partial=bool(failures),
     )
-    return IssueRefreshRead(issue_id=issue_id, outcomes=failures, notices=notices)
+    return result

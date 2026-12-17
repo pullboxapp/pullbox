@@ -781,7 +781,9 @@ async def test_refresh_synchronizes_changed_series_fields(
                 SystemConfig(key="metadata_sync_comics", value="true", value_type="bool")
             )
 
-        async def refresh(session, series_id, *, defer_unverified, link_metron_ids, locg):
+        async def refresh(
+            session, series_id, *, defer_unverified, link_metron_ids, locg, stepwise=False
+        ):
             assert locg is None
             assert defer_unverified and link_metron_ids
             series = await session.get(Series, series_id)

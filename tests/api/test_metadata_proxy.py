@@ -299,6 +299,7 @@ async def test_issue_cover_does_not_send_the_browser_to_proxied_provider(client)
             id=1,
             cover_url=METRON_IMAGE,
             issue_number=1,
+            page_count=None,
             series=SimpleNamespace(title="Example"),
             status=SimpleNamespace(value="wanted"),
         ),

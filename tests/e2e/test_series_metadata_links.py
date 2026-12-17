@@ -242,8 +242,10 @@ def test_provider_review_search_pagination_and_confirmation(
     dialog.get_by_role("button", name="Review Provider series 11", exact=True).click()
     expect(dialog.get_by_role("heading", name="Confirm this is the same series")).to_be_focused()
     expect(dialog.get_by_role("alert")).to_be_hidden()
-    expect(dialog).to_contain_text("Linking does not combine their issue lists.")
-    expect(dialog).to_contain_text("Pullbox will check existing issues")
+    expect(dialog).to_contain_text("Pullbox links only confirmed matches.")
+    expect(dialog).to_contain_text(
+        "Missing covers and issue details are checked in the background."
+    )
     expect(dialog).to_contain_text("ComicVine series 500")
     assert_no_axe_violations(
         page,
@@ -280,3 +282,61 @@ def test_provider_review_search_pagination_and_confirmation(
     dialog.press("Escape")
     expect(button).to_be_focused()
     assert not errors
+
+
+def test_series_sync_can_pause_resume_and_cancel(authed_page, seeded_server):
+    page = authed_page
+    status = {"run_id": "1" * 32, "phase": "issues", "total": 28, "done": 2, "notices": []}
+    actions = []
+
+    def sync(route):
+        if route.request.method == "POST":
+            body = route.request.post_data_json
+            assert body["run_id"] == status["run_id"]
+            action = body["action"]
+            actions.append(action)
+            status["paused"] = action == "pause"
+            if action == "cancel":
+                status["phase"] = "cancelled"
+        route.fulfill(json=status)
+
+    page.route("**/api/v1/series/1/metadata-sync", sync)
+    SeriesDetailPage(page, seeded_server).goto(1)
+    card = page.get_by_test_id("series-metadata-links")
+    expect(card).to_contain_text("2 of 28 issues checked")
+    refresh = card.get_by_test_id("series-action-refresh")
+    expect(refresh).to_be_disabled()
+    card.get_by_role("button", name="Pause sync").click()
+    expect(card).to_contain_text("Synchronization paused.")
+    card.get_by_role("button", name="Resume sync").click()
+    expect(card.get_by_role("button", name="Pause sync")).to_be_enabled()
+    card.get_by_role("button", name="Cancel sync").click()
+    expect(card).to_contain_text("Completed changes were kept.")
+    expect(refresh).to_be_enabled()
+    assert actions == ["pause", "resume", "cancel"]
+
+
+@pytest.mark.parametrize(
+    ("reason", "label"),
+    [("challenge", "Browser verification required"), ("denied", "Access denied")],
+)
+def test_series_sync_locg_deferrals(authed_page, seeded_server, reason, label):
+    page = authed_page
+    status = {
+        "phase": "finished",
+        "total": 28,
+        "done": 28,
+        "notices": [],
+        "locg_access": reason,
+        "locg_unreleased": 2,
+        "locg_examples": ["28", "27"],
+    }
+    page.route("**/api/v1/series/1/metadata-sync", lambda route: route.fulfill(json=status))
+    SeriesDetailPage(page, seeded_server).goto(1)
+    card = page.get_by_test_id("series-sync-status")
+    expect(card).to_contain_text(label)
+    expect(card).to_contain_text("Unreleased issues (2): #28, #27")
+    expect(card).not_to_contain_text("Check issue links")
+    settings = card.get_by_role("link", name="LOCG settings")
+    expect(settings).to_be_visible()
+    expect(settings).to_have_attribute("href", "/settings?tab=metadata#locg-diagnostics")

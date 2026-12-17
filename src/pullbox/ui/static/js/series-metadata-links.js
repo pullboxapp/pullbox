@@ -48,6 +48,55 @@ function seriesMetadataLinks(seriesId) {
   return {
     ...metadataEntityLinks("series", seriesId),
     continuingLinks: false,
+    seriesRun: null, syncBusy: false, syncUnavailable: false, syncRead: 0, syncTimer: null,
+    syncActive() {
+      return !!this.seriesRun && !["finished", "failed", "cancelled"].includes(this.seriesRun.phase);
+    },
+    syncLabel() {
+      const run = this.seriesRun;
+      if (!run) return "";
+      const count = run.done + " of " + run.total + " issues checked";
+      if (run.paused) return "Synchronization paused. " + count + ".";
+      if (run.waiting) return "Waiting for the provider. " + count + ". Pullbox will resume automatically.";
+      if (run.phase === "catalog") return "Checking linked catalogs and matching issues...";
+      if (run.phase === "issues") return "Updating metadata: " + count + ".";
+      if (run.phase === "files") return "Checking covers and file synchronization settings...";
+      if (run.phase === "failed") return "Synchronization stopped. " + count + ".";
+      if (run.phase === "cancelled") return "Synchronization cancelled. Completed changes were kept.";
+      return "Metadata check complete. " + count + "." +
+        (run.covers_queued ? " Covers queued for repair: " + run.covers_queued + "." : "") +
+        (run.files_queued ? " Comic file checks queued." : "");
+    },
+    locgDeferredLabel() {
+      const run = this.seriesRun;
+      if (!run?.locg_unreleased) return "";
+      const examples = run.locg_examples || [];
+      const list = examples.length ? ": #" + examples.join(", #") : "";
+      const more = examples.length && run.locg_unreleased > examples.length ? " and more" : "";
+      return "Unreleased issues (" + run.locg_unreleased + ")" + list + more +
+        ". LOCG details deferred. Refresh metadata on or after each Store date.";
+    },
+    async readSync(action = null) {
+      if (this.disposed || this.syncBusy) return;
+      clearTimeout(this.syncTimer);
+      const read = ++this.syncRead;
+      if (action) this.syncBusy = true;
+      try {
+        const state = await this.request("/api/v1/series/" + seriesId + "/metadata-sync",
+          action ? {action, run_id: this.seriesRun.run_id} : undefined);
+        if (this.disposed || read !== this.syncRead) return;
+        const active = this.syncActive();
+        this.seriesRun = state;
+        this.syncUnavailable = false;
+        if (this.syncActive() && !state.paused) {
+          this.syncTimer = setTimeout(() => this.readSync(), state.waiting ? 10000 : 3000);
+        } else if (active && state?.phase === "finished") {
+          window.dispatchEvent(new CustomEvent("series-link-enriched", {detail: seriesId}));
+        }
+      } catch {
+        if (!this.disposed && read === this.syncRead) this.syncUnavailable = true;
+      } finally { if (action) this.syncBusy = false; }
+    },
     saveCatalogStep(value) {
       // Store only the UI's intent. Offsets and ownership come from the server.
       try {
@@ -84,6 +133,7 @@ function seriesMetadataLinks(seriesId) {
           this.locgReviewStart = 0;
           this.locgReviewOpen = false;
           this.message = this.linkOutcome(result);
+          void this.readSync();
         }
       } catch (error) {
         if (!this.disposed) {
@@ -235,7 +285,7 @@ function metadataEntityLinks(kind, localId) {
       this.source = review[1];
       this.openLink();
     },
-    destroy: function () { this.disposed = true; this.generation += 1; this.endCatalogWait(); },
+    destroy: function () { clearTimeout(this.syncTimer); this.disposed = true; this.generation += 1; this.endCatalogWait(); },
     request: async function (url, body) {
       var response = await fetch(url, body === undefined ? { cache: "no-store" } : {
         method: "POST", headers: {
@@ -260,6 +310,7 @@ function metadataEntityLinks(kind, localId) {
         this.identities = data.identities;
         this.sources = data.sources;
         this.origins = data.origins || [];
+        if (this.readSync) void this.readSync();
         this.canRefresh = !!data.can_refresh;
         this.syncing = !!data.syncing;
         this.source = this.sources.length ? this.sources[0].source : "";
@@ -537,6 +588,11 @@ function metadataEntityLinks(kind, localId) {
           const more = issues.unmatched > issues.examples.length ? " and " + (issues.unmatched - issues.examples.length) + " more" : "";
           message.push("Not linked: " + examples + more + ". Open each issue and choose Link provider to review it.");
         }
+      }
+      if (!issueMode) {
+        if (result.filled_fields) message.push("Filled " + result.filled_fields + " missing library " + (result.filled_fields === 1 ? "field." : "fields."));
+        if (!issues || issues.unavailable) message.push("Use Refresh metadata to retry incomplete checks.");
+        return message.join(" ");
       }
       if (result.fill_skipped) {
         message.push("Pullbox could not verify the metadata. No fields or files changed. Use Refresh metadata to check again.");

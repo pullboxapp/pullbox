@@ -76,6 +76,14 @@ from pullbox.services.metron_crosslinks import (
     with_verified_links,
 )
 from pullbox.services.provider_artwork import ProviderArtworkClient, pending_provider_cover
+from pullbox.services.series_issue_linking import (
+    LibraryMember,
+    SeriesIssueCheck,
+    corroborated_ids,
+    corroborating_members,
+    library_members,
+    link_existing_issues,
+)
 from pullbox.services.series_metadata_links import SOURCE_LABELS
 
 logger = structlog.get_logger(__name__)
@@ -251,6 +259,7 @@ async def refresh_series_catalog_from_sources(
     link_metron_ids: bool = False,
     locg: LocgDiscovery | None = None,
     stepwise: bool = False,
+    cache_first: bool = False,
 ) -> SeriesCatalogRefresh:
     """Release only a clean read transaction; leave the atomic write to the caller.
 
@@ -276,7 +285,7 @@ async def refresh_series_catalog_from_sources(
                 runtime,
                 gcd_api_enabled=enabled,
                 read_cache=source_read_cache(session),
-                revalidate_reads=True,
+                revalidate_reads=not cache_first,
                 total_timeout=60,
             )
         else:
@@ -285,7 +294,7 @@ async def refresh_series_catalog_from_sources(
                 factories=registry.factories,
                 gcd_api_enabled=registry.gcd_api_enabled,
                 read_cache=registry.read_cache,
-                revalidate_reads=True,
+                revalidate_reads=not cache_first,
                 per_source_timeout=registry.per_source_timeout,
                 total_timeout=registry.total_timeout,
                 concurrency=registry.concurrency,
@@ -294,10 +303,19 @@ async def refresh_series_catalog_from_sources(
         # Return a catalog checkpoint before contacting other providers. Each
         # continuation re-reads the library and only the final step can write.
         prepared = (
-            await locg_catalog_refresh.read_catalog(locg, before, stepwise=True)
+            await locg_catalog_refresh.read_catalog(
+                locg, before, stepwise=True, cache_first=cache_first
+            )
             if stepwise and locg
             else None
         )
+        # The final page may have just replaced yesterday's cached publication dates.
+        members = []
+        if defer_unverified:
+            members = await corroborating_members(
+                session, series_id, await library_members(session, series_id)
+            )
+            await session.rollback()
         now = datetime.now(UTC)
         async with asyncio.timeout(120) as budget:
             fetched = await fetch_metadata_snapshot(
@@ -306,6 +324,7 @@ async def refresh_series_catalog_from_sources(
                 before.series.identities,
                 now=now,
                 requested_fields=SERIES_FIELDS,
+                cache_first=cache_first,
                 current=before.series.values,
                 previous=before.series.baseline,
                 overrides=before.series.overrides,
@@ -321,10 +340,22 @@ async def refresh_series_catalog_from_sources(
                 for item in fetched.outcomes
                 if item.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}
             }
-            bundles, unavailable = await _catalogs(registry, before, profiles, failed)
+            bundles, unavailable = await _catalogs(registry, before, profiles, failed, members)
             if unavailable and not locg_catalog_refresh.linked_series(locg, before):
                 raise unavailable
-            bundles = await hydrate_metron_catalog_crosswalks(registry, before, bundles)
+            independent = frozenset(
+                identifier
+                for bundle in bundles
+                if bundle.series.source is MetadataSource.METRON_API
+                for identifier in corroborated_ids(members, bundle)
+            )
+            bundles = await hydrate_metron_catalog_crosswalks(
+                registry,
+                before,
+                bundles,
+                independently_matched=independent,
+                defer_unverified=defer_unverified,
+            )
             profiles.update((item.series.source, item.series) for item in bundles)
             profile = profiles.get(MetadataSource.METRON_API)
             if (
@@ -353,10 +384,12 @@ async def refresh_series_catalog_from_sources(
         try:
             async with asyncio.timeout_at(budget.when()):
                 if prepared is None:
-                    supplemental, notice = await locg_catalog_refresh.read_catalog(locg, before)
+                    supplemental, notice = await locg_catalog_refresh.read_catalog(
+                        locg, before, cache_first=cache_first
+                    )
                 if supplemental and locg and not notice:
                     supplemental, notice = await locg_catalog_refresh.read_profile(
-                        locg, supplemental, snapshot
+                        locg, supplemental, snapshot, cache_first=cache_first
                     )
         except TimeoutError:
             notice = "LOCG metadata check timed out. Try again later."
@@ -415,6 +448,35 @@ async def refresh_series_catalog_from_sources(
                     )
                     snapshot = with_verified_links(snapshot, additions)
                     current = await read_series_refresh_state(session, series_id)
+            if members:
+                original = await library_members(session, series_id)
+                if await corroborating_members(session, series_id, original) != members:
+                    raise SeriesRefreshError("Issue matching evidence changed. Retry the refresh.")
+                for bundle in bundles:
+                    if not corroborated_ids(members, bundle):
+                        continue
+                    summary, _ = await link_existing_issues(
+                        session, series_id, SeriesIssueCheck(original, bundle)
+                    )
+                    if summary.linked:
+                        # A verified Comic Vine link also updates Issue.comicvine_id.
+                        # The next provider must see our own writes under these locks.
+                        original = await library_members(session, series_id)
+                        current = await read_series_refresh_state(session, series_id)
+                    # An unanchored catalog must not add new issues if its apparent
+                    # matches failed the writer's identity or ownership checks.
+                    if (
+                        not bundle.series.cross_identities
+                        and any(m.identities for m in current.issues)
+                        and not any(
+                            ref.namespace is bundle.series.identity_namespace
+                            for m in current.issues
+                            for ref in m.identities
+                        )
+                    ):
+                        raise SeriesRefreshError(
+                            "Review the provider issue matches before refreshing this series."
+                        )
             deferred: list[ProviderIssueRead] = []
             result = await _apply(
                 session,
@@ -512,6 +574,7 @@ async def _catalogs(
     state: SeriesRefreshState,
     profiles: dict[MetadataSource, ProviderSeriesRead],
     failed: dict[MetadataSource, SourceOutcome],
+    members: list[LibraryMember],
 ) -> tuple[tuple[SourceSeriesBundle, ...], SeriesRefreshError | None]:
     known = {item.namespace: item.external_id for item in state.series.identities}
     inconsistent_counts = False
@@ -547,6 +610,7 @@ async def _catalogs(
             continue
         try:
             profile = profiles.get(source)
+            needs_anchor = False
             if catalog_namespaces and source.identity_namespace not in catalog_namespaces:
                 # Descriptive fields may already be complete. Catalog eligibility
                 # still needs the linked source's independently verified parent.
@@ -564,7 +628,9 @@ async def _catalogs(
                 ):
                     if not profile.cross_identities and uncorroborated is None:
                         uncorroborated = source
-                    continue
+                    if not members or profile.cross_identities:
+                        continue
+                    needs_anchor = True
             bundle = await fetch_source_series_bundle(
                 registry,
                 source,
@@ -574,6 +640,8 @@ async def _catalogs(
             )
             bundle = apply_catalog_exclusions(bundle, state.catalog_exclusions)
             _validate_bundle(bundle)
+            if needs_anchor and not corroborated_ids(members, bundle):
+                continue
             bundles.append(bundle)
             loaded_namespaces.add(source.identity_namespace)
         except SeriesCatalogCountError:

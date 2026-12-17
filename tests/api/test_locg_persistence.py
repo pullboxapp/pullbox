@@ -702,6 +702,24 @@ async def test_catalog_reuse_does_not_extend_the_original_window(linked, sec_db)
 DIRECT = "https://leagueofcomicgeeks.com/comic/1511525/absolute-batman-18"
 
 
+@pytest.mark.parametrize("binding", [None, "different-link"])
+async def test_unbound_or_unrelated_cache_cannot_displace_linked_observation(
+    linked, sec_db, sec_app, authenticated_client, binding
+):
+    reader, editor = linked
+    store = storage(sec_db)
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=store)
+    assert (await compare(authenticated_client, editor))["values"]["page_count"] == "28"
+    parent, hit = reader.issue_details.await_args.args
+    newer = reader.issue_details.return_value.model_copy(update={"page_count": 32})
+    await store.save_detail(parent, hit, newer, store.now(), binding)
+    assert (await store.detail(parent, "18", str(hit.id), binding))[1] == newer
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=store)
+    opened = await authenticated_client.get(editor + "/sources")
+    assert opened.json()["sources"][0]["values"]["page_count"] == "28"
+    reader.issue_details.assert_awaited_once()
+
+
 async def test_verified_address_outlives_all_disposable_caches(
     linked, sec_db, sec_app, authenticated_client
 ):
@@ -756,3 +774,52 @@ async def test_unverified_page_does_not_store_an_address(linked, authenticated_c
     assert not (await compare(authenticated_client, editor))["values"]
     async with sec_db() as db:
         assert await db.scalar(select(IssueExternalIdentity.resource_url)) is None
+
+
+async def test_linked_issue_denial_can_resume_in_settings_without_another_request(
+    linked, authenticated_client, sec_db, sec_app, transport
+):
+    async with sec_db.begin() as db:
+        (await db.scalars(select(IssueExternalIdentity))).one().resource_url = DIRECT
+    store = storage(sec_db)
+    reader = LocgPreviewReader(store=store)
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=store)
+    await store.finish(
+        await store.reserve("Issue details"), 403, hold=True, challenge_confirmed=True
+    )
+    usage = await store.diagnostics()
+    assert usage.hold
+    with pytest.raises(LocgDeniedError):
+        await store.reserve("Issue details")
+    response = await authenticated_client.post(
+        "/api/v1/metadata/locg/resume",
+        json={"confirmed": True, "hold": usage.hold},
+        headers=csrf(authenticated_client),
+    )
+    assert response.status_code == 200, response.text
+    resumed = await store.diagnostics()
+    assert not resumed.hold
+    assert resumed.attempts == usage.attempts and resumed.next_send == usage.next_send
+    transport[1].assert_not_awaited()
+
+
+def test_prior_request_ledger_keeps_limits_and_pause():
+    from pullbox.services.locg_budget import Budget
+
+    now = datetime.now(UTC)
+    usage = Budget.model_validate(
+        {
+            "hold": "a" * 32,
+            "last_status": 403,
+            "challenge_confirmed": True,
+            "operation": "Issue details",
+            "attempts": [now],
+            "total": 1,
+            "challenge_issue_id": 1511525,
+            "browser_views": 2,
+        }
+    )
+    assert usage.hold == "a" * 32 and usage.attempts == [now] and usage.total == 1
+    assert usage.access_kind == "challenge"
+    assert "browser_views" not in usage.model_dump()
+    assert "challenge_issue_id" not in usage.model_dump()

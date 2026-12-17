@@ -431,3 +431,198 @@ async def test_prefer_metron_keep_working_when_locg_paused(
         assert state.series.values.publisher == "Metron publisher"
         assert state.issues[0].values.page_count == 36
         assert (state.issues[0].values.store_date == DAY) == (not paused)
+
+
+async def test_interactive_series_refresh_captures_verified_relationships_and_queues_covers(
+    book, authenticated_client, sec_app, sec_db, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.schemas.metadata_credits import MetadataCredit
+    from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
+    from pullbox.services.series_provider_sync import SeriesSyncQueue
+
+    reader, sid, iid = book
+    reader.issue_details.return_value = IssueDetails(
+        characters=("Bruce Wayne",),
+        universes=(IssueUniverseEntry(name="Absolute Universe"),),
+        credits=(MetadataCredit(name="Test Creator", role="Writer"),),
+    )
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    queue = SeriesSyncQueue(sec_db, AsyncMock(), artwork, sec_app.state.locg_discovery)
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+    result = await refresh(authenticated_client, sid)
+    assert result.status_code == 200, result.text
+    assert result.headers["X-Pullbox-Series-Sync"] == "queued"
+    reader.issue_details.assert_not_awaited()
+    await queue.step(sid)
+    await queue.step(sid)
+    artwork.queue_added.assert_awaited_once_with(sid)
+    async with sec_db() as db:
+        item = (await read_series_refresh_state(db, sid)).issues[0]
+        assert item.local_id == iid and item.values.characters == ("Bruce Wayne",)
+        assert item.values.universes[0].name == "Absolute Universe"
+        assert item.values.credits[0].name == "Test Creator"
+        origins = {o.field: o.copied_from for o in item.baseline.origins}
+        assert all(origins[key] == "locg" for key in ("credits", "characters", "universes"))
+
+
+@pytest.fixture
+async def series_run(book, authenticated_client, sec_app, sec_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from pullbox.services.series_provider_sync import SeriesSyncQueue, status
+
+    _, sid, _ = book
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    queue = SeriesSyncQueue(sec_db, AsyncMock(), artwork, sec_app.state.locg_discovery)
+    monkeypatch.setattr(sec_app.state, "series_sync", queue, raising=False)
+
+    async def run():
+        result = await refresh(authenticated_client, sid)
+        assert result.status_code == 200, result.text
+        assert result.headers["X-Pullbox-Series-Sync"] == "queued"
+        await queue.step(sid)
+        await queue.step(sid)
+        artwork.queue_added.assert_awaited_once_with(sid)
+        async with sec_db() as db:
+            progress = await status(db, sid)
+            assert progress.phase == "finished" and progress.done == progress.total == 1
+            return progress
+
+    return run
+
+
+@pytest.mark.parametrize("offset", [1, 0, -1])
+async def test_series_sync_defers_only_unreleased_locg_details(book, series_run, sec_db, offset):
+    from datetime import UTC, datetime, timedelta
+
+    reader, _, iid = book
+    day = datetime.now(UTC).date() + timedelta(days=offset)
+    page = reader.catalog.return_value
+    variant, issue = page.items
+    reader.catalog.return_value = page.model_copy(
+        update={"items": (variant, issue.model_copy(update={"store_date": day}))}
+    )
+    reader.issue_details.return_value = IssueDetails(page_count=28, release_date=day.isoformat())
+    progress = await series_run()
+    assert reader.issue_details.await_count == int(offset <= 0)
+    assert progress.review == 0 and not progress.locg_access
+    assert progress.locg_unreleased == int(offset > 0)
+    assert progress.locg_examples == (["18"] if offset > 0 else [])
+    async with sec_db() as db:
+        saved = await db.get(Issue, iid)
+        assert saved.store_date == day
+        assert saved.page_count == (None if offset > 0 else 28)
+
+
+@pytest.mark.parametrize(
+    ("status", "confirmed", "reason"),
+    [
+        (403, True, "challenge"),
+        (403, False, "denied"),
+        (403, None, "denied"),
+        (401, None, "denied"),
+        (None, None, "unverified"),
+    ],
+)
+async def test_series_sync_reports_locg_hold_not_bad_link(
+    book, series_run, status, confirmed, reason
+):
+    from pullbox.providers.metadata.locg import LocgDeniedError
+
+    reader, _, _ = book
+    reader.issue_details.side_effect = LocgDeniedError(
+        status, "Not for display", challenge_confirmed=confirmed
+    )
+    progress = await series_run()
+    reader.issue_details.assert_awaited_once()
+    assert not progress.review and not progress.examples
+    assert progress.locg_access == reason and not progress.locg_unreleased
+    assert "Not for display" not in progress.model_dump_json()
+
+
+@pytest.mark.parametrize("metron_ok", [True, False])
+async def test_series_sync_persisted_challenge_preserves_other_source_outcomes(
+    mixed, sec_db, monkeypatch, metron_ok
+):
+    from unittest.mock import AsyncMock
+
+    from pullbox.providers.metadata.locg import LocgDiscovery
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.locg_cache import LocgStore
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_source_reads import issue_row
+
+    reader, sid, iid = mixed
+    store = LocgStore(sec_db)
+    await store.finish(
+        await store.reserve("Issue details"), 403, hold=True, challenge_confirmed=True
+    )
+    held = await store.diagnostics()
+
+    async def metron(self, source, external_id):
+        if not metron_ok:
+            return MetadataFetch(status=SourceStatus.NOT_FOUND)
+        return MetadataFetch(
+            status=SourceStatus.OK,
+            data=issue_row(
+                issue_number_text="18",
+                issue_number_key="18",
+                page_count=36,
+            ),
+        )
+
+    monkeypatch.setattr(MetadataSourceRegistry, "issue", metron)
+    queue = sync.SeriesSyncQueue(
+        sec_db, AsyncMock(), AsyncMock(), LocgDiscovery(reader, store=store)
+    )
+    async with sec_db.begin() as db:
+        await sync.enqueue(db, sid, "test", linked=False, before=None)
+    await queue.step(sid)
+    async with sec_db() as db:
+        progress = await sync.status(db, sid)
+        assert progress.locg_access == "challenge" and progress.done == 1
+        assert progress.review == int(not metron_ok)
+        assert (await db.get(Issue, iid)).page_count == (36 if metron_ok else None)
+    assert await store.diagnostics() == held and not reader.mock_calls
+
+
+async def test_series_sync_after_restart_uses_exact_catalog_date_not_cover_or_variant(book, sec_db):
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from pullbox.providers.metadata.locg import LocgDiscovery
+    from pullbox.services import series_provider_sync as sync
+    from pullbox.services.locg_cache import LocgStore
+
+    reader, sid, iid = book
+    store = LocgStore(sec_db)
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    page = reader.catalog.return_value
+    variant, issue = page.items
+    await store.save_page(
+        page.model_copy(
+            update={
+                "items": (
+                    variant.model_copy(update={"store_date": DAY}),
+                    issue.model_copy(update={"store_date": tomorrow}),
+                )
+            }
+        ),
+        "catalog",
+    )
+    async with sec_db.begin() as db:
+        (await db.get(Issue, iid)).cover_date = DAY
+        await sync.enqueue(db, sid, "test", linked=False, before=None)
+    queue = sync.SeriesSyncQueue(
+        sec_db, AsyncMock(), AsyncMock(), LocgDiscovery(reader, store=store)
+    )
+    await queue.step(sid)
+    async with sec_db() as db:
+        progress = await sync.status(db, sid)
+        assert progress.locg_unreleased == 1 and not progress.review
+    assert not reader.mock_calls

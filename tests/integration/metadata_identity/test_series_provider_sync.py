@@ -1,0 +1,392 @@
+"""Series sync uses independent catalog evidence, never just a shared number."""
+
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+
+from pullbox.models import Issue, IssueAppearance, IssueUniverse, Series
+from pullbox.models.creator import IssueCreator
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.providers.metadata.locg import CatalogPage, Publication
+from pullbox.schemas.metadata_credits import MetadataCredit
+from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
+from pullbox.services.locg_cache import LocgStore
+from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
+from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
+from pullbox.services.series_issue_linking import (
+    SeriesIssueCheck,
+    library_members,
+    link_existing_issues,
+)
+from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter, reader
+from tests.integration.metadata_identity.test_series_adoption import (  # noqa: F401
+    bundle,
+    configured_sources,
+)
+from tests.integration.metadata_identity.test_series_refresh import (
+    RefreshAdapter,
+    refresh_registry,
+    seed,
+)
+
+
+async def test_issue_refresh_persists_rosters_and_credits(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    _, iid, original = await seed(factory)
+    profile = original.issues[0].model_copy(
+        update={
+            "list_choices": {
+                "characters": ("Clark Kent",),
+                "teams": ("Justice League",),
+                "locations": ("Smallville",),
+            },
+            "resource_ids": {"characters": ("93",)},
+            "universe_choices": (IssueUniverseEntry(name="Earth", designation="0001"),),
+            "credits": (MetadataCredit(name="Test Creator", role="Writer"),),
+        }
+    )
+    async with factory() as db:
+        await refresh_issue_from_sources(
+            db, iid, registry=reader(IssueAdapter(profile)), gcd_api_enabled=False
+        )
+        await db.commit()
+    async with factory() as db:
+        rows = {
+            r.kind: r
+            for r in await db.scalars(
+                select(IssueAppearance).where(IssueAppearance.issue_id == iid)
+            )
+        }
+        assert set(rows) == {"characters", "teams", "locations"}
+        assert (rows["characters"].source, rows["characters"].resource_id) == ("metron_api", "93")
+        universe = await db.scalar(select(IssueUniverse).where(IssueUniverse.issue_id == iid))
+        assert (universe.name, universe.designation) == ("Earth", "0001")
+        assert (
+            await db.scalar(select(IssueCreator.role).where(IssueCreator.issue_id == iid))
+            == "writer"
+        )
+
+
+async def superman(factory, count=28, *, age=0):
+    data = bundle(numbers=tuple(str(i) for i in range(1, count + 1)))
+    data.series.title = "Absolute Superman"
+    async with factory.begin() as db:
+        series = Series(
+            title=data.series.title,
+            sort_title="absolute superman",
+            issue_count=count,
+            metadata_source="locg",
+        )
+        db.add(series)
+        await db.flush()
+        sid = series.id
+        attrs = dict(verification_state="verified", evidence_kind="user_selection")
+        for ns, eid in (("locg", "178013"), ("metron", "42")):
+            db.add(
+                SeriesExternalIdentity(
+                    series_id=sid, identity_namespace=ns, external_id=eid, **attrs
+                )
+            )
+        for n, row in enumerate(data.issues, 1):
+            row.store_date = date(2024, 11, 6) + timedelta(days=28 * (n - 1))
+            issue = Issue(
+                series_id=sid, issue_number=n, issue_number_text=str(n), metadata_source="locg"
+            )
+            db.add(issue)
+            await db.flush()
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=issue.id, identity_namespace="locg", external_id=str(5000 + n), **attrs
+                )
+            )
+    store = LocgStore(factory, now=lambda: datetime.now(UTC) - timedelta(hours=age))
+    await store.save_page(
+        CatalogPage(
+            series_id=178013,
+            offset=0,
+            total=count,
+            items=tuple(
+                Publication(id=5000 + n, title=f"Absolute Superman #{n}", store_date=row.store_date)
+                for n, row in enumerate(data.issues, 1)
+            ),
+        ),
+        "first",
+    )
+    return sid, data
+
+
+@pytest.mark.parametrize("age,expected", [(0, 2), (25, 0)])
+async def test_link_uses_verified_fresh_locg_date_not_number(
+    identity_probe_db, age, expected, monkeypatch
+):
+    from pullbox.config import get_settings
+
+    monkeypatch.setattr(
+        "pullbox.config.get_settings",
+        lambda: get_settings().model_copy(update={"metadata_locg_experimental_enabled": True}),
+    )
+    _, factory, _ = identity_probe_db
+    sid, data = await superman(factory, 3, age=age)
+    data.issues[1].store_date = date(2020, 1, 1)
+    async with factory.begin() as db:
+        members = await library_members(db, sid)
+        summary, matches = await link_existing_issues(db, sid, SeriesIssueCheck(members, data))
+        assert summary.linked == len(matches) == expected
+        assert "2" in summary.examples
+
+
+async def test_absolute_superman_refresh_does_not_require_28_detail_proofs(
+    identity_probe_db, monkeypatch
+):
+    from pullbox.config import get_settings
+
+    monkeypatch.setattr(
+        "pullbox.config.get_settings",
+        lambda: get_settings().model_copy(update={"metadata_locg_experimental_enabled": True}),
+    )
+    _, factory, _ = identity_probe_db
+    sid, data = await superman(factory)
+    adapter = RefreshAdapter(data)
+    async with factory() as db:
+        result = await refresh_series_catalog_from_sources(
+            db, sid, registry=refresh_registry(adapter), defer_unverified=True, link_metron_ids=True
+        )
+        assert not result.created_issue_ids
+        assert not result.notices
+        await db.commit()
+    async with factory() as db:
+        rows = list(
+            await db.scalars(
+                select(IssueExternalIdentity).where(
+                    IssueExternalIdentity.identity_namespace == "metron"
+                )
+            )
+        )
+        assert len(rows) == 28
+        assert len(list(await db.scalars(select(Issue)))) == 28
+        assert all(i.store_date for i in await db.scalars(select(Issue)))
+    assert not any(call[0] == "issue" for call in adapter.calls)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_user_series_run_resumes_without_repeating_work(
+    identity_probe_db, monkeypatch, linked
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from pullbox.services import series_provider_sync as sync
+
+    _, factory, _ = identity_probe_db
+    sid, _, data = await seed(factory, count=3)
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    manager = Mock()
+    seen = []
+
+    async def details(db, iid, *, cache_first, **kwargs):
+        assert cache_first == linked
+        seen.append(iid)
+        if len(seen) == 2:
+            raise ValueError("review this provider link")
+        return Mock(notices=[], locg_deferral=None)
+
+    async def catalog(db, series_id, **kwargs):
+        assert kwargs["cache_first"] and series_id == sid
+        return await refresh_series_catalog_from_sources(
+            db, sid, registry=refresh_registry(RefreshAdapter(data)), **kwargs
+        )
+
+    monkeypatch.setattr(sync, "refresh_issue_from_sources", details)
+    monkeypatch.setattr(sync, "refresh_series_catalog_from_sources", catalog)
+    queue = sync.SeriesSyncQueue(factory, manager, artwork, None)
+    async with factory.begin() as db:
+        await sync.enqueue(db, sid, "local", linked=linked, before=None)
+    if linked:
+        await queue.step(sid)
+    await queue.step(sid)
+    async with factory.begin() as db:
+        status = await sync.status(db, sid)
+        assert status.done == 1 and status.total == 3
+        await sync.control(db, sid, status.run_id, "pause")
+    second = sync.SeriesSyncQueue(factory, manager, artwork, None)
+    await second.step(sid)
+    assert len(seen) == 1
+    async with factory.begin() as db:
+        await sync.control(db, sid, status.run_id, "resume")
+    for _ in range(5):
+        await second.step(sid)
+    assert len(set(seen)) == len(seen) == 3
+    artwork.queue_added.assert_awaited_once_with(sid)
+    async with factory() as db:
+        result = await sync.status(db, sid)
+        assert result.done == 3 and result.review == 1 and result.phase == "finished"
+        assert result.examples == ["2"]
+
+
+async def test_comicvine_then_metron_rechecks_native_ids_in_the_same_transaction(
+    identity_probe_db, monkeypatch
+):
+    from dataclasses import replace
+
+    from pullbox.config import get_settings
+    from pullbox.core.metadata_identity import MetadataSource as Source
+    from pullbox.schemas.metadata_sources import SourceCapability
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from tests.unit.test_metadata_discovery import registration, runtime
+
+    monkeypatch.setattr(
+        "pullbox.config.get_settings",
+        lambda: get_settings().model_copy(update={"metadata_locg_experimental_enabled": True}),
+    )
+    _, factory, _ = identity_probe_db
+    sid, metron = await superman(factory, 3)
+    async with factory.begin() as db:
+        (await db.get(Series, sid)).comicvine_id = 500
+        db.add(
+            SeriesExternalIdentity(
+                series_id=sid,
+                identity_namespace="comicvine",
+                external_id="500",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    cv = Source.COMICVINE_API
+    native = dict(source=cv, identity_namespace=cv.identity_namespace)
+    first = replace(
+        metron,
+        series=metron.series.model_copy(update=dict(**native, external_id="500", issue_count=2)),
+        issues=tuple(
+            row.model_copy(
+                update=dict(**native, series_external_id="500", external_id=str(200 + i))
+            )
+            for i, row in enumerate(metron.issues[:2])
+        ),
+        catalog_total=2,
+    )
+    adapters = {cv: RefreshAdapter(first), Source.METRON_API: RefreshAdapter(metron)}
+    for source, adapter in adapters.items():
+        adapter.source = source
+    registry = MetadataSourceRegistry(
+        [runtime(source, revision=1, priority=i) for i, source in enumerate(adapters, 1)],
+        factories={
+            source: registration(adapter, capabilities=list(SourceCapability))
+            for source, adapter in adapters.items()
+        },
+    )
+    async with factory() as db:
+        result = await refresh_series_catalog_from_sources(
+            db, sid, registry=registry, defer_unverified=True, link_metron_ids=True
+        )
+        assert not result.created_issue_ids and not result.notices
+        await db.commit()
+        records = list(await db.scalars(select(IssueExternalIdentity)))
+        assert len(records) == 8
+
+
+async def test_cancel_during_lookup_rolls_back_result_and_quota_wait_preserves_cursor(
+    identity_probe_db, monkeypatch
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from pullbox.services import series_provider_sync as sync
+
+    _, factory, _ = identity_probe_db
+    sid, iid, _ = await seed(factory)
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    queue = sync.SeriesSyncQueue(factory, Mock(), artwork, None)
+    async with factory.begin() as db:
+        await sync.enqueue(db, sid, "local", linked=False, before=None)
+
+    async def cancel(db, issue_id, **kwargs):
+        await db.rollback()
+        async with factory.begin() as other:
+            initial = await sync.status(other, sid)
+            await sync.control(other, sid, initial.run_id, "cancel")
+        issue = await db.get(Issue, issue_id)
+        issue.title = "Cancelled"
+        return Mock(notices=[], locg_deferral=None)
+
+    monkeypatch.setattr(sync, "refresh_issue_from_sources", cancel)
+    await queue.step(sid)
+    async with factory.begin() as db:
+        assert (await sync.status(db, sid)).phase == "cancelled"
+        assert (await db.get(Issue, iid)).title == "Original issue title"
+        await sync.enqueue(db, sid, "local", linked=False, before=None)
+    attempts = AsyncMock(side_effect=sync.ProviderWaitError(60))
+    monkeypatch.setattr(sync, "refresh_issue_from_sources", attempts)
+    await queue.step(sid)
+    await queue.step(sid)
+    attempts.assert_awaited_once()
+    artwork.queue_added.assert_not_awaited()
+    async with factory() as db:
+        state = await sync.status(db, sid)
+        assert state.waiting and state.done == state.review == 0
+
+
+async def test_large_unverified_overlap_keeps_verified_issue_and_defers_unproven_numbers(
+    identity_probe_db,
+):
+    _, factory, _ = identity_probe_db
+    sid, data = await superman(factory, 28, age=25)
+    async with factory.begin() as db:
+        first = await db.scalar(select(Issue).order_by(Issue.id))
+        db.add(
+            IssueExternalIdentity(
+                issue_id=first.id,
+                identity_namespace="metron",
+                external_id=data.issues[0].external_id,
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    adapter = RefreshAdapter(data)
+    async with factory() as db:
+        result = await refresh_series_catalog_from_sources(
+            db, sid, registry=refresh_registry(adapter), defer_unverified=True, link_metron_ids=True
+        )
+        assert not result.created_issue_ids
+        assert result.notices and "24 more" in result.notices[-1]
+        await db.commit()
+        issues = list(await db.scalars(select(Issue).order_by(Issue.id)))
+        assert len(issues) == 28 and issues[0].store_date
+        assert all(i.store_date is None for i in issues[1:])
+        assert len(list(await db.scalars(select(IssueExternalIdentity)))) == 29
+    assert not any(call[0] == "issue" for call in adapter.calls)
+
+
+async def test_worker_recovers_committed_work_on_start_and_skips_healthy_covers(
+    identity_probe_db, monkeypatch
+):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from pullbox.services import series_provider_sync as sync
+
+    _, factory, _ = identity_probe_db
+    sid, _, _ = await seed(factory)
+    async with factory.begin() as db:
+        await sync.enqueue(db, sid, "operator", linked=False, before=None)
+    artwork = AsyncMock()
+    artwork.queue_added.return_value = 0
+    manager = AsyncMock()
+    details = AsyncMock(return_value=Mock(notices=[], locg_deferral=None))
+    monkeypatch.setattr(sync, "refresh_issue_from_sources", details)
+    queue = sync.SeriesSyncQueue(factory, manager, artwork, None)
+    queue.start()
+    try:
+        async with asyncio.timeout(8):
+            while True:
+                async with factory() as db:
+                    state = await sync.status(db, sid)
+                if state.phase in {"failed", "finished"}:
+                    break
+                await asyncio.sleep(0.05)
+        assert state.phase == "finished" and state.done == 1 and state.review == 0
+        assert not state.covers_queued and not state.files_queued
+        manager.dispatch_next.assert_not_awaited()
+        details.assert_awaited_once()
+    finally:
+        await queue.close()

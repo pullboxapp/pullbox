@@ -71,8 +71,12 @@
       {% if locg_usage.hold %}
         <div class="space-y-3 p-5" x-show="!resumed">
           {% call inline_alert(tone="warning") %}
-            {% if locg_usage.last_denial %}
-              Live lookups stopped. Verify access before resuming.
+            {% if locg_usage.access_kind == 'challenge' %}
+              <strong>Browser verification required.</strong>
+              LOCG returned a browser check instead of metadata. Live lookups stopped. Confirm access is restored before resuming.
+            {% elif locg_usage.access_kind == 'denied' %}
+              <strong>Access denied.</strong>
+              Check the configured proxy and confirm access is restored before resuming. Pullbox will not retry automatically.
             {% else %}
               {{ locg_usage.message }}
             {% endif %}
