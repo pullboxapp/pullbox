@@ -383,9 +383,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows a JavaScript error above valid search results. A provider link is
   still saved only when you confirm it.
 
-- On issue pages, **Field Sources** now opens a read-only **Field** and
-  **Source** table with labels that match the issue editor. It stays collapsed
-  by default.
+- Issue pages show each field's **Saved source** in **Edit metadata** instead
+  of a separate table. On Issues, Series and Story Arcs, the Metadata Sources
+  buttons now align with the linked providers.
 
 - A GCD issue marked `[nn]` (unnumbered) can now be reviewed, linked and
   refreshed as library #1 when GCD Local verifies the exact issue in the

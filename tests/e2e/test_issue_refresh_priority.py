@@ -70,11 +70,6 @@ def test_refresh_then_explicit_paired_write(authed_page, upgraded_library, tmp_p
         expect(page.get_by_test_id("issue-description-section")).to_contain_text(
             "ComicVine issue notes"
         )
-        links.get_by_text("Field Sources", exact=True).click()
-        origin = links.get_by_role("row").filter(
-            has=page.get_by_role("rowheader", name="Title", exact=True)
-        )
-        expect(origin.get_by_role("cell")).to_have_text(source)
         with page.expect_response("**/metadata-editor/preview") as preview:
             page.get_by_role("button", name="Edit metadata", exact=True).click()
             page.get_by_role("button", name="Review comic file", exact=True).click()

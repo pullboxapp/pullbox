@@ -87,11 +87,6 @@ def test_release_date_refresh_then_write(authed_page, seeded_server, tmp_path, m
         links.get_by_role("button", name="Refresh metadata").click()
     assert refreshed.value.ok, refreshed.value.text()
     expect(store).to_contain_text(DAY.isoformat())
-    links.get_by_text("Field Sources", exact=True).click()
-    origin = links.get_by_role("row").filter(
-        has=page.get_by_role("rowheader", name="Store Date", exact=True)
-    )
-    expect(origin.get_by_role("cell")).to_have_text("LOCG release context")
 
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     page.get_by_role("button", name="Review comic file", exact=True).click()
@@ -120,5 +115,5 @@ def test_release_date_refresh_then_write(authed_page, seeded_server, tmp_path, m
         assert mi.findtext("StoreDate") == DAY.isoformat() and mi.find("CoverDate") is None
         assert all(ci.find(tag) is None for tag in ("Year", "Month", "Day", "StoreDate"))
     page.reload()
-    links.get_by_text("Field Sources", exact=True).click()
-    expect(origin.get_by_role("cell")).to_have_text("LOCG release context")
+    links.get_by_role("button", name="Edit metadata", exact=True).click()
+    expect(field.get_by_text("Saved source: LOCG release context", exact=True)).to_be_visible()

@@ -1,6 +1,23 @@
-"""Shared expectations for the provider picker on series and story arcs."""
+"""Shared expectations for Metadata Sources cards and the provider picker."""
 
 from playwright.sync_api import Locator, expect
+
+
+def assert_metadata_card_layout(card: Locator, *, narrow: bool = False) -> None:
+    row = card.locator("[data-provider-row]").last
+    expect(row).to_be_visible()
+    bounds = card.bounding_box()
+    providers = row.bounding_box()
+    assert bounds and providers
+    for label in ("Edit metadata", "Link provider", "Refresh metadata"):
+        action = card.get_by_role("button", name=label, exact=True)
+        expect(action).to_be_visible()
+        box = action.bounding_box()
+        assert box
+        assert box["x"] + box["width"] <= bounds["x"] + bounds["width"]
+        if not narrow:
+            bottom = box["y"] + box["height"]
+            assert abs(bottom - (providers["y"] + providers["height"])) < 0.5, label
 
 
 def check_provider_picker(dialog: Locator, title_label: str) -> None:

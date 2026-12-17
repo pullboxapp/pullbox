@@ -1,11 +1,11 @@
 {% set card_class = "rounded-lg border border-pb-border bg-pb-card p-4 space-y-3" %}
 {% macro metadata_sources_card(heading_id) %}
-  <div class="flex flex-wrap items-center justify-between gap-3">
+  <div class="flex flex-wrap items-end justify-between gap-3">
     <div class="min-w-0 space-y-2">
       <h2 id="{{ heading_id }}" class="text-sm font-semibold text-pb-text" x-ref="heading" tabindex="-1">Metadata Sources</h2>
       {{ caller("providers") }}
     </div>
-    <div class="flex flex-wrap items-center gap-2">{{ caller("actions") }}</div>
+    <div class="flex flex-wrap items-end gap-2">{{ caller("actions") }}</div>
   </div>
 {% endmacro %}
 

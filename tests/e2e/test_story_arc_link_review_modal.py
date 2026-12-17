@@ -29,7 +29,7 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.services.metadata_arc_catalog import fetch_source_arc_catalog
 from pullbox.services.metadata_identity_review import record_identity_observation
 from pullbox.services.story_arc_catalog_types import catalog_snapshot
-from tests.e2e.pages.provider_link import check_provider_picker
+from tests.e2e.pages.provider_link import assert_metadata_card_layout, check_provider_picker
 from tests.unit.test_source_arc_catalog_fetch import CatalogAdapter, registry
 
 pytestmark = pytest.mark.e2e
@@ -171,6 +171,7 @@ def test_search_then_review_and_link_without_a_suggestion(
     review.get_by_role("button", name="Link Comic Vine").click()
     expect(review).to_be_hidden()
     expect(card.locator("[data-provider-row] .pill-success")).to_have_count(2)
+    assert_metadata_card_layout(card)
     assert page.url == url
 
 

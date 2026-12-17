@@ -268,7 +268,7 @@ function metadataEntityLinks(kind, localId) {
     locgReview: [], locgReviewOpen: false, locgReviewStart: 0,
     locgPage: 0, results: [], candidate: null, searched: false, offset: 0, nextOffset: null, resultSource: "",
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
-    origins: [], canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
+    canRefresh: false, syncing: false, providerRows: [], providerPage: 0, providerStart: 0, pageStarts: {}, nextProviderPage: null,
     init: async function () {
       await this.load();
       if (this.disposed || this.linksUnavailable || this.loading || this.open ||
@@ -309,7 +309,6 @@ function metadataEntityLinks(kind, localId) {
         this.current = data.current;
         this.identities = data.identities;
         this.sources = data.sources;
-        this.origins = data.origins || [];
         if (this.readSync) void this.readSync();
         this.canRefresh = !!data.can_refresh;
         this.syncing = !!data.syncing;
@@ -670,13 +669,6 @@ function metadataEntityLinks(kind, localId) {
         }
       } catch (error) { if (!this.disposed) this.error = error.message; }
       finally { if (!this.disposed) this.refreshingIssue = false; }
-    },
-    originLabel: function (origin) {
-      var labels = { locg: "LOCG", comicvine_local: "ComicVine Local", comicvine_api: "ComicVine API", metron_api: "Metron", gcd_local: "GCD Local", gcd_api_v2: "GCD API" };
-      if (origin.copied_from) return labels[origin.copied_from] || origin.copied_from;
-      if (origin.user_override) return "Your edit";
-      if (origin.passive_release) return "LOCG release context";
-      return labels[origin.source] || "Existing library metadata";
     },
     trapFocus: function (event) {
       if (!this.open) return;

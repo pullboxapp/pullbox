@@ -525,8 +525,8 @@ draft undoes the pair. Review the proposed changes before applying them.
 If a linked provider is unavailable, another verified source can still fill a
 blank field. Refresh reports the source that failed and what to check. A saved
 higher-priority value and a manual correction stay in place. If no linked source
-can respond, no metadata changes. Use **Field sources** to see which provider
-supplied each saved value.
+can respond, no metadata changes. Open **Edit metadata** and check **Saved source**
+under each field to see where the value came from.
 
 In manual import and recovery, with **Edit issue fields** open,
 **Use ComicInfo.xml** or **Use MetronInfo.xml** chooses

@@ -28,27 +28,6 @@
   <p class="text-sm text-pb-text-sec" role="status" x-show="refreshingIssue" x-cloak>Refreshing this issue's metadata...</p>
   <p class="text-sm text-pb-success" role="status" x-show="message" x-text="message" x-cloak></p>
   <p class="text-sm text-pb-error" role="alert" x-show="error && !open" x-text="error" x-cloak></p>
-  <details x-show="!linksUnavailable && origins.length" x-cloak x-data='{ labels: {{ issue_source_field_labels|tojson }} }'>
-    <summary id="issue-field-sources-heading" class="text-sm font-semibold text-pb-text cursor-pointer">Field Sources</summary>
-    <div class="table-shell mt-2">
-      <table class="table-base table-fixed" aria-labelledby="issue-field-sources-heading">
-        <thead class="table-head">
-          <tr class="table-head-row">
-            <th scope="col" class="table-head-cell-tight">Field</th>
-            <th scope="col" class="table-head-cell-tight">Source</th>
-          </tr>
-        </thead>
-        <tbody class="table-body table-row-hover">
-          <template x-for="origin in origins" :key="origin.field">
-            <tr class="table-row">
-              <th scope="row" class="table-cell-tight text-left font-medium text-pb-text" x-text="labels[origin.field]"></th>
-              <td class="table-cell-tight" x-text="originLabel(origin)"></td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
-    </div>
-  </details>
   {% call entity_link_dialog("issue-link-title", "Link issue metadata provider", "Link this issue") %}
     <p class="text-sm text-pb-text-sec" x-show="!comparing && source !== 'locg'">Choose the same issue from a provider already linked to this series. Linking fills missing library fields without changing saved values, protected blanks, the issue number or any files.</p>
     <p class="text-sm text-pb-text-sec" x-show="source === 'locg'">Check the linked LOCG series for this exact issue number. Variants and collected editions are excluded. Linking will not change metadata or files.</p>

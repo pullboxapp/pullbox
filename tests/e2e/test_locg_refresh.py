@@ -96,11 +96,10 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
         card.get_by_role("button", name="Refresh metadata").click()
     assert refreshed.value.ok, refreshed.value.text()
     expect(page.get_by_text("Selected issue summary", exact=True).first).to_be_visible()
-    card.get_by_text("Field Sources", exact=True).click()
-    summary = card.get_by_role("row").filter(
-        has=page.get_by_role("rowheader", name="Summary", exact=True)
-    )
-    expect(summary).to_contain_text("LOCG")
+    card.get_by_role("button", name="Edit metadata", exact=True).click()
+    editor = page.get_by_role("dialog", name="Edit issue metadata")
+    summary = editor.get_by_role("group", name="Summary", exact=True)
+    expect(summary.get_by_text("Saved source: LOCG", exact=True)).to_be_visible()
     reader.issue_details.assert_awaited_once()
     assert [c.args for c in reader.catalog.await_args_list] == [(42, 0), (42, 1), (42, 2)]
     assert not errors

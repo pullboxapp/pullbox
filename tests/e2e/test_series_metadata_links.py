@@ -5,7 +5,7 @@ from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.pages.issue_detail import IssueDetailPage
-from tests.e2e.pages.provider_link import check_provider_picker
+from tests.e2e.pages.provider_link import assert_metadata_card_layout, check_provider_picker
 from tests.e2e.pages.series_detail import SeriesDetailPage
 
 pytestmark = pytest.mark.e2e
@@ -235,6 +235,7 @@ def test_provider_review_search_pagination_and_confirmation(
     expect(provider).to_have_attribute("rel", "noopener noreferrer")
     expect(card.get_by_role("heading", name="Metadata Sources", exact=True)).to_be_visible()
     expect(card.locator("[data-provider-row] .pill-success")).to_have_text("Linked")
+    assert_metadata_card_layout(card, narrow=width < 600)
     card.evaluate("node => { node.keepThisCard = true; }")
     button = card.get_by_role("button", name="Link provider", exact=True)
     button.press("Enter")

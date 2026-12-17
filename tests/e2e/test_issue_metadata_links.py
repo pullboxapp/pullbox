@@ -4,61 +4,24 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.pages.provider_link import assert_metadata_card_layout
 
 pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("tron", 1280)])
-def test_issue_field_sources_distinguish_passive_release_context(
-    authed_page, seeded_server, theme, width
-):
+def test_issue_card_leaves_field_provenance_to_the_editor(authed_page, seeded_server, theme, width):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 1000})
-    provider_fields = [
-        ("title", "Title", "comicvine_local", "ComicVine Local"),
-        ("description", "Summary", "comicvine_api", "ComicVine API"),
-        ("cover_date", "Cover Date", "metron_api", "Metron"),
-        ("page_count", "Catalog Page Count", "gcd_local", "GCD Local"),
-        ("language", "Language", "gcd_api_v2", "GCD API"),
-        ("gtin", "ComicInfo Barcode (GTIN)", "gcd_local", "GCD Local"),
-    ]
-    origins = [
-        {"field": field, "source": source, "user_override": False, "passive_release": None}
-        for field, _display, source, _label in provider_fields
-    ]
-    origins.extend(
-        [
-            {
-                "field": "store_date",
-                "source": None,
-                "user_override": False,
-                "passive_release": {
-                    "locg_series_id": "77",
-                    "release_ids": ["1001", "1002"],
-                    "fetched_at": "2026-10-04T00:00:00Z",
-                    "issue_identity": {
-                        "namespace": "metron",
-                        "entity_kind": "issue",
-                        "external_id": "123",
-                    },
-                    "issue_number_text": "1",
-                    "matched_store_date": "2026-09-30",
-                    "match_kind": "exact_issue",
-                },
-            },
-            {"field": "credits", "source": None, "user_override": True},
-            {"field": "issue_number_text", "source": None, "user_override": False},
-        ]
-    )
     page.route(
         "**/api/v1/issues/1/metadata-links",
         lambda route: route.fulfill(
             json={
                 "current": {"title": "Library title"},
-                "identities": [],
+                "identities": [{"namespace": "metron", "external_id": "123", "state": "verified"}],
                 "sources": [],
                 "can_refresh": False,
-                "origins": origins,
+                "origins": [{"field": "title", "source": "metron_api", "user_override": False}],
             }
         ),
     )
@@ -67,35 +30,15 @@ def test_issue_field_sources_distinguish_passive_release_context(
     page.goto(f"{seeded_server}/issues/1")
     page.evaluate("theme => applyTheme(theme)", theme)
     panel = page.get_by_test_id("issue-metadata-links")
-    summary = panel.locator("details > summary")
-    expect(summary).to_be_visible()
-    table = panel.get_by_role("table", name="Field Sources")
-    expect(summary.locator("..")).to_have_js_property("open", False)
-    summary.focus()
-    summary.press("Enter")
-    expect(summary).to_be_focused()
-    expect(table).to_be_visible()
-    expect(table.get_by_role("columnheader")).to_have_text(["Field", "Source"])
-    for field, label in [
-        *((display, label) for _field, display, _source, label in provider_fields),
-        ("Store Date", "LOCG release context"),
-        ("Creator Credits", "Your edit"),
-        ("Issue Number", "Existing library metadata"),
-    ]:
-        row = table.get_by_role("row").filter(
-            has=page.get_by_role("rowheader", name=field, exact=True)
-        )
-        expect(row.get_by_role("cell")).to_have_text([label])
-    expect(table.locator("input, select, textarea, button, a")).to_have_count(0)
-    assert table.evaluate("el => el.getBoundingClientRect().right <= window.innerWidth")
+    expect(panel.get_by_text("Metron 123", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Field Sources", exact=True)).to_have_count(0)
+    expect(panel.get_by_role("table", name="Field Sources", include_hidden=True)).to_have_count(0)
+    assert_metadata_card_layout(panel, narrow=width < 600)
     assert_no_axe_violations(
         page,
-        name=f"issue-field-sources-{theme}-{width}",
+        name=f"issue-metadata-sources-{theme}-{width}",
         include=['[data-testid="issue-metadata-links"]'],
     )
-    summary.press("Enter")
-    expect(table).to_be_hidden()
-    expect(summary).to_be_focused()
     assert not errors
 
 
@@ -274,8 +217,7 @@ def test_issue_provider_review_and_refresh_without_page_reload(
     assert refresh_requests == ["POST"]
     expect(panel).to_have_attribute("data-preserved", "yes")
     expect(panel.get_by_role("button", name="Refresh metadata", exact=True)).to_be_enabled()
-    panel.get_by_text("Field Sources", exact=True).click()
-    expect(panel.get_by_role("rowheader", name="Summary", exact=True)).to_be_visible()
+    expect(panel.get_by_text("Field Sources", exact=True)).to_have_count(0)
     assert not errors
 
 
