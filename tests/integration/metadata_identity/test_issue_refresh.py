@@ -110,6 +110,106 @@ async def test_cached_refresh_persists_verified_variants_once_without_ownership(
     assert adapter.calls == [("issue", "100")]
 
 
+async def test_editor_and_refresh_keep_metron_variants_and_comicvine_art_separate(
+    identity_probe_db, monkeypatch
+):
+    from pydantic import SecretStr
+
+    from pullbox.models import IssueCoverListing, IssueEdition
+    from pullbox.providers.metadata import comicvine, comicvine_normalization, metron_normalization
+    from pullbox.services import issue_editor_sources
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+    from pullbox.services.metadata_sources import SourceRuntime
+
+    _, factory, _ = identity_probe_db
+    series_id, issue_id, _ = await seed(factory)
+    async with factory.begin() as session:
+        for field, model, local, external in [
+            ("series_id", SeriesExternalIdentity, series_id, "500"),
+            ("issue_id", IssueExternalIdentity, issue_id, "700"),
+        ]:
+            session.add(
+                model(
+                    **{field: local},
+                    identity_namespace=Namespace.COMICVINE,
+                    external_id=external,
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+    metron = IssueAdapter(
+        metron_normalization.issue_detail(
+            {
+                "id": 100,
+                "series": {"id": 42},
+                "number": "1",
+                "variants": [
+                    {
+                        "id": 17,
+                        "name": "Cover B",
+                        "image": "https://static.metron.cloud/media/variant/b.jpg",
+                    }
+                ],
+            }
+        )
+    )
+    cv = IssueAdapter(
+        comicvine_normalization.issue(
+            Source.COMICVINE_API,
+            comicvine._strict_issue_metadata(
+                {
+                    "id": 700,
+                    "volume": {"id": 500},
+                    "issue_number": "1",
+                    "associated_images": [
+                        {
+                            "caption": "Cover B",
+                            "original_url": "https://comicvine.gamespot.com/b.jpg",
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+    adapters = [metron, cv]
+    runtimes = [
+        SourceRuntime(runtime(a.source, revision=1).policy, SecretStr("test-token"))
+        for a in adapters
+    ]
+    factories = {
+        a.source: registration(a, capabilities=[SourceCapability.ISSUE_DETAILS]) for a in adapters
+    }
+
+    async def sources(*args, **kwargs):
+        return runtimes
+
+    def editor_registry(*args, **kwargs):
+        return MetadataSourceRegistry(*args, factories=factories, **kwargs)
+
+    monkeypatch.setattr(issue_editor_sources, "load_source_runtime", sources)
+    monkeypatch.setattr(issue_editor_sources, "MetadataSourceRegistry", editor_registry)
+    client = editor_registry(runtimes, gcd_api_enabled=False, read_cache=MetadataReadCache(factory))
+    for refresh in (False, True):
+        async with factory() as session:
+            if refresh:
+                await refresh_issue_from_sources(
+                    session, issue_id, gcd_api_enabled=False, registry=client, cache_first=True
+                )
+            else:
+                await issue_editor_sources.compare_issue_sources(
+                    session, issue_id, remote=True, gcd_api_enabled=False
+                )
+            await session.flush()
+            listings = (await session.scalars(select(IssueCoverListing))).all()
+            assert {(r.source, r.external_id, r.category, r.name) for r in listings} == {
+                ("metron_api", "17", "other", "Cover B"),
+                ("comicvine_api", None, "artwork", "Cover B"),
+            }
+            assert not await session.scalar(select(IssueEdition.id))
+            await session.rollback()
+    assert cv.calls == [("issue", "700")] and metron.calls == [("issue", "100")]
+
+
 async def test_issue_refresh_updates_managed_fields_credits_and_keeps_artifacts(
     identity_probe_db, tmp_path
 ):

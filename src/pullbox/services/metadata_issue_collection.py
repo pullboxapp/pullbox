@@ -1,0 +1,117 @@
+"""Collect story and alternate cover observations independently of field priority."""
+
+from collections.abc import Iterable
+from copy import copy
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from pullbox.core.issue_numbers import normalize_issue_number_text
+from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceCapability, SourceStatus
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
+from pullbox.services.metadata_cover_listings import save_cover_listings
+from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_issue_contents import save_issue_contents
+from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+
+
+async def matches_issue(
+    reader: MetadataSourceRegistry,
+    before: SeriesRefreshState,
+    source: MetadataSource,
+    profile: ProviderIssueRead,
+) -> bool:
+    """Require the same verified issue, parent and designation as the editor."""
+    member = before.issues[0]
+    links = {ref.namespace: ref.external_id for ref in member.identities}
+    parents = {ref.namespace: ref.external_id for ref in before.series.identities}
+    namespace = source.identity_namespace
+    if (
+        profile.source != source
+        or profile.identity_namespace != namespace
+        or profile.external_id != links.get(namespace)
+        or profile.series_external_id != parents.get(namespace)
+        or any(
+            ref.entity_kind != MetadataEntityKind.ISSUE
+            or links.get(ref.namespace, ref.external_id) != ref.external_id
+            for ref in profile.cross_identities
+        )
+    ):
+        return False
+    try:
+        if is_gcd_unnumbered(profile):
+            await verify_unnumbered_issue(
+                reader,
+                profile,
+                member.values.issue_number_text,
+                before.series.values.year_start,
+                store_date=member.values.store_date,
+            )
+            return True
+        return (
+            normalize_issue_number_text(profile.issue_number_text)
+            == member.values.issue_number_text
+        )
+    except ValueError:
+        return False
+
+
+async def catalog_only(
+    registry: MetadataSourceRegistry,
+    before: SeriesRefreshState,
+    sources: Iterable[MetadataSource],
+) -> list[ProviderIssueRead]:
+    """Use local data only for linked providers skipped by the field cascade."""
+    links = {ref.namespace: ref.external_id for ref in before.issues[0].identities}
+    profiles = []
+    for source in sources:
+        identifier = links.get(source.identity_namespace)
+        if (
+            not identifier
+            or registry.source_availability(source, SourceCapability.ISSUE_DETAILS) is not None
+        ):
+            continue
+        if source is MetadataSource.GCD_LOCAL:
+            # Never enable full story reads on the caller's shared registry.
+            reader = copy(registry)
+            reader.include_issue_contents = True
+            result = await reader.issue(source, identifier)
+            if result.status is not SourceStatus.OK or result.data is None:
+                continue
+            profile = result.data
+        elif registry.read_cache and source in {
+            MetadataSource.METRON_API,
+            MetadataSource.COMICVINE_API,
+            MetadataSource.GCD_API_V2,
+        }:
+            revision = registry.runtime[source].policy.revision
+            hit = await registry.read_cache.peek_issue(source, revision, identifier)
+            if not hit:
+                continue
+            profile = hit[1]
+        else:
+            continue
+        if (profile.indexed_contents or profile.alternate_covers) and await matches_issue(
+            registry, before, source, profile
+        ):
+            profiles.append(profile)
+    return profiles
+
+
+async def save_issue_catalog(
+    session: AsyncSession,
+    issue_id: int,
+    profiles: Iterable[ProviderIssueRead],
+) -> None:
+    """Save only after the caller rechecks the linked issue inside its write scope."""
+    for profile in profiles:
+        if profile.alternate_covers:
+            await save_cover_listings(
+                session,
+                issue_id,
+                profile.source.value,
+                profile.external_id,
+                profile.alternate_covers,
+            )
+        if profile.indexed_contents:
+            await save_issue_contents(session, issue_id, profile)

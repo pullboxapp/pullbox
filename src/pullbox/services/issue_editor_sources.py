@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.featured_names import APPEARANCE_FIELDS, MAX_NAMES
-from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata.locg import LocgDiscovery
 from pullbox.schemas.issue_metadata_editor import LIBRARY_ISSUE_FIELDS
@@ -23,12 +22,17 @@ from pullbox.schemas.metadata_sources import (
 )
 from pullbox.services import editor_observations as observations
 from pullbox.services import locg_issue_editor
-from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
+from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_editions import EDITION_FIELDS
 from pullbox.services.metadata_editor_origins import featured_choices, sign_comparison
+from pullbox.services.metadata_issue_collection import (
+    catalog_only,
+    matches_issue,
+    save_issue_catalog,
+)
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.metadata_sources import load_source_runtime
@@ -157,7 +161,7 @@ async def compare_issue_sources(
 
     async def recheck() -> None:
         if before != await issue_editor_state(
-            session, issue_id
+            session, issue_id, lock=remote
         ) or bindings != await observations.issue_bindings(
             session, issue_id, before.series.local_id
         ):
@@ -198,35 +202,7 @@ async def compare_issue_sources(
     }
 
     async def matches(source: MetadataSource, profile: ProviderIssueRead) -> bool:
-        namespace = source.identity_namespace
-        if (
-            profile.source != source
-            or profile.identity_namespace != namespace
-            or profile.external_id != links[namespace]
-            or profile.series_external_id != parents[namespace]
-            or any(
-                ref.entity_kind != MetadataEntityKind.ISSUE
-                or links.get(ref.namespace, ref.external_id) != ref.external_id
-                for ref in profile.cross_identities
-            )
-        ):
-            return False
-        try:
-            if is_gcd_unnumbered(profile):
-                await verify_unnumbered_issue(
-                    reader,
-                    profile,
-                    member.values.issue_number_text,
-                    before.series.values.year_start,
-                    store_date=member.values.store_date,
-                )
-                return True
-            return (
-                normalize_issue_number_text(profile.issue_number_text)
-                == member.values.issue_number_text
-            )
-        except ValueError:
-            return False
+        return await matches_issue(reader, before, source, profile)
 
     started = datetime.now(UTC)
     fetched: list[tuple[ProviderIssueRead, datetime]] = []
@@ -317,16 +293,18 @@ async def compare_issue_sources(
     if experimental:
         lookups.append(experimental.compare(before, remote=remote))
     rows = await asyncio.gather(*lookups)
+    catalogs = [profile for profile, _ in fetched]
+    if remote:
+        catalogs.extend(await catalog_only(reader, before, local))
     await recheck()
+    if any(is_gcd_unnumbered(profile) for profile in catalogs):
+        await recheck_standalone_issue(session, reader, before.series.local_id, issue_id)
     from pullbox.services.issue_reference_pages import remember_metron_pages
-    from pullbox.services.metadata_cover_listings import save_cover_listings
 
     await remember_metron_pages(session, ((issue_id, profile) for profile, _ in fetched))
     for profile, checked in fetched:
         await observations.remember(session, bindings, profile, checked)
-        await save_cover_listings(
-            session, issue_id, profile.source.value, profile.external_id, profile.alternate_covers
-        )
+    await save_issue_catalog(session, issue_id, catalogs)
     if experimental:
         await experimental.remember(session)
     return Comparison(

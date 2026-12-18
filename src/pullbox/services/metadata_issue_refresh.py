@@ -21,12 +21,11 @@ from pullbox.services import locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
-from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
 from pullbox.services.metadata_identity_review import unlinked_issue_ids, unlinked_series_ids
-from pullbox.services.metadata_issue_contents import save_issue_contents
+from pullbox.services.metadata_issue_collection import catalog_only, save_issue_catalog
 from pullbox.services.metadata_locg_enrichment import (
     enrich_issue_snapshot,
     read_issue_release_facts,
@@ -233,6 +232,14 @@ async def refresh_issue_from_sources(
         raise ValueError(
             f"No linked provider could refresh this issue. No metadata was changed. {guidance}"
         )
+    catalogs = [item for item in fetched.candidates if isinstance(item, ProviderIssueRead)]
+    catalogs.extend(
+        await catalog_only(
+            registry,
+            before,
+            (item.source for item in fetched.outcomes if item.status is SourceStatus.NOT_QUERIED),
+        )
+    )
     async with metadata_write_scope(session):
         await session.execute(
             select(MetadataSourceConfig)
@@ -248,10 +255,7 @@ async def refresh_issue_from_sources(
                 "Issue metadata, identities or source settings changed. Retry the refresh; "
                 "no metadata was changed.",
             )
-        if any(
-            isinstance(item, ProviderIssueRead) and is_gcd_unnumbered(item)
-            for item in fetched.candidates
-        ):
+        if any(is_gcd_unnumbered(item) for item in catalogs):
             await recheck_standalone_issue(session, registry, series_id, issue_id)
         rechecked_facts = await read_series_release_facts(
             session, current.series.identities, now=datetime.now(UTC), lock=True
@@ -312,17 +316,7 @@ async def refresh_issue_from_sources(
         await save_metadata_baselines(
             session, [MetadataBaselineWrite(issue_id, snapshot, member.baseline_revision)]
         )
-        for candidate in fetched.candidates:
-            if isinstance(candidate, ProviderIssueRead) and candidate.alternate_covers:
-                await save_cover_listings(
-                    session,
-                    issue_id,
-                    candidate.source.value,
-                    candidate.external_id,
-                    candidate.alternate_covers,
-                )
-            if isinstance(candidate, ProviderIssueRead) and candidate.indexed_contents:
-                await save_issue_contents(session, issue_id, candidate)
+        await save_issue_catalog(session, issue_id, catalogs)
         await session.flush()
     logger.info(
         "metadata_issue_source_refreshed",

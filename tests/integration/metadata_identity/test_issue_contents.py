@@ -206,6 +206,105 @@ async def test_gcd_api_stories_survive_cache_and_coexist_with_the_local_index(
         )
 
 
+async def test_explicit_fetch_indexes_both_gcd_sources_but_opening_does_not(
+    identity_probe_db, tmp_path, monkeypatch
+):
+    from pydantic import SecretStr
+
+    from pullbox.models import IssueCoverListing, IssueEdition
+    from pullbox.services import issue_editor_sources
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+    from pullbox.services.metadata_sources import SourceRuntime
+    from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter
+
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    path = catalog(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_issue SET variant_of_id=9000 WHERE id=13")
+    local, api = Source.GCD_LOCAL, Source.GCD_API_V2
+    adapter = IssueAdapter(api_profile([api_story()]))
+    cache = MetadataReadCache(factory)
+    snapshot = await validate_candidate(str(path))
+
+    async def runtimes(*args, **kwargs):
+        return [
+            SourceRuntime(runtime(local, revision=1).policy, gcd_snapshot=snapshot),
+            SourceRuntime(runtime(api, revision=1).policy, SecretStr("test-token")),
+        ]
+
+    def registry_for_editor(*args, **kwargs):
+        kwargs["read_cache"] = cache
+        return MetadataSourceRegistry(
+            *args,
+            factories={
+                local: registration(GcdLocalSource(snapshot), capabilities=list(SourceCapability)),
+                api: registration(adapter, capabilities=[SourceCapability.ISSUE_DETAILS]),
+            },
+            **kwargs,
+        )
+
+    monkeypatch.setattr(issue_editor_sources, "load_source_runtime", runtimes)
+    monkeypatch.setattr(issue_editor_sources, "MetadataSourceRegistry", registry_for_editor)
+
+    async def compare(remote):
+        async with factory() as db:
+            result = await issue_editor_sources.compare_issue_sources(
+                db, issue_id, remote=remote, gcd_api_enabled=True
+            )
+            await db.commit()
+            return result
+
+    await compare(False)
+    assert not await records(factory) and not adapter.calls
+    for _ in range(2):
+        result = await compare(True)
+        assert [row.source for row in result.sources] == [api]
+        assert "Inside the story" not in result.model_dump_json()
+        assert sorted((r.source, r.external_id) for r in await records(factory)) == [
+            (api.value, "101"),
+            (local.value, "101"),
+            (local.value, "102"),
+            (local.value, "103"),
+        ]
+        async with factory() as db:
+            assert (await db.scalars(select(IssueCoverListing.external_id))).all() == ["13"]
+            assert not await db.scalar(select(IssueEdition.id))
+    assert adapter.calls == [("issue", "9000")]
+
+
+@pytest.mark.parametrize("parent", ["2999", "9999"])
+async def test_refresh_collects_verified_cache_without_requesting_lower_priority_source(
+    identity_probe_db, monkeypatch, parent
+):
+    from pydantic import SecretStr
+
+    from pullbox.services import metadata_issue_refresh
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+    from pullbox.services.metadata_sources import SourceRuntime
+    from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter, reader
+
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    source = Source.GCD_API_V2
+    profile = api_profile([api_story()])
+    profile.series_external_id = parent
+    adapter = IssueAdapter(profile)
+    client = reader(adapter, gcd_api_enabled=True)
+    client.runtime[source] = SourceRuntime(
+        runtime(source, revision=1).policy, SecretStr("test-token")
+    )
+    client.read_cache = MetadataReadCache(factory)
+    assert (await client.issue(source, "9000")).data
+    # Only fields the API can't supply remain. Its index is not a field winner.
+    monkeypatch.setattr(metadata_issue_refresh, "ISSUE_FIELDS", frozenset())
+    async with factory() as db:
+        await refresh_issue_from_sources(db, issue_id, registry=client, gcd_api_enabled=True)
+        await db.commit()
+    assert adapter.calls == [("issue", "9000")]
+    assert [r.external_id for r in await records(factory)] == (["101"] if parent == "2999" else [])
+
+
 async def test_issue_contents_only_on_verified_single_issue_refresh(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     issue_id, _ = await seed_gcd_link(factory)
