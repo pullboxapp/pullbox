@@ -78,6 +78,8 @@
   {% include "partials/series_metadata_propagation.html" %}
   {% include "partials/series_sidecar.html" %}
   {% include "partials/metadata_links_read_error.html" %}
+  <p role="status" class="text-sm text-pb-success" x-show="refreshLocgLinked > 0" x-cloak
+     x-text="'LOCG linked ' + refreshLocgLinked + (refreshLocgLinked === 1 ? ' existing issue.' : ' existing issues.')"></p>
   <div role="status" class="space-y-1 text-sm text-pb-text" x-show="refreshSourceNotices.length" x-cloak>
     <p class="font-semibold text-pb-warning">Series partially refreshed.</p>
     <template x-for="notice in refreshSourceNotices" :key="notice"><p x-text="notice"></p></template>

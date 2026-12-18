@@ -711,9 +711,13 @@ async def refresh_series(
             series_id,
             locg=locg,
             stepwise=bool(locg and request.headers.get("X-Pullbox-Catalog-Steps") == "1"),
-        ) as notices:
+        ) as result:
             record = await _load_series_response(session, series_id)
-            refreshed = SeriesRefreshResponse(**record.model_dump(), notices=notices)
+            refreshed = SeriesRefreshResponse(
+                **record.model_dump(),
+                notices=result.notices,
+                locg_linked_count=result.locg_linked_count,
+            )
             if sync_queue:
                 await series_provider_sync.enqueue(
                     session, series_id, username, linked=False, before=before

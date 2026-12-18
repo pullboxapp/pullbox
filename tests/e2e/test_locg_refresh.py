@@ -1,5 +1,6 @@
 """Both interactive refresh actions work for a verified LOCG-only series."""
 
+from datetime import date
 from unittest.mock import AsyncMock
 
 import pytest
@@ -22,13 +23,18 @@ pytestmark = pytest.mark.e2e
 
 
 def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
+    day = date(2025, 9, 24)
+
     async def seed():
         async with get_session_factory().begin() as db:
-            series = Series(title="Test Monthly", sort_title="test monthly", issue_count=1)
+            series = Series(title="Test Monthly", sort_title="test monthly", issue_count=2)
             db.add(series)
             await db.flush()
             first = Issue(series_id=series.id, issue_number=1, issue_number_text="1")
             db.add(first)
+            db.add(
+                Issue(series_id=series.id, issue_number=2, issue_number_text="2", store_date=day)
+            )
             await db.flush()
             attrs = dict(
                 identity_namespace="locg",
@@ -45,22 +51,27 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
         CatalogPage(
             series_id=42,
             offset=0,
-            total=3,
+            total=4,
             more=True,
             items=(Publication(id=51, title="Test Monthly #1", slug="test-monthly-1"),),
         ),
         CatalogPage(
             series_id=42,
             offset=1,
-            total=3,
+            total=4,
             more=True,
-            items=(Publication(id=52, title="Test Monthly #2", slug="test-monthly-2"),),
+            items=(
+                Publication(id=52, title="Test Monthly #2", slug="test-monthly-2", store_date=day),
+            ),
         ),
         CatalogPage(
             series_id=42,
             offset=2,
-            total=3,
-            items=(Publication(id=53, title="Test Monthly #2 variant", variant_of=52),),
+            total=4,
+            items=(
+                Publication(id=53, title="Test Monthly #2 variant", variant_of=52),
+                Publication(id=54, title="Test Monthly #3", slug="test-monthly-3"),
+            ),
         ),
     ]
     reader.series.return_value = SeriesPage(
@@ -77,9 +88,9 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
     page.goto(f"{seeded_server}/series/{sid}")
     page.get_by_test_id("series-action-refresh").click()
     card = page.get_by_test_id("series-metadata-links")
-    expect(card).to_contain_text("1 of 3 catalog entries")
+    expect(card).to_contain_text("1 of 4 catalog entries")
     page.clock.fast_forward(31_000)
-    expect(card).to_contain_text("2 of 3 catalog entries")
+    expect(card).to_contain_text("2 of 4 catalog entries")
     reader.series.assert_not_awaited()
     card.get_by_role("button", name="Pause catalog").click()
     page.clock.fast_forward(31_000)
@@ -87,8 +98,15 @@ def test_locg_refresh_buttons(authed_page, seeded_server, monkeypatch):
     with page.expect_response(f"**/series/{sid}/refresh") as refreshed:
         card.get_by_role("button", name="Resume catalog").click()
     assert refreshed.value.ok, refreshed.value.text()
-    assert refreshed.value.json()["issue_count"] == 2
     expect(page.get_by_text("Test Press", exact=True).first).to_be_visible()
+    expect(card).to_contain_text("LOCG linked 1 existing issue.")
+    expect(card.get_by_text("Series partially refreshed.")).not_to_be_visible()
+
+    async def saved_count():
+        async with get_session_factory()() as db:
+            return (await db.get(Series, sid)).issue_count
+
+    assert seeded_server.run_on_server(saved_count()) == 3
     reader.issue_details.assert_not_awaited()
     page.goto(f"{seeded_server}/issues/{iid}")
     card = page.get_by_test_id("issue-metadata-links")

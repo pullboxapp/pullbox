@@ -275,7 +275,7 @@ async def test_add_update_refresh_and_folder_routes_delegate(
         assert locg is None
         assert stepwise is False
         await refresh_command(session, series_id)
-        yield ()
+        yield SimpleNamespace(notices=(), locg_linked_count=0)
 
     load_response = AsyncMock(side_effect=lambda _session, series_id: _series_response(series_id))
     monkeypatch.setattr(series_api, "_build_series_service", AsyncMock(return_value=service))

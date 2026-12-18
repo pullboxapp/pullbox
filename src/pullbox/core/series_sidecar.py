@@ -4,12 +4,13 @@ import hashlib
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_plain_text import plain_description_snapshot
 from pullbox.core.source_sidecars import parse_source_sidecar
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
@@ -208,6 +209,55 @@ def unlink_series_sidecar(
     return result
 
 
+@dataclass(frozen=True)
+class SidecarProviderEvidence:
+    source: MetadataSource
+    cover_url: str
+    verified_count: int | None
+
+
+def _direct_source(snapshot: MetadataSnapshot, field: str) -> MetadataSource | None:
+    origin = next((o for o in snapshot.origins if o.field == field), None)
+    if not origin or origin.user_override or origin.copied_from or origin.derivation:
+        return None
+    return origin.source
+
+
+def _cover_baseline(
+    baseline: MetadataValues,
+    previous: MetadataSnapshot,
+    current: MetadataSnapshot,
+    evidence: tuple[SidecarProviderEvidence, ...],
+) -> MetadataValues:
+    """A stale provider cover is not a user edit. Never trust the file's attribution alone."""
+    if not evidence or set(previous.identities) != set(current.identities):
+        return baseline
+    by_source = {item.source: item for item in evidence}
+    old_source = _direct_source(previous, "image_url")
+    new_source = _direct_source(current, "image_url")
+    if not old_source or not new_source:
+        return baseline
+    old, new = by_source.get(old_source), by_source.get(new_source)
+    if (
+        not old
+        or not new
+        or old.cover_url != previous.values.image_url
+        or new.cover_url != current.values.image_url
+        or old.cover_url == new.cover_url
+    ):
+        return baseline
+    baseline = baseline.model_copy(update={"image_url": old.cover_url})
+    # A previous failed write may also predate catalog growth. The old count
+    # must match both the provider total and its verified library membership.
+    if (
+        old.verified_count is not None
+        and old.verified_count == previous.values.issue_count
+        and _direct_source(previous, "issue_count") == old_source
+    ):
+        baseline = baseline.model_copy(update={"issue_count": old.verified_count})
+    return baseline
+
+
 def render_series_sidecar(
     snapshot: MetadataSnapshot,
     aliases: tuple[str, ...],
@@ -217,6 +267,7 @@ def render_series_sidecar(
     edited_fields: frozenset[str] = frozenset(),
     refresh_baseline: MetadataValues | None = None,
     previous_catalog: MetadataSnapshot | None = None,
+    provider_evidence: tuple[SidecarProviderEvidence, ...] = (),
 ) -> bytes:
     """Keep safe user keys; never turn sidecar IDs into verified library identities."""
     if snapshot.entity_kind is not MetadataEntityKind.SERIES:
@@ -245,6 +296,9 @@ def render_series_sidecar(
             )
         if refresh_baseline is not None:
             # A provider refresh is not approval to replace independent file edits.
+            refresh_baseline = _cover_baseline(
+                refresh_baseline, previous, snapshot, provider_evidence
+            )
             if (
                 previous_catalog is not None
                 and previous.identities == previous_catalog.identities

@@ -372,6 +372,126 @@ async def test_equal_number_is_not_a_link_and_never_duplicates(book, authenticat
     reader.issue_details.assert_not_awaited()
 
 
+@pytest.mark.parametrize("prior", ["verified_sibling", "series_only"])
+async def test_refresh_links_existing_from_complete_catalog_once(
+    book, authenticated_client, sec_db, prior
+):
+    from sqlalchemy import delete
+
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        if prior == "series_only":
+            await db.execute(
+                delete(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == iid)
+            )
+            (await db.get(Issue, iid)).store_date = DAY
+        existing = Issue(
+            series_id=sid,
+            issue_number=19,
+            issue_number_text="19",
+            title="Existing",
+            store_date=date(2026, 4, 8),
+            status=IssueStatus.SKIPPED,
+        )
+        db.add(existing)
+        await db.flush()
+        existing_id = existing.id
+    pages(reader)
+    result = await refresh(authenticated_client, sid)
+    assert result.status_code == 200, result.text
+    assert not result.json()["notices"]
+    assert result.json()["locg_linked_count"] == (2 if prior == "series_only" else 1)
+    assert reader.catalog.await_args_list == [call(178012, 0), call(178012, 2)]
+    reader.issue_details.assert_not_awaited()
+    async with sec_db() as db:
+        claim = (
+            await db.scalars(
+                select(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == existing_id)
+            )
+        ).one()
+        assert (claim.external_id, claim.verification_state) == ("19", "verified")
+        assert claim.resource_url == "https://leagueofcomicgeeks.com/comic/19/batman-19"
+        item = await db.get(Issue, existing_id)
+        assert item.title == "Existing" and item.status == IssueStatus.SKIPPED
+    pages(reader)
+    repeated = await refresh(authenticated_client, sid)
+    assert repeated.status_code == 200 and repeated.json()["locg_linked_count"] == 0
+
+
+async def test_unconfirmed_catalog_cannot_seed_new_issues(book, authenticated_client, sec_db):
+    from sqlalchemy import delete
+
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        await db.execute(delete(IssueExternalIdentity).where(IssueExternalIdentity.issue_id == iid))
+        (await db.get(Issue, iid)).store_date = date(2026, 3, 12)
+    pages(reader)
+    response = await refresh(authenticated_client, sid)
+    assert response.status_code == 409 and "confirm a matching issue" in response.text
+    async with sec_db() as db:
+        state = await read_series_refresh_state(db, sid)
+        assert len(state.issues) == 1 and not state.issues[0].identities
+    reader.issue_details.assert_not_awaited()
+
+
+async def test_refresh_separates_confirmed_conflicts_and_explicitly_unlinked_issues(
+    book, authenticated_client, sec_db
+):
+    from pullbox.core.metadata_identity import (
+        ExternalIdentityRef,
+        IdentityNamespace,
+        MetadataEntityKind,
+    )
+    from pullbox.services.metadata_identity_review import reject_verified_link
+
+    reader, sid, _ = book
+    async with sec_db.begin() as db:
+        for n in (19, 20, 21, 22):
+            member = Issue(
+                series_id=sid,
+                issue_number=n,
+                issue_number_text=str(n),
+                store_date=None if n == 20 else DAY,
+            )
+            db.add(member)
+            await db.flush()
+            if n == 21:
+                db.add(
+                    IssueExternalIdentity(
+                        issue_id=member.id,
+                        identity_namespace="locg",
+                        external_id="21",
+                        verification_state="verified",
+                        evidence_kind="user_selection",
+                    )
+                )
+                await db.flush()
+                ref = ExternalIdentityRef(IdentityNamespace.LOCG, MetadataEntityKind.ISSUE, "21")
+                await reject_verified_link(db, member.id, ref, 1, "a" * 64)
+    reader.catalog.return_value = CatalogPage(
+        series_id=178012,
+        offset=0,
+        total=6,
+        items=tuple(
+            Publication(
+                id=1511525 if n == 18 else n,
+                title=f"Absolute Batman #{n}",
+                store_date=date(2026, 3, 12) if n == 22 else DAY,
+            )
+            for n in range(18, 24)
+        ),
+    )
+    result = await refresh(authenticated_client, sid)
+    assert result.status_code == 200, result.text
+    assert result.json()["locg_linked_count"] == 1
+    notices = " ".join(result.json()["notices"])
+    assert "#20" in notices and "#22" in notices and "#19" not in notices and "#21" not in notices
+    async with sec_db() as db:
+        claims = await db.scalars(select(IssueExternalIdentity.external_id))
+        assert set(claims) == {"1511525", "19", "23"}
+    reader.issue_details.assert_not_awaited()
+
+
 async def test_preserve_locked_blanks_and_do_not_refresh_edition_choices(
     book, authenticated_client, sec_db
 ):

@@ -139,6 +139,52 @@ def source_read_cache(session: AsyncSession) -> MetadataReadCache | None:
     )
 
 
+def _validated_detail[T: (ProviderSeriesRead, ProviderStoryArcRead, ProviderIssueRead)](
+    source: MetadataSource, identifier: str, model: type[MetadataFetch[T]], payload: object
+) -> T | None:
+    try:
+        result = model.model_validate(payload)
+    except ValueError:
+        return None
+    row = result.data
+    if (
+        result.status is not SourceStatus.OK
+        or row is None
+        or row.external_id != identifier
+        or row.source != source
+        or row.identity_namespace != source.identity_namespace
+    ):
+        return None
+    return row
+
+
+async def retained_detail[T: (ProviderSeriesRead, ProviderIssueRead)](
+    session: AsyncSession,
+    source: MetadataSource,
+    revision: int,
+    identifier: str,
+    capability: SourceCapability,
+    model: type[MetadataFetch[T]],
+) -> T | None:
+    """Read evidence in the caller's transaction without a cache touch or upstream fetch."""
+    key, request = _address(source, revision, capability, identifier, 1)
+    now = datetime.now(UTC)
+    stored = (
+        await session.execute(
+            select(Entry.request, Entry.payload).where(
+                Entry.provider_name == source.value,
+                Entry.cache_kind == _KIND,
+                Entry.cache_key == key,
+                Entry.fetched_at <= now,
+                Entry.expires_at > now,
+            )
+        )
+    ).one_or_none()
+    if stored is None or stored.request != request:
+        return None
+    return _validated_detail(source, identifier, model, stored.payload)
+
+
 class MetadataReadCache:
     def __init__(
         self,
@@ -220,18 +266,8 @@ class MetadataReadCache:
         stored = await self._load(source, key)
         if stored is None:
             return None
-        try:
-            result = model.model_validate(stored[1])
-        except ValueError:
-            return None
-        row = result.data
-        if (
-            result.status is not SourceStatus.OK
-            or row is None
-            or row.external_id != identifier
-            or row.source != source
-            or row.identity_namespace != source.identity_namespace
-        ):
+        row = _validated_detail(source, identifier, model, stored[1])
+        if row is None:
             return None
         metrics.hits[source.value] += 1
         return stored[0], row

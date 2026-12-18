@@ -37,6 +37,7 @@ from pullbox.services.metadata_series_refresh_state import RefreshEntityState, S
 
 _LOCG = IdentityNamespace.LOCG
 _ISSUE = MetadataEntityKind.ISSUE
+NEEDS_MATCH = "LOCG: confirm a matching issue with Link provider before refreshing this series."
 
 
 def _linked(entity: RefreshEntityState) -> str | None:
@@ -45,6 +46,10 @@ def _linked(entity: RefreshEntityState) -> str | None:
 
 def linked_series(reader: LocgDiscovery | None, state: SeriesRefreshState) -> str | None:
     return _linked(state.series) if reader else None
+
+
+def linked_issue_count(state: SeriesRefreshState) -> int:
+    return sum(_linked(issue) is not None for issue in state.issues)
 
 
 @dataclass(frozen=True)
@@ -79,11 +84,12 @@ async def read_catalog(
     linked = {
         key: member.values.issue_number_text for member in state.issues if (key := _linked(member))
     }
-    if not linked:
-        return (
-            None,
-            "LOCG: confirm a matching issue with Link provider before refreshing this series.",
-        )
+    if not linked and not any(
+        (member.values.store_date or member.identities)
+        and not any(ref.namespace is _LOCG for ref, _, _ in member.claims)
+        for member in state.issues
+    ):
+        return None, NEEDS_MATCH
     try:
         parent = SeriesHit(id=int(parent_id), title=state.series.values.title or "LOCG")
         async with asyncio.timeout(75):
@@ -143,6 +149,7 @@ async def apply_catalog(
     state: SeriesRefreshState,
     catalog: Catalog,
     now: datetime,
+    excluded: frozenset[int] = frozenset(),
 ) -> tuple[tuple[int, ...], tuple[str, ...]]:
     selection = catalog.selection
     if (
@@ -166,6 +173,8 @@ async def apply_catalog(
         for item in group:
             existing = by_number.get(item.text)
             if existing:
+                if existing.local_id in excluded:
+                    continue
                 if _linked(existing) != str(item.id):
                     review.append(item.text)
                     continue

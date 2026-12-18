@@ -20411,6 +20411,7 @@ function seriesDetailPage(config) {
     metadataSyncTimer: null,
     issueSearchState: {},
     refreshSourceNotices: [],
+    refreshLocgLinked: 0,
 
     init: function () {
       this.monitored = !!cfg.monitored;
@@ -20421,6 +20422,7 @@ function seriesDetailPage(config) {
         var report = state.pullboxSeriesRefresh;
         if (report.seriesId === cfg.seriesId && Array.isArray(report.notices)) {
           this.refreshSourceNotices = report.notices;
+          this.refreshLocgLinked = Number.isSafeInteger(report.locgLinked) ? report.locgLinked : 0;
         }
         state = Object.assign({}, state);
         delete state.pullboxSeriesRefresh;
@@ -20781,6 +20783,7 @@ function seriesDetailPage(config) {
       if (self.refreshing) return;
       self.refreshing = true;
       self.refreshSourceNotices = [];
+      self.refreshLocgLinked = 0;
       self.sidecarOutcome = "";
       self.sidecarCounts = null;
       var failureMessage = "Failed to refresh metadata";
@@ -20807,17 +20810,18 @@ function seriesDetailPage(config) {
           }
           if (onCatalog) onCatalog(null, false);
           var notices = body && Array.isArray(body.notices) ? body.notices : [];
+          var linked = body && Number.isSafeInteger(body.locg_linked_count) ? body.locg_linked_count : 0;
           var destination = new URL(self.currentDetailUrl(), window.location.origin);
           var sidecars = response.headers.get("X-Pullbox-Series-Json");
           if (sidecars) {
             destination.searchParams.set("series-json", sidecars);
             var counts = self.parseSidecarCounts(response.headers.get("X-Pullbox-Series-Json-Counts"));
             if (counts) destination.searchParams.set("series-json-counts", JSON.stringify(counts));
-          } else if (!notices.length) self.dispatchToast(response.headers.get("X-Pullbox-Series-Sync") ? "Series checked. Synchronizing issues..." : "Metadata refreshed", "success");
-          if (notices.length) {
+          } else if (!notices.length && !linked) self.dispatchToast(response.headers.get("X-Pullbox-Series-Sync") ? "Series checked. Synchronizing issues..." : "Metadata refreshed", "success");
+          if (notices.length || linked) {
             // Show this result after reloading the saved series, without putting messages in URLs.
             window.history.replaceState(Object.assign({}, window.history.state, {
-              pullboxSeriesRefresh: { seriesId: cfg.seriesId, notices: notices }
+              pullboxSeriesRefresh: { seriesId: cfg.seriesId, notices: notices, locgLinked: linked }
             }), "", destination);
             window.location.reload();
             return;

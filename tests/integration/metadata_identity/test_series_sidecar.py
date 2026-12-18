@@ -73,6 +73,160 @@ async def write(factory, series_id, key):
         return await series_sidecar.write_series_sidecar(session, series_id, key)
 
 
+async def test_refresh_reconciles_only_corroborated_cover_and_catalog_growth(managed_series):
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from pullbox.core.metadata_identity import MetadataEntityKind as Kind
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.core.series_sidecar import render_series_sidecar
+    from pullbox.models.metadata_identity import IssueExternalIdentity
+    from pullbox.models.metadata_source import MetadataSourceConfig
+    from pullbox.models.provider_cache import MetadataProviderCacheEntry
+    from pullbox.schemas.metadata_snapshot import (
+        FieldOrigin,
+        MetadataSnapshot,
+        MetadataValues,
+        field_domain,
+    )
+    from pullbox.schemas.metadata_sources import SourceCapability
+    from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+    from pullbox.services.metadata_read_cache import _KIND, _address
+
+    factory, sid, _, folder, comic = managed_series
+    series_file = folder / "series.json"
+    now = datetime.now(UTC)
+    old = "https://static.metron.cloud/media/covers/test.jpg"
+    new = "https://comicvine.gamespot.com/covers/test.jpg"
+    metron, cv = MetadataSource.METRON_API, MetadataSource.COMICVINE_API
+    identities = (await prepare(factory, sid)).binding.snapshot.identities
+
+    def snapshot(cover, count, source):
+        return MetadataSnapshot(
+            entity_kind=Kind.SERIES,
+            identities=identities,
+            values=MetadataValues(image_url=cover, issue_count=count),
+            origins=(
+                FieldOrigin(
+                    field="image_url",
+                    domain=field_domain(Kind.SERIES, "image_url"),
+                    source=source,
+                    observed_at=now,
+                ),
+                FieldOrigin(
+                    field="issue_count",
+                    domain=field_domain(Kind.SERIES, "issue_count"),
+                    source=source if source == metron else None,
+                    derivation=None if source == metron else "catalog",
+                    observed_at=now,
+                ),
+            ),
+        )
+
+    def cached(source, external, **fields):
+        capability = (
+            SourceCapability.ISSUE_DETAILS
+            if "series_external_id" in fields
+            else SourceCapability.SERIES_DETAILS
+        )
+        key, request = _address(source, 1, capability, external, 1)
+        return MetadataProviderCacheEntry(
+            provider_name=source.value,
+            cache_kind=_KIND,
+            cache_key=key,
+            request=request,
+            fetched_at=now,
+            expires_at=now + timedelta(days=1),
+            payload={
+                "status": "ok",
+                "data": {
+                    "source": source.value,
+                    "identity_namespace": source.identity_namespace.value,
+                    "external_id": external,
+                    "title": "Test",
+                    **fields,
+                },
+            },
+        )
+
+    async with factory.begin() as db:
+        series = await db.get(Series, sid)
+        series.cover_url, series.issue_count = new, 2
+        first = await db.scalar(select(Issue).where(Issue.series_id == sid))
+        other = Issue(series_id=sid, issue_number=2)
+        db.add(other)
+        await db.flush()
+        for i, source in enumerate((metron, cv)):
+            db.add(MetadataSourceConfig(source=source.value, enabled=True, priority=10 + i))
+            db.add(
+                IssueExternalIdentity(
+                    issue_id=(first if i == 0 else other).id,
+                    identity_namespace=source.identity_namespace.value,
+                    external_id=str(71 + i),
+                    verification_state="verified",
+                    evidence_kind="user_selection",
+                )
+            )
+        db.add_all(
+            [
+                SystemConfig(key="series_sidecars_on_refresh", value="true", value_type="bool"),
+                cached(cv, "42", image_url=new),
+                cached(metron, "12", issue_count=1),
+                cached(metron, "71", series_external_id="12", issue_number_text="1", image_url=old),
+            ]
+        )
+        await db.flush()
+        await save_metadata_baselines(db, [MetadataBaselineWrite(sid, snapshot(new, 2, cv), 0)])
+
+    async def sync():
+        async with factory() as db:
+            return await series_sidecar.sync_refreshed_series_sidecars(db, sid)
+
+    prior = json.loads(
+        render_series_sidecar(snapshot(old, 1, metron), (), b'{"custom":"keep"}', updated_at=now)
+    )
+    for edit in ("url", "count", "other", "protected"):
+        data = json.loads(json.dumps(prior))
+        saved = data["pullbox"]["snapshot"]
+        if edit == "url":
+            saved["values"]["image_url"] = old.replace("test", "custom")
+        elif edit == "count":
+            data["metadata"] = {"issue_count": 9}
+        elif edit == "other":
+            saved["values"]["publisher"] = "My publisher"
+        else:
+            saved["origins"][0].update(source=None, user_override=True)
+        previous = json.dumps(data).encode()
+        series_file.write_bytes(previous)
+        assert (await sync()).counts["blocked"] == 1
+        assert series_file.read_bytes() == previous
+    series_file.write_text(json.dumps(prior))
+    assert (await sync()).counts["updated"] == 1
+    data = json.loads(series_file.read_bytes())
+    values = data["pullbox"]["snapshot"]["values"]
+    assert values["image_url"] == new and values["issue_count"] == data["total_issues"] == 2
+    assert data["custom"] == "keep" and comic.read_bytes() == b"Archive must remain untouched"
+    assert (await sync()).counts["current"] == 1
+    # Even the exact old provider URL is insufficient without current evidence.
+    async with factory.begin() as db:
+        key, _ = _address(metron, 1, SourceCapability.ISSUE_DETAILS, "71", 1)
+        detail = await db.scalar(
+            select(MetadataProviderCacheEntry).where(MetadataProviderCacheEntry.cache_key == key)
+        )
+        detail.expires_at = now
+    cover_only = json.loads(json.dumps(data))
+    current = cover_only["pullbox"]["snapshot"]
+    current["values"]["image_url"] = old
+    next(item for item in current["origins"] if item["field"] == "image_url")["source"] = (
+        metron.value
+    )
+    unchanged = json.dumps(cover_only).encode()
+    series_file.write_bytes(unchanged)
+    assert (await sync()).counts["blocked"] == 1
+    assert series_file.read_bytes() == unchanged
+
+
 async def test_same_verified_provider_identities_and_no_archive_mutation(managed_series):
     factory, series_id, _, folder, comic = managed_series
     before = comic.read_bytes(), comic.stat()

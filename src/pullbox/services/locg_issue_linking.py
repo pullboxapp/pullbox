@@ -38,6 +38,7 @@ from pullbox.models.series import IssueCatalogState
 from pullbox.providers.metadata.locg import (
     CatalogPendingError,
     CatalogPreviewError,
+    CatalogSelection,
     LocgDiscovery,
     LocgPausedError,
     Publication,
@@ -46,6 +47,7 @@ from pullbox.providers.metadata.locg import (
 from pullbox.schemas.series_metadata_links import IssueLinkSummary
 from pullbox.services.locg_addresses import remember_addresses
 from pullbox.services.locg_releases import ReleaseIndex, release_index
+from pullbox.services.metadata_identity_review import unlinked_issue_ids
 from pullbox.services.metadata_locg_enrichment import ISSUE_CROSS_IDS
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.series_issue_linking import (
@@ -194,6 +196,8 @@ async def _apply(
     parent: SeriesHit,
     catalog: dict[str, Publication],
     now: datetime,
+    *,
+    excluded: frozenset[int] = frozenset(),
 ) -> set[int]:
     releases = await release_index(db, parent, now)
     if releases is None:
@@ -203,7 +207,8 @@ async def _apply(
     routes = {}
     for member in library.members:
         if (
-            member.issue_type is not IssueType.ISSUE
+            member.id in excluded
+            or member.issue_type is not IssueType.ISSUE
             or counts[member.number] != 1
             or _LOCG in library.claims[member.id]
         ):
@@ -215,6 +220,33 @@ async def _apply(
     linked = await attach_issue_groups(db, groups)
     await remember_addresses(db, (routes[key] for key in linked))
     return linked
+
+
+async def link_refresh_siblings(
+    db: AsyncSession, series_id: int, selection: CatalogSelection, now: datetime
+) -> tuple[set[int], frozenset[int]]:
+    """Use the completed refresh pages, never an issue lookup or a nested commit."""
+    try:
+        library = await _library(db, series_id, selection.series, lock=True)
+    except CatalogPreviewError:
+        # An incomplete library can still refresh its previously confirmed issues.
+        return set(), frozenset()
+    rows = {item.text: item.publication for item in selection.issues if item.publication}
+    removed = await unlinked_issue_ids(db, series_id)
+    excluded = frozenset(
+        member.id
+        for member in library.members
+        if member.id in removed
+        and (row := rows.get(member.number))
+        and ExternalIdentityRef(_LOCG, MetadataEntityKind.ISSUE, str(row.id)) in removed[member.id]
+    )
+    try:
+        linked = await _apply(db, library, selection.series, rows, now, excluded=excluded)
+    except CatalogPreviewError:
+        # Incomplete release evidence cannot confirm a sibling. Already verified
+        # links and independent providers can still refresh.
+        linked = set()
+    return linked, excluded
 
 
 async def check_series_issues(

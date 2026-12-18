@@ -895,6 +895,125 @@ async def test_failed_profile_is_not_retried_again_for_catalog_in_same_refresh(
     assert adapter.calls == [("series", "42")]
 
 
+@pytest.mark.parametrize(
+    "case", ["older", "newer", "reassigned", "renumbered", "api_removed", "only_local"]
+)
+async def test_gcd_timeout_does_not_turn_an_older_local_subset_into_a_removal(
+    identity_probe_db, case
+):
+    from datetime import UTC, date, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from pullbox.providers.metadata.locg import CatalogPage, LocgDiscovery, Publication, SeriesPage
+    from pullbox.schemas.metadata_sources import SourceCapability
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+    from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
+    from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
+    from tests.unit.test_metadata_discovery import registration, runtime
+
+    _, factory, _ = identity_probe_db
+    api, local = Source.GCD_API_V2, Source.GCD_LOCAL
+    generation = datetime.now(UTC) + timedelta(days=1 if case == "newer" else -1)
+    data = bundle(numbers=("21", "22"))
+    day = date(2026, 11, 18)
+
+    def catalog(source, count):
+        fields = dict(
+            source=source,
+            identity_namespace=Namespace.GCD,
+            source_updated_at=generation if source == local else None,
+        )
+        return replace(
+            data,
+            series=data.series.model_copy(
+                update={
+                    **fields,
+                    "issue_count": count,
+                    "description": "API description",
+                }
+            ),
+            issues=tuple(
+                item.model_copy(update={**fields, "store_date": day})
+                for item in data.issues[:count]
+            ),
+            catalog_total=count,
+        )
+
+    full = catalog(api, 2)
+    async with factory.begin() as db:
+        sid = (await adopt_source_series_bundle(db, full)).series.id
+        db.add(
+            SeriesExternalIdentity(
+                series_id=sid,
+                identity_namespace="locg",
+                external_id="43",
+                verification_state="verified",
+                evidence_kind="user_selection",
+            )
+        )
+    adapters = {api: RefreshAdapter(full), local: RefreshAdapter(catalog(local, 1))}
+    registry = MetadataSourceRegistry(
+        [runtime(source, revision=1, priority=index) for index, source in enumerate(adapters)],
+        factories={
+            source: registration(adapter, capabilities=list(SourceCapability))
+            for source, adapter in adapters.items()
+        },
+        gcd_api_enabled=True,
+    )
+    async with factory() as db:
+        await refresh_series_catalog_from_sources(db, sid, registry=registry)
+        await db.commit()
+    async with factory() as db:
+        before = await read_series_refresh_state(db, sid)
+        assert [cp.source for cp in before.checkpoints] == [api]
+        assert before.series.values.description == "API description"
+    adapters[local].data.series.description = "Older description"
+    if case == "api_removed":
+        adapters[api].data = catalog(api, 1)
+    else:
+        adapters[api].profile_failure = SourceStatus.TIMEOUT
+    if case == "reassigned":
+        adapters[local].data.issues[0].external_id = "900"
+    if case == "renumbered":
+        adapters[local].data.issues[0].issue_number_text = "20"
+    reader = AsyncMock()
+    reader.catalog.return_value = CatalogPage(
+        series_id=43,
+        offset=0,
+        total=2,
+        items=tuple(
+            Publication(id=70 + n, title=f"Source-only series #{n}", store_date=day)
+            for n in (21, 22)
+        ),
+    )
+    reader.series.return_value = SeriesPage(items=(), total=0)
+    async with factory() as db:
+        run = refresh_series_catalog_from_sources(
+            db, sid, registry=registry, locg=None if case == "only_local" else LocgDiscovery(reader)
+        )
+        if case == "older":
+            result = await run
+            assert result.locg_linked_count == 2 and result.series.issue_count == 2
+            assert result.series.description == "API description"
+            assert any("GCD Local" in n and "#22" in n for n in result.notices)
+            assert any("GCD API" in n and "timed out" in n for n in result.notices)
+        else:
+            with pytest.raises(SeriesRefreshError):
+                await run
+        await db.commit()
+    async with factory() as db:
+        after = await read_series_refresh_state(db, sid)
+        assert after.checkpoints == before.checkpoints
+        if case == "older":
+            assert all(
+                {r.namespace for r in i.identities} == {Namespace.GCD, Namespace.LOCG}
+                for i in after.issues
+            )
+        else:
+            assert after == before
+    reader.issue_details.assert_not_awaited()
+
+
 @pytest.fixture
 async def comicvine_count_disagreement(identity_probe_db):
     from datetime import UTC, datetime

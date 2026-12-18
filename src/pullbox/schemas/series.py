@@ -132,6 +132,7 @@ class SeriesResponse(BaseModel):
 
 class SeriesRefreshResponse(SeriesResponse):
     notices: tuple[str, ...] = ()
+    locg_linked_count: int = 0
 
 
 SERIES_BULK_UPDATE_MAX_IDS = 10_000

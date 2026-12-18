@@ -256,6 +256,7 @@ class CatalogIssue:
     text: str
     slug: str | None = field(default=None, repr=False, compare=False)
     store_date: date | None = None
+    publication: Publication | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,7 +407,7 @@ class _Catalog:
                 raise CatalogPreviewError(
                     f"LOCG lists more than one primary issue #{text}. No issues were added."
                 )
-            issues.append(CatalogIssue(row.id, number, text, row.slug, row.store_date))
+            issues.append(CatalogIssue(row.id, number, text, row.slug, row.store_date, row))
             seen.add(text)
         if not 1 <= len(issues) <= 10000:
             raise CatalogPreviewError("Select a series with 1 to 10,000 numbered issues.")

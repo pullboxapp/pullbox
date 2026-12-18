@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.config import get_settings
 from pullbox.core.exceptions import ValidationError
-from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataEntityKind, MetadataSource
 from pullbox.models import Issue, Series
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.models.series import IssueCatalogState
@@ -32,9 +32,14 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services import locg_catalog_refresh
 from pullbox.services.cover_resolver import resolve_covers_dir
 from pullbox.services.import_metadata_progress import refresh_existing_catalog_activity
+from pullbox.services.locg_issue_linking import link_refresh_siblings
 from pullbox.services.metadata_assembly import assemble_metadata
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
-from pullbox.services.metadata_catalog_checkpoints import save_full_catalog_checkpoint
+from pullbox.services.metadata_catalog_checkpoints import (
+    CatalogCheckpoint,
+    load_catalog_checkpoint,
+    save_full_catalog_checkpoint,
+)
 from pullbox.services.metadata_catalog_crosswalks import hydrate_metron_catalog_crosswalks
 from pullbox.services.metadata_catalog_review import apply_catalog_exclusions
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -114,6 +119,7 @@ class SeriesCatalogRefresh:
     created_issue_ids: tuple[int, ...]
     outcomes: tuple[SourceOutcome, ...] = ()
     notices: tuple[str, ...] = ()
+    locg_linked_count: int = 0
 
 
 def _series_refresh_notices(
@@ -172,7 +178,7 @@ async def source_series_refresh_transaction(
     *,
     locg: LocgDiscovery | None = None,
     stepwise: bool = False,
-) -> AsyncIterator[tuple[str, ...]]:
+) -> AsyncIterator[SeriesCatalogRefresh]:
     """Serialize the response before commit, then refresh artwork outside the write."""
     if session.new or session.dirty or session.deleted:
         raise SeriesRefreshError("Finish pending library changes before refreshing metadata.")
@@ -187,7 +193,7 @@ async def source_series_refresh_transaction(
             stepwise=stepwise,
         )
         cover_url = result.series.cover_url
-        yield result.notices
+        yield result
         await session.commit()
     except BaseException:
         await session.rollback()
@@ -345,6 +351,19 @@ async def refresh_series_catalog_from_sources(
                 if item.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}
             }
             bundles, unavailable = await _catalogs(registry, before, profiles, failed, members)
+            older_gcd = _older_gcd_fallback(before, bundles, failed)
+            if older_gcd:
+                # Do not apply a stale profile, use it to link issues, or advance its checkpoint.
+                profiles.pop(MetadataSource.GCD_LOCAL, None)
+                bundles = tuple(
+                    b for b in bundles if b.series.source is not MetadataSource.GCD_LOCAL
+                )
+                if not bundles:
+                    unavailable = SeriesRefreshError(
+                        older_gcd[1],
+                        outcomes=tuple(failed.values()),
+                        previously_used=_previous_sources(before),
+                    )
             # Catalog fallbacks may have obtained a new profile after the first fetch.
             if excluded:
                 bundles = tuple(
@@ -442,6 +461,15 @@ async def refresh_series_catalog_from_sources(
                 raise SeriesRefreshError(
                     "Library metadata, identities or source settings changed. Retry the refresh."
                 )
+            if (
+                older_gcd
+                and await load_catalog_checkpoint(session, series_id, MetadataSource.GCD_API_V2)
+                != older_gcd[0]
+            ):
+                raise SeriesRefreshError(
+                    "The previous GCD API catalog no longer matches this series. "
+                    "Check the GCD link and settings before refreshing."
+                )
             rechecked_facts = await read_series_release_facts(
                 session, current.series.identities, now=datetime.now(UTC), lock=True
             )
@@ -455,6 +483,24 @@ async def refresh_series_catalog_from_sources(
                     "Cached release issue matches changed during refresh. Retry the refresh."
                 )
             snapshot = enrich_series_snapshot(snapshot, rechecked_facts, now=now)
+            original = await library_members(session, series_id) if members else []
+            if members and await corroborating_members(session, series_id, original) != members:
+                raise SeriesRefreshError("Issue matching evidence changed. Retry the refresh.")
+            locg_linked: set[int] = set()
+            locg_excluded: frozenset[int] = frozenset()
+            linked_before = locg_catalog_refresh.linked_issue_count(current) if supplemental else 0
+            if supplemental and linked_before < len(current.issues):
+                # Evaluate the library as it was before this refresh supplies any dates.
+                locg_linked, locg_excluded = await link_refresh_siblings(
+                    session, series_id, supplemental.selection, now
+                )
+                if locg_linked:
+                    current = await read_series_refresh_state(session, series_id)
+                elif not linked_before:
+                    notice = locg_catalog_refresh.NEEDS_MATCH
+                    if unavailable:
+                        raise SeriesRefreshError(notice)
+                    supplemental = None
             if supplemental:
                 snapshot = supplemental.supplement_series(
                     snapshot, current.policies if replace_managed else ()
@@ -476,9 +522,6 @@ async def refresh_series_catalog_from_sources(
                     snapshot = with_verified_links(snapshot, additions)
                     current = await read_series_refresh_state(session, series_id)
             if members:
-                original = await library_members(session, series_id)
-                if await corroborating_members(session, series_id, original) != members:
-                    raise SeriesRefreshError("Issue matching evidence changed. Retry the refresh.")
                 for bundle in bundles:
                     if not corroborated_ids(members, bundle):
                         continue
@@ -516,6 +559,7 @@ async def refresh_series_catalog_from_sources(
                 deferred_matches=deferred if defer_unverified else None,
                 link_metron_ids=link_metron_ids,
                 supplemental=supplemental,
+                locg_excluded=locg_excluded,
             )
             # The next refresh still needs to check these IDs, even if the provider
             # reports no new changes since this catalog read.
@@ -559,10 +603,13 @@ async def refresh_series_catalog_from_sources(
         )
         if notice:
             notices += (notice,)
+        if older_gcd:
+            notices += (older_gcd[1],)
         return replace(
             result,
             outcomes=outcomes,
             notices=notices + _unverified_notices(deferred) + result.notices,
+            locg_linked_count=len(locg_linked),
         )
     except SeriesRefreshError:
         raise
@@ -580,6 +627,60 @@ async def refresh_series_catalog_from_sources(
             "Metadata refresh timed out. No library metadata was changed; retry later.",
             retry_after_seconds=300,
         ) from exc
+
+
+def _older_gcd_fallback(
+    state: SeriesRefreshState,
+    bundles: tuple[SourceSeriesBundle, ...],
+    failed: dict[MetadataSource, SourceOutcome],
+) -> tuple[CatalogCheckpoint, str] | None:
+    """An older offline subset cannot prove a deletion during a temporary API outage."""
+    api = MetadataSource.GCD_API_V2
+    outage = failed.get(api)
+    if not outage or outage.status not in {
+        SourceStatus.TIMEOUT,
+        SourceStatus.RATE_LIMITED,
+        SourceStatus.UNAVAILABLE,
+    }:
+        return None
+    local = next((b for b in bundles if b.series.source is MetadataSource.GCD_LOCAL), None)
+    if not local or not local.issues or local.excluded_issues or state.catalog_exclusions:
+        return None
+    prior = next((c for c in state.checkpoints if c.source is api), None)
+    validated = local.series.source_updated_at
+    if (
+        not prior
+        or prior.external_id != local.series.external_id
+        or not validated
+        or validated >= prior.full_synced_at
+    ):
+        return None
+    known = {
+        ref.external_id: member.values.issue_number_text
+        for member in state.issues
+        for ref in member.identities
+        if ref.namespace is IdentityNamespace.GCD
+    }
+    offered = {row.external_id: row.issue_number_text for row in local.issues}
+    if not offered.items() < known.items():
+        return None
+    missing = [number for key, number in known.items() if key not in offered]
+    logger.info(
+        "metadata_series_older_local_catalog_skipped",
+        series_id=state.series.local_id,
+        source=local.series.source.value,
+        reason=outage.status.value,
+        verified_count=len(known),
+        local_count=len(offered),
+        missing_count=len(missing),
+    )
+    sample = ", ".join(f"#{number}" for number in missing[:5])
+    if len(missing) > 5:
+        sample += f" and {len(missing) - 5} more"
+    return prior, (
+        f"GCD Local: skipped an older catalog missing {sample}. Existing GCD links were kept. "
+        "Retry when the GCD API is available or update GCD Local in Metadata settings."
+    )
 
 
 def _unverified_notices(rows: list[ProviderIssueRead]) -> tuple[str, ...]:
@@ -804,6 +905,7 @@ async def _apply(
     deferred_matches: list[ProviderIssueRead] | None = None,
     link_metron_ids: bool = False,
     supplemental: locg_catalog_refresh.Catalog | None = None,
+    locg_excluded: frozenset[int] = frozenset(),
 ) -> SeriesCatalogRefresh:
     series = await session.get(Series, state.series.local_id)
     assert series is not None
@@ -837,7 +939,7 @@ async def _apply(
         if bundles:
             current = await read_series_refresh_state(session, series.id)
         additional, notices = await locg_catalog_refresh.apply_catalog(
-            session, series, current, supplemental, now
+            session, series, current, supplemental, now, locg_excluded
         )
         created += additional
     series.issue_count = len(state.issues) + len(created)

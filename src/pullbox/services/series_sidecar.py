@@ -23,6 +23,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.core.metadata_plain_text import plain_description_snapshot
 from pullbox.core.series_sidecar import (
     MAX_SIDECAR_BYTES,
+    SidecarProviderEvidence,
     render_series_sidecar,
     series_sidecar_is_current,
 )
@@ -71,6 +72,7 @@ class SidecarBinding:
     locations: tuple[SidecarLocation, ...]
     evidence: bytes
     previous_catalog: MetadataSnapshot | None = None
+    provider_evidence: tuple[SidecarProviderEvidence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -241,10 +243,14 @@ async def _binding(
         sort_keys=True,
     ).encode()
     previous_catalog = None
+    provider_evidence: tuple[SidecarProviderEvidence, ...] = ()
     if check_catalog_count:
         from pullbox.services.catalog_count_sync import earlier_series_snapshot
+        from pullbox.services.series_sidecar_evidence import cover_evidence
 
         previous_catalog = await earlier_series_snapshot(session, state.series)
+        if locations:
+            provider_evidence = await cover_evidence(session, state)
     return SidecarBinding(
         series_id,
         snapshot,
@@ -253,6 +259,7 @@ async def _binding(
         tuple(locations),
         evidence,
         previous_catalog,
+        provider_evidence,
     )
 
 
@@ -376,6 +383,7 @@ def _inspect(
                 edited_fields=edited_fields,
                 refresh_baseline=refresh_baseline,
                 previous_catalog=binding.previous_catalog,
+                provider_evidence=binding.provider_evidence,
             )
             unchanged = series_sidecar_is_current(previous, content)
             read = SeriesSidecarTargetRead(
@@ -700,7 +708,10 @@ async def _write_target(
         )
         if (
             await _binding(
-                session, binding.series_id, check_catalog_count=binding.previous_catalog is not None
+                session,
+                binding.series_id,
+                check_catalog_count=binding.previous_catalog is not None
+                or bool(binding.provider_evidence),
             )
             != binding
         ):
