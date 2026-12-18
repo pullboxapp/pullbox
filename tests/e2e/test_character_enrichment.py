@@ -15,6 +15,45 @@ from tests.e2e.test_utilities_enrichment import _seed
 pytestmark = pytest.mark.e2e
 
 
+def test_character_review_actions(authed_page, seeded_server):
+    from tests.integration.metadata_identity.test_character_matches import roster
+
+    async def prepare():
+        async with get_session_factory().begin() as db:
+            await roster(db)
+
+    seeded_server.run_on_server(prepare())
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    page.get_by_role("link", name="Character matches", exact=True).click()
+    page.get_by_label("Series title", exact=True).fill("Capes test")
+    page.get_by_role("button", name="Search", exact=True).click()
+    page.get_by_role("link", name="Review matches", exact=True).click()
+    panel = page.locator("#character-match-review")
+    panel.get_by_role("link", name="Confirmed (1)", exact=True).click()
+    expect(panel).to_contain_text("2 shared issues")
+    expect(panel.get_by_text("Automatic", exact=True)).to_be_visible()
+    assert_no_axe_violations(page, name="match-review", include=["#profile-enrichment"])
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    panel.get_by_role("button", name="Undo decision for Knockout").click()
+    panel.get_by_role("link", name="Suggested (1)", exact=True).click()
+    expect(panel).to_contain_text("Previously undone")
+    for label, tab in (
+        ("Confirm match for Knockout", "Confirmed"),
+        ("Reject Knockout", "Rejected"),
+    ):
+        panel.get_by_role("button", name=label, exact=True).click()
+        expect(panel).to_contain_text("No suggested matches")
+        panel.get_by_role("link", name=f"{tab} (1)", exact=True).click()
+        if tab == "Confirmed":
+            expect(panel.get_by_text("Manual", exact=True)).to_be_visible()
+        panel.get_by_role("button", name="Undo decision for Knockout").click()
+        expect(panel).to_contain_text("Decision undone.")
+        panel.get_by_role("link", name="Suggested (1)", exact=True).click()
+        expect(panel).to_contain_text("2 shared issues")
+
+
 def _linked_issue(seeded_server, name, *, with_character):
     from pullbox.core.encryption import encrypt_secret
     from pullbox.models import CharacterOccurrence, LibraryCharacter

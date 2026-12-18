@@ -2,7 +2,16 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
@@ -30,6 +39,34 @@ class LibraryCharacter(Base, IdentityMixin, TimestampMixin):
     aliases: Mapped[list[str] | None] = mapped_column(JSON)
     relationships: Mapped[dict[str, object] | None] = mapped_column(JSON)
     checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class CharacterMatch(Base, IdentityMixin, TimestampMixin):
+    """Operator decisions are independent of provider claims and original credits."""
+
+    __tablename__ = "character_matches"
+    __table_args__ = (
+        CheckConstraint("locg_id <> target_id", name="ck_character_match_distinct"),
+        CheckConstraint(
+            "decision IN ('confirmed','rejected','undone')", name="ck_character_match_decision"
+        ),
+        UniqueConstraint("locg_id", "target_id", name="uq_character_match_pair"),
+        *(
+            Index(
+                f"uq_character_match_{key}",
+                key,
+                unique=True,
+                sqlite_where=text("decision = 'confirmed'"),
+                postgresql_where=text("decision = 'confirmed'"),
+            )
+            for key in ("locg_id", "target_id")
+        ),
+    )
+    locg_id: Mapped[int] = mapped_column(ForeignKey("library_characters.id", ondelete="CASCADE"))
+    target_id: Mapped[int] = mapped_column(ForeignKey("library_characters.id", ondelete="CASCADE"))
+    scope_key: Mapped[str] = mapped_column(String(64))
+    decision: Mapped[str] = mapped_column(String(12))
+    revision: Mapped[int] = mapped_column()
 
 
 class CharacterOccurrence(Base, IdentityMixin, TimestampMixin):

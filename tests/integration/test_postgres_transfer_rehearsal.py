@@ -130,6 +130,15 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
         )
     else:
         with closing(sqlite3.connect(backup)) as db, db:
+            db.execute(
+                "INSERT INTO library_characters(id,source,external_id,universe_id,name) VALUES "
+                "(1,'locg','17476','110','Knockout'),(2,'comicvine_api','1394','','Knockout')"
+            )
+            db.execute(
+                "INSERT INTO character_matches(locg_id,target_id,scope_key,decision,revision) "
+                "VALUES(1,2,?,'rejected',1)",
+                ("a" * 64,),
+            )
             db.execute("INSERT INTO publishers(id,name) VALUES (91,'Example Press')")
             db.execute("UPDATE series SET publisher_id=91")
             db.execute("INSERT INTO imprints(id,publisher_id,name) VALUES(7,91,'Night Line')")
@@ -261,7 +270,9 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 93
+    assert len(report["verified_tables"]) == 99
+    assert report["verified_tables"]["library_characters"] == (0 if old_layout else 2)
+    assert report["verified_tables"]["character_matches"] == (0 if old_layout else 1)
     assert report["verified_tables"]["content_arc_references"] == (0 if old_layout else 1)
     assert report["verified_tables"]["content_reprints"] == (0 if old_layout else 1)
     assert report["verified_tables"]["content_appearances"] == (0 if old_layout else 1)
@@ -285,7 +296,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "g6c534fa5678"
+        assert report["upgrade"]["revision"] == "h7d645ab6789"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

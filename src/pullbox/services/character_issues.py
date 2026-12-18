@@ -9,7 +9,7 @@ from pullbox.core.issue_numbers import format_issue_number
 from pullbox.models import CharacterOccurrence, ContentAppearance, Issue, LibraryCharacter, Series
 from pullbox.schemas.issue import CharacterIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
-from pullbox.services.character_links import identity_links
+from pullbox.services.character_links import profile_groups
 from pullbox.services.character_registry import appearances, supplemental
 
 
@@ -25,8 +25,8 @@ async def list_issues(
 ) -> PaginatedResponse[CharacterIssueRead] | None:
     ids = {character_id}
     if include_linked:
-        for link in await identity_links(session, character_id):
-            ids.update((link.metron.id, link.target.id))
+        groups = await profile_groups(session, {character_id})
+        ids.update(p.id for p in groups.get(character_id, ()))
     query = appearances(include_supplemental=include_supplemental).where(
         LibraryCharacter.id.in_(ids)
     )

@@ -1,5 +1,7 @@
-"""Resolve explicit Metron character IDs against the current verified library."""
+"""Resolve explicit provider links and local LOCG matches without altering credits."""
 
+import hashlib
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import batched
@@ -9,7 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from pullbox.core.featured_names import resource_id
+from pullbox.models import CharacterMatch, Issue
 from pullbox.models import LibraryCharacter as Person
+from pullbox.services import character_match_rules as rules
+from pullbox.services.character_match_rules import ProfileGroup as ProfileGroup
 from pullbox.services.character_registry import appearances
 
 _FIELDS = {"comicvine_api": "cv_id", "gcd_local": "gcd_id"}
@@ -52,15 +57,101 @@ def _claims(person: Person) -> dict[str, str]:
     }
 
 
-type ProfileGroup = tuple[Person, ...]
-
-
-async def profile_groups(db: AsyncSession, ids: set[int]) -> dict[int, ProfileGroup]:
+async def provider_groups(db: AsyncSession, ids: set[int]) -> dict[int, ProfileGroup]:
     """Resolve in batches, retaining singletons and checking ambiguity library-wide."""
     result: dict[int, ProfileGroup] = {}
     for chunk in batched(sorted(ids), 150):
         result.update(await _resolve(db, chunk))
     return result
+
+
+async def match_evidence(
+    db: AsyncSession, focus: set[str] | None = None
+) -> tuple[rules.Roster, rules.Decisions, dict[rules.Pair, rules.Candidate]]:
+    roster = await rules.load_roster(db, focus)
+    if focus is not None and not roster.credits:
+        return roster, {}, {}
+    roster.add_profiles(await provider_groups(db, set(roster.credits)))
+    saved = {
+        (r.locg_id, r.target_id): r
+        for r in await db.scalars(select(CharacterMatch).execution_options(populate_existing=True))
+    }
+    return roster, saved, rules.candidates(roster, saved)
+
+
+def scope_key(locg: Person, target: ProfileGroup) -> str:
+    # A profile refresh must not extend a manual decision to new IDs or incarnations.
+    keys = [
+        (p.id, p.source, p.external_id, p.universe_id, *rules.profile_universes(p))
+        for p in (locg, *target)
+    ]
+    return hashlib.sha256(json.dumps(keys).encode()).hexdigest()
+
+
+async def profile_groups(db: AsyncSession, ids: set[int]) -> dict[int, ProfileGroup]:
+    groups, _ = await resolve_profiles(db, ids)
+    return groups
+
+
+async def resolve_profiles(
+    db: AsyncSession, ids: set[int]
+) -> tuple[dict[int, ProfileGroup], set[int]]:
+    """Derive automatic matches from current evidence; only operator decisions persist."""
+    groups = await manual_groups(db, ids)
+    focus = {rules.normalize(p.name) for group in groups.values() for p in group}
+    _, _, candidates = await match_evidence(db, focus)
+    automatic = set()
+    for item in candidates.values():
+        if not item.automatic:
+            continue
+        combined = (*item.target, item.locg)
+        for person in combined:
+            if person.id in groups:
+                groups[person.id] = combined
+                automatic.add(person.id)
+    return groups, automatic
+
+
+async def manual_groups(db: AsyncSession, ids: set[int]) -> dict[int, ProfileGroup]:
+    groups = await provider_groups(db, ids)
+    anchors = {g[0].id for g in groups.values()}
+    decisions: list[CharacterMatch] = []
+    for batch in batched(sorted(anchors), 400):
+        decisions.extend(
+            await db.scalars(
+                select(CharacterMatch).where(
+                    CharacterMatch.decision == "confirmed",
+                    or_(CharacterMatch.locg_id.in_(batch), CharacterMatch.target_id.in_(batch)),
+                )
+            )
+        )
+    if not decisions:
+        return groups
+    pairs = {(d.locg_id, d.target_id): d.scope_key for d in decisions}
+    required = {key for pair in pairs for key in pair}
+    evidence = dict(groups)
+    evidence.update(await provider_groups(db, required - groups.keys()))
+    # Require a shared verified main issue even when a preview credit survives.
+    issues: dict[int, set[int]] = defaultdict(set)
+    members = {p.id for key in required for p in evidence.get(key, ())}
+    for chunk in batched(sorted(members), 400):
+        query = appearances(include_supplemental=False).with_only_columns(Person.id, Issue.id)
+        for cid, iid in await db.execute(query.where(Person.id.in_(chunk)).distinct()):
+            issues[cid].add(iid)
+    for (left, right), stamp in pairs.items():
+        locg = evidence.get(left)
+        target = evidence.get(right)
+        if not locg or not target or locg[0].source != "locg" or target[0].source == "locg":
+            continue
+        if stamp != scope_key(locg[0], target) or not any(
+            issues[left] & issues[p.id] for p in target
+        ):
+            continue
+        combined = (*target, locg[0])
+        for person in combined:
+            if person.id in groups:
+                groups[person.id] = combined
+    return groups
 
 
 async def _resolve(db: AsyncSession, ids: tuple[int, ...]) -> dict[int, ProfileGroup]:
@@ -140,10 +231,11 @@ def links_for(group: ProfileGroup) -> list[IdentityLink]:
     return [
         IdentityLink(CharacterRef.of(group[0]), _FIELDS[target.source], CharacterRef.of(target))
         for target in group[1:]
+        if group[0].source == "metron_api" and target.source in _FIELDS
     ]
 
 
 async def identity_links(db: AsyncSession, cid: int) -> list[IdentityLink]:
     """Return one unambiguous Metron group, never a traversal of aliases or names."""
-    groups = await profile_groups(db, {cid})
+    groups = await provider_groups(db, {cid})
     return links_for(groups.get(cid, ()))

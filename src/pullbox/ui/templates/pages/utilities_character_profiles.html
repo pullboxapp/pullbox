@@ -4,18 +4,19 @@
 {% from "components/chip_bars.html" import workspace_tabs %}
 {% from "components/pagination.html" import pagination %}
 
-{% set heading = "Character appearances" if character_appearances else "Character profiles" %}
+{% set heading = "Character matches" if character_matches else "Character appearances" if character_appearances else "Character profiles" %}
 {% block title %}{{ heading }} | {{ instance_name() }}{% endblock %}
 {% block page_title %}Utilities{% endblock %}
 {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
 
 {% block content %}
 {% set url = "/utilities/enrich-metadata" %}
-{% set path = url ~ ("/appearances" if character_appearances else "/characters") %}
+{% set path = url ~ ("/character-matches" if character_matches else "/appearances" if character_appearances else "/characters") %}
 {% set selection = path ~ ("?scope=library" if whole_library else "?series_id=" ~ series_id if series_id else "?q=" ~ (query|urlencode)) %}
 <div id="profile-enrichment" class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
+    "Compare LOCG characters with other providers using saved library credits only." if character_matches else
     "Find character credits missing from verified issue links. Previewing never contacts providers." if character_appearances else "Fetch missing Metron profiles or refresh saved ones. Previewing uses only your library.",
     heading, "db-check", accent="LIBRARY METADATA", back_href=url, back_label="Enrich library metadata"
   ) }}
@@ -41,7 +42,7 @@
           {% for row in matches %}
             <li class="flex flex-wrap items-center justify-between gap-2">
               <span class="min-w-0 break-words">{{ row.title }}{% if row.year_start %} ({{ row.year_start }}){% endif %}</span>
-              <a class="btn-ghost btn-sm" href="{{ path }}?series_id={{ row.id }}">Preview {{ "appearances" if character_appearances else "profiles" }}</a>
+              <a class="btn-ghost btn-sm" href="{{ path }}?series_id={{ row.id }}">{{ "Review matches" if character_matches else "Preview appearances" if character_appearances else "Preview profiles" }}</a>
             </li>
           {% else %}
             <li class="text-pb-text-sec">No series found.</li>
@@ -49,7 +50,9 @@
         </ul>
       {% endif %}
     {% endif %}
-    {% if plan and character_appearances %}
+    {% if plan and character_matches %}
+      {% include "partials/character_matches.html" %}
+    {% elif plan and character_appearances %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
       {% set tabs = [] %}
       {% for key, label in discovery_sources.items() %}
@@ -161,12 +164,12 @@
         <p class="text-sm text-pb-text-sec">No verified Metron character credits in this selection.</p>
       {% endif %}
     {% endif %}
-    {% if pages > 1 %}
+    {% if pages > 1 and not (plan and character_matches) %}
       <div class="overflow-x-auto">
         {{ pagination(page, pages, selection, hx_target="#profile-enrichment", id_prefix="profile-") }}
       </div>
     {% endif %}
-    {% if plan and (plan.missing if character_appearances else plan.pending) %}
+    {% if plan and not character_matches and (plan.missing if character_appearances else plan.pending) %}
       {% if not character_appearances and plan.blocked %}
         <p class="text-sm text-pb-warning">{{ plan.blocked }}</p>
         <a class="btn-ghost btn-sm" href="/settings?tab=metadata">Metadata settings</a>

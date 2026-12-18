@@ -256,7 +256,7 @@ async def get_character(
     person = await character_profiles.details(session, character_id)
     if not person:
         raise HTTPException(404, "Character details unavailable.")
-    groups = await character_links.profile_groups(session, {character_id})
+    groups, automatic = await character_links.resolve_profiles(session, {character_id})
     group = groups.get(character_id)
     if not group:
         raise HTTPException(404, "Character details unavailable.")
@@ -272,6 +272,16 @@ async def get_character(
         universe_id=person.universe_id or None,
         relationships=await character_registry.relationships(session, person),
         identity_links=character_links.links_for(group),
+        reviewed_locg_match=(
+            [character_links.CharacterRef.of(p) for p in group]
+            if len(group) > 1 and group[-1].source == "locg" and character_id not in automatic
+            else None
+        ),
+        automatic_locg_match=(
+            [character_links.CharacterRef.of(p) for p in group]
+            if character_id in automatic
+            else None
+        ),
         presentation=preferences.display(group),
         resource_url=person.resource_url,
         portrait_url=f"/api/v1/characters/{person.id}/portrait" if person.image_url else None,

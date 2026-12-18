@@ -10,6 +10,7 @@ from pullbox.models.audit_log import AuditEventType, AuditLog
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin
 from pullbox.models.blocklist import BlocklistEntry, BlocklistReason
 from pullbox.models.character import (
+    CharacterMatch,
     CharacterOccurrence,
     CharacterRelation,
     CharacterTeam,
@@ -172,6 +173,7 @@ __all__ = [
     "Base",
     "BlocklistEntry",
     "BlocklistReason",
+    "CharacterMatch",
     "CharacterOccurrence",
     "CharacterRelation",
     "CharacterTeam",

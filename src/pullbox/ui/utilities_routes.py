@@ -24,6 +24,7 @@ from pullbox.models.series import Series
 from pullbox.services import (
     character_discovery,
     character_enrichment,
+    character_matches,
     enrichment_jobs,
     metadata_cache_admin,
 )
@@ -1086,6 +1087,7 @@ async def repair_covers(
 
 
 _ENRICHMENT = "/utilities/enrich-metadata"
+_MATCHES = _ENRICHMENT + "/character-matches"
 
 
 async def _open_enrichment_job(request: Request, session: DbSession, job: UtilityJob) -> Response:
@@ -1101,6 +1103,7 @@ async def _open_enrichment_job(request: Request, session: DbSession, job: Utilit
     return RedirectResponse(url, status_code=303)
 
 
+@page_router.get(_MATCHES, response_class=HTMLResponse, include_in_schema=False)
 @page_router.get(_ENRICHMENT + "/appearances", response_class=HTMLResponse, include_in_schema=False)
 @page_router.get(_ENRICHMENT + "/characters", response_class=HTMLResponse, include_in_schema=False)
 async def character_profile_preview(
@@ -1110,6 +1113,7 @@ async def character_profile_preview(
     scope: Literal["series", "library"] = "series",
     source: character_discovery.DiscoverySource = "cached",
     mode: Literal["missing", "refresh"] = "missing",
+    view: character_matches.View = "suggested",
     series_id: int | None = Query(None, gt=0, lt=2**63),
     q: str = Query("", max_length=500),
     page: int = Query(1, ge=1, lt=2**31),
@@ -1117,11 +1121,14 @@ async def character_profile_preview(
 ) -> Response:
     params = request.query_params
     discovery = request.url.path.endswith("/appearances")
+    reviewing = request.url.path.endswith("/character-matches")
     allowed = {"scope", "series_id", "q", "page"}
     if discovery:
         allowed.add("source")
         if source == "cached":
             allowed.add("review_page")
+    elif reviewing:
+        allowed.add("view")
     else:
         allowed.add("mode")
     if any(key not in allowed or len(params.getlist(key)) != 1 for key in params):
@@ -1130,20 +1137,26 @@ async def character_profile_preview(
         q and (series_id is not None or scope == "library")
     ):
         raise HTTPException(422, "Choose one series or the entire library.")
-    plan = None
+    plan: (
+        character_discovery.DiscoveryPreview
+        | character_enrichment.ProfilePreview
+        | character_matches.Preview
+        | None
+    ) = None
     matches = []
     pages = 0
     if series_id is not None or scope == "library":
         try:
-            plan = (
-                await character_discovery.preview(
+            if reviewing:
+                plan = await character_matches.preview(session, series_id, user.id, page, view=view)
+            elif discovery:
+                plan = await character_discovery.preview(
                     session, series_id, user.id, page, source, review_page=review_page
                 )
-                if discovery
-                else await character_enrichment.preview(
+            else:
+                plan = await character_enrichment.preview(
                     session, series_id, user.id, page, refresh=mode == "refresh"
                 )
-            )
         except ValueError as exc:
             raise HTTPException(404, "Series not found.") from exc
         pages = plan.pages
@@ -1166,7 +1179,10 @@ async def character_profile_preview(
         _ctx(
             request,
             user,
-            character_profiles=not discovery,
+            character_profiles=not discovery and not reviewing,
+            character_matches=reviewing,
+            match_view=view,
+            provider_labels=character_matches.LABELS,
             character_appearances=discovery,
             discovery_sources=await character_discovery.options(session) if discovery else {},
             series_id=series_id,
@@ -1177,6 +1193,50 @@ async def character_profile_preview(
             page=page,
             pages=pages,
         ),
+    )
+
+
+@page_router.post(_MATCHES, include_in_schema=False)
+async def decide_character_match(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    review_token: Annotated[str, Form(max_length=512)],
+    action: Annotated[character_matches.Action, Form()],
+) -> Response:
+    if len((await request.form()).multi_items()) != 2 or request.query_params:
+        raise HTTPException(422, "Submit only the reviewed match and decision.")
+    try:
+        sid, page, view = await character_matches.decide(session, user.id, review_token, action)
+        await session.commit()
+    except (ValueError, IntegrityError) as exc:
+        await session.rollback()
+        message = "This match changed or the review expired. Reload to review the current evidence."
+        if request.headers.get("HX-Request"):
+            return HTMLResponse(
+                f'<p class="text-sm text-pb-warning" role="alert">{message}</p>',
+                headers={"HX-Retarget": "#character-match-status", "HX-Reswap": "innerHTML"},
+            )
+        raise HTTPException(409, message) from exc
+    scope = f"series_id={sid}" if sid else "scope=library"
+    destination = f"{_MATCHES}?{scope}&view={view}&page={page}"
+    if not request.headers.get("HX-Request"):
+        return RedirectResponse(destination, status_code=303)
+    plan = await character_matches.preview(session, sid, user.id, page, view=view)
+    return _templates().TemplateResponse(
+        request,
+        "partials/character_matches.html",
+        _ctx(
+            request,
+            user,
+            plan=plan,
+            series_id=sid,
+            match_view=view,
+            provider_labels=character_matches.LABELS,
+            page=page,
+            decision=action,
+        ),
+        headers={"HX-Replace-Url": destination},
     )
 
 
