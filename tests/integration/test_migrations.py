@@ -1072,7 +1072,8 @@ def test_content_references_protect_evidence_and_keep_cast(alembic_cfg, evidence
                 ),
                 {"id": issue},
             )
-        command.upgrade(cfg, "head")
+        # Test this downgrade guard before later migrations classify the cover.
+        command.upgrade(cfg, "z95e678b8901")
         with engine.begin() as db:
             assert db.execute(
                 text("SELECT id,cast_text,reprint_notes FROM issue_contents")
@@ -1131,7 +1132,7 @@ def test_content_appearances_upgrade_preserves_entries_and_protects_evidence(ale
                 ),
                 {"id": issue},
             )
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "y84d567a7890")
         with engine.begin() as db:
             assert db.execute(text("SELECT id,cast_text FROM issue_contents")).one() == (7, None)
             assert not db.scalar(text("SELECT count(*) FROM content_appearances"))
@@ -1175,7 +1176,7 @@ def test_content_attribution_migration_keeps_existing_entries(alembic_cfg, kind)
                 ),
                 {"id": issue},
             )
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "x73c456f6789")
         with engine.begin() as db:
             assert db.scalar(text("SELECT id FROM issue_contents")) == 7
             assert not db.scalar(text("SELECT count(*) FROM content_credits"))
@@ -1480,6 +1481,8 @@ def test_series_labels_upgrade_does_not_infer_from_issue_or_unaccepted_facts(ale
         with pytest.raises(RuntimeError, match="series labels"):
             command.downgrade(cfg, previous)
         with engine.begin() as db:
+            db.execute(text("PRAGMA foreign_keys=ON"))
+            assert db.scalar(text("PRAGMA foreign_keys")) == 1
             db.execute(text("DELETE FROM series WHERE id=:id"), {"id": parent})
             assert not db.scalar(text("SELECT COUNT(*) FROM series_labels"))
         command.downgrade(cfg, previous)
@@ -1558,7 +1561,23 @@ def test_series_publication_upgrade_preserves_existing_series_and_protected_clea
                     "INSERT INTO series_metadata_baselines(series_id,revision,snapshot_json) "
                     "SELECT id, 2, :payload FROM series"
                 ),
-                {"payload": json.dumps({"origins": [{"field": "binding", "user_override": True}]})},
+                {
+                    "payload": json.dumps(
+                        {
+                            "entity_kind": "series",
+                            "identities": [],
+                            "values": {},
+                            "origins": [
+                                {
+                                    "field": "binding",
+                                    "domain": "core",
+                                    "observed_at": "2026-01-01T00:00:00Z",
+                                    "user_override": True,
+                                }
+                            ],
+                        }
+                    )
+                },
             )
         with pytest.raises(RuntimeError, match="series publication"):
             command.downgrade(cfg, previous)
