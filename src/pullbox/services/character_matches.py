@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections import defaultdict
 from dataclasses import dataclass
 from itertools import batched
 from typing import Literal
@@ -19,7 +20,7 @@ from pullbox.services.character_links import (
     match_evidence,
     scope_key,
 )
-from pullbox.services.character_match_rules import SharedIssue, normalize
+from pullbox.services.character_match_rules import Decisions, Roster, SharedIssue, normalize
 from pullbox.services.metadata_enrichment import PAGE_SIZE
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 
@@ -39,20 +40,69 @@ class Review:
     inactive: bool
     automatic: bool
     reason: str
+    state: str
     token: str = ""
+
+
+@dataclass
+class ReviewGroup:
+    locg: Person
+    world: str
+    rows: list[Review]
     stamp: str = ""
 
 
 @dataclass
 class Preview:
     title: str
-    items: list[Review]
+    groups: list[ReviewGroup]
     counts: dict[str, int]
     pages: int
+    view: View
+
+    @property
+    def items(self) -> list[Review]:
+        return [row for group in self.groups for row in group.rows if row.state == self.view]
 
 
 def _signer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(get_application_secret(), salt="character-match-v1")
+
+
+def _snapshot(item: Review, roster: Roster, saved: Decisions) -> list[object]:
+    record = saved.get((item.locg.id, item.target[0].id))
+    return [
+        scope_key(item.locg, item.target),
+        item.state,
+        item.inactive,
+        item.world,
+        item.other_worlds,
+        item.automatic,
+        item.reason,
+        [
+            (p.name, p.alternate_name, sorted(roster.labels(p.id)))
+            for p in (item.locg, *item.target)
+        ],
+        [(i.id, i.series_id, i.title, i.number) for i in item.shared],
+        record.revision if record else 0,
+    ]
+
+
+def _group_reviews(
+    rows: dict[int, list[Review]], view: View
+) -> tuple[list[ReviewGroup], dict[str, int]]:
+    counts = {"suggested": 0, "confirmed": 0, "rejected": 0}
+    groups = []
+    for entries in rows.values():
+        states = {entry.state for entry in entries}
+        for state in states:
+            counts[state] += 1
+        if view in states:
+            entries.sort(key=lambda row: (-len(row.shared), row.target[0].source, row.target[0].id))
+            groups.append(ReviewGroup(entries[0].locg, entries[0].world, entries))
+    # Keep the card in place while another provider still needs a decision.
+    groups.sort(key=lambda g: (-len(g.rows[0].shared), g.locg.name.casefold(), g.locg.id))
+    return groups, counts
 
 
 async def preview(
@@ -82,8 +132,7 @@ async def preview(
         if decision.decision != "undone":
             right = pair[1]
             pairs[pair] = by_anchor.get(right, (people[right],))
-    counts = {"suggested": 0, "confirmed": 0, "rejected": 0}
-    items = []
+    rows: dict[int, list[Review]] = defaultdict(list)
     for (left, right), target in pairs.items():
         locg = people[left]
         record = saved.get((left, right))
@@ -95,9 +144,6 @@ async def preview(
         common = roster.shared(left, target)
         shared = [roster.issues[iid] for iid in sorted(common)]
         if series_id is not None and not any(i.series_id == series_id for i in shared):
-            continue
-        counts[state] += 1
-        if state != view:
             continue
         names = {normalize(n) for p in target for n in roster.names[p.id]}
         item = Review(
@@ -112,32 +158,22 @@ async def preview(
             and not any(p.id == right for p in current.get(left, ())),
             automatic,
             candidate.reason if candidate else "",
+            state,
         )
-        items.append(item)
-    items.sort(key=lambda i: (-len(i.shared), i.locg.name.casefold(), i.locg.id, i.target[0].id))
-    pages = (len(items) + PAGE_SIZE - 1) // PAGE_SIZE
-    visible = items[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+        rows[left].append(item)
+    groups, counts = _group_reviews(rows, view)
+    pages = (len(groups) + PAGE_SIZE - 1) // PAGE_SIZE
+    visible = groups[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
     signer = _signer()
-    for item in visible:
-        left = item.locg.id
-        right = item.target[0].id
-        record = saved.get((left, right))
-        snapshot = [
-            scope_key(item.locg, item.target),
-            item.world,
-            item.other_worlds,
-            item.automatic,
-            item.reason,
-            [
-                (p.name, p.alternate_name, sorted(roster.labels(p.id)))
-                for p in (item.locg, *item.target)
-            ],
-            [(i.id, i.series_id, i.title, i.number) for i in item.shared],
-            record.revision if record else 0,
-        ]
-        item.stamp = hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
-        item.token = signer.dumps([owner, series_id, page, view, left, right, item.stamp])
-    return Preview(title, visible, counts, pages)
+    for group in visible:
+        # Bind a decision to the exact set of alternatives the operator reviewed.
+        evidence = [_snapshot(row, roster, saved) for row in group.rows]
+        group.stamp = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+        for item in group.rows:
+            item.token = signer.dumps(
+                [owner, series_id, page, view, group.locg.id, item.target[0].id, group.stamp]
+            )
+    return Preview(title, visible, counts, pages, view)
 
 
 async def decide(
@@ -147,11 +183,7 @@ async def decide(
         actor, sid, page, view, left, right, stamp = _signer().loads(token, max_age=900)
     except BadSignature as exc:
         raise ValueError("Invalid review") from exc
-    if (
-        actor != owner
-        or action not in ("confirm", "reject", "undo")
-        or (view == "suggested") == (action == "undo")
-    ):
+    if actor != owner or action not in ("confirm", "reject", "undo"):
         raise ValueError("Invalid decision")
     async with metadata_write_scope(db):
         await db.execute(
@@ -164,23 +196,34 @@ async def decide(
         item = next(
             (
                 r
-                for r in plan.items
-                if r.stamp == stamp and r.locg.id == left and r.target[0].id == right
+                for group in plan.groups
+                if group.stamp == stamp and group.locg.id == left
+                for r in group.rows
+                if r.target[0].id == right
             ),
             None,
         )
         if not item:
             raise ValueError("Review changed")
+        if (item.state == "suggested") == (action == "undo"):
+            raise ValueError("Invalid decision")
         record = await db.scalar(
             select(CharacterMatch).where(
                 CharacterMatch.locg_id == left, CharacterMatch.target_id == right
             )
         )
         if not record:
-            record = CharacterMatch(locg_id=left, target_id=right, revision=0)
+            record = CharacterMatch(
+                locg_id=left,
+                target_id=right,
+                target_source=item.target[0].source,
+                revision=0,
+            )
             db.add(record)
         record.decision = {"confirm": "confirmed", "reject": "rejected", "undo": "undone"}[action]
         record.revision += 1
         record.scope_key = scope_key(item.locg, item.target)
         await db.flush()
-    return sid, max(1, min(page, (plan.counts[view] - 1 + PAGE_SIZE - 1) // PAGE_SIZE)), view
+        if page > 1:
+            page = max(1, min(page, (await preview(db, sid, owner, view=view)).pages))
+    return sid, page, view

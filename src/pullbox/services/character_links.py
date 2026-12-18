@@ -117,11 +117,18 @@ async def manual_groups(db: AsyncSession, ids: set[int]) -> dict[int, ProfileGro
     anchors = {g[0].id for g in groups.values()}
     decisions: list[CharacterMatch] = []
     for batch in batched(sorted(anchors), 400):
+        # A reverse lookup via a provider needs every decision for its LOCG identity.
+        related = select(CharacterMatch.locg_id).where(
+            CharacterMatch.target_id.in_(batch), CharacterMatch.decision == "confirmed"
+        )
         decisions.extend(
             await db.scalars(
                 select(CharacterMatch).where(
                     CharacterMatch.decision == "confirmed",
-                    or_(CharacterMatch.locg_id.in_(batch), CharacterMatch.target_id.in_(batch)),
+                    or_(
+                        CharacterMatch.locg_id.in_(batch),
+                        CharacterMatch.locg_id.in_(related),
+                    ),
                 )
             )
         )
@@ -138,6 +145,7 @@ async def manual_groups(db: AsyncSession, ids: set[int]) -> dict[int, ProfileGro
         query = appearances(include_supplemental=False).with_only_columns(Person.id, Issue.id)
         for cid, iid in await db.execute(query.where(Person.id.in_(chunk)).distinct()):
             issues[cid].add(iid)
+    matched: dict[int, list[Person]] = defaultdict(list)
     for (left, right), stamp in pairs.items():
         locg = evidence.get(left)
         target = evidence.get(right)
@@ -147,7 +155,10 @@ async def manual_groups(db: AsyncSession, ids: set[int]) -> dict[int, ProfileGro
             issues[left] & issues[p.id] for p in target
         ):
             continue
-        combined = (*target, locg[0])
+        matched[left].extend(target)
+    for left, profiles in matched.items():
+        profiles.sort(key=lambda p: (p.source != "metron_api", p.source, p.id))
+        combined = (*profiles, evidence[left][0])
         for person in combined:
             if person.id in groups:
                 groups[person.id] = combined
@@ -227,15 +238,22 @@ async def _resolve(db: AsyncSession, ids: tuple[int, ...]) -> dict[int, ProfileG
     return result
 
 
-def links_for(group: ProfileGroup) -> list[IdentityLink]:
+async def links_for(db: AsyncSession, group: ProfileGroup) -> list[IdentityLink]:
+    if len(group) < 2 or group[0].source != "metron_api":
+        return []
+    if group[-1].source == "locg":
+        # Reviewed profiles can share an external ID with another incarnation.
+        # Report only the unambiguous assertions from the original provider group.
+        anchor = group[0].id
+        group = (await provider_groups(db, {anchor})).get(anchor, ())
     return [
         IdentityLink(CharacterRef.of(group[0]), _FIELDS[target.source], CharacterRef.of(target))
         for target in group[1:]
-        if group[0].source == "metron_api" and target.source in _FIELDS
+        if target.source in _FIELDS
     ]
 
 
 async def identity_links(db: AsyncSession, cid: int) -> list[IdentityLink]:
     """Return one unambiguous Metron group, never a traversal of aliases or names."""
     groups = await provider_groups(db, {cid})
-    return links_for(groups.get(cid, ()))
+    return await links_for(db, groups.get(cid, ()))

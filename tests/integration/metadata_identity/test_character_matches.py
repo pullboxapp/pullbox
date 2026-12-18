@@ -21,10 +21,22 @@ from pullbox.services import character_matches as service
 from pullbox.services.metadata_issue_contents import save_index
 
 
-async def roster(db, *, count=2, rival=False, kind="story", name="Knockout", alternate="Sarah"):
-    series = Series(title="Capes test", sort_title="Capes test")
+async def roster(
+    db,
+    *,
+    count=2,
+    rival=False,
+    kind="story",
+    name="Knockout",
+    alternate="Sarah",
+    title="Capes test",
+    cv_id="1394",
+    locg_id="17476",
+    cv_name="Knockout",
+):
+    series = Series(title=title, sort_title=title)
     person = LibraryCharacter(
-        source="comicvine_api", name="Knockout", universe_id="", external_id="1394"
+        source="comicvine_api", name=cv_name, universe_id="", external_id=cv_id
     )
     db.add_all([series, person])
     await db.flush()
@@ -76,7 +88,7 @@ async def roster(db, *, count=2, rival=False, kind="story", name="Knockout", alt
                     role="Main",
                 )
                 for key, alt in (
-                    [("17476", alternate), ("17477", "Rival")] if rival else [("17476", alternate)]
+                    [(locg_id, alternate), ("17477", "Rival")] if rival else [(locg_id, alternate)]
                 )
             )
             story = LocgContent(
@@ -99,9 +111,150 @@ async def roster(db, *, count=2, rival=False, kind="story", name="Knockout", alt
             await save_index(db, issue.id, "locg", str(issue.id), str(series.id), (story,))
     await db.flush()
     locg = await db.scalar(
-        select(LibraryCharacter.id).where(LibraryCharacter.external_id == "17476")
+        select(LibraryCharacter.id).where(
+            LibraryCharacter.external_id == locg_id, LibraryCharacter.source == "locg"
+        )
     )
     return series.id, ids, locg, person.id
+
+
+async def add_gcd(db, sid, iid, *, rival=False, name="Knockout"):
+    attrs = dict(
+        identity_namespace="gcd", verification_state="verified", evidence_kind="user_selection"
+    )
+    parent = SeriesExternalIdentity(series_id=sid, external_id="2999", **attrs)
+    link = IssueExternalIdentity(issue_id=iid, external_id="9000", **attrs)
+    db.add_all([parent, link])
+    await db.flush()
+    people = []
+    for key in ["91", "92"] if rival else ["91"]:
+        person = LibraryCharacter(source="gcd_local", external_id=key, universe_id=key, name=name)
+        db.add(person)
+        await db.flush()
+        db.add(
+            CharacterOccurrence(
+                parent_id=parent.id, identity_id=link.id, character_id=person.id, occurrence_key=key
+            )
+        )
+        people.append(person.id)
+    await db.flush()
+    return people
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_grouped_provider_decisions_round_trip(identity_probe_db, reverse):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        sid, issues, lid, cid = await roster(db)
+        (gid,) = await add_gcd(db, sid, issues[0])
+        metron = await add_metron(db, issues)
+        metron.name = "Knockout"
+        metron.checked_at = datetime.now(UTC)
+        mid = metron.id
+    order = [cid, gid, mid] if not reverse else [mid, gid, cid]
+    members = {lid}
+    for index, target in enumerate(order):
+        async with factory.begin() as db:
+            plan = await service.preview(db, sid, 1)
+            assert plan.counts["suggested"] == 1
+            assert len(plan.groups) == 1 and len(plan.groups[0].rows) == 3
+            item = next(row for row in plan.items if row.target[0].id == target)
+            if index == 0:
+                stale = next(row.token for row in plan.items if row.target[0].id == gid)
+            elif index == 1:
+                with pytest.raises(ValueError):
+                    await service.decide(db, 1, stale, "confirm")
+            await service.decide(db, 1, item.token, "confirm")
+        members.add(target)
+        async with factory.begin() as db:
+            for member in members:
+                group = (await character_links.profile_groups(db, {member}))[member]
+                assert {p.id for p in group} == members
+                assert not await character_links.links_for(db, group)
+    async with factory.begin() as db:
+        (cast,) = await character_presentation.issue_cast(db, issues[0])
+        assert len(cast.credits) == 4
+        for key in members:
+            result = await character_issues.list_issues(
+                db,
+                key,
+                role=None,
+                include_linked=True,
+                include_supplemental=False,
+                limit=10,
+                offset=0,
+            )
+            assert result.total == 3
+        plan = await service.preview(db, sid, 1, view="confirmed")
+        assert plan.counts == {"suggested": 0, "confirmed": 1, "rejected": 0}
+        assert len(plan.items) == 3
+        undo = next(row for row in plan.items if row.target[0].id == gid)
+        await service.decide(db, 1, undo.token, "undo")
+    async with factory.begin() as db:
+        groups = await character_links.profile_groups(db, members)
+        for key in members:
+            assert {p.id for p in groups[key]} == ({gid} if key == gid else members - {gid})
+        (pending,) = (await service.preview(db, sid, 1)).items
+        assert pending.target[0].id == gid
+        await service.decide(db, 1, pending.token, "reject")
+    async with factory.begin() as db:
+        assert len((await character_links.profile_groups(db, {cid}))[cid]) == 3
+        plan = await service.preview(db, sid, 1, view="rejected")
+        assert len(plan.items) == 1 and len(plan.groups[0].rows) == 3
+        await service.decide(db, 1, plan.items[0].token, "undo")
+    async with factory.begin() as db:
+        assert len((await character_links.profile_groups(db, {cid}))[cid]) == 3
+        assert len((await service.preview(db, sid, 1)).items) == 1
+
+
+async def test_manual_choice_is_not_a_metron_claim_across_universes(identity_probe_db):
+    from pullbox.api.v1.covers import get_character
+
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        sid, issues, lid, cid = await roster(db)
+        gid, other = await add_gcd(db, sid, issues[0], rival=True)
+        (await db.get(LibraryCharacter, other)).external_id = "91"
+        metron = await add_metron(db, issues)
+        metron.name = "Knockout"
+        metron.checked_at = datetime.now(UTC)
+        metron.relationships = {"cv_id": "1394", "gcd_id": "91"}
+        mid = metron.id
+    for target in (mid, gid):
+        async with factory.begin() as db:
+            plan = await service.preview(db, sid, 1)
+            row = next(r for r in plan.items if r.target[0].id == target)
+            await service.decide(db, 1, row.token, "confirm")
+    async with factory.begin() as db:
+        profile = await get_character(lid, object(), db)
+        assert {p.id for p in profile["reviewed_locg_match"]} == {lid, mid, cid, gid}
+        assert [link.target.id for link in profile["identity_links"]] == [cid]
+        plan = await service.preview(db, sid, 1, view="confirmed")
+        await service.decide(
+            db, 1, next(r.token for r in plan.items if r.target[0].id == mid), "undo"
+        )
+    async with factory.begin() as db:
+        groups = await character_links.profile_groups(db, {cid, gid, other})
+        assert {p.id for p in groups[cid]} == {mid, cid}
+        assert {p.id for p in groups[gid]} == {lid, gid}
+        assert {p.id for p in groups[other]} == {other}
+
+
+async def test_group_does_not_mix_same_provider_incarnations(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        sid, issues, lid, cid = await roster(db)
+        gid, other = await add_gcd(db, sid, issues[0], rival=True)
+    async with factory.begin() as db:
+        items = (await service.preview(db, sid, 1)).items
+        await service.decide(
+            db, 1, next(i.token for i in items if i.target[0].id == gid), "confirm"
+        )
+    async with factory.begin() as db:
+        plan = await service.preview(db, sid, 1)
+        assert [i.target[0].id for i in plan.items] == [cid]
+        assert len((await character_links.profile_groups(db, {other}))[other]) == 1
+        assert len((await character_links.profile_groups(db, {lid}))[lid]) == 2
 
 
 async def test_automatic_match_undo_requires_manual_confirmation(identity_probe_db):

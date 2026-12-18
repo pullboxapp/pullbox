@@ -135,8 +135,9 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 "(1,'locg','17476','110','Knockout'),(2,'comicvine_api','1394','','Knockout')"
             )
             db.execute(
-                "INSERT INTO character_matches(locg_id,target_id,scope_key,decision,revision) "
-                "VALUES(1,2,?,'rejected',1)",
+                "INSERT INTO character_matches"
+                "(locg_id,target_id,scope_key,decision,revision,target_source) "
+                "VALUES(1,2,?,'rejected',1,'comicvine_api')",
                 ("a" * 64,),
             )
             db.execute("INSERT INTO publishers(id,name) VALUES (91,'Example Press')")
@@ -296,7 +297,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "h7d645ab6789"
+        assert report["upgrade"]["revision"] == "i8e756bc7890"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

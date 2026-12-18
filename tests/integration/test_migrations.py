@@ -4038,10 +4038,60 @@ class TestMigrationChain:
         finally:
             engine.dispose()
 
+    def test_character_match_provider_upgrade_preserves_decisions(self, alembic_cfg):
+        cfg, url = alembic_cfg
+        command.upgrade(cfg, "h7d645ab6789")
+        engine = create_engine(url)
+        try:
+            with engine.begin() as db:
+                db.execute(
+                    text(
+                        "INSERT INTO library_characters"
+                        "(id,source,external_id,universe_id,name) VALUES "
+                        "(1,'locg','17476','110','Knockout'),(2,'comicvine_api','1394','','Knockout'),"
+                        "(3,'gcd_local','91','','Knockout'),(4,'comicvine_api','55','','Knockout')"
+                    )
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO character_matches"
+                        "(locg_id,target_id,scope_key,decision,revision) "
+                        "VALUES(1,2,'old','confirmed',3)"
+                    )
+                )
+            command.upgrade(cfg, "i8e756bc7890")
+            with engine.begin() as db:
+                assert db.execute(
+                    text("SELECT target_source,scope_key,decision,revision FROM character_matches")
+                ).one() == ("comicvine_api", "old", "confirmed", 3)
+                insert = text(
+                    "INSERT INTO character_matches"
+                    "(locg_id,target_id,target_source,scope_key,decision,revision) "
+                    "VALUES(1,:key,:source,'next','confirmed',1)"
+                )
+                with pytest.raises(IntegrityError):
+                    db.execute(insert, {"key": 4, "source": "comicvine_api"})
+                db.execute(insert, {"key": 3, "source": "gcd_local"})
+            with pytest.raises(RuntimeError, match="Undo additional character matches"):
+                command.downgrade(cfg, "h7d645ab6789")
+            with engine.begin() as db:
+                db.execute(text("UPDATE character_matches SET decision='undone' WHERE target_id=3"))
+            command.downgrade(cfg, "h7d645ab6789")
+            with engine.connect() as db:
+                assert db.execute(
+                    text(
+                        "SELECT target_id,decision,revision FROM character_matches "
+                        "ORDER BY target_id"
+                    )
+                ).all() == [(2, "confirmed", 3), (3, "undone", 1)]
+        finally:
+            engine.dispose()
+
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["h7d645ab6789"]
+        assert script.get_heads() == ["i8e756bc7890"]
+        assert script.get_revision("i8e756bc7890").down_revision == "h7d645ab6789"
         assert script.get_revision("h7d645ab6789").down_revision == "g6c534fa5678"
         assert script.get_revision("g6c534fa5678").down_revision == "f5b423ef4567"
         assert script.get_revision("f5b423ef4567").down_revision == "e4a312df3456"

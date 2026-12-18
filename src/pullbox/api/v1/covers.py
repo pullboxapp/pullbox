@@ -271,7 +271,7 @@ async def get_character(
         description=person.description,
         universe_id=person.universe_id or None,
         relationships=await character_registry.relationships(session, person),
-        identity_links=character_links.links_for(group),
+        identity_links=await character_links.links_for(session, group),
         reviewed_locg_match=(
             [character_links.CharacterRef.of(p) for p in group]
             if len(group) > 1 and group[-1].source == "locg" and character_id not in automatic

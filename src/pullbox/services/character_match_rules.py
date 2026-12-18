@@ -171,7 +171,7 @@ def _reason(roster: Roster, locg: Person, group: ProfileGroup, manual_only: set[
     label = normalize(locg.name)
     ids = {key, *(p.id for p in group)}
     if key in manual_only:
-        return "Previously undone or rejected. Confirm manually to link."
+        return "This character has a prior decision. Confirm this match separately."
     if not label or any(normalize(p.name) != label for p in group):
         return "Primary names differ. Check the credited names and aliases."
     if any(roster.owners[n] - ids for i in ids for n in roster.labels(i)):
@@ -190,7 +190,15 @@ def _reason(roster: Roster, locg: Person, group: ProfileGroup, manual_only: set[
 
 
 def candidates(roster: Roster, saved: Decisions) -> dict[Pair, Candidate]:
-    confirmed = {i for pair, r in saved.items() if r.decision == "confirmed" for i in pair}
+    confirmed = set()
+    occupied: dict[int, set[str]] = defaultdict(set)
+    by_anchor = {group[0].id: group for group in roster.groups.values()}
+    for (left, right), record in saved.items():
+        if record.decision == "confirmed":
+            confirmed.add(right)
+            occupied[left].add(record.target_source)
+            # A reviewed Metron identity can already include verified CV/GCD IDs.
+            occupied[left].update(p.source for p in by_anchor.get(right, ()))
     rejected = {pair for pair, r in saved.items() if r.decision == "rejected"}
     # An explicit decision takes precedence even if a later provider refresh
     # changes the anchor of the group the operator reviewed.
@@ -203,7 +211,7 @@ def candidates(roster: Roster, saved: Decisions) -> dict[Pair, Candidate]:
                     by_credit[iid, label].add(cid)
     result = {}
     for cid, (locg, *_) in roster.groups.items():
-        if locg.source != "locg" or cid in confirmed:
+        if locg.source != "locg":
             continue
         peers = {
             peer
@@ -214,7 +222,13 @@ def candidates(roster: Roster, saved: Decisions) -> dict[Pair, Candidate]:
         for peer in sorted(peers):
             group = roster.groups[peer]
             pair = (cid, group[0].id)
-            if pair in result or any(p.id in confirmed or (cid, p.id) in rejected for p in group):
+            if pair in result or any(
+                p.id in confirmed or p.source in occupied[cid] or (cid, p.id) in rejected
+                for p in group
+            ):
                 continue
-            result[pair] = Candidate(locg, group, _reason(roster, locg, group, manual_only))
+            reason = _reason(roster, locg, group, manual_only)
+            if pair in saved:
+                reason = "Previously undone. Confirm manually to link."
+            result[pair] = Candidate(locg, group, reason)
     return result

@@ -48,22 +48,33 @@ class CharacterMatch(Base, IdentityMixin, TimestampMixin):
     __table_args__ = (
         CheckConstraint("locg_id <> target_id", name="ck_character_match_distinct"),
         CheckConstraint(
-            "decision IN ('confirmed','rejected','undone')", name="ck_character_match_decision"
+            "decision IN ('confirmed','rejected','undone')",
+            name="ck_character_match_decision",
         ),
         UniqueConstraint("locg_id", "target_id", name="uq_character_match_pair"),
-        *(
-            Index(
-                f"uq_character_match_{key}",
-                key,
-                unique=True,
-                sqlite_where=text("decision = 'confirmed'"),
-                postgresql_where=text("decision = 'confirmed'"),
-            )
-            for key in ("locg_id", "target_id")
+        CheckConstraint(
+            "target_source IN ('comicvine_api','gcd_local','metron_api')",
+            name="ck_character_match_source",
+        ),
+        Index(
+            "uq_character_match_provider",
+            "locg_id",
+            "target_source",
+            unique=True,
+            sqlite_where=text("decision = 'confirmed'"),
+            postgresql_where=text("decision = 'confirmed'"),
+        ),
+        Index(
+            "uq_character_match_target_id",
+            "target_id",
+            unique=True,
+            sqlite_where=text("decision = 'confirmed'"),
+            postgresql_where=text("decision = 'confirmed'"),
         ),
     )
     locg_id: Mapped[int] = mapped_column(ForeignKey("library_characters.id", ondelete="CASCADE"))
     target_id: Mapped[int] = mapped_column(ForeignKey("library_characters.id", ondelete="CASCADE"))
+    target_source: Mapped[str] = mapped_column(String(50))
     scope_key: Mapped[str] = mapped_column(String(64))
     decision: Mapped[str] = mapped_column(String(12))
     revision: Mapped[int] = mapped_column()

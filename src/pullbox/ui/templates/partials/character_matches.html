@@ -19,11 +19,12 @@
       Automatic matches need the same name, at least two shared issues and no conflicting identities.
       Undo returns a match to manual review and prevents automatic confirmation.
     {% elif match_view == "suggested" %}
-      Confirm only if both records describe the same character and incarnation.
+      Confirm each provider separately, only for the same character and incarnation.
       Matches apply across your library. Original credits and files stay unchanged.
     {% else %}
       Rejected pairs stay separate. Undo returns a pair to manual review.
     {% endif %}
+    Counts are by character. A character can appear on more than one tab.
   </p>
   <div id="character-match-status" role="status" class="text-sm">
     {% if decision|default("") in ("confirm", "reject") %}
@@ -33,71 +34,84 @@
     {% endif %}
   </div>
   <ul class="divide-y divide-pb-border text-sm" aria-label="{{ match_view|title }} character matches">
-    {% for item in plan.items %}
-      <li class="space-y-3 py-4" id="character-pair-{{ item.locg.id }}-{{ item.target[0].id }}">
-        <div class="grid gap-3 md:grid-cols-2">
-          <div class="min-w-0 break-words">
-            <div class="utility-tool-section-label">LOCG #{{ item.locg.external_id }}</div>
-            <h3 class="font-semibold text-base">{{ item.locg.name }}{% if item.locg.alternate_name %} <span class="font-normal text-pb-text-sec">({{ item.locg.alternate_name }})</span>{% endif %}</h3>
-            <p class="text-pb-text-sec">{{ item.world or ("LOCG universe #" ~ item.locg.universe_id if item.locg.universe_id else "Universe not specified") }}</p>
-          </div>
-          <div class="min-w-0 break-words">
-            {% for profile in item.target %}
-              <div class="utility-tool-section-label">{{ provider_labels[profile.source] }} #{{ profile.external_id }}</div>
-              <p class="font-semibold text-base">{{ profile.name }}{% if profile.alternate_name %} ({{ profile.alternate_name }}){% endif %}</p>
-            {% endfor %}
-            {% if item.other_worlds|length > 1 %}
-              <details class="text-pb-text-sec">
-                <summary class="cursor-pointer">{{ item.other_worlds|length }} universes listed</summary>
-                {{ item.other_worlds|join(", ") }}
-              </details>
-            {% else %}
-              <p class="text-pb-text-sec">{{ item.other_worlds|first|default("Universe not specified") }}</p>
-            {% endif %}
-          </div>
+    {% for group in plan.groups %}
+      <li class="space-y-3 py-4" id="character-group-{{ group.locg.id }}">
+        <div class="min-w-0 break-words">
+          <div class="utility-tool-section-label">LOCG #{{ group.locg.external_id }}</div>
+          <h3 class="font-semibold text-base">{{ group.locg.name }}{% if group.locg.alternate_name %} <span class="font-normal text-pb-text-sec">({{ group.locg.alternate_name }})</span>{% endif %}</h3>
+          <p class="text-pb-text-sec">{{ group.world or ("LOCG universe #" ~ group.locg.universe_id if group.locg.universe_id else "Universe not specified") }}</p>
         </div>
-        {% if item.inactive %}
-          <p class="text-pb-warning">This match is inactive because the linked identities or credits changed. Undo it to review current suggestions.</p>
-        {% endif %}
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="min-w-0 flex-1">
-            {% if item.shared %}
-              <div class="flex flex-wrap items-center gap-2">
-                {% if match_view == "confirmed" %}
-                  <span class="pill {{ 'pill-info' if item.automatic else 'pill-success' }}">{{ "Automatic" if item.automatic else "Manual" }}</span>
-                {% endif %}
-                <p class="font-medium">{{ "Alternate name" if item.alias else "Same name" }} &middot; {{ item.shared|length }} shared issue{{ "" if item.shared|length == 1 else "s" }}</p>
-              </div>
-              {% if item.reason %}<p class="text-pb-text-sec">{{ item.reason }}</p>{% endif %}
-              <div class="flex flex-wrap gap-x-3 gap-y-1 text-pb-text-sec">
-                {% for issue in item.shared[:5] %}
-                  <a class="underline break-words" href="/issues/{{ issue.id }}">{{ issue.title }} #{{ issue.number }}</a>
-                {% endfor %}
-              </div>
-              {% if item.shared|length > 5 %}
-                <details class="text-pb-text-sec">
-                  <summary class="cursor-pointer">Show {{ item.shared|length - 5 }} more</summary>
-                  {% for issue in item.shared[5:] %}
-                    <a class="underline break-words" href="/issues/{{ issue.id }}">{{ issue.title }} #{{ issue.number }}</a>
+        <ul class="divide-y divide-pb-border rounded-lg border border-pb-border" aria-label="Provider matches for {{ group.locg.name }}">
+          {% for item in group.rows %}
+            {% set anchor = item.target[0] %}
+            {% set provider = provider_labels[anchor.source] ~ " #" ~ anchor.external_id %}
+            {% set subject = group.locg.name ~ (": " ~ provider if group.rows|length > 1 else "") %}
+            {% if anchor.universe_id and group.rows|length > 1 %}
+              {% set subject = subject ~ ", universe #" ~ anchor.universe_id %}
+            {% endif %}
+            <li class="space-y-3 p-3" id="character-pair-{{ group.locg.id }}-{{ anchor.id }}">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0 break-words">
+                  {% for profile in item.target %}
+                    <div class="utility-tool-section-label">{{ provider_labels[profile.source] }} #{{ profile.external_id }}{% if profile.universe_id and not item.other_worlds %} &middot; Universe #{{ profile.universe_id }}{% endif %}</div>
+                    <p class="font-semibold">{{ profile.name }}{% if profile.alternate_name %} ({{ profile.alternate_name }}){% endif %}</p>
                   {% endfor %}
-                </details>
+                  {% if item.target|length > 1 %}
+                    <p class="text-pb-text-sec">Metron links these IDs. Your decision applies to this group, not the provider links.</p>
+                  {% endif %}
+                  {% if item.other_worlds|length > 1 %}
+                    <details class="text-pb-text-sec">
+                      <summary class="cursor-pointer">{{ item.other_worlds|length }} universes listed</summary>
+                      {{ item.other_worlds|join(", ") }}
+                    </details>
+                  {% elif item.other_worlds or not anchor.universe_id %}
+                    <p class="text-pb-text-sec">{{ item.other_worlds|first|default("Universe not specified") }}</p>
+                  {% endif %}
+                </div>
+                {% if item.inactive %}
+                  <span class="pill pill-warning">Inactive</span>
+                {% elif item.state == "confirmed" %}
+                  <span class="pill {{ 'pill-info' if item.automatic else 'pill-success' }}">{{ "Automatic" if item.automatic else "Manual" }}</span>
+                {% else %}
+                  <span class="pill pill-neutral">{{ item.state|title }}</span>
+                {% endif %}
+              </div>
+              {% if item.inactive %}
+                <p class="text-pb-warning">This match is inactive because the linked identities or credits changed. Undo it to review current suggestions.</p>
               {% endif %}
-            {% else %}
-              <p class="text-pb-text-sec">No shared main-story credits remain.</p>
-            {% endif %}
-          </div>
-          <form class="flex flex-wrap items-center gap-2" method="post" action="{{ path }}"
-                hx-post="{{ path }}" hx-sync="#character-match-review:drop" hx-target="#character-match-review"
-                hx-swap="outerHTML settle:0ms" hx-disabled-elt="find button">
-            <input type="hidden" name="review_token" value="{{ item.token }}">
-            {% if match_view == "suggested" %}
-              <button type="submit" class="btn-ghost btn-sm" name="action" value="reject" aria-label="Reject {{ item.locg.name }}">Reject</button>
-              <button type="submit" class="btn-primary btn-sm" name="action" value="confirm" aria-label="Confirm match for {{ item.locg.name }}">Confirm match</button>
-            {% else %}
-              <button type="submit" class="btn-ghost btn-sm" name="action" value="undo" aria-label="Undo decision for {{ item.locg.name }}">Undo</button>
-            {% endif %}
-          </form>
-        </div>
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0 break-words">
+                  {% if item.shared %}
+                    <p class="font-medium">{{ "Alternate name" if item.alias else "Same name" }} &middot; {{ item.shared|length }} shared issue{{ "" if item.shared|length == 1 else "s" }}</p>
+                    {% if item.reason %}<p class="text-pb-text-sec">{{ item.reason }}</p>{% endif %}
+                    {% for series_id, issues in item.shared|groupby("series_id") %}
+                      <div class="flex flex-wrap gap-x-3 gap-y-1 text-pb-text-sec">
+                        <span class="min-w-0 break-words">{{ issues[0].title }}:</span>
+                        {% for issue in issues %}
+                          <a class="underline break-words" href="/issues/{{ issue.id }}"
+                             aria-label="{{ issue.title }} #{{ issue.number }}">#{{ issue.number }}</a>
+                        {% endfor %}
+                      </div>
+                    {% endfor %}
+                  {% else %}
+                    <p class="text-pb-text-sec">No shared main-story credits remain.</p>
+                  {% endif %}
+                </div>
+                <form class="flex flex-wrap items-center gap-2" method="post" action="{{ path }}"
+                      hx-post="{{ path }}" hx-sync="#character-match-review:drop" hx-target="#character-match-review"
+                      hx-swap="outerHTML settle:0ms" hx-disabled-elt="find button">
+                  <input type="hidden" name="review_token" value="{{ item.token }}">
+                  {% if item.state == "suggested" %}
+                    <button type="submit" class="btn-ghost btn-sm" name="action" value="reject" aria-label="Reject {{ subject }}">Reject</button>
+                    <button type="submit" class="btn-primary btn-sm" name="action" value="confirm" aria-label="Confirm match for {{ subject }}">Confirm match</button>
+                  {% else %}
+                    <button type="submit" class="btn-ghost btn-sm" name="action" value="undo" aria-label="Undo decision for {{ subject }}">Undo</button>
+                  {% endif %}
+                </form>
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
       </li>
     {% else %}
       <li class="py-4 text-pb-text-sec">No {{ match_view }} matches in this selection.{% if match_view == "suggested" %} Check Confirmed for automatic matches.{% endif %}</li>

@@ -54,6 +54,70 @@ def test_character_review_actions(authed_page, seeded_server):
         expect(panel).to_contain_text("2 shared issues")
 
 
+def test_grouped_character_review(authed_page, seeded_server):
+    from tests.integration.metadata_identity.test_character_matches import add_gcd, roster
+
+    async def prepare():
+        async with get_session_factory().begin() as db:
+            sid, issues, *_ = await roster(
+                db,
+                title="Group test",
+                count=8,
+                name="Bolt",
+                cv_name="Bolt",
+                alternate=None,
+                cv_id="1395",
+                locg_id="17478",
+            )
+            await add_gcd(db, sid, issues[0], name="Bolt")
+            return sid, issues
+
+    sid, issues = seeded_server.run_on_server(prepare())
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata/character-matches?series_id={sid}")
+    panel = page.locator("#character-match-review")
+    expect(panel.get_by_text("LOCG #17478", exact=True)).to_have_count(1)
+    expect(panel.get_by_role("link", name="Suggested (1)", exact=True)).to_be_visible()
+    cv = "Bolt: Comic Vine #1395"
+    gcd = "Bolt: GCD #91, universe #91"
+
+    def button(label):
+        return panel.get_by_role("button", name=label, exact=True)
+
+    cv_row = (
+        panel.get_by_role("list", name="Provider matches for Bolt")
+        .get_by_role("listitem")
+        .filter(has_text="Comic Vine #1395")
+    )
+    expect(cv_row.get_by_text("Group test:", exact=True)).to_have_count(1)
+    expect(cv_row.get_by_text("Show 3 more")).to_have_count(0)
+    for number, iid in enumerate(issues[:8], start=1):
+        link = cv_row.get_by_role("link", name=f"Group test #{number}", exact=True)
+        expect(link).to_be_visible()
+        expect(link).to_have_text(f"#{number}")
+        expect(link).to_have_attribute("href", f"/issues/{iid}")
+
+    button("Confirm match for " + cv).click()
+    expect(button("Undo decision for " + cv)).to_be_visible()
+    expect(button("Confirm match for " + gcd)).to_be_visible()
+    assert_no_axe_violations(page, name="grouped-review", include=["#profile-enrichment"])
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(cv_row.get_by_role("link", name="Group test #8", exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    button("Confirm match for " + gcd).click()
+    expect(panel).to_contain_text("No suggested matches")
+    panel.get_by_role("link", name="Confirmed (1)", exact=True).click()
+    button("Undo decision for " + gcd).click()
+    expect(button("Undo decision for " + cv)).to_be_visible()
+    button("Reject " + gcd).click()
+    expect(panel.get_by_text("Rejected", exact=True)).to_be_visible()
+    button("Undo decision for " + cv).click()
+    expect(panel).to_contain_text("No confirmed matches")
+    panel.get_by_role("link", name="Rejected (1)", exact=True).click()
+    expect(button("Confirm match for " + cv)).to_be_visible()
+    expect(button("Undo decision for " + gcd)).to_be_visible()
+
+
 def _linked_issue(seeded_server, name, *, with_character):
     from pullbox.core.encryption import encrypt_secret
     from pullbox.models import CharacterOccurrence, LibraryCharacter
