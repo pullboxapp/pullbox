@@ -18,9 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.issue_numbers import parse_issue_number_text
+from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
-from pullbox.schemas.metadata_labels import IssueLabels
+from pullbox.schemas.metadata_labels import IssueTextList, MetronTitleList
+from pullbox.schemas.metadata_sources import MAX_INDEXED_CONTENTS
 
 if TYPE_CHECKING:
     from pullbox.services.locg_cache import LocgStore
@@ -58,7 +60,14 @@ class IssueDetails(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     credits: MetadataCredits | None = Field(default=None, exclude_if=lambda v: v is None)
-    characters: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    characters: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
+    story_titles: MetronTitleList | None = Field(default=None, exclude_if=lambda v: v is None)
+    contents: tuple[LocgContent, ...] = Field(
+        default=(), max_length=MAX_INDEXED_CONTENTS, exclude_if=lambda v: not v
+    )
+    alternate_covers: tuple[CatalogCover, ...] = Field(
+        default=(), max_length=CATALOG_ROW_LIMIT, exclude_if=lambda v: not v
+    )
     universes: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
     page_count: int | None = Field(default=None, gt=0, le=100000)
     release_date: str | None = None

@@ -397,8 +397,20 @@ def _strict_issue_metadata(item: dict[str, Any]) -> IssueMetadata:
         or len(number) > 320
     ):
         raise ValueError("Invalid ComicVine issue identity")
+    images = item.get("associated_images")
+    references = []
+    if isinstance(images, list) and len(images) <= 1000:
+        for image in images:
+            if not isinstance(image, dict):
+                continue
+            url, caption = image.get("original_url"), image.get("caption")
+            if isinstance(url, str) and len(url) <= 2048:
+                label = caption.strip() if isinstance(caption, str) else ""
+                references.append((label[:1024] or "Associated artwork", url))
     return replace(
-        _issue_metadata_from_item(item, fallback_provider_id=""), issue_number_text=number.strip()
+        _issue_metadata_from_item(item, fallback_provider_id=""),
+        issue_number_text=number.strip(),
+        associated_images=references,
     )
 
 
@@ -1011,7 +1023,9 @@ class ComicVineProvider:
         }
 
         if strict_response:
-            params["field_list"] += ",character_credits,team_credits,location_credits"
+            params["field_list"] += (
+                ",character_credits,team_credits,location_credits,associated_images"
+            )
         data = await self._request(f"/issue/{_ISSUE_PREFIX}-{resource_id}/", params)
         item: dict[str, Any] = data.get("results", {})
 

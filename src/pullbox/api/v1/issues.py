@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import structlog
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import joinedload, selectinload
@@ -22,10 +22,11 @@ from pullbox.core.file_safety import classify_resource_safety_exception
 from pullbox.core.library_import_review import ImportTargetReviewError, import_target_version
 from pullbox.models.airdcpp import AirDcppAcquisition
 from pullbox.models.client import DownloadClientConfig
+from pullbox.models.content_attribution import ContentAppearance
 from pullbox.models.direct_acquisition import DirectAcquisitionAttempt
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.indexer import IndexerConfig
-from pullbox.models.issue import Issue, IssueStatus, IssueType
+from pullbox.models.issue import Issue, IssueContent, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile, MatchConfidence
 from pullbox.models.search_log import SearchLog, SearchType
 from pullbox.providers.airdcpp.supervisor import AirDcppSupervisorState
@@ -627,6 +628,34 @@ def _build_issue_search_log(
 
 
 # ── Detail ────────────────────────────────────────────────────────────
+
+
+@router.get("/by-character")
+async def issues_by_character(
+    _user: AuthenticatedUser,
+    session: DbSession,
+    source: str = Query(pattern="^(locg|gcd_local)$"),
+    character_id: str = Query(pattern=r"^[1-9][0-9]{0,18}$"),
+    include_supplemental: bool = False,
+    after: int = Query(default=0, ge=0, lt=2**63),
+    limit: int = Query(default=100, ge=1, le=250),
+) -> list[int]:
+    """Issue IDs by provider character identity. Opt in to previews and supplemental appearances."""
+    query = (
+        select(IssueContent.issue_id)
+        .join(ContentAppearance, ContentAppearance.content_id == IssueContent.id)
+        .where(
+            IssueContent.source == source,
+            IssueContent.issue_id > after,
+            ContentAppearance.kind == "characters",
+            ContentAppearance.resource_external_id == character_id,
+        )
+    )
+    if not include_supplemental:
+        query = query.where(IssueContent.content_kind == "story")
+    return list(
+        await session.scalars(query.distinct().order_by(IssueContent.issue_id).limit(limit))
+    )
 
 
 @router.get("/{issue_id}", response_model=IssueResponse)

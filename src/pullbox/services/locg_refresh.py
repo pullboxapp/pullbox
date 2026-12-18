@@ -99,7 +99,8 @@ def detail_values(detail: IssueDetails) -> dict[str, object]:
     """Keep edition-specific values explicit editor choices, including on cache hits."""
     choices = locg_issue_editor.locg_choices(detail)
     values = {k: custom_issue_value(k, choices[k]) for k in _DETAIL_FIELDS if k in choices}
-    for field in _RELATIONSHIPS:
+    # An absent story index is not a reason to schedule another detail lookup.
+    for field in (*_RELATIONSHIPS, "story_titles"):
         if selected := getattr(detail, field):
             values[field] = selected
     return values

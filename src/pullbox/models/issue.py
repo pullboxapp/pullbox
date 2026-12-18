@@ -239,6 +239,8 @@ class IssueContent(Base, IdentityMixin, TimestampMixin):
     series_external_id: Mapped[str] = mapped_column(String(255))
     sequence_number: Mapped[int] = mapped_column(Integer)
     content_type: Mapped[str] = mapped_column(String(255))
+    content_kind: Mapped[str | None] = mapped_column(String(24))
+    related_issue_external_id: Mapped[str | None] = mapped_column(String(255))
     title: Mapped[str | None] = mapped_column(String(255))
     title_inferred: Mapped[bool] = mapped_column(
         Boolean(create_constraint=True, name="ck_content_inferred")

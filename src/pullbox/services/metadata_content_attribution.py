@@ -17,7 +17,7 @@ def _credit_key(
     # Free-text evidence has no provider identity. Keep it under the role it came from.
     return (
         item.external_id,
-        item.creator_external_id,
+        item.creator_external_id or item.linked_person_id,
         item.role_external_id if item.external_id else item.role,
     )
 
@@ -27,6 +27,8 @@ def _complete_credits(saved: list[ContentCredit], new: tuple[ContentAttribution,
     for prior in saved:
         match = incoming.get(_credit_key(prior))
         if match is None:
+            return False
+        if prior.linked_person_id and match.credit_scope != prior.credit_scope:
             return False
         if any(
             getattr(prior, key) is not None and getattr(match, key) is None

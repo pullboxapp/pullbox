@@ -6,6 +6,36 @@ from sqlalchemy.orm import Mapped, mapped_column
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin
 
 
+class IssueCoverListing(Base, IdentityMixin, TimestampMixin):
+    """A source's listing for an issue, not a library edition or an owned copy."""
+
+    __tablename__ = "issue_cover_listings"
+    __table_args__ = (
+        UniqueConstraint("identity_id", "source", "listing_key", name="uq_issue_cover_listing"),
+    )
+
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("issue_external_identities.id", ondelete="CASCADE")
+    )
+    source: Mapped[str] = mapped_column(String(50))
+    listing_key: Mapped[str] = mapped_column(String(100))
+    category: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(1024))
+    external_id: Mapped[str | None] = mapped_column(String(255))
+    original_group: Mapped[str | None] = mapped_column(String(255))
+    resource_url: Mapped[str | None] = mapped_column(String(2048))
+    image_url: Mapped[str | None] = mapped_column(String(2048))
+    designation: Mapped[str | None] = mapped_column(String(255))
+    ratio: Mapped[str | None] = mapped_column(String(255))
+    printing: Mapped[str | None] = mapped_column(String(255))
+    price: Mapped[str | None] = mapped_column(String(255))
+    barcode: Mapped[str | None] = mapped_column(String(255))
+    sku: Mapped[str | None] = mapped_column(String(255))
+    publication_date: Mapped[str | None] = mapped_column(String(255))
+    artist: Mapped[str | None] = mapped_column(String(255))
+    retailer: Mapped[str | None] = mapped_column(String(255))
+
+
 class IssueEdition(Base, IdentityMixin, TimestampMixin):
     __tablename__ = "issue_editions"
     __table_args__ = (UniqueConstraint("issue_id", "edition_key", name="uq_issue_edition_key"),)

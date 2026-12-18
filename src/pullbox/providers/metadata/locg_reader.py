@@ -29,6 +29,7 @@ from pullbox.core.metadata_proxy import (
     trawl_upstream,
 )
 from pullbox.core.provider_cooldown import retry_after_seconds
+from pullbox.providers.metadata import locg_contents
 from pullbox.providers.metadata.locg import (
     CATALOG_ROW_LIMIT,
     SEARCH_ROW_LIMIT,
@@ -524,15 +525,19 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
                 price = part
     stamp = tree.css_first(".release-date")
     released = _detail_date(" ".join(stamp.text().split())) if stamp else None
+    covers = locg_contents.alternate_covers(tree, row.id, row.slug)
     # Exclude alternate editions before reading any of the selected issue's lists.
     for variants in tree.css(".variants"):
         variants.decompose()
     extra = _extra_fields(tree)
-    # An explicit overview is the issue-level roster. Never combine it with
-    # its individual story panels or fall through to them on a malformed overview.
+    entries = locg_contents.contents(tree)
+    # Older pages have no typed index. Only then fall back to the overview.
     overviews = tree.css("#stories details.story-item-overview")
     credits = characters = universes = None
-    if len(overviews) <= 1:
+    if entries is not None:
+        characters, universes = locg_contents.issue_cast(entries)
+        credits = locg_contents.issue_credits(entries, tree)
+    elif len(overviews) <= 1:
         scope = overviews[0] if overviews else tree
         grids = scope.css(
             ".inner-grid"
@@ -541,7 +546,16 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         )
         credits = _credits(grids)
         characters, universes = _appearances(scope)
+    entries = entries or ()
+    titles = {
+        e.title.casefold(): e.title
+        for e in entries
+        if e.content_kind == "story" and e.title and not e.title_inferred and e.title.isprintable()
+    }
     detail = IssueDetails(
+        contents=entries,
+        story_titles=tuple(titles.values()) if 0 < len(titles) <= 128 else None,
+        alternate_covers=covers,
         credits=credits,
         characters=characters,
         universes=universes,

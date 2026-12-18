@@ -39,7 +39,9 @@ from pullbox.services.issue_metadata_editor import (
 from pullbox.services.locg_addresses import linked_address, remember_addresses
 from pullbox.services.locg_cache import DETAIL_TTL
 from pullbox.services.locg_releases import base_release, release_choices
+from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_editor_origins import choice_proof, locg_links, sign_comparison
+from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 
 _DOLLAR_PRICE = re.compile(r"\$[0-9]{1,5}(?:\.[0-9]{2})?")
@@ -52,6 +54,8 @@ def locg_choices(detail: IssueDetails) -> dict[str, str]:
         values["credits"] = display_editor_value(detail.credits)
     if detail.characters:
         values["characters"] = display_editor_value(detail.characters)
+    if detail.story_titles:
+        values["story_titles"] = display_editor_value(detail.story_titles)
     if detail.universes:
         values["universes"] = display_editor_value(detail.universes)
     for field, value in {
@@ -302,7 +306,7 @@ class LocgEditor:
         facts = _Facts(
             issue_id=self.external_id, parent_id=self.parent_id, number=self.number, detail=detail
         )
-        await observations.store(
+        saved = await observations.store(
             session,
             IssueProviderObservation,
             self.binding,
@@ -310,6 +314,13 @@ class LocgEditor:
             facts.model_dump(mode="json", exclude_none=True),
             checked,
         )
+        if saved:
+            await save_index(
+                session, self.local_id, "locg", self.external_id, self.parent_id, detail.contents
+            )
+            await save_cover_listings(
+                session, self.local_id, "locg", self.external_id, detail.alternate_covers
+            )
 
 
 async def prepare(

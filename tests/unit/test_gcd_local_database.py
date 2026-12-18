@@ -375,6 +375,10 @@ async def test_gcd_edition_choices_use_only_the_linked_wolverine_printing(tmp_pa
     assert "isbn" not in choices and choices["content_rating"] == "Parental Advisory"
     assert row.edition_choices.label == "Direct Edition"
     assert choices["variant_name"] == "Direct Edition"
+    variant = next(v for v in row.alternate_covers if v.external_id == "13")
+    assert variant.name == "Newsstand" and variant.barcode == "07480803238912"
+    assert variant.price == "3.99 USD; 3.99 CAD"
+    assert not variant.image_url and variant.resource_url == "https://www.comics.org/issue/13/"
     assert "printing" not in choices and "cover_type" not in choices
     assert (await adapter.issue("13")).data is None
     with closing(sqlite3.connect(path)) as db, db:

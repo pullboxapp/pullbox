@@ -7,7 +7,12 @@ from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.base import IssueMetadata, SeriesMetadata
 from pullbox.schemas.metadata_credits import parse_credits
-from pullbox.schemas.metadata_sources import MetadataPage, ProviderIssueRead, ProviderSeriesRead
+from pullbox.schemas.metadata_sources import (
+    CatalogCover,
+    MetadataPage,
+    ProviderIssueRead,
+    ProviderSeriesRead,
+)
 from pullbox.services.catalog.reader import CatalogIssueMetadata, CatalogSeriesMetadata
 from pullbox.services.metadata_source_reads import source_id
 
@@ -64,6 +69,11 @@ def issue(source: MetadataSource, row: IssueMetadata) -> ProviderIssueRead:
     except ValueError:
         key = None
     return ProviderIssueRead(
+        alternate_covers=tuple(
+            CatalogCover(category="artwork", name=caption, image_url=url)
+            for caption, url in row.associated_images
+            if url != row.cover_url and _image_url(url)
+        ),
         list_choices=row.list_choices,
         resource_ids=row.resource_ids,
         featured_names=cast_names(row.character_names, row.team_names),

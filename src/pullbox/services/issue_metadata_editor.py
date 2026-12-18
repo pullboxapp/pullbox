@@ -235,7 +235,9 @@ def _selectable(field: str, value: object) -> bool:
     if field == "community_rating":
         return value is None or shared_score(value) is not None
     if field in LABEL_XML_PATHS or field == "series_groups" or field in METRON_TITLE_LISTS:
-        return selectable_labels(value, metron_titles=field in METRON_TITLE_LISTS)
+        return selectable_labels(
+            value, metron_titles=field in METRON_TITLE_LISTS, characters=field == "characters"
+        )
     if field in {"story_arcs", "universes", "prices"}:
         return not isinstance(value, str)
     if field == "imprint":
@@ -521,6 +523,12 @@ def custom_issue_value(field: str, text: str) -> object:
                 raise IssueMetadataEditError(
                     f"Enter up to 128 distinct {EDITABLE_FIELDS[field][0].lower()}, one per line, "
                     f"with no more than {MAX_METRONINFO_FIELD_LENGTH} characters per entry."
+                )
+        elif field == "characters":
+            if not selectable_labels(value, characters=True):
+                raise IssueMetadataEditError(
+                    "Enter up to 128 distinct character names, one per line, "
+                    "with up to 255 characters each."
                 )
         elif not selectable_labels(value):
             raise IssueMetadataEditError(
@@ -911,7 +919,9 @@ def prepare_issue_editor(
                     raise IssueMetadataEditError(
                         "Enter an imprint of up to 255 printable characters, or choose Clear value."
                     )
-                if field in LABEL_XML_PATHS and not selectable_labels(options[edit.source]):
+                if field in LABEL_XML_PATHS and not selectable_labels(
+                    options[edit.source], characters=field == "characters"
+                ):
                     raise IssueMetadataEditError(
                         f"These {field} cannot be written to both formats. "
                         f"Enter the {field} to keep or choose Clear value."

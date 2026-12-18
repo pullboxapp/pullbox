@@ -52,6 +52,48 @@ async def refresh_issue(client, iid):
     return await client.post(f"/api/v1/issues/{iid}/refresh-metadata", headers=csrf(client))
 
 
+async def test_verified_index_survives_repeat_refresh_without_changing_ownership(
+    book, authenticated_client, sec_db
+):
+    from pullbox.models import (
+        ContentAppearance,
+        ContentCredit,
+        IssueContent,
+        IssueCoverListing,
+        IssueEdition,
+    )
+    from tests.unit.test_locg_contents import story
+    from tests.unit.test_locg_issue_editor import detail
+
+    reader, sid, iid = book
+    reader.issue_details.return_value = detail(
+        '<section id="stories">'
+        + story(1, "Story", "Brainiac 419,732")
+        + story(2, "Story Excerpt", "Batman", 1)
+        + "</section>"
+        '<div class="variant-cover-list"><details><summary>Reprints</summary>'
+        '<a href="/comic/1511525/absolute-batman-18?variant=1511526">'
+        '<img alt="2nd Printing"></a></details></div>'
+    )
+    client = authenticated_client
+    for _ in range(2):
+        response = await refresh_issue(client, iid)
+        assert response.status_code == 200, response.text
+    async with sec_db() as db:
+        assert len((await db.scalars(select(IssueContent))).all()) == 2
+        assert len((await db.scalars(select(ContentCredit))).all()) == 2
+        assert len((await db.scalars(select(ContentAppearance))).all()) == 4
+        assert (await db.scalars(select(IssueCoverListing.external_id))).all() == ["1511526"]
+        assert not await db.scalar(select(IssueEdition))
+        saved = (await read_series_refresh_state(db, sid)).issues
+        assert len(saved) == 1 and saved[0].values.characters == ("Brainiac 419,732",)
+        assert saved[0].values.story_titles == ("Part 1",)
+    url = "/api/v1/issues/by-character?source=locg&character_id="
+    assert (await client.get(url + "1")).json() == [iid]
+    assert (await client.get(url + "2")).json() == []
+    assert (await client.get(url + "2&include_supplemental=true")).json() == [iid]
+
+
 def pages(reader):
     reader.catalog.side_effect = [
         CatalogPage(

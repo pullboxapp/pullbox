@@ -319,10 +319,14 @@ async def compare_issue_sources(
     rows = await asyncio.gather(*lookups)
     await recheck()
     from pullbox.services.issue_reference_pages import remember_metron_pages
+    from pullbox.services.metadata_cover_listings import save_cover_listings
 
     await remember_metron_pages(session, ((issue_id, profile) for profile, _ in fetched))
     for profile, checked in fetched:
         await observations.remember(session, bindings, profile, checked)
+        await save_cover_listings(
+            session, issue_id, profile.source.value, profile.external_id, profile.alternate_covers
+        )
     if experimental:
         await experimental.remember(session)
     return Comparison(

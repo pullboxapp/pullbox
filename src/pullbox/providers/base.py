@@ -103,6 +103,7 @@ class IssueMetadata:
     resource_ids: dict[str, tuple[str | None, ...]] = field(default_factory=dict, kw_only=True)
     character_names: list[str] = field(default_factory=list, kw_only=True)
     team_names: list[str] = field(default_factory=list, kw_only=True)
+    associated_images: list[tuple[str, str]] = field(default_factory=list, kw_only=True)
 
 
 @dataclass(frozen=True)

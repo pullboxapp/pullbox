@@ -21,6 +21,7 @@ from pullbox.providers.metadata.edition_choices import metron_choices
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
 from pullbox.schemas.metadata_issue_universes import universe_choices
 from pullbox.schemas.metadata_sources import (
+    CatalogCover,
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
@@ -225,6 +226,36 @@ def _credits(value: object) -> tuple[MetadataCredit, ...] | None:
     return parse_credits(credits)
 
 
+def _variants(rows: object) -> tuple[CatalogCover, ...]:
+    if not isinstance(rows, list) or len(rows) > 1000:
+        return ()
+    covers = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = row.get("name")
+        if not isinstance(name, str) or not 0 < len(name.strip()) <= 1024:
+            continue
+        image = _url(row.get("image"), "/media/", image=True)
+        try:
+            covers.append(
+                CatalogCover(
+                    external_id=external_id(row["id"]) if row.get("id") is not None else None,
+                    category="other",
+                    name=name.strip(),
+                    price=str(row["price"])
+                    if isinstance(row.get("price"), (str, float, int))
+                    else None,
+                    sku=row.get("sku") or None,
+                    barcode=row.get("upc") or None,
+                    image_url=image if image and len(image) <= 2048 else None,
+                )
+            )
+        except (ValueError, TypeError):
+            continue
+    return tuple(covers)
+
+
 def issue(value: object) -> ProviderIssueRead:
     row = object_row(value)
     number = _text(row.get("number"), required=True, limit=100)
@@ -237,6 +268,7 @@ def issue(value: object) -> ProviderIssueRead:
     cover_date = _date(row.get("cover_date"))
     rating = row.get("rating")
     return ProviderIssueRead(
+        alternate_covers=_variants(variants),
         content_rating=provider_content_rating(
             rating.get("name") if isinstance(rating, dict) else None
         ),

@@ -1,5 +1,6 @@
 """Preserve schema-specific values while coordinating shared archive metadata."""
 
+import csv
 from collections import Counter, defaultdict, deque
 from copy import deepcopy
 from typing import Literal, cast
@@ -205,9 +206,27 @@ def _parts(value: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in value.split(",") if part.strip()) if value else ()
 
 
+def comicinfo_labels(path: str, values: tuple[str, ...]) -> str:
+    if path != "Characters" or not any("," in name for name in values):
+        return ", ".join(values)
+    return ", ".join(
+        '"' + name.replace('"', '""') + '"' if "," in name or '"' in name else name
+        for name in values
+    )
+
+
 def embedded_labels(root: ET.Element, path: str) -> tuple[str, ...]:
     if "/" not in path:
-        return _parts(root.findtext(path))
+        text = root.findtext(path)
+        if path == "Characters" and text and '"' in text:
+            # Interpret only our canonical quoted form. Never merge legacy unquoted names.
+            try:
+                names = tuple(next(csv.reader([text], strict=True, skipinitialspace=True)))
+                if any("," in n for n in names) and comicinfo_labels(path, names) == text:
+                    return names
+            except (csv.Error, StopIteration):
+                pass
+        return _parts(text)
     return tuple((n.text or "").strip() for n in root.findall(path))
 
 
@@ -264,7 +283,7 @@ def set_reviewed_imprint(mi: ET.Element, value: str | None) -> None:
 def apply_issue_labels(
     ci: ET.Element, mi: ET.Element, ci_path: str, mi_path: str, values: tuple[str, ...]
 ) -> None:
-    set_text(ci, ci_path, ", ".join(values))
+    set_text(ci, ci_path, comicinfo_labels(ci_path, values))
     apply_metron_labels(mi, mi_path, values)
 
 
@@ -749,9 +768,9 @@ def review_preserved_roots(
         return selected
 
     for field, path in _shared_lists(ci, mi, genre_context):
-        left = _parts(ci.findtext(field))
+        left = embedded_labels(ci, field)
         right = tuple((n.text or "").strip() for n in mi.findall(path))
-        if any(not value or "," in value for value in right):
+        if any(not value or ("," in value and field != "Characters") for value in right):
             key = cast("SharedXmlField", f"xml.{field}")
             if key not in choices:
                 label = SHARED_FIELD_LABELS[field]
@@ -767,11 +786,11 @@ def review_preserved_roots(
                 continue
             raise ArchiveMetadataRenderError("unsupported_content", field)
         if left and right and left != right:
-            selected = review(field, ", ".join(left), ", ".join(right))
+            selected = review(field, comicinfo_labels(field, left), comicinfo_labels(field, right))
             if selected == "ComicInfo.xml":
                 _replace_list(mi, path, left)
             elif selected == "MetronInfo.xml":
-                set_text(ci, field, ", ".join(right))
+                set_text(ci, field, comicinfo_labels(field, right))
     for field, path in _SCALAR_FIELDS:
         left_text, right_text = ci.findtext(field), mi.findtext(path)
         if field == "AgeRating" and paired_rating(
@@ -875,15 +894,15 @@ def coordinate_preserved_fields(
         if conflict.selected is None:
             raise ArchiveMetadataRenderError("unreconciled_field", conflict.key.split(".")[1])
     for ci_tag, mi_path in _shared_lists(ci, mi, genre_context):
-        left = _parts(ci.findtext(ci_tag))
+        left = embedded_labels(ci, ci_tag)
         right = tuple((node.text or "").strip() for node in mi.findall(mi_path))
-        if any(not value or "," in value for value in right):
+        if any(not value or ("," in value and ci_tag != "Characters") for value in right):
             raise ArchiveMetadataRenderError("unsupported_content", ci_tag)
         if left and right and left != right:
             raise ArchiveMetadataRenderError("unreconciled_field", ci_tag)
         values = right or left
         if values:
-            set_text(ci, ci_tag, ", ".join(values))
+            set_text(ci, ci_tag, comicinfo_labels(ci_tag, values))
             if not right:
                 parent_tag, child_tag = mi_path.split("/")
                 parent = mi.find(parent_tag)

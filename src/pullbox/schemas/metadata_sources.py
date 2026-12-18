@@ -364,6 +364,9 @@ class ContentAttribution(BaseModel):
     creator_name: ContentName | None = None
     credit_name: ContentName | None = None
     literal_text: str | None = Field(default=None, min_length=1, max_length=4096)
+    # Some indexes link a person but supply no credit, name or role authority IDs.
+    linked_person_id: ContentId | None = None
+    credit_scope: Literal["story", "cover", "production"] | None = None
     credited_as: ContentName | None = None
     signed_as: ContentName | None = None
     signature_external_id: ContentId | None = None
@@ -376,7 +379,10 @@ class ContentAttribution(BaseModel):
     @model_validator(mode="after")
     def check_attribution(self) -> Self:
         if self.literal_text is not None:
-            if self.model_fields_set - {"literal_text", "role"}:
+            allowed = {"literal_text", "role"}
+            if self.linked_person_id and self.credit_scope:
+                allowed.update(("linked_person_id", "credit_scope"))
+            if any(getattr(self, key) is not None for key in self.model_fields_set - allowed):
                 raise ValueError("A literal credit is not a verified creator.")
         elif not all(
             (
@@ -399,6 +405,9 @@ class IndexedAppearance(BaseModel):
     external_id: ContentId
     resource_external_id: ContentId
     name: ContentName
+    alternate_name: ContentName | None = None
+    resource_url: str | None = Field(default=None, max_length=2048)
+    image_url: str | None = Field(default=None, max_length=2048)
     name_external_id: ContentId | None = None
     disambiguation: ContentName | None = None
     designation: ContentName | None = None
@@ -463,7 +472,33 @@ class IndexedContent(BaseModel):
     page_count_uncertain: bool
 
 
+type Reference = Annotated[str, Field(min_length=1, max_length=2048)]
+
+
+class CatalogCover(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    external_id: ContentId | None = None
+    name: str = Field(min_length=1, max_length=1024)
+    category: Literal[
+        "open_order", "reprint", "incentive", "retailer_exclusive", "other", "artwork"
+    ]
+    original_group: ContentName | None = None
+    resource_url: Reference | None = None
+    image_url: Reference | None = None
+    designation: ContentName | None = None
+    ratio: ContentName | None = None
+    printing: ContentName | None = None
+    price: ContentName | None = None
+    barcode: ContentName | None = None
+    sku: ContentName | None = None
+    publication_date: ContentName | None = None
+    artist: ContentName | None = None
+    retailer: ContentName | None = None
+
+
 class ProviderIssueRead(BaseModel):
+    alternate_covers: tuple[CatalogCover, ...] = Field(default=(), exclude=True, max_length=1000)
     universe_choices: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
     indexed_contents: tuple[IndexedContent, ...] | None = Field(
         default=None, exclude=True, max_length=MAX_INDEXED_CONTENTS

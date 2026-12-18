@@ -273,7 +273,7 @@ class MetadataValues(BaseModel):
     manga: MangaFlag | None = Field(default=None, exclude_if=lambda v: v is None)
     scan_information: str | None = Field(default=None, exclude_if=lambda v: v is None)
     genres: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
-    characters: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
+    characters: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
     teams: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     locations: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     image_url: str | None = Field(default=None, max_length=500)

@@ -21,6 +21,7 @@ from pullbox.services import locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
@@ -312,6 +313,14 @@ async def refresh_issue_from_sources(
             session, [MetadataBaselineWrite(issue_id, snapshot, member.baseline_revision)]
         )
         for candidate in fetched.candidates:
+            if isinstance(candidate, ProviderIssueRead) and candidate.alternate_covers:
+                await save_cover_listings(
+                    session,
+                    issue_id,
+                    candidate.source.value,
+                    candidate.external_id,
+                    candidate.alternate_covers,
+                )
             if isinstance(candidate, ProviderIssueRead) and candidate.indexed_contents:
                 await save_issue_contents(session, issue_id, candidate)
         await session.flush()

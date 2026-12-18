@@ -204,7 +204,7 @@ async def store(
     source: str,
     values: dict[str, object],
     started: datetime,
-) -> None:
+) -> bool:
     fields: dict[str, object] = {
         "identity_revision": link.revision,
         "values_json": values,
@@ -214,10 +214,11 @@ async def store(
         fields.update(parent_id=link.parent_id, parent_revision=link.parent_revision)
     insert = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     stmt = insert(table).values(identity_id=link.id, source=source, **fields)
-    await session.execute(
+    accepted = await session.scalar(
         stmt.on_conflict_do_update(
             index_elements=[table.identity_id, table.source],
             set_={**fields, "updated_at": func.now()},
             where=table.checked_at <= started,
-        )
+        ).returning(table.identity_id)
     )
+    return accepted is not None

@@ -1,0 +1,313 @@
+"""Read only the index and cover groups on an already verified LOCG issue."""
+
+import hashlib
+import re
+from collections import Counter
+from typing import Any, Literal
+
+from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
+from pullbox.schemas.metadata_credits import MetadataCredits, parse_credits
+from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
+from pullbox.schemas.metadata_sources import (
+    MAX_CONTENT_VALUES,
+    MAX_INDEXED_CONTENTS,
+    ContentAttribution,
+    IndexedAppearance,
+)
+
+_ORIGIN = "https://leagueofcomicgeeks.com"
+_HOST = r"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?"
+_MEDIA = "https://s3.amazonaws.com/comicgeeks/"
+_STORY = {
+    "story",
+    "comic story",
+    "backup",
+    "backup story",
+    "back-up story",
+    "short story",
+    "prose",
+    "prose story",
+    "text story",
+    "story reprint",
+    "reprint",
+    "reprinted story",
+    "feature story",
+    "main story",
+    "anthology story",
+}
+
+
+def _text(node: Any) -> str:
+    return " ".join(node.text().split()) if node else ""
+
+
+def _link(node: Any, kind: str) -> tuple[str, str] | None:
+    url = node.attributes.get("href") if node else None
+    match = re.fullmatch(_HOST + rf"(/{kind}/([1-9][0-9]{{0,18}})/[\w-]{{1,200}}/?)", url or "")
+    return (match[2], _ORIGIN + match[1]) if match else None
+
+
+def _image(img: Any, path: str, key: str) -> str | None:
+    if img:
+        for attr in ("data-src", "src"):
+            url = (img.attributes.get(attr) or "").split("?")[0]
+            if url == f"{_MEDIA}{path}/medium-{key}.jpg":
+                return url
+    return None
+
+
+def alternate_covers(tree: Any, issue_id: int, slug: str | None) -> tuple[CatalogCover, ...]:
+    found: dict[str, CatalogCover] = {}
+    ambiguous = set()
+    for group in tree.css(".variant-cover-list details"):
+        label = _text(group.css_first("summary"))
+        if not label or len(label) > 255:
+            continue
+        category = {
+            "open order covers": "open_order",
+            "reprints": "reprint",
+            "incentive covers": "incentive",
+            "retailer exclusives": "retailer_exclusive",
+        }.get(label.casefold(), "other")
+        for a in group.css("a[href]"):
+            match = re.fullmatch(
+                _HOST + rf"(/comic/{issue_id}/([\w-]{{1,200}})/?\?variant=([1-9][0-9]{{0,18}}))",
+                a.attributes.get("href") or "",
+            )
+            if not match or (slug and slug != match[2]) or match[3] == str(issue_id):
+                continue
+            key = match[3]
+            img = a.css_first("img")
+            name = " ".join(
+                (
+                    (img.attributes.get("alt") if img else None)
+                    or a.attributes.get("data-original-title")
+                    or a.attributes.get("title")
+                    or ""
+                ).split()
+            )
+            if not 0 < len(name) <= 1024:
+                continue
+            letter = re.search(r"\bCover ([A-Z]{1,2})\b", name)
+            ratio = re.search(r"\b(1:[1-9][0-9]{0,5})\b", name) if category == "incentive" else None
+            printing = re.search(r"\b([1-9][0-9]{0,2}(?:st|nd|rd|th) Printing)\b", name, re.I)
+            item = CatalogCover.model_validate(
+                dict(
+                    external_id=key,
+                    name=name,
+                    original_group=label,
+                    category=category,
+                    resource_url=_ORIGIN + match[1],
+                    image_url=_image(img, "comics/covers", key),
+                    designation=letter[1] if letter else None,
+                    ratio=ratio[1] if ratio else None,
+                    printing=printing[1] if printing else None,
+                )
+            )
+            if found.setdefault(key, item) != item:
+                ambiguous.add(key)
+            if len(found) > 1000:
+                return ()
+    return tuple(item for key, item in found.items() if key not in ambiguous)
+
+
+def _cast(panel: Any) -> tuple[IndexedAppearance, ...]:
+    worlds: dict[str, IndexedAppearance] = {}
+    people: dict[str, IndexedAppearance] = {}
+    for section in panel.css('section[id^="characters-"]'):
+        universe_id = None
+        for node in section.css(".section-header, .col-auto:not(.avatar)"):
+            if "section-header" in node.attributes.get("class", "").split():
+                links = node.css('a[href*="/universe/"]')
+                universe_id = None
+                if len(links) == 1 and (world := _link(links[0], "universe")):
+                    universe_id, url = world
+                    worlds[universe_id] = IndexedAppearance(
+                        kind="universes",
+                        name=_text(links[0]),
+                        resource_url=url,
+                        external_id=universe_id,
+                        resource_external_id=universe_id,
+                    )
+                continue
+            if not node.css_first(".name, .avatar, .character-type"):
+                continue
+            names = node.css(".name a")
+            if len(names) != 1 or not (person := _link(names[0], "character")):
+                raise ValueError("Ambiguous character card")
+            key, url = person
+            item = IndexedAppearance(
+                kind="characters",
+                external_id=key,
+                resource_external_id=key,
+                name=_text(names[0]),
+                resource_url=url,
+                universe_external_id=universe_id,
+                role=_text(node.css_first(".character-type")) or None,
+                alternate_name=_text(node.css_first(".real-name")) or None,
+                image_url=_image(node.css_first(".avatar img"), "characters/avatars", key),
+            )
+            if people.setdefault(key, item) != item:
+                raise ValueError("Conflicting character cards")
+    if max(len(people), len(worlds)) > MAX_CONTENT_VALUES:
+        raise ValueError("Oversized story roster")
+    return (*worlds.values(), *people.values())
+
+
+def _credits(
+    panel: Any, scope: Literal["story", "cover", "production"]
+) -> tuple[ContentAttribution, ...]:
+    selector = {
+        "story": 'section[id^="creators-"]',
+        "cover": "#cover-artists",
+        "production": "#credits-production",
+    }[scope]
+    entries = []
+    for card in panel.css(f"{selector} .col-auto:not(.avatar)"):
+        names, roles = card.css(".name a"), card.css(".role")
+        if len(names) != 1 or len(roles) != 1 or not (person := _link(names[0], "people")):
+            raise ValueError("Ambiguous billing")
+        entries.append(
+            ContentAttribution(
+                role=_text(roles[0]),
+                linked_person_id=person[0],
+                literal_text=_text(names[0]),
+                credit_scope=scope,
+            )
+        )
+    return tuple(entries)
+
+
+def contents(tree: Any) -> tuple[LocgContent, ...] | None:
+    """Only None means a legacy page where overview fallback is safe."""
+    panels = tree.css("#stories details.story-item:not(.story-item-overview)")
+    if len(panels) > MAX_INDEXED_CONTENTS:
+        return ()
+    if not any(panel.css_first("summary") for panel in panels):
+        return None
+    seen: Counter[str] = Counter()
+    entries = []
+    for sequence, panel in enumerate(panels, 1):
+        summary = panel.css_first("summary")
+        if not summary:
+            return ()
+        title = _text(summary.css_first(".story-title"))
+        parts = [
+            p.strip()
+            for p in _text(summary.css_first(".copy-really-small")).split("\N{MIDDLE DOT}")
+            if p.strip()
+        ]
+        pages = (
+            re.fullmatch(r"(\d{1,6})(?:\.(\d{1,3}))? pages?", parts[-1], re.I) if parts else None
+        )
+        if pages:
+            parts.pop()
+        label = (parts[-1] if parts else "Unknown")[:255]
+        kind: Literal["story", "preview", "supplement"] = "supplement"
+        if label.casefold() in _STORY:
+            kind = "story"
+        elif re.search(r"\b(excerpt|preview|sampler)\b", label, re.I):
+            kind = "preview"
+        origin = _link(summary.css_first('a[href*="/comic/"]'), "comic")
+        ids = {
+            m[1]
+            for n in panel.css("section[id]")
+            if (
+                m := re.fullmatch(r"(?:creators|characters)-([1-9][0-9]{0,18})", n.attributes["id"])
+            )
+        }
+        key = next(iter(ids)) if len(ids) == 1 else ""
+        if not key or seen[key]:
+            digest = hashlib.sha256(f"{key}\n{label}\n{title}\n{origin}".encode()).hexdigest()[:32]
+            seen[digest] += 1
+            key = f"local:{digest}:{seen[digest]}"
+        seen[key] += 1
+        cast_incomplete = credits_incomplete = False
+        try:
+            cast = _cast(panel)
+        except ValueError:
+            cast = ()
+            cast_incomplete = True
+        try:
+            credits = _credits(panel, "story")
+        except ValueError:
+            credits = ()
+            credits_incomplete = True
+        entries.append(
+            LocgContent(
+                external_id=key,
+                sequence_number=sequence,
+                title=title[:255] or None,
+                title_inferred=title.startswith("[") and title.endswith("]"),
+                content_type=label,
+                content_kind=kind,
+                related_issue_external_id=origin[0] if origin else None,
+                page_count_thousandths=int(pages[1]) * 1000 + int((pages[2] or "").ljust(3, "0"))
+                if pages
+                else None,
+                page_count_uncertain=False,
+                appearances=cast,
+                cast_incomplete=cast_incomplete,
+                credits_incomplete=credits_incomplete or len(credits) > MAX_CONTENT_VALUES,
+                credits=credits if len(credits) <= MAX_CONTENT_VALUES else (),
+            )
+        )
+    return tuple(entries)
+
+
+def issue_cast(
+    entries: tuple[LocgContent, ...],
+) -> tuple[tuple[str, ...] | None, IssueUniverseList | None]:
+    names: dict[str, str] = {}
+    worlds: dict[str, str] = {}
+    for entry in entries:
+        if entry.content_kind != "story":
+            continue
+        if entry.cast_incomplete:
+            return None, None
+        for item in entry.appearances:
+            group = names if item.kind == "characters" else worlds
+            if group.setdefault(item.resource_external_id, item.name) != item.name:
+                return None, None
+    if (
+        not 0 < len(names) <= MAX_CONTENT_VALUES
+        or len(set(n.casefold() for n in names.values())) != len(names)
+        or any(not n.isprintable() for n in names.values())
+    ):
+        return None, None
+    return tuple(names.values()), universe_choices([{"name": n} for n in worlds.values()])
+
+
+def issue_credits(entries: tuple[LocgContent, ...], tree: Any) -> MetadataCredits | None:
+    if any(e.credits_incomplete for e in entries if e.content_kind == "story"):
+        return None
+    try:
+        billing = [c for entry in entries if entry.content_kind == "story" for c in entry.credits]
+        if not billing:
+            return None
+        billing.extend(_credits(tree, "cover"))
+        billing.extend(_credits(tree, "production"))
+        people: dict[str, str] = {}
+        names: dict[str, str] = {}
+        values = []
+        for item in billing:
+            name, key = item.literal_text, item.linked_person_id
+            if (
+                not name
+                or not key
+                or names.setdefault(name.casefold(), key) != key
+                or people.setdefault(key, name) != name
+            ):
+                return None
+            for role in item.role.lower().split(","):
+                role = role.strip()
+                if item.credit_scope == "cover" and role not in {
+                    "cover artist",
+                    "cover colorist",
+                    "cover",
+                }:
+                    return None
+                values.append({"name": name, "role": "cover" if role == "cover artist" else role})
+        return parse_credits(values)
+    except ValueError:
+        return None

@@ -34,6 +34,7 @@ type IssueLabels = Annotated[
     AfterValidator(_labels),
 ]
 _LABELS: TypeAdapter[tuple[str, ...]] = TypeAdapter(IssueLabels)
+_CHARACTERS: TypeAdapter[tuple[str, ...]] = TypeAdapter(IssueTextList)
 type MetronTitleList = Annotated[
     tuple[Annotated[str, Field(min_length=1, max_length=MAX_METRONINFO_FIELD_LENGTH)], ...],
     Field(min_length=1, max_length=128),
@@ -52,11 +53,14 @@ LABEL_XML_PATHS = {
 }
 
 
-def selectable_labels(value: object, *, metron_titles: bool = False) -> bool:
+def selectable_labels(
+    value: object, *, metron_titles: bool = False, characters: bool = False
+) -> bool:
     if value is None:
         return True
     try:
-        (_METRON_TITLES if metron_titles else _LABELS).validate_python(value)
+        adapter = _METRON_TITLES if metron_titles else _CHARACTERS if characters else _LABELS
+        adapter.validate_python(value)
     except ValidationError:
         return False
     return True

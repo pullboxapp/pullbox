@@ -1249,6 +1249,39 @@ def test_issue_contents_additive_and_downgrade_guard(alembic_cfg):
         engine.dispose()
 
 
+def test_issue_catalog_upgrade_keeps_existing_stories_and_guards_new_data(alembic_cfg):
+    cfg, url = alembic_cfg
+    previous = "c28190be1234"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="catalog")
+            db.execute(
+                text(
+                    "INSERT INTO issue_contents(issue_id,source,external_id,"
+                    "issue_external_id,series_external_id,sequence_number,content_type,title_inferred,"
+                    "page_count_uncertain) VALUES(:id,'gcd_local','1','9000','2999',0,'cover',0,0)"
+                ),
+                {"id": issue},
+            )
+        command.upgrade(cfg, "head")
+        with engine.begin() as db:
+            assert db.execute(
+                text("SELECT content_type,content_kind FROM issue_contents")
+            ).one() == ("cover", None)
+            assert not db.scalar(text("SELECT count(*) FROM issue_cover_listings"))
+            db.execute(text("UPDATE issue_contents SET content_kind='supplement'"))
+        with pytest.raises(RuntimeError, match="indexed metadata"):
+            command.downgrade(cfg, previous)
+        with engine.begin() as db:
+            db.execute(text("UPDATE issue_contents SET content_kind=NULL"))
+        command.downgrade(cfg, previous)
+        assert "issue_cover_listings" not in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+
+
 def test_series_volume_columns_backfill_without_changing_snapshots(alembic_cfg):
     cfg, url = alembic_cfg
     previous = "b17089ad0123"
@@ -3790,7 +3823,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["c28190be1234"]
+        assert script.get_heads() == ["d39201cf2345"]
+        assert script.get_revision("d39201cf2345").down_revision == "c28190be1234"
         assert script.get_revision("c28190be1234").down_revision == "b17089ad0123"
         assert script.get_revision("b17089ad0123").down_revision == "a06f789c9012"
         assert script.get_revision("a06f789c9012").down_revision == "z95e678b8901"

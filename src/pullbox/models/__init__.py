@@ -69,7 +69,12 @@ from pullbox.models.issue import (
     IssueType,
     IssueUniverse,
 )
-from pullbox.models.issue_edition import IssueEdition, IssueEditionIdentifier, IssueEditionPrice
+from pullbox.models.issue_edition import (
+    IssueCoverListing,
+    IssueEdition,
+    IssueEditionIdentifier,
+    IssueEditionPrice,
+)
 from pullbox.models.library import (
     FileFormat,
     LibraryFile,
@@ -218,6 +223,7 @@ __all__ = [
     "IssueCatalogState",
     "IssueContent",
     "IssueCoverBrand",
+    "IssueCoverListing",
     "IssueCreator",
     "IssueEdition",
     "IssueEditionIdentifier",

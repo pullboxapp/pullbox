@@ -47,6 +47,7 @@ from pullbox.providers.metadata.gcd_publication_details import (
     local_series_choices,
 )
 from pullbox.schemas.metadata_sources import (
+    CatalogCover,
     MetadataFetch,
     MetadataPage,
     ProviderIssueRead,
@@ -79,6 +80,50 @@ PUBLIC = (SERIES.c.deleted == 0) & (SERIES.c.is_comics_publication == 1)
 SERIES_FROM = SERIES.outerjoin(
     PUBLISHER, (PUBLISHER.c.id == SERIES.c.publisher_id) & (PUBLISHER.c.deleted == 0)
 ).outerjoin(LANGUAGE, LANGUAGE.c.id == SERIES.c.language_id)
+
+
+def _variants(
+    db: sqlite3.Connection, base: int, series: int, columns: set[str]
+) -> tuple[CatalogCover, ...]:
+    # Same-series variants are separate records in the dump, not additional issues.
+    fields = [
+        literal_column("gcd_issue." + name, type_=String())
+        for name in ("variant_name", "price", "barcode", "publication_date")
+        if name in columns
+    ]
+    data = rows(
+        db,
+        select(ISSUE.c.id, *fields)
+        .where(
+            ISSUE.c.variant_of_id == base,
+            ISSUE.c.series_id == series,
+            ISSUE.c.id != base,
+            ISSUE_PUBLIC,
+        )
+        .order_by(ISSUE.c.id)
+        .limit(1001),
+    )
+    if len(data) > 1000:
+        return ()
+    covers = []
+    for raw in data:
+        row = dict(raw)
+        try:
+            key = str(row["id"])
+            covers.append(
+                CatalogCover(
+                    external_id=key,
+                    category="other",
+                    name=row.get("variant_name") or f"GCD variant {key}",
+                    resource_url=f"https://www.comics.org/issue/{key}/",
+                    price=row.get("price") or None,
+                    barcode=row.get("barcode") or None,
+                    publication_date=row.get("publication_date") or None,
+                )
+            )
+        except ValueError:
+            continue
+    return tuple(covers)
 
 
 def issue_query() -> Select[Any]:
@@ -519,6 +564,7 @@ class GcdLocalSource:
             profile = _issue(found[0], self.snapshot, credits.get(identifier))
             row = dict(found[0])
             profile.edition_choices = gcd_choices(row)
+            profile.alternate_covers = _variants(db, identifier, row["series_id"], columns)
             load_local_cast(db, identifier, profile)
             local_publication_details(db, profile, row)
             if include_contents:

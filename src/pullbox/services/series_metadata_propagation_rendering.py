@@ -22,6 +22,7 @@ from pullbox.services.archive_metadata_preservation import (
     appearance_sync_states,
     apply_metron_labels,
     apply_universes,
+    comicinfo_labels,
     preserved_roots,
     rating_sync_state,
     review_preserved_fields,
@@ -178,7 +179,7 @@ def render_series_propagation(
             names = getattr(issue.values, key)
             ci_path, mi_path = LABEL_XML_PATHS[key]
             if not (ci.findtext(ci_path) or "").strip():
-                set_text(ci, ci_path, ", ".join(names))
+                set_text(ci, ci_path, comicinfo_labels(ci_path, names))
             if not mi.findall(mi_path):
                 apply_metron_labels(mi, mi_path, names)
     titles_only = fields == {"publication_titles"}
