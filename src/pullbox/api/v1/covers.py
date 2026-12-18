@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
@@ -22,8 +24,11 @@ from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArc
+from pullbox.schemas.issue import CharacterIssueRead
+from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import (
     character_artwork,
+    character_issues,
     character_profiles,
     character_registry,
     variant_artwork,
@@ -203,6 +208,32 @@ async def get_characters(
     return await character_registry.cast(
         session, issue_id, include_supplemental=include_supplemental
     )
+
+
+@router.get(
+    "/characters/{character_id}/issues", response_model=PaginatedResponse[CharacterIssueRead]
+)
+async def get_character_issues(
+    character_id: Annotated[int, PathParam(gt=0, le=2**31 - 1)],
+    _user: AuthenticatedUser,
+    session: DbSession,
+    role: Annotated[str | None, Query(max_length=255, pattern=r"^\s*[^\s\x00][^\x00]*$")] = None,
+    include_supplemental: bool = False,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+) -> PaginatedResponse[CharacterIssueRead]:
+    """Find distinct library issues for one verified character, without fetching a profile."""
+    result = await character_issues.list_issues(
+        session,
+        character_id,
+        role=role,
+        include_supplemental=include_supplemental,
+        limit=limit,
+        offset=offset,
+    )
+    if result is None:
+        raise HTTPException(404, "Character details unavailable.")
+    return result
 
 
 @router.get("/characters/{character_id}")

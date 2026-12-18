@@ -128,6 +128,23 @@ class ManualFileImportProgressResponse(BaseModel):
     safety_exception: dict[str, object] | None = None
 
 
+class CharacterIssueRead(BaseModel):
+    """One library issue, with counts restricted to the requested appearances."""
+
+    id: int
+    series_id: int
+    series_title: str
+    series_year: int | None
+    issue_number_text: str
+    title: str | None
+    release_date: date | None
+    status: IssueStatus
+    has_file: bool
+    appearance_count: int
+    supplemental_count: int
+    roles: list[str]
+
+
 class IssueListResponse(BaseModel):
     """Compact issue data for list endpoints."""
 

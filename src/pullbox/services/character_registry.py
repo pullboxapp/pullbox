@@ -21,7 +21,7 @@ from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
 from pullbox.schemas.metadata_sources import CharacterRelationRead, CharacterTeamRead
 
 if TYPE_CHECKING:
-    from sqlalchemy import Select
+    from sqlalchemy import ColumnElement, Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.schemas.metadata_sources import (
@@ -269,6 +269,7 @@ async def index_issue_cast(db: AsyncSession, iid: int, profile: ProviderIssueRea
 def verified() -> Select[Person]:
     return (
         select(Person)
+        .select_from(Person)
         .join(Occurrence, Occurrence.character_id == Person.id)
         .join(Link, Link.id == Occurrence.identity_id)
         .join(Issue, Issue.id == Link.issue_id)
@@ -286,6 +287,35 @@ def verified() -> Select[Person]:
             ),
         )
     )
+
+
+def supplemental() -> ColumnElement[bool]:
+    # An unclassified story is supplemental. A credit with no story is issue-wide.
+    return Occurrence.appearance_id.is_not(None) & IssueContent.content_kind.is_distinct_from(
+        "story"
+    )
+
+
+def appearances(*, include_supplemental: bool) -> Select[Person]:
+    """Both directions require the same verified parent, issue and story binding."""
+    query = (
+        verified()
+        .outerjoin(ContentAppearance, ContentAppearance.id == Occurrence.appearance_id)
+        .outerjoin(IssueContent, IssueContent.id == ContentAppearance.content_id)
+        .where(
+            or_(
+                Occurrence.appearance_id.is_(None),
+                (ContentAppearance.kind == "characters")
+                & (IssueContent.source == Person.source)
+                & (IssueContent.issue_id == Issue.id)
+                & (IssueContent.issue_external_id == Link.external_id)
+                & (IssueContent.series_external_id == Parent.external_id),
+            )
+        )
+    )
+    if not include_supplemental:
+        query = query.where(~supplemental())
+    return query
 
 
 @dataclass(frozen=True)
@@ -312,17 +342,13 @@ async def cast(
     db: AsyncSession, iid: int, *, include_supplemental: bool = False
 ) -> list[CastMember]:
     q = (
-        verified()
+        appearances(include_supplemental=include_supplemental)
         .add_columns(ContentAppearance, IssueContent.content_kind)
-        .outerjoin(ContentAppearance, ContentAppearance.id == Occurrence.appearance_id)
-        .outerjoin(IssueContent, IssueContent.id == ContentAppearance.content_id)
         .where(Issue.id == iid)
         .order_by(
             Person.source, IssueContent.sequence_number, ContentAppearance.position, Person.id
         )
     )
-    if not include_supplemental:
-        q = q.where(or_(Occurrence.appearance_id.is_(None), IssueContent.content_kind == "story"))
     rows = (await db.execute(q)).all()
     teams: dict[int, list[CharacterTeamRead]] = defaultdict(list)
     for chunk in batched((a.id for p, a, _ in rows if a and p.source == "gcd_local"), 500):
