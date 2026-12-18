@@ -6,9 +6,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_numbers import format_issue_number
-from pullbox.models import ContentAppearance, Issue, LibraryCharacter, Series
+from pullbox.models import CharacterOccurrence, ContentAppearance, Issue, LibraryCharacter, Series
 from pullbox.schemas.issue import CharacterIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
+from pullbox.services.character_links import identity_links
 from pullbox.services.character_registry import appearances, supplemental
 
 
@@ -18,16 +19,25 @@ async def list_issues(
     *,
     role: str | None,
     include_supplemental: bool,
+    include_linked: bool = False,
     limit: int,
     offset: int,
 ) -> PaginatedResponse[CharacterIssueRead] | None:
+    ids = {character_id}
+    if include_linked:
+        for link in await identity_links(session, character_id):
+            ids.update((link.metron.id, link.target.id))
     query = appearances(include_supplemental=include_supplemental).where(
-        LibraryCharacter.id == character_id
+        LibraryCharacter.id.in_(ids)
     )
     if role is not None:
         query = query.where(func.lower(func.trim(ContentAppearance.role)) == role.strip().lower())
     credits = query.with_only_columns(
-        Issue.id.label("issue_id"), ContentAppearance.role, supplemental().label("extra")
+        Issue.id.label("issue_id"),
+        LibraryCharacter.id.label("character_id"),
+        ContentAppearance.role,
+        supplemental().label("extra"),
+        CharacterOccurrence.appearance_id.is_(None).label("issue_wide"),
     ).subquery()
     total = await session.scalar(select(func.count(credits.c.issue_id.distinct()))) or 0
     if not total:
@@ -67,17 +77,23 @@ async def list_issues(
                 .offset(offset)
             )
         ).all()
-        counts: Counter[int] = Counter()
+        stories: Counter[int] = Counter()
         extras: Counter[int] = Counter()
         roles: dict[int, set[str]] = defaultdict(set)
-        for iid, label, extra, count in await session.execute(
-            select(credits.c.issue_id, credits.c.role, credits.c.extra, func.count())
+        matched: dict[int, set[int]] = defaultdict(set)
+        issue_wide: set[int] = set()
+        for iid, cid, label, extra, broad, count in await session.execute(
+            select(credits, func.count())
             .where(credits.c.issue_id.in_([row.id for row in page]))
-            .group_by(credits.c.issue_id, credits.c.role, credits.c.extra)
+            .group_by(*credits.c)
         ):
-            counts[iid] += count
-            if extra:
+            matched[iid].add(cid)
+            if broad:
+                issue_wide.add(iid)
+            elif extra:
                 extras[iid] += count
+            else:
+                stories[iid] += count
             if label:
                 roles[iid].add(label)
         items = [
@@ -91,9 +107,11 @@ async def list_issues(
                 release_date=row.release_date,
                 status=row.status,
                 has_file=row.has_file,
-                appearance_count=counts[row.id],
+                # Issue-wide provider credits corroborate a story, not a second appearance.
+                appearance_count=max(stories[row.id], int(row.id in issue_wide)) + extras[row.id],
                 supplemental_count=extras[row.id],
                 roles=sorted(roles[row.id]),
+                character_ids=sorted(matched[row.id]),
             )
             for row in page
         ]

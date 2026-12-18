@@ -143,6 +143,7 @@ class CharacterIssueRead(BaseModel):
     appearance_count: int
     supplemental_count: int
     roles: list[str]
+    character_ids: list[int]
 
 
 class IssueListResponse(BaseModel):

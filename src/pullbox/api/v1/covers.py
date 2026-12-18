@@ -29,6 +29,7 @@ from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import (
     character_artwork,
     character_issues,
+    character_links,
     character_profiles,
     character_registry,
     variant_artwork,
@@ -219,15 +220,17 @@ async def get_character_issues(
     session: DbSession,
     role: Annotated[str | None, Query(max_length=255, pattern=r"^\s*[^\s\x00][^\x00]*$")] = None,
     include_supplemental: bool = False,
+    include_linked: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
 ) -> PaginatedResponse[CharacterIssueRead]:
-    """Find distinct library issues for one verified character, without fetching a profile."""
+    """List local issues for an incarnation, optionally including confirmed provider links."""
     result = await character_issues.list_issues(
         session,
         character_id,
         role=role,
         include_supplemental=include_supplemental,
+        include_linked=include_linked,
         limit=limit,
         offset=offset,
     )
@@ -253,6 +256,7 @@ async def get_character(
         description=person.description,
         universe_id=person.universe_id or None,
         relationships=await character_registry.relationships(session, person),
+        identity_links=await character_links.identity_links(session, person.id),
         resource_url=person.resource_url,
         portrait_url=f"/api/v1/characters/{person.id}/portrait" if person.image_url else None,
     )
