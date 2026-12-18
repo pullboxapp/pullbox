@@ -402,6 +402,8 @@ def _categories(state: str, record: dict[str, Any], applying: bool) -> list[str]
         return ["failed"]
     if state not in (ItemState.COMPLETED, ItemState.SKIPPED):
         return ["unfinished"]
+    if "profile_result" in record:
+        return [record["profile_result"]]
     categories = []
     if record.get("proposals"):
         categories.append("updated" if applying else "suggestions")
@@ -446,14 +448,19 @@ async def _review(
             json.loads(raw) if raw and state in (ItemState.COMPLETED, ItemState.SKIPPED) else {}
         )
         # Sign every completed receipt in its original order, regardless of the displayed page.
-        if state == ItemState.COMPLETED and raw:
+        if state == ItemState.COMPLETED and raw and not config.get("character_profiles"):
             evidence.update(raw.encode())
             review.values += len(record["proposals"])
             if page is None:
                 review.targets.append({**target, "fingerprint": record["fingerprint"]})
         if page is None:
             continue
-        if record and job.state == JobState.COMPLETED and not config.get("recheck"):
+        if (
+            record
+            and job.state == JobState.COMPLETED
+            and config["mode"] == "preview"
+            and not config.get("recheck")
+        ):
             record["source_item"] = item_id
         review.include(config, target, state, record, page, result)
     # Cancelling before dispatch leaves the frozen targets but no queue items.
@@ -788,6 +795,7 @@ async def job_view(
 ) -> dict[str, Any]:
     config = json.loads(job.config)
     applying = config["mode"] == "apply"
+    profiles = config.get("character_profiles", False)
     total = len(config["targets"])
     done = (job.completed_items or 0) + (job.skipped_items or 0) + (job.failed_items or 0)
     token = None
@@ -795,7 +803,7 @@ async def job_view(
     review = _Review()
     if job.is_terminal:
         review = await _review(db, job, config, page=page, result=result)
-        if result not in _MATCH_FILTERS:
+        if not profiles and result not in _MATCH_FILTERS:
             await _check_record_links(db, review.records)
         if not applying and (result == "all" or result in _MATCH_FILTERS):
             await _show_last_rechecks(db, job.id, config["owner"], review.records, result)
@@ -810,6 +818,7 @@ async def job_view(
         "source_page": _page_proof(job, config, review, result, page),
         "single_issue": bool(config.get("recheck") and config["targets"][0]["id"]),
         "applying": applying,
+        "character_profiles": profiles,
         "title": config["title"],
         "owned_only": config.get("owned_only", False),
         "selected_ids": config.get("selected_ids", []),
@@ -824,7 +833,7 @@ async def job_view(
         "total": total,
         "apply_records": review.counts["suggestions"],
         "done": done,
-        "count": review.values,
+        "count": review.counts["updated"] if profiles else review.values,
         "page": page,
         "result": result,
         "result_counts": review.counts,

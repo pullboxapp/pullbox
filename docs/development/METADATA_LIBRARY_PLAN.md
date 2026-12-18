@@ -763,6 +763,21 @@ copying them to a comic. Comic Vine Local
 has no cast lists, and GCD API story text is not a typed roster. Do not guess
 roles from free text or request individual character pages.
 
+**Character profiles** is separate from Appearances. Preview one series or
+the entire library using verified Metron issue and series links. Count each
+Metron character ID once, show how many profiles are cached, and list the
+missing profiles with an estimated lookup count. Preview makes no provider
+requests. Confirming **Fetch profiles** queues all missing profiles across
+the preview pages, not just the visible page.
+
+Recheck the selection and Metron settings on submission. Recheck membership
+and the shared profile cache before each lookup and before saving. Use the
+same Metron request limits and cache as a manual profile lookup. Stop sending
+requests on an access hold or provider outage. Keep completed profiles on
+pause or cancellation. Resume a paused run or preview again to see remaining
+gaps. Only explicit provider IDs can connect character records. Do not fetch
+portraits, change issue appearances, or write comic files or series.json.
+
 With comic synchronization enabled, issue and full series refresh can fill
 missing Characters, Teams and Locations in both XML files from the saved
 issue lists. Universes and their designations belong only in MetronInfo.xml.

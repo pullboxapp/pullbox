@@ -40,16 +40,19 @@
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="section-title-plain break-words">{{ title }}</h2>
-      <span class="text-sm font-medium">{{ "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
+      <span class="text-sm font-medium">{{ "Character profiles" if character_profiles else "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
     </div>
     <div class="space-y-2" role="status">
-      <p class="text-sm text-pb-text-sec">{{ catalog.label }} &middot; Field groups: {{ fields.label }}</p>
+      {% if not character_profiles %}
+        <p class="text-sm text-pb-text-sec">{{ catalog.label }} &middot; Field groups: {{ fields.label }}</p>
+      {% endif %}
       {% if online_label %}
         <p class="text-sm text-pb-text-sec">Online lookup: {{ online_label }} for remaining gaps.
           Apply and Preview again use local and cached results only.</p>
       {% endif %}
       <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
-        {% if recheck %} &middot; {{ "Rechecked records only" if source_page else "This issue only" if single_issue else "This series record only" }}
+        {% if character_profiles %} &middot; Metron
+        {% elif recheck %} &middot; {{ "Rechecked records only" if source_page else "This issue only" if single_issue else "This series record only" }}
         {% elif owned_only %} &middot; Owned issues only
         {% elif selected_ids %} &middot; Selected issues only
         {% elif not fields.includes_series %} &middot; Issues only
@@ -75,7 +78,8 @@
       </div>
     {% else %}
       <p class="text-sm font-medium">
-        {% if applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
+        {% if character_profiles %}Saved {{ count }} character profile{{ "" if count == 1 else "s" }}.
+        {% elif applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
         {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ preview_scope }}.
         {% else %}Preview incomplete. No library changes were made.{% endif %}
       </p>
@@ -131,7 +135,16 @@
           {{ recheck_button() }}
         </div>
       {% endif %}
-      {% if records %}
+      {% if records and character_profiles %}
+        <ul class="space-y-3 text-sm">
+          {% for record in records %}
+            <li class="flex flex-wrap justify-between gap-2">
+              <span class="min-w-0 break-words">{{ record.label }}</span>
+              <span class="text-pb-text-sec">{{ record.notice }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      {% elif records %}
         {% with applied=applying, has_proposals=result in ("all", "suggestions", "updated") and records|selectattr("proposals")|list %}
           {% include "partials/enrichment_records.html" %}
         {% endwith %}
@@ -152,7 +165,9 @@
         </p>
       {% endif %}
       <div class="flex flex-wrap justify-end gap-2">
-        {% if recheck %}
+        {% if character_profiles %}
+          <a class="btn-ghost btn-sm" href="{{ base }}/characters?{{ 'scope=library' if whole_library else 'series_id=' ~ series_id }}">Preview again</a>
+        {% elif recheck %}
           {{ recheck_button(recheck.item|default("")) }}
         {% else %}
         <form method="post" action="{{ preview_path }}" hx-post="{{ preview_path }}" hx-disabled-elt="find button" hx-target="#enrich-message">

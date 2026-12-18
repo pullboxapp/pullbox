@@ -418,6 +418,18 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
         ("/utilities/rebuild-cover-cache/progress", ("GET",), "cover_progress", "cover_progress"),
         ("/utilities/rebuild-cover-cache", ("POST",), "repair_covers", "repair_covers"),
         (
+            "/utilities/enrich-metadata/characters",
+            ("GET",),
+            "character_profile_preview",
+            "character_profile_preview",
+        ),
+        (
+            "/utilities/enrich-metadata/characters",
+            ("POST",),
+            "start_character_profiles",
+            "start_character_profiles",
+        ),
+        (
             "/utilities/enrich-metadata/issues",
             ("GET",),
             "enrichment_issue_choices",

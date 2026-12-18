@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Enrich library metadata** can preview and fetch missing Metron character
+  profiles for a selected series or the entire library. Shared characters
+  count once, and portraits still load on demand.
+
 - GCD API access now offers token testing before saving, a masked token hint,
   and an expandable sign-in option alongside the token controls.
 

@@ -11,6 +11,7 @@
 {% if catalog.value != "all" %}{% set back = back ~ ("&" if "?" in back else "?") ~ "catalog=" ~ catalog.value %}{% endif %}
 {% if publisher_id %}{% set back = back ~ ("&" if "?" in back else "?") ~ "by=publisher&q=" ~ (title|urlencode) %}{% endif %}
 {% if whole_library %}{% set back = back ~ ("&" if "?" in back else "?") ~ "by=library" %}{% endif %}
+{% if character_profiles %}{% set back = "/utilities/enrich-metadata/characters" ~ ("?scope=library" if whole_library else "?series_id=" ~ series_id) %}{% endif %}
 {% if recheck %}
   {% set back = "/utilities/enrich-metadata/jobs/" ~ recheck.job_id %}
   {% if recheck.result != "all" %}{% set back = back ~ "?result=" ~ recheck.result %}{% endif %}
@@ -19,7 +20,7 @@
 <div class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
-    "Only missing library values from verified provider links. Comic files and series.json stay unchanged.",
+    "Fetch missing Metron character profiles. Issues and files stay unchanged." if character_profiles else "Only missing library values from verified provider links. Comic files and series.json stay unchanged.",
     "Page recheck" if recheck and source_page else "Single record" if recheck else "Entire library" if whole_library else "Publisher" if publisher_id else "Selected issues" if selected_ids else "Owned issues only" if owned_only else "Whole series", "db-check", accent="LIBRARY METADATA",
     back_href=back, back_label="Back to results" if recheck else "Enrich library metadata"
   ) }}

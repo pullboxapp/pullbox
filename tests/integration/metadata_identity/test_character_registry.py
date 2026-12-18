@@ -228,6 +228,53 @@ async def test_cast_routes_are_local_until_a_profile_is_requested(cast, monkeypa
     load.assert_not_awaited()
 
 
+async def test_profile_enrichment_and_manual_open_share_one_lookup(cast, monkeypatch):
+    from pullbox.core.encryption import encrypt_secret
+    from pullbox.models.metadata_source import MetadataSourceConfig
+    from pullbox.providers.metadata.metron import MetronSource
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+    from pullbox.services.character_enrichment import preview
+
+    factory, sid, _, _, _ = cast
+    async with factory.begin() as db:
+        source = await db.scalar(
+            select(MetadataSourceConfig).where(MetadataSourceConfig.source == "metron_api")
+        )
+        source.credential_secret = encrypt_secret("fixture-token")
+    async with factory() as db:
+        plan = await preview(db, sid, 1)
+        assert plan.missing == 1 and plan.cached == 0 and plan.token
+        (target,) = plan.targets
+        assert target["external_id"] == "94241"
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def metron(key):
+        started.set()
+        await release.wait()
+        return MetadataFetch(
+            status=SourceStatus.OK, data=character({"id": int(key), "name": "Superman"})
+        )
+
+    read = AsyncMock(side_effect=metron)
+    monkeypatch.setattr(MetronSource, "character", read)
+    cid = target["id"]
+    async with factory() as queued, factory() as opened, asyncio.timeout(10):
+        worker = asyncio.create_task(
+            profiles.enrich_profile(queued, cid, "94241", sid, plan.revision)
+        )
+        await started.wait()
+        manual = asyncio.create_task(profiles.details(opened, cid))
+        await asyncio.sleep(0)
+        release.set()
+        assert await worker == SourceStatus.OK
+        assert (await manual).checked_at is not None
+    read.assert_awaited_once_with("94241")
+    async with factory() as db:
+        library = await preview(db, None, 1)
+        assert library.cached == 1 and not library.targets and not library.token
+
+
 async def test_metron_only_on_demand(cast, monkeypatch):
     factory, _, iid, _, _ = cast
     async with factory() as db:

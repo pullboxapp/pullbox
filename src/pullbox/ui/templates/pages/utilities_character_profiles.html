@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% from "components/utility_workflow.html" import utility_workflow_header %}
+{% from "components/settings_shell.html" import section_card %}
+{% from "components/chip_bars.html" import workspace_tabs %}
+{% from "components/pagination.html" import pagination %}
+
+{% block title %}Character profiles | {{ instance_name() }}{% endblock %}
+{% block page_title %}Utilities{% endblock %}
+{% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
+
+{% block content %}
+{% set url = "/utilities/enrich-metadata" %}
+{% set path = url ~ "/characters" %}
+{% set selection = path ~ ("?scope=library" if whole_library else "?series_id=" ~ series_id if series_id else "?q=" ~ (query|urlencode)) %}
+<div id="profile-enrichment" class="utilities-tool-page space-y-6" hx-boost="false">
+  {{ utility_workflow_header(
+    "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
+    "Find missing character profiles from verified Metron credits. Previewing uses only your library.",
+    "Character profiles", "db-check", accent="LIBRARY METADATA", back_href=url, back_label="Enrich library metadata"
+  ) }}
+  {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+    {% include "partials/enrichment_modes.html" %}
+    <nav aria-label="Character scope">
+      {{ workspace_tabs("profile-scope", [
+        {"label": "Selected series", "href": path, "active": not whole_library, "base_class": "chip-btn chip-btn-sm"},
+        {"label": "Entire library", "href": path ~ "?scope=library", "active": whole_library, "base_class": "chip-btn chip-btn-sm"}
+      ], classes="flex flex-wrap items-center gap-2") }}
+    </nav>
+    {% if not whole_library %}
+      <form method="get" action="{{ path }}" class="space-y-2">
+        <label class="utility-tool-section-label block" for="profile-title">Series title</label>
+        <div class="flex items-center gap-2">
+          <input id="profile-title" name="q" class="input-pb min-w-0 flex-1" type="search" required
+                 placeholder="Search your library" maxlength="500" value="{{ query }}">
+          <button class="btn-primary shrink-0" type="submit">Search</button>
+        </div>
+      </form>
+      {% if query %}
+        <ul class="space-y-3 text-sm">
+          {% for row in matches %}
+            <li class="flex flex-wrap items-center justify-between gap-2">
+              <span class="min-w-0 break-words">{{ row.title }}{% if row.year_start %} ({{ row.year_start }}){% endif %}</span>
+              <a class="btn-ghost btn-sm" href="{{ path }}?series_id={{ row.id }}">Preview profiles</a>
+            </li>
+          {% else %}
+            <li class="text-pb-text-sec">No series found.</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% endif %}
+    {% if plan %}
+      <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
+      <div class="flex flex-wrap gap-3 text-sm" role="status">
+        <span>Verified characters: {{ plan.cached + plan.missing }}</span>
+        <span>Already cached: {{ plan.cached }}</span>
+        <span class="font-medium">Estimated Metron lookups: {{ plan.missing }}</span>
+      </div>
+      {% if plan.missing %}
+        <p class="text-sm text-pb-text-sec">Each character is counted once. Profiles are shared across series.
+          Fetching uses your Metron quota. Portraits load on demand. Issues and files stay unchanged.</p>
+        <ul class="space-y-2 text-sm" aria-label="Missing profiles">
+          {% for target in plan.targets %}
+            <li class="flex flex-wrap justify-between gap-2">
+              <span class="min-w-0 break-words">{{ target.label }}</span>
+              <span class="text-pb-text-sec">Metron #{{ target.external_id }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      {% elif plan.cached %}
+        <p class="text-sm text-pb-text-sec">All profiles are cached. No lookups are needed.</p>
+      {% else %}
+        <p class="text-sm text-pb-text-sec">No verified Metron character credits in this selection.</p>
+      {% endif %}
+    {% endif %}
+    {% if pages > 1 %}
+      <div class="overflow-x-auto">
+        {{ pagination(page, pages, selection, hx_target="#profile-enrichment", id_prefix="profile-") }}
+      </div>
+    {% endif %}
+    {% if plan and plan.missing %}
+      {% if plan.blocked %}
+        <p class="text-sm text-pb-warning">{{ plan.blocked }}</p>
+        <a class="btn-ghost btn-sm" href="/settings?tab=metadata">Metadata settings</a>
+      {% elif plan.token %}
+        <form class="flex flex-wrap items-center justify-end gap-2" method="post" action="{{ path }}"
+              hx-post="{{ path }}" hx-target="#profile-message" hx-disabled-elt="find button">
+          <input type="hidden" name="preview_token" value="{{ plan.token }}">
+          {% if pages > 1 %}<span class="text-sm text-pb-text-sec">Includes all {{ pages }} pages.</span>{% endif %}
+          <button type="submit" class="btn-primary">Fetch {{ plan.missing }} profile{{ "" if plan.missing == 1 else "s" }}</button>
+        </form>
+        <div id="profile-message" role="status"></div>
+      {% else %}
+        <a class="btn-ghost btn-sm" href="{{ selection }}">Preview again</a>
+      {% endif %}
+    {% endif %}
+  {% endcall %}
+</div>
+{% endblock %}

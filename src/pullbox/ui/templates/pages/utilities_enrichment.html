@@ -57,6 +57,7 @@
   ) }}
 
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
+    {% include "partials/enrichment_modes.html" %}
     <nav aria-label="Enrichment scope" hx-boost="true" hx-target="#enrichment" hx-select="#enrichment"
          x-effect="syncLinks($el)" :inert="!ready"
          hx-swap="outerHTML" hx-sync="#enrichment:drop" {% if preview %}hx-indicator="#enrich-loading"{% endif %}>

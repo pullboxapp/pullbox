@@ -4,7 +4,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -21,7 +21,7 @@ from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.publisher import Publisher
 from pullbox.models.series import Series
-from pullbox.services import enrichment_jobs, metadata_cache_admin
+from pullbox.services import character_enrichment, enrichment_jobs, metadata_cache_admin
 from pullbox.services.library_artwork import CoverQueue
 from pullbox.services.metadata_enrichment import (
     FIELD_GROUPS,
@@ -1094,6 +1094,90 @@ async def _open_enrichment_job(request: Request, session: DbSession, job: Utilit
     if request.headers.get("HX-Request"):
         return Response(headers={"HX-Redirect": url})
     return RedirectResponse(url, status_code=303)
+
+
+@page_router.get(_ENRICHMENT + "/characters", response_class=HTMLResponse, include_in_schema=False)
+async def character_profile_preview(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    scope: Literal["series", "library"] = "series",
+    series_id: int | None = Query(None, gt=0, lt=2**63),
+    q: str = Query("", max_length=500),
+    page: int = Query(1, ge=1, lt=2**31),
+) -> Response:
+    params = request.query_params
+    if any(
+        key not in {"scope", "series_id", "q", "page"} or len(params.getlist(key)) != 1
+        for key in params
+    ):
+        raise HTTPException(422, "Choose one profile selection.")
+    if (scope == "library" and series_id is not None) or (
+        q and (series_id is not None or scope == "library")
+    ):
+        raise HTTPException(422, "Choose one series or the entire library.")
+    plan = None
+    matches = []
+    pages = 0
+    if series_id is not None or scope == "library":
+        try:
+            plan = await character_enrichment.preview(session, series_id, user.id, page)
+        except ValueError as exc:
+            raise HTTPException(404, "Series not found.") from exc
+        pages = plan.pages
+    elif q.strip():
+        match = Series.title.icontains(q.strip(), autoescape=True)
+        total = await session.scalar(select(func.count(Series.id)).where(match)) or 0
+        pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+        matches = list(
+            await session.execute(
+                select(Series.id, Series.title, Series.year_start)
+                .where(match)
+                .order_by(Series.sort_title, Series.id)
+                .offset((page - 1) * PAGE_SIZE)
+                .limit(PAGE_SIZE)
+            )
+        )
+    return _templates().TemplateResponse(
+        request,
+        "pages/utilities_character_profiles.html",
+        _ctx(
+            request,
+            user,
+            character_profiles=True,
+            series_id=series_id,
+            whole_library=scope == "library",
+            query=q.strip(),
+            matches=matches,
+            plan=plan,
+            page=page,
+            pages=pages,
+        ),
+    )
+
+
+@page_router.post(_ENRICHMENT + "/characters", include_in_schema=False)
+async def start_character_profiles(
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    preview_token: Annotated[str, Form(max_length=512)],
+) -> Response:
+    from pullbox.utilities.router import _get_manager
+
+    if len((await request.form()).multi_items()) != 1 or request.query_params:
+        raise HTTPException(422, "Submit only the reviewed profile selection.")
+    try:
+        job = await character_enrichment.queue(
+            session, _get_manager(), user.id, user.username, preview_token
+        )
+    except (ValueError, IntegrityError) as exc:
+        await session.rollback()
+        message = "This preview expired or the selection or Metron settings changed. Preview again."
+        if request.headers.get("HX-Request"):
+            return HTMLResponse(f'<p class="text-sm text-pb-warning" role="alert">{message}</p>')
+        raise HTTPException(409, message) from exc
+    return await _open_enrichment_job(request, session, job)
 
 
 @page_router.get(_ENRICHMENT + "/issues", response_class=HTMLResponse, include_in_schema=False)

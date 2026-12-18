@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from pullbox.core.exceptions import NotFoundError
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Series
+from pullbox.schemas.metadata_sources import SourceStatus
+from pullbox.services.character_profiles import enrich_profile
 from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
     EnrichmentFields,
@@ -31,6 +33,52 @@ from pullbox.utilities.base_executor import (
 from pullbox.utilities.models import ItemState, UtilityJobItem
 
 _CHANGED = "Changed since preview. Preview again to check the current values."
+
+_PROFILE_HOLDS = {
+    SourceStatus.DISABLED: "Metron settings changed. Check access and preview again.",
+    SourceStatus.AUTHENTICATION_FAILED: "Metron rejected the credentials. Check Metadata settings.",
+    SourceStatus.RATE_LIMITED: "Metron rate limit reached. Wait and preview again.",
+    SourceStatus.TIMEOUT: "Metron timed out. Preview again later.",
+    SourceStatus.UNAVAILABLE: "Metron is unavailable. Preview again later.",
+}
+_PROFILE_NOTICES = {
+    SourceStatus.OK: "Profile saved.",
+    SourceStatus.NOT_MODIFIED: "Already cached.",
+    SourceStatus.NOT_QUERIED: "This character is no longer verified in this selection.",
+    SourceStatus.NOT_FOUND: "Profile not found on Metron.",
+    **_PROFILE_HOLDS,
+}
+
+
+async def _profile_item(
+    item_id: str, target: dict[str, Any], config: dict[str, Any], context: dict[str, Any]
+) -> ProcessedItem:
+    status = context.get("profile_hold")
+    if status is None:
+        async with context["factory"]() as db:
+            status = await enrich_profile(
+                db,
+                target["id"],
+                target["external_id"],
+                config["series_id"],
+                config["profile_revision"],
+            )
+        if status in _PROFILE_HOLDS:
+            context["profile_hold"] = status
+    saved = status == SourceStatus.OK
+    return ProcessedItem(
+        item_id,
+        ItemResult.COMPLETED if saved else ItemResult.SKIPPED,
+        after_state={
+            "label": target["label"],
+            "notice": _PROFILE_NOTICES.get(status, "The returned profile could not be verified."),
+            "profile_result": "updated"
+            if saved
+            else "unchanged"
+            if status == SourceStatus.NOT_MODIFIED
+            else "attention",
+        },
+    )
 
 
 @dataclass
@@ -78,6 +126,8 @@ class EnrichmentExecutor(JobExecutor):
         assert job_context is not None
         target = job_config["targets"][item_data["index"]]
         item_id = item_data["id"]
+        if job_config.get("character_profiles"):
+            return await _profile_item(item_id, target, job_config, job_context)
         applying = job_config["mode"] == "apply"
         lookup = None
         result = {"target": target["id"], "label": target["label"]}
