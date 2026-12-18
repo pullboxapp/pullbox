@@ -1109,6 +1109,7 @@ async def character_profile_preview(
     session: DbSession,
     scope: Literal["series", "library"] = "series",
     source: character_discovery.DiscoverySource = "cached",
+    mode: Literal["missing", "refresh"] = "missing",
     series_id: int | None = Query(None, gt=0, lt=2**63),
     q: str = Query("", max_length=500),
     page: int = Query(1, ge=1, lt=2**31),
@@ -1121,6 +1122,8 @@ async def character_profile_preview(
         allowed.add("source")
         if source == "cached":
             allowed.add("review_page")
+    else:
+        allowed.add("mode")
     if any(key not in allowed or len(params.getlist(key)) != 1 for key in params):
         raise HTTPException(422, "Choose one profile selection.")
     if (scope == "library" and series_id is not None) or (
@@ -1137,7 +1140,9 @@ async def character_profile_preview(
                     session, series_id, user.id, page, source, review_page=review_page
                 )
                 if discovery
-                else await character_enrichment.preview(session, series_id, user.id, page)
+                else await character_enrichment.preview(
+                    session, series_id, user.id, page, refresh=mode == "refresh"
+                )
             )
         except ValueError as exc:
             raise HTTPException(404, "Series not found.") from exc

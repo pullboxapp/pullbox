@@ -1153,6 +1153,7 @@ class SeriesService:
                 )
 
         # ── 3. Delete series record (cascades to issues) ────────────
+        from pullbox.services.character_lifecycle import removing_links, series_links
         from pullbox.services.download_operation_reconciliation import retire_download_operations
 
         download_ids = await session.scalars(
@@ -1163,7 +1164,8 @@ class SeriesService:
         await purge_series_cover_cache(session, series_id)
         if not effective_delete_files:
             await detach_series_arc_entries(session, series)
-        await session.delete(series)
+        async with removing_links(session, series_links([series_id])):
+            await session.delete(series)
         logger.info(
             "series_deleted",
             series_id=series_id,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -12,6 +11,7 @@ from weakref import WeakValueDictionary
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, LibraryCharacter
 from pullbox.services import character_profiles, character_registry, cover_files, cover_resolver
+from pullbox.services.character_lifecycle import portrait_stem
 from pullbox.services.cover_sources import Choice, ordered
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.provider_artwork import ProviderArtworkClient, allowed_artwork_url
@@ -74,8 +74,7 @@ def _inspect(
     locg: bool,
     requested_only: bool,
 ) -> Target | None:
-    identity = (person.source, person.external_id, person.universe_id)
-    stem = hashlib.sha256(repr(identity).encode()).hexdigest()
+    stem = portrait_stem(person.source, person.external_id, person.universe_id)
     path = folder / f"{stem}.jpg"
     if requested_only and not (path.is_file() or (folder / "thumbnails" / path.name).is_file()):
         return None

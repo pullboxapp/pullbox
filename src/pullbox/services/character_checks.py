@@ -1,9 +1,11 @@
 """Local discovery receipts. No cast names, metadata values or provider responses."""
 
 import hashlib
+from collections.abc import Iterable
 from datetime import UTC, datetime
+from itertools import batched
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +20,17 @@ _GCD = "gcd_local"
 def _key(link_id: int) -> str:
     # Replace the previous check rather than accumulating one per dump or revision.
     return hashlib.sha256(f"gcd-character:{link_id}".encode()).hexdigest()
+
+
+async def forget(db: AsyncSession, links: Iterable[int]) -> None:
+    for group in batched(links, 400):
+        await db.execute(
+            delete(Entry).where(
+                Entry.provider_name == _GCD,
+                Entry.cache_kind == _KIND,
+                Entry.cache_key.in_([_key(link) for link in group]),
+            )
+        )
 
 
 async def completed(db: AsyncSession, proofs: dict[int, str]) -> dict[int, SourceStatus]:

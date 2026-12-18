@@ -798,7 +798,15 @@ async def _reject(session: AsyncSession, request: IdentityEventRequest) -> None:
                 "Review dependent issue identities before detaching their series"
             )
     if same_owner and owner is not None:
-        await session.execute(delete(active).where(active.c.id == owner.id))
+        if kind == MetadataEntityKind.ISSUE:
+            from pullbox.models.metadata_identity import IssueExternalIdentity
+            from pullbox.services.character_lifecycle import removing_links
+
+            links = select(IssueExternalIdentity.id).where(IssueExternalIdentity.id == owner.id)
+            async with removing_links(session, links):
+                await session.execute(delete(active).where(active.c.id == owner.id))
+        else:
+            await session.execute(delete(active).where(active.c.id == owner.id))
     if same_legacy:
         await session.execute(
             update(target).where(target.c.id == request.local_id).values(comicvine_id=None)

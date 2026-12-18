@@ -1,4 +1,4 @@
-"""Preview verified Metron profiles offline and freeze only confirmed cache misses."""
+"""Preview missing or saved Metron profiles offline and bind each confirmed run."""
 
 import hashlib
 import json
@@ -36,11 +36,16 @@ class ProfilePreview:
     targets: list[dict[str, Any]]
     blocked: str | None
     digest: str
+    refresh: bool = False
     token: str | None = None
 
     @property
+    def pending(self) -> int:
+        return self.cached if self.refresh else self.missing
+
+    @property
     def pages(self) -> int:
-        return (self.missing + PAGE_SIZE - 1) // PAGE_SIZE
+        return (self.pending + PAGE_SIZE - 1) // PAGE_SIZE
 
 
 def _signer() -> URLSafeTimedSerializer:
@@ -65,7 +70,9 @@ async def _availability(db: AsyncSession) -> tuple[int, str | None]:
     return runtime.policy.revision, None
 
 
-async def _selection(db: AsyncSession, series_id: int | None, page: int | None) -> ProfilePreview:
+async def _selection(
+    db: AsyncSession, series_id: int | None, page: int | None, *, refresh: bool
+) -> ProfilePreview:
     title = "Entire library"
     if series_id is not None:
         series = await db.get(Series, series_id)
@@ -87,26 +94,31 @@ async def _selection(db: AsyncSession, series_id: int | None, page: int | None) 
     async for cid, key, name, checked_at in await db.stream(query):
         if not resource_id(key):
             continue
-        if checked_at:
+        if checked_at is not None:
             cached += 1
+        else:
+            missing += 1
+        if (checked_at is not None) != refresh:
             continue
-        digest.update(json.dumps([cid, key, name]).encode())
+        target = {"id": cid, "external_id": key, "label": name}
+        if checked_at is not None:
+            target["checked_at"] = checked_at.isoformat()
+        digest.update(json.dumps(target, sort_keys=True).encode())
         # Keep only the visible page in memory until the operator confirms the run.
-        if page is None or missing // PAGE_SIZE == page - 1:
-            targets.append({"id": cid, "external_id": key, "label": name})
-        missing += 1
+        if page is None or ((cached if refresh else missing) - 1) // PAGE_SIZE == page - 1:
+            targets.append(target)
     return ProfilePreview(
-        title, series_id, revision, cached, missing, targets, blocked, digest.hexdigest()
+        title, series_id, revision, cached, missing, targets, blocked, digest.hexdigest(), refresh
     )
 
 
 async def preview(
-    db: AsyncSession, series_id: int | None, owner: int, page: int = 1
+    db: AsyncSession, series_id: int | None, owner: int, page: int = 1, *, refresh: bool = False
 ) -> ProfilePreview:
-    plan = await _selection(db, series_id, page)
-    if plan.missing and not plan.blocked and page <= plan.pages:
+    plan = await _selection(db, series_id, page, refresh=refresh)
+    if plan.pending and not plan.blocked and page <= plan.pages:
         plan.token = _signer().dumps(
-            [owner, series_id, plan.revision, plan.digest, secrets.token_hex(8)]
+            [owner, series_id, plan.revision, plan.digest, refresh, secrets.token_hex(8)]
         )
     return plan
 
@@ -115,8 +127,8 @@ async def queue(
     db: AsyncSession, manager: JobQueueManager, owner: int, name: str, token: str
 ) -> UtilityJob:
     try:
-        user, series_id, revision, digest, _ = _signer().loads(token, max_age=900)
-    except BadSignature as exc:
+        user, series_id, revision, digest, refresh, _ = _signer().loads(token, max_age=900)
+    except (BadSignature, ValueError) as exc:
         raise ValueError("Invalid profile preview") from exc
     if user != owner:
         raise ValueError("Invalid profile preview")
@@ -124,16 +136,17 @@ async def queue(
     existing = await db.get(UtilityJob, job_id)
     if existing:
         return existing
-    plan = await _selection(db, series_id, None)
+    plan = await _selection(db, series_id, None, refresh=refresh)
     if plan.blocked or not plan.targets or plan.revision != revision or plan.digest != digest:
         raise ValueError("Profile selection changed")
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        f"Character profiles: {plan.title}",
+        f"{'Refresh character profiles' if refresh else 'Character profiles'}: {plan.title}",
         {
             "mode": "apply",
             "character_profiles": True,
+            "refresh_profiles": refresh,
             "owner": owner,
             "series_id": series_id,
             "whole_library": series_id is None,

@@ -808,6 +808,8 @@ async def job_view(
         character_path = f"/utilities/enrich-metadata/{kind}?{scope}"
         if discovery:
             character_path += f"&source={discovery}"
+        elif config.get("refresh_profiles"):
+            character_path += "&mode=refresh"
     total = len(config["targets"])
     done = (job.completed_items or 0) + (job.skipped_items or 0) + (job.failed_items or 0)
     token = None
@@ -831,6 +833,7 @@ async def job_view(
         "single_issue": bool(config.get("recheck") and config["targets"][0]["id"]),
         "applying": applying,
         "character_profiles": profiles,
+        "refresh_profiles": config.get("refresh_profiles", False),
         "character_appearances": discovery,
         "character_path": character_path,
         "title": config["title"],

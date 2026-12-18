@@ -433,4 +433,7 @@ async def finish_series_records(db: AsyncSession, plan: dict[str, Any], job_id: 
         .where(LibraryFile.issue_id.in_(issues))
         .values(issue_id=None, match_confidence=MatchConfidence.UNMATCHED)
     )
-    await db.execute(delete(Series).where(Series.id.in_(ids)))
+    from pullbox.services.character_lifecycle import removing_links, series_links
+
+    async with removing_links(db, series_links(ids)):
+        await db.execute(delete(Series).where(Series.id.in_(ids)))

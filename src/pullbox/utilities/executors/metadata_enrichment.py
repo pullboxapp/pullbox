@@ -105,6 +105,7 @@ async def _profile_item(
     item_id: str, target: dict[str, Any], config: dict[str, Any], context: dict[str, Any]
 ) -> ProcessedItem:
     status = context.get("profile_hold")
+    refresh = config.get("refresh_profiles", False)
     if status is None:
         async with context["factory"]() as db:
             status = await enrich_profile(
@@ -113,16 +114,25 @@ async def _profile_item(
                 target["external_id"],
                 config["series_id"],
                 config["profile_revision"],
+                expected_checked_at=target["checked_at"] if refresh else None,
             )
         if status in _PROFILE_HOLDS:
             context["profile_hold"] = status
     saved = status == SourceStatus.OK
+    notice = _PROFILE_NOTICES.get(status, "The returned profile could not be verified.")
+    if refresh:
+        if saved:
+            notice = "Profile refreshed."
+        elif status == SourceStatus.NOT_MODIFIED:
+            notice = "Profile changed since preview. Skipped."
+        else:
+            notice += " No saved profile was overwritten."
     return ProcessedItem(
         item_id,
         ItemResult.COMPLETED if saved else ItemResult.SKIPPED,
         after_state={
             "label": target["label"],
-            "notice": _PROFILE_NOTICES.get(status, "The returned profile could not be verified."),
+            "notice": notice,
             "profile_result": "updated"
             if saved
             else "unchanged"

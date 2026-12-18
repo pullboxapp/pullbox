@@ -6,7 +6,7 @@ from itertools import batched
 from sqlalchemy import delete, insert, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models import CharacterTeam, ContentAppearance
+from pullbox.models import CharacterOccurrence, CharacterTeam, ContentAppearance
 from pullbox.schemas.metadata_sources import MAX_CONTENT_VALUES, IndexedAppearance, IndexedContent
 
 
@@ -42,13 +42,14 @@ def _complete(saved: list[ContentAppearance], wanted: list[IndexedAppearance]) -
 
 async def save_content_appearances(
     session: AsyncSession, entries: dict[int, IndexedContent]
-) -> None:
+) -> set[int]:
+    """Return prior profile IDs for a last-reference check after reindexing."""
     wanted: dict[tuple[int, str], list[IndexedAppearance]] = defaultdict(list)
     for content_id, entry in entries.items():
         for item in entry.appearances:
             wanted[content_id, item.kind].append(item)
     if not wanted:
-        return
+        return set()
     existing: dict[tuple[int, str], list[ContentAppearance]] = defaultdict(list)
     for record in await session.scalars(
         select(ContentAppearance)
@@ -91,7 +92,18 @@ async def save_content_appearances(
             dict(content_id=key[0], position=position, **fields)
             for position, fields in enumerate(values)
         )
+    previous: set[int] = set()
     for keys in batched(changes, 400):
+        replaced = [cid for cid, kind in keys if kind == "characters" and existing[cid, kind]]
+        if replaced:
+            previous.update(
+                await session.scalars(
+                    select(CharacterOccurrence.character_id)
+                    .join(ContentAppearance)
+                    .where(ContentAppearance.content_id.in_(replaced))
+                    .distinct()
+                )
+            )
         await session.execute(
             delete(ContentAppearance).where(
                 tuple_(ContentAppearance.content_id, ContentAppearance.kind).in_(keys)
@@ -101,3 +113,4 @@ async def save_content_appearances(
         await session.execute(
             insert(ContentAppearance).execution_options(render_nulls=True), list(batch)
         )
+    return previous

@@ -16,6 +16,7 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
+from pullbox.services.character_lifecycle import retire_portraits
 from pullbox.services.character_registry import verified
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_source_reads import _read
@@ -84,6 +85,8 @@ def metron_cast(series_id: int | None) -> Select[LibraryCharacter]:
 
 
 async def _store(db: AsyncSession, person: LibraryCharacter, data: CharacterProfile) -> None:
+    if person.image_url and person.image_url != data.image_url:
+        await retire_portraits(db, [(person.source, person.external_id, person.universe_id)])
     person.name = data.name
     person.resource_url = data.resource_url
     person.image_url = data.image_url
@@ -97,7 +100,13 @@ async def _store(db: AsyncSession, person: LibraryCharacter, data: CharacterProf
 
 
 async def enrich_profile(
-    db: AsyncSession, cid: int, key: str, series_id: int | None, revision: int
+    db: AsyncSession,
+    cid: int,
+    key: str,
+    series_id: int | None,
+    revision: int,
+    *,
+    expected_checked_at: str | None = None,
 ) -> SourceStatus:
     """A queued target must still belong to the reviewed cast on both sides of I/O."""
     async with _locks.setdefault((db.bind, cid), asyncio.Lock()):
@@ -110,7 +119,7 @@ async def enrich_profile(
         person = await db.scalar(query)
         if not person:
             return SourceStatus.NOT_QUERIED
-        if person.checked_at:
+        if (person.checked_at.isoformat() if person.checked_at else None) != expected_checked_at:
             return SourceStatus.NOT_MODIFIED
         result = await _fetch_metron(db, key, revision)
         if result.status != SourceStatus.OK:
@@ -120,7 +129,7 @@ async def enrich_profile(
         person = await db.scalar(query.with_for_update())
         if not person:
             return SourceStatus.NOT_QUERIED
-        if person.checked_at:
+        if (person.checked_at.isoformat() if person.checked_at else None) != expected_checked_at:
             return SourceStatus.NOT_MODIFIED
         await _store(db, person, result.data)
         return SourceStatus.OK

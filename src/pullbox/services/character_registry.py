@@ -69,7 +69,6 @@ async def _store(
     if not owner:
         return {}
     identity, parent_id = owner
-    # A partial response cannot retire an already verified member.
     unique: dict[tuple[str, str], _Member] = {}
     for m in members:
         if not resource_id(m.key) or not 0 < len(m.name) <= 255:
@@ -77,6 +76,19 @@ async def _store(
         scope = (m.key, m.world)
         if scope not in unique or m.portrait or m.canonical:
             unique[scope] = m
+    saved = set(
+        (key, cid, appearance)
+        for key, cid, appearance in await db.execute(
+            select(
+                Occurrence.occurrence_key, Occurrence.character_id, Occurrence.appearance_id
+            ).where(Occurrence.identity_id == identity, Occurrence.parent_id == parent_id)
+        )
+    )
+    # Reject partial issue rosters before creating any uncredited profiles.
+    if source in ("metron_api", "comicvine_api") and any(
+        (key, "") not in unique or appearance is not None for key, _, appearance in saved
+    ):
+        return {}
     keys: dict[tuple[str, str], int] = {}
     for chunk in batched(sorted(unique), 80):
         rows = [
@@ -128,14 +140,6 @@ async def _store(
         (str(m.appearance) if m.appearance else m.key, keys[m.key, m.world], m.appearance)
         for m in members
     }
-    saved = set(
-        (key, cid, appearance)
-        for key, cid, appearance in await db.execute(
-            select(
-                Occurrence.occurrence_key, Occurrence.character_id, Occurrence.appearance_id
-            ).where(Occurrence.identity_id == identity, Occurrence.parent_id == parent_id)
-        )
-    )
     if saved == desired:
         return keys
     if source in ("metron_api", "comicvine_api") and not saved.issubset(desired):

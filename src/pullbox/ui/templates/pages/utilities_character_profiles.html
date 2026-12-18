@@ -16,7 +16,7 @@
 <div id="profile-enrichment" class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
-    "Find character credits missing from verified issue links. Previewing never contacts providers." if character_appearances else "Find missing character profiles from verified Metron credits. Previewing uses only your library.",
+    "Find character credits missing from verified issue links. Previewing never contacts providers." if character_appearances else "Fetch missing Metron profiles or refresh saved ones. Previewing uses only your library.",
     heading, "db-check", accent="LIBRARY METADATA", back_href=url, back_label="Enrich library metadata"
   ) }}
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
@@ -129,15 +129,23 @@
       {% endif %}
     {% elif plan %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
+      <nav aria-label="Character profile action">
+        {{ workspace_tabs("profile-action", [
+          {"label": "Missing profiles", "href": selection, "active": not plan.refresh, "base_class": "chip-btn chip-btn-sm"},
+          {"label": "Refresh saved", "href": selection ~ "&mode=refresh", "active": plan.refresh, "base_class": "chip-btn chip-btn-sm"}
+        ], classes="flex flex-wrap items-center gap-2") }}
+      </nav>
+      {% if plan.refresh %}{% set selection = selection ~ "&mode=refresh" %}{% endif %}
       <div class="flex flex-wrap gap-3 text-sm" role="status">
         <span>Verified characters: {{ plan.cached + plan.missing }}</span>
         <span>Already cached: {{ plan.cached }}</span>
-        <span class="font-medium">Estimated Metron lookups: {{ plan.missing }}</span>
+        <span class="font-medium">Estimated Metron lookups: {{ plan.pending }}</span>
       </div>
-      {% if plan.missing %}
+      {% if plan.pending %}
         <p class="text-sm text-pb-text-sec">Each character is counted once. Profiles are shared across series.
-          Fetching uses your Metron quota. Portraits load on demand. Issues and files stay unchanged.</p>
-        <ul class="space-y-2 text-sm" aria-label="Missing profiles">
+          {% if plan.refresh %}Only saved profiles will be checked. Failed lookups keep the saved profile.{% endif %}
+          Lookups use your Metron quota. Portraits load on demand. Issues and files stay unchanged.</p>
+        <ul class="space-y-2 text-sm" aria-label="{{ 'Saved profiles' if plan.refresh else 'Missing profiles' }}">
           {% for target in plan.targets %}
             <li class="flex flex-wrap justify-between gap-2">
               <span class="min-w-0 break-words">{{ target.label }}</span>
@@ -145,6 +153,8 @@
             </li>
           {% endfor %}
         </ul>
+      {% elif plan.refresh %}
+        <p class="text-sm text-pb-text-sec">No saved Metron profiles to refresh in this selection.</p>
       {% elif plan.cached %}
         <p class="text-sm text-pb-text-sec">All profiles are cached. No lookups are needed.</p>
       {% else %}
@@ -156,7 +166,7 @@
         {{ pagination(page, pages, selection, hx_target="#profile-enrichment", id_prefix="profile-") }}
       </div>
     {% endif %}
-    {% if plan and plan.missing %}
+    {% if plan and (plan.missing if character_appearances else plan.pending) %}
       {% if not character_appearances and plan.blocked %}
         <p class="text-sm text-pb-warning">{{ plan.blocked }}</p>
         <a class="btn-ghost btn-sm" href="/settings?tab=metadata">Metadata settings</a>
@@ -168,7 +178,7 @@
           {% if character_appearances %}
             <button type="submit" class="btn-primary">Discover appearances{% if plan.online %} ({{ plan.online }} online){% endif %}</button>
           {% else %}
-            <button type="submit" class="btn-primary">Fetch {{ plan.missing }} profile{{ "" if plan.missing == 1 else "s" }}</button>
+            <button type="submit" class="btn-primary">{{ "Refresh" if plan.refresh else "Fetch" }} {{ plan.pending }} profile{{ "" if plan.pending == 1 else "s" }}</button>
           {% endif %}
         </form>
         <div id="profile-message" role="status"></div>

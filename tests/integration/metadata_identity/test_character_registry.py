@@ -120,6 +120,34 @@ async def cast(identity_probe_db, tmp_path, monkeypatch):
     return factory, sid, iid, tmp_path, issue
 
 
+async def test_incomplete_refresh_cannot_create_an_uncredited_profile(cast):
+    factory, _, iid, _, issue = cast
+    partial = issue.model_copy(
+        update={
+            "resource_ids": {"characters": ("9999",)},
+            "list_choices": {"characters": ("Other",)},
+        }
+    )
+    async with factory.begin() as db:
+        await registry.index_issue_cast(db, iid, partial)
+        assert not await db.scalar(
+            select(LibraryCharacter).where(LibraryCharacter.external_id == "9999")
+        )
+        assert any(p.source == "metron_api" for p in await registry.cast(db, iid))
+
+
+async def test_clarified_universe_retires_only_the_unscoped_profile(cast):
+    factory, _, iid, _, _ = cast
+    base = (story(1, "745"), story(2, "745", role="Cameo"), story(3, "1", "preview"))
+    for world in (None, "12345"):
+        async with factory.begin() as db:
+            await save_index(db, iid, "locg", "123", "402", (*base, story(4, world)))
+            worlds = await db.scalars(
+                select(LibraryCharacter.universe_id).where(LibraryCharacter.source == "locg")
+            )
+            assert set(worlds) == {"745", "1", world or ""}
+
+
 @pytest.mark.parametrize("evidence", ["saved", "cache", "changed"])
 async def test_appearance_discovery_preserves_story_scope(cast, monkeypatch, evidence):
     from pullbox.models import CharacterOccurrence, IssueContent

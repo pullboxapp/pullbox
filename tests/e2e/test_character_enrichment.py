@@ -148,6 +148,15 @@ def test_character_profile_selection_and_confirmed_run(
     assert_no_axe_violations(page, name="profile-results", include=["#enrichment-job"])
     page.get_by_role("link", name="Preview again", exact=True).click()
     expect(page.get_by_text("All profiles are cached", exact=False)).to_be_visible()
+    page.get_by_role("link", name="Refresh saved", exact=True).click()
+    expect(page.get_by_text("Estimated Metron lookups: 1")).to_be_visible()
+    assert_no_axe_violations(page, name="character-refresh", include=["#profile-enrichment"])
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert calls == [key]
+    page.get_by_role("button", name="Refresh 1 profile", exact=True).click()
+    expect(page.locator("#enrichment-job")).to_contain_text("Profile refreshed")
+    page.get_by_role("link", name="Preview again", exact=True).click()
+    expect(page.get_by_role("button", name="Refresh 1 profile", exact=True)).to_be_visible()
     page.get_by_role("link", name="Entire library", exact=True).click()
     expect(page.get_by_role("heading", name="Entire library", exact=True)).to_be_visible()
-    assert calls == [key]
+    assert calls == [key, key]
