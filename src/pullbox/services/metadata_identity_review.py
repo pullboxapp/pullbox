@@ -728,12 +728,17 @@ async def reject_verified_link(
 
     kind = identity.entity_kind
     owner = await _owner(session, kind, local_id, identity.namespace)
-    if (
-        kind not in {MetadataEntityKind.ISSUE, MetadataEntityKind.SERIES}
-        or owner is None
-        or owner.external_id != identity.external_id
-        or owner.verification_state != State.VERIFIED
-    ):
+    if owner is None:
+        # Pre-catalog arcs may have only the unique compatibility key.
+        arcs = Base.metadata.tables["story_arcs"]
+        if (
+            kind is not MetadataEntityKind.STORY_ARC
+            or identity.namespace is not IdentityNamespace.COMICVINE
+            or str(await session.scalar(select(arcs.c.comicvine_id).where(arcs.c.id == local_id)))
+            != identity.external_id
+        ):
+            raise IdentityAttachmentConflictError("The linked provider changed.")
+    elif owner.external_id != identity.external_id or owner.verification_state != State.VERIFIED:
         raise IdentityAttachmentConflictError("The linked provider changed.")
     request = IdentityEventRequest(
         uuid4(),
@@ -746,7 +751,7 @@ async def reject_verified_link(
         ),
         actor=IdentityEventActor.USER,
         actor_user_id=actor_id,
-        review_revision=owner.revision,
+        review_revision=owner.revision if owner is not None else 1,
     )
     await _reject(session, request)
     await _append(session, request, State.REJECTED)

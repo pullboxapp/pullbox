@@ -2,7 +2,9 @@
 <div class="flex flex-wrap items-center gap-2">
   {% for provider, link in linked|dictsort %}
     {{ provider_row(labels.get(provider, provider), link.external_id, "Linked" if link.state == "verified" else "Needs review",
-                    "success" if link.state == "verified" else "warning", page_url=provider_pages.get(provider)) }}
+                    "success" if link.state == "verified" else "warning", page_url=provider_pages.get(provider),
+                    unlink_url=("/story-arcs/" ~ arc.id ~ "/unlink-provider/" ~ provider ~ "/" ~ link.external_id)
+                    if arc.lifecycle == "active" and link.state == "verified" and provider in labels else none) }}
   {% endfor %}
   {% for claim in suggestions %}
     <div class="flex flex-wrap items-center gap-2">

@@ -175,6 +175,8 @@ async def story_arc_catalog_add(
 
 
 def _refresh_selection(arc: StoryArc) -> StoryArcPreviewQuery | None:
+    if arc.diagnostics.get("catalog_detached"):
+        return None
     selected = saved_arc_source(arc)
     if selected is None and arc.comicvine_id is not None:
         selected = StoryArcPreviewQuery(
@@ -194,13 +196,6 @@ async def _provider_arc(session: DbSession, arc_id: int) -> StoryArc:
     return arc
 
 
-def _has_initial_work(arc: StoryArc) -> bool:
-    marker = (arc.diagnostics or {}).get("catalog_initial_placements")
-    if not isinstance(marker, dict):
-        return False
-    return any(type(value := marker.get(key)) is int and value > 0 for key in ("pending", "failed"))
-
-
 @router.post("/story-arcs/{story_arc_id}/initial-placements/retry", include_in_schema=False)
 async def story_arc_catalog_initial_placements_retry(
     story_arc_id: int,
@@ -210,10 +205,13 @@ async def story_arc_catalog_initial_placements_retry(
     background_tasks: BackgroundTasks,
 ) -> Response:
     """Resume only the frozen creation work, never migrate an established policy."""
-    from pullbox.services.story_arc_catalog_placement import run_catalog_initial_placements
+    from pullbox.services.story_arc_catalog_placement import (
+        has_initial_work,
+        run_catalog_initial_placements,
+    )
 
     arc = await _provider_arc(session, story_arc_id)
-    if not _has_initial_work(arc):
+    if not has_initial_work(arc):
         return _redirect(request, f"/story-arcs/{story_arc_id}")
     await session.commit()
     background_tasks.add_task(
@@ -237,12 +235,16 @@ async def story_arc_catalog_refresh_preview(
     from pullbox.ui.story_arc_source_routes import source_refresh_preview
 
     username = user.username
-    arc = await _provider_arc(session, story_arc_id)
+    arc = await session.get(StoryArc, story_arc_id)
+    if arc is None or arc.lifecycle is not StoryArcLifecycle.ACTIVE:
+        raise HTTPException(status_code=404, detail="Active provider Story Arc not found")
     selection = _refresh_selection(arc)
-    assert selection is not None
+    if not selection and not arc.diagnostics.get("catalog_detached"):
+        raise HTTPException(status_code=404, detail="Active provider Story Arc not found")
     comparison = await priority_refresh(arc, selection, request, username, session, error)
     if comparison is not None:
         return comparison
+    assert selection is not None
     return await source_refresh_preview(arc, selection, request, username, session, error)
 
 

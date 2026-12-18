@@ -288,7 +288,9 @@ class StoryArcCatalogService:
         from pullbox.services.metadata_arc_commands import saved_arc_source
 
         origin = saved_arc_source(arc)
-        if origin and origin.source.identity_namespace != preview.source.identity_namespace:
+        if arc.diagnostics.get("catalog_detached") or (
+            origin and origin.source.identity_namespace != preview.source.identity_namespace
+        ):
             raise StoryArcCatalogError(
                 "linked_catalog_review",
                 "Use Review chapter changes on the Story Arc to compare this linked provider. "

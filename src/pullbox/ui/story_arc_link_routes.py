@@ -166,7 +166,7 @@ async def confirm_linked_order(
 
 async def priority_refresh(
     arc: StoryArc,
-    origin: StoryArcPreviewQuery,
+    origin: StoryArcPreviewQuery | None,
     request: Request,
     username: str,
     session: DbSession,
@@ -176,7 +176,8 @@ async def priority_refresh(
 
     ids = await verified_ids(session, arc)
     if (
-        len(ids) == 1
+        origin is not None
+        and len(ids) == 1
         and ids.get(origin.source.identity_namespace.value) == origin.external_id
         and origin.source.identity_namespace.value != "gcd"
     ):
@@ -184,7 +185,8 @@ async def priority_refresh(
     arc_id, name = arc.id, arc.name
     options = await choices(session, ids)
     if (
-        len(options) == 1
+        origin is not None
+        and len(options) == 1
         and options[0].source == origin.source
         and options[0].external_id == origin.external_id
     ):
@@ -196,7 +198,9 @@ async def priority_refresh(
     rejected_revision = None
     try:
         proof = await _local_proof(session, arc)
-        preview, skipped = await fetch_first(session, options, origin=origin.source)
+        preview, skipped = await fetch_first(
+            session, options, origin=origin.source if origin else None
+        )
         current = await _arc(session, arc_id)
         if (
             proof != await _local_proof(session, current)
@@ -204,7 +208,11 @@ async def priority_refresh(
             != preview.metadata.provider_id
         ):
             raise ValueError("The linked providers changed. Check again.")
-        if preview.source == origin.source and preview.metadata.provider_id == origin.external_id:
+        if (
+            origin
+            and preview.source == origin.source
+            and preview.metadata.provider_id == origin.external_id
+        ):
             return await source_refresh_preview(
                 current,
                 origin,

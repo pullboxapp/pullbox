@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from sqlalchemy import select
 
 from pullbox.config import get_settings
-from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
+from pullbox.core.metadata_identity import IdentityEvidenceKind, MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState as State
 from pullbox.models.metadata_identity import StoryArcIdentityEvent
 from pullbox.models.story_arc import StoryArcExternalIdentity
@@ -18,7 +18,11 @@ from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability, S
 from pullbox.services.metadata_arc_catalog import GcdLocalRevalidationError
 from pullbox.services.metadata_arc_commands import fetch_current_arc_catalog
 from pullbox.services.metadata_discovery import describe_source_policies
-from pullbox.services.metadata_identity_review import list_identity_claims, preview_identity_review
+from pullbox.services.metadata_identity_review import (
+    is_explicit_unlink,
+    list_identity_claims,
+    preview_identity_review,
+)
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.story_arc_catalog_types import StoryArcCatalogError
 
@@ -65,13 +69,51 @@ async def verified_ids(session: AsyncSession, arc: StoryArc) -> dict[str, str]:
     }
 
 
+async def _retired_suggestions(session: AsyncSession, arc_id: int, ids: list[int]) -> set[int]:
+    """Old crosswalks are audit evidence, not suggestions after the reporter is removed."""
+    if not ids:
+        return set()
+    event = StoryArcIdentityEvent
+    removed = {
+        (row.identity_namespace.value, row.external_id): row.id
+        for row in await session.scalars(
+            select(event)
+            .where(
+                event.story_arc_id == arc_id,
+                event.verification_state == State.REJECTED,
+                event.evidence_kind == IdentityEvidenceKind.USER_SELECTION,
+            )
+            .order_by(event.id)
+        )
+        if is_explicit_unlink(row.request_json, KIND, arc_id)
+    }
+    retired = set()
+    if removed:
+        for eid, payload in await session.execute(
+            select(event.id, event.request_json).where(
+                event.story_arc_id == arc_id,
+                event.id.in_(ids),
+                event.evidence_kind == IdentityEvidenceKind.PROVIDER_CROSSWALK,
+            )
+        ):
+            try:
+                source = json.loads(payload)["origin"]["source_identity"]
+                if removed.get((source["namespace"], source["external_id"]), 0) > eid:
+                    retired.add(eid)
+            except (KeyError, TypeError, ValueError):
+                retired.add(eid)
+    return retired
+
+
 async def suggestions(session: AsyncSession, arc_id: int) -> list[IdentityClaimRead]:
     rows, _ = await list_identity_claims(session, KIND, arc_id, limit=200, offset=0)
-    return [
+    pending = [
         c
         for row in rows
         if (c := IdentityClaimRead.model_validate(row)).verification_state is State.OBSERVED
     ]
+    retired = await _retired_suggestions(session, arc_id, [c.event_id for c in pending])
+    return [c for c in pending if c.event_id not in retired]
 
 
 async def reporting_providers(
@@ -187,6 +229,7 @@ async def link_proposal(
     )
     if (
         review.verification_state is not State.OBSERVED
+        or await _retired_suggestions(session, arc_id, [event_id])
         or review.owner_local_id not in {None, arc_id}
         or review.current_external_id not in {None, review.external_id}
     ):

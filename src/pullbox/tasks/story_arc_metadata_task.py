@@ -59,6 +59,8 @@ def _active_monitored() -> tuple[ColumnElement[bool], ...]:
 async def _targets(
     session: AsyncSession, arc: StoryArc, registry: MetadataSourceRegistry
 ) -> tuple[ArcCatalogSelection, ...]:
+    if arc.diagnostics.get("catalog_detached"):
+        return ()
     claims = list(
         await session.scalars(
             select(StoryArcExternalIdentity).where(

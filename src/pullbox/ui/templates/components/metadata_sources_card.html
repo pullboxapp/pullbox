@@ -9,7 +9,13 @@
   </div>
 {% endmacro %}
 
-{% macro provider_row(name="", external_id="", status="Linked", tone="success", alpine_identity=false, page_url=none, unlink=false) %}
+{% macro unlink_icon() %}
+  <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+    <path d="m10 13-1.5-1.5m-2 1-2.8 2.8a4 4 0 0 0 5.6 5.6l3-3m1.2-7.4L15 12m2.5-.5 2.8-2.8a4 4 0 0 0-5.6-5.6l-3 3M4 4l3 3m-5 1h2m4-6v2m9 13 3 3m-4 0v2m4-6h2"/>
+  </svg>
+{% endmacro %}
+
+{% macro provider_row(name="", external_id="", status="Linked", tone="success", alpine_identity=false, page_url=none, unlink=false, unlink_url=none) %}
   <span class="inline-flex flex-wrap items-center gap-1 text-[11px] font-medium" data-provider-row>
     {% if alpine_identity %}
       <template x-if="identity.state === 'verified' && identity.page_url">
@@ -28,9 +34,7 @@
                   :title="'Unlink ' + label(identity.namespace) + ' from this ' + unlinkEntity"
                   :disabled="unlinkBusy()"
                   @click="previewUnlink(identity, $event.currentTarget)">
-            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="m10 13-1.5-1.5m-2 1-2.8 2.8a4 4 0 0 0 5.6 5.6l3-3m1.2-7.4L15 12m2.5-.5 2.8-2.8a4 4 0 0 0-5.6-5.6l-3 3M4 4l3 3m-5 1h2m4-6v2m9 13 3 3m-4 0v2m4-6h2"/>
-            </svg>
+            {{ unlink_icon() }}
           </button>
         </template>
       {% endif %}
@@ -41,6 +45,14 @@
         <span>{{ name }} {{ external_id }}</span>
       {% endif %}
       <span class="pill {{ 'pill-success' if tone == 'success' else 'pill-warning' }}">{{ status }}</span>
+      {% if unlink_url %}
+        <button type="button" class="icon-btn icon-btn-sm" aria-haspopup="dialog" aria-controls="arc-provider-review"
+                aria-label="Unlink {{ name }} {{ external_id }}" title="Unlink {{ name }} from this Story Arc"
+                data-arc-unlink hx-get="{{ unlink_url }}" hx-target="#arc-provider-review-content"
+                hx-indicator="#arc-unlink-loading" hx-swap="innerHTML" hx-push-url="false">
+          {{ unlink_icon() }}
+        </button>
+      {% endif %}
     {% endif %}
   </span>
 {% endmacro %}

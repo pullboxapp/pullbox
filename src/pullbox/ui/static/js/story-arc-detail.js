@@ -51,12 +51,13 @@ function storyArcReviewDialog() {
         this.notice = "Could not confirm the refresh. Reload this page to check your metadata.";
       } finally { this.refreshing = false; }
     },
-    phase: '', notice: '', xhr: null, opener: null, picking: false,
+    phase: '', notice: '', xhr: null, opener: null, picking: false, unlinking: false,
     start(event) {
       if (event.detail.target !== this.$refs.content) return;
       if (this.phase === 'saving') { event.preventDefault(); return; }
       this.xhr = event.detail.xhr;
       this.picking = event.detail.elt.hasAttribute('data-arc-link-picker');
+      this.unlinking = event.detail.elt.hasAttribute('data-arc-unlink');
       this.phase = event.detail.requestConfig.verb === 'post' ? 'saving' : 'loading';
       if (!this.$refs.dialog.open) {
         this.notice = '';

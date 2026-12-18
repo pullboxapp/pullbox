@@ -126,6 +126,29 @@ def review_arc(seeded_server, monkeypatch, request):
     return seeded_server.run_on_server(seed()), release, key
 
 
+def test_review_and_unlink_only_catalog_keeps_manual_link_picker(
+    authed_page, seeded_server, review_arc
+):
+    arc_id, _, key = review_arc
+    page = authed_page
+    page.goto(f"{seeded_server}/story-arcs/{arc_id}")
+    card = page.get_by_role("region", name="Metadata Sources", exact=True)
+    unlink = card.get_by_role("button", name=f"Unlink Metron {key}")
+    unlink.click()
+    modal = page.get_by_role("dialog", name="Unlink metadata provider")
+    expect(modal.get_by_text("Automatic chapter updates", exact=False)).to_be_visible()
+    modal.get_by_role("button", name="Cancel").click()
+    expect(unlink).to_be_focused()
+    unlink.click()
+    modal.get_by_role("button", name="Unlink provider").click()
+    expect(card.get_by_text("No provider links or suggestions.")).to_be_visible()
+    expect(unlink).to_have_count(0)
+    card.get_by_role("button", name="Link provider", exact=True).click()
+    picker = page.get_by_role("dialog", name="Link metadata provider", exact=True)
+    expect(picker.get_by_role("button", name="Search provider")).to_be_visible()
+    expect(picker.get_by_role("button", name="Review link")).to_have_count(0)
+
+
 @pytest.mark.parametrize("review_arc", [False], indirect=True)
 def test_search_then_review_and_link_without_a_suggestion(
     authed_page, seeded_server, review_arc, monkeypatch
@@ -173,6 +196,23 @@ def test_search_then_review_and_link_without_a_suggestion(
     expect(card.locator("[data-provider-row] .pill-success")).to_have_count(2)
     assert_metadata_card_layout(card)
     assert page.url == url
+
+    unlink = card.get_by_role("button", name=f"Unlink Comic Vine {key}")
+    unlink.click()
+    modal = page.get_by_role("dialog", name="Unlink metadata provider")
+    expect(modal.get_by_text(f"Still linked: Metron {key}.")).to_be_visible()
+    expect(modal.get_by_text("Automatic chapter updates", exact=False)).to_have_count(0)
+    modal.get_by_role("button", name="Unlink provider").click()
+    expect(modal).to_be_hidden()
+    expect(card.get_by_role("button", name=f"Unlink Metron {key}")).to_be_visible()
+    expect(unlink).to_have_count(0)
+    card.get_by_role("button", name="Link provider", exact=True).click()
+    expect(picker.get_by_role("button", name="Review link")).to_have_count(0)
+    picker.get_by_role("button", name="Search provider").click()
+    picker.get_by_role("button", name="Review chapters").click()
+    review.get_by_role("button", name="Link Comic Vine").click()
+    expect(review).to_be_hidden()
+    expect(unlink).to_be_visible()
 
 
 def test_edit_arc_metadata_cancels_draft_and_saves_only_changed_fields(

@@ -81,6 +81,13 @@ class _Marker:
         }
 
 
+def has_initial_work(arc: StoryArc) -> bool:
+    marker = (arc.diagnostics or {}).get("catalog_initial_placements")
+    if not isinstance(marker, dict):
+        return False
+    return any(type(value := marker.get(key)) is int and value > 0 for key in ("pending", "failed"))
+
+
 async def initialize_catalog_placements(session: AsyncSession, arc: StoryArc) -> None:
     """Record creation-time available members atomically with the new arc."""
     if arc.policy_snapshot.get("mode") not in {"copy", "hardlink", "symlink"}:

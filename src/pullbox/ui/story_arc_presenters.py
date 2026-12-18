@@ -201,6 +201,7 @@ class StoryArcDetailView:
     initial_placements: StoryArcInitialPlacementView | None = None
     manual_editable: bool = True
     catalog_source_label: str | None = None
+    catalog_detached: bool = False
     has_metron_publication_order: bool = False
 
     @property
@@ -1059,6 +1060,11 @@ async def load_story_arc_detail(
         if arc.comicvine_id
         else None
     )
+    detached = bool(arc.diagnostics.get("catalog_detached"))
+    if detached:
+        from pullbox.services.story_arc_linked_sources import verified_ids
+
+        source_label = "linked providers" if await verified_ids(session, arc) else None
     return StoryArcDetailView(
         id=arc.id,
         name=arc.name,
@@ -1118,6 +1124,7 @@ async def load_story_arc_detail(
         initial_placements=_initial_placement_view(arc),
         manual_editable=can_manually_edit_arc(arc),
         catalog_source_label=source_label,
+        catalog_detached=detached,
         has_metron_publication_order=bool(
             source_selection and source_selection.source == MetadataSource.METRON_API
         ),

@@ -1,0 +1,38 @@
+<div class="modal-body space-y-4 p-5 text-sm text-pb-text">
+  {% if error %}
+    <p role="alert" class="text-pb-warning">{{ error }}</p>
+  {% else %}
+    <p>Unlink <strong>{{ labels[selected.namespace.value] }} {{ selected.external_id }}</strong> from <strong>{{ review.name }}</strong>?</p>
+    {% if review.cleared %}
+      <div>
+        <h3 class="font-semibold">Metadata to remove</h3>
+        <ul class="list-disc pl-5">
+          {% for field in review.cleared %}
+            <li>{{ {"image_url":"Cover artwork", "arc_notes":"Notes", "year_first_published":"First publication year",
+                    "year_first_published_uncertain":"Year certainty"}.get(field, field|replace("_", " ")|capitalize) }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+    <p>The title, protected values, {{ review.chapters }} {{ "chapter" if review.chapters == 1 else "chapters" }}, reading order and files will stay unchanged. Issue and series links will not change.</p>
+    {% if review.remaining %}
+      <p>Still linked: {% for ref in review.remaining %}{{ labels[ref.namespace.value] }} {{ ref.external_id }}{{ ", " if not loop.last }}{% endfor %}.</p>
+    {% endif %}
+    {% if review.detaches_catalog %}
+      <p class="text-pb-warning">This provider supplied the chapter list. Automatic chapter updates will stop. No other provider will replace it automatically.</p>
+    {% endif %}
+    <p class="text-pb-text-sec">Pullbox will remember this choice. You can use Link provider to link the same ID again.</p>
+  {% endif %}
+</div>
+<footer class="modal-footer gap-2">
+  <button type="button" class="btn-ghost btn-sm" :disabled="phase === 'saving'" @click="close()">{{ "Close" if error else "Cancel" }}</button>
+  {% if not error %}
+    <form data-arc-unlink hx-post="/story-arcs/{{ arc_id }}/unlink-provider/{{ selected.namespace.value }}/{{ selected.external_id }}"
+          hx-disabled-elt="find button">
+      <input type="hidden" name="fingerprint" value="{{ review.fingerprint }}">
+      <button type="submit" class="btn-danger btn-sm">
+        <span x-show="phase !== 'saving'">Unlink provider</span><span x-show="phase === 'saving'" x-cloak>Unlinking...</span>
+      </button>
+    </form>
+  {% endif %}
+</footer>

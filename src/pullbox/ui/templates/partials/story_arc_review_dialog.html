@@ -10,7 +10,7 @@
 <dialog id="{{ dialog_id }}" x-ref="dialog" aria-labelledby="{{ dialog_id }}-title"
         class="m-auto bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem)" @cancel.prevent="close()" @click.self="close()">
   {% call dialog_panel(dialog_id ~ "-title", title, "close()", "phase === 'saving'",
-                       title_attrs={"x-ref":"title", "x-text":none if order_review or chapter_review else "picking ? 'Link metadata provider' : 'Review provider link'"}) %}
+                       title_attrs={"x-ref":"title", "x-text":none if order_review or chapter_review else "unlinking ? 'Unlink metadata provider' : picking ? 'Link metadata provider' : 'Review provider link'"}) %}
     <div x-show="phase === 'loading' || phase === 'failed'" class="modal-body relative p-5">
       {% if order_review %}
       {{ comicvine_search_loading("arc-order-comparison-loading", "arc-order-comparison-loading", label=loading, detail="Checking the provider's chapter order against your saved reading order.") }}
@@ -18,6 +18,7 @@
       {{ comicvine_search_loading("arc-chapter-review-loading", "arc-chapter-review-loading", label=loading, detail="Comparing the provider's chapter list with the chapters saved in this Story Arc.") }}
       {% else %}
       {{ comicvine_search_loading("arc-link-picker-loading", "arc-link-picker-loading", label="Finding provider matches", detail="Checking available metadata sources for this Story Arc.") }}
+      {{ comicvine_search_loading("arc-unlink-loading", "arc-unlink-loading", label="Checking provider link", detail="Reviewing saved metadata and chapters in this Story Arc.") }}
       {{ comicvine_search_loading("arc-provider-review-loading", "arc-provider-review-loading", label=loading, detail="Fetching the chapter list so you can review this suggested provider link.") }}
       {% endif %}
       <p x-show="phase === 'failed'" role="alert">Could not confirm the provider response. {{ failure }}</p>

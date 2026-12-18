@@ -26,6 +26,7 @@ from pullbox.schemas.metadata_sources import ProviderStoryArcRead, SourceCapabil
 from pullbox.services.metadata_arc_commands import saved_arc_source
 from pullbox.services.metadata_identity_review import (
     apply_identity_review,
+    is_explicit_unlink,
     preview_identity_review,
     record_identity_observation,
 )
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
 
 async def link_sources(session: AsyncSession, arc: StoryArc) -> list[SourceDescriptor]:
     if arc.lifecycle is not StoryArcLifecycle.ACTIVE or not (
-        arc.comicvine_id or saved_arc_source(arc)
+        arc.comicvine_id or saved_arc_source(arc) or arc.diagnostics.get("catalog_detached")
     ):
         return []
     occupied = await arc_identities(session, arc)
@@ -122,7 +123,23 @@ async def _proof(session: AsyncSession, arc: StoryArc, preview: StoryArcCatalogP
             .limit(1)
         )
     ).one_or_none()
-    if event and event.verification_state is not State.OBSERVED:
+    if event and event.verification_state is State.REJECTED:
+        decision = await session.scalar(
+            select(StoryArcIdentityEvent.request_json)
+            .where(
+                StoryArcIdentityEvent.story_arc_id == arc.id,
+                StoryArcIdentityEvent.identity_namespace == source.identity_namespace,
+                StoryArcIdentityEvent.external_id == key,
+                StoryArcIdentityEvent.evidence_kind == IdentityEvidenceKind.USER_SELECTION,
+            )
+            .order_by(StoryArcIdentityEvent.id.desc())
+            .limit(1)
+        )
+        if not decision or not is_explicit_unlink(decision, KIND, arc.id):
+            raise ValueError(
+                "This identity has an existing decision and cannot be linked from search."
+            )
+    elif event and event.verification_state is not State.OBSERVED:
         raise ValueError("This identity has an existing decision and cannot be linked from search.")
     value = [
         arc.id,
@@ -186,7 +203,8 @@ async def save_search_link(
             await preview_identity_review(session, KIND, arc_id, event.event_id)
         )
         if (
-            review.verification_state is not State.OBSERVED
+            # _proof above limits rejected claims to deliberate unlinks.
+            review.verification_state not in {State.OBSERVED, State.REJECTED}
             or review.owner_local_id is not None
             or review.current_external_id is not None
         ):

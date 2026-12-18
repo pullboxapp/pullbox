@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
+import stat
 import tempfile
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -352,6 +355,58 @@ async def cache_series_cover(session: AsyncSession, series: Series) -> Path | No
         cover_dest.write_bytes(response.content)
         series.cover_path = f"/api/v1/series/{series.id}/cover"
         return cover_dest
+
+
+class ArcCoverChangedError(ValueError):
+    """An unlink must never follow a link or delete unreviewed artwork."""
+
+
+def _arc_cover_entries(
+    base: Path, arc_id: int, expected: tuple[tuple[str, int, int, int, int], ...] | None
+) -> tuple[tuple[str, int, int, int, int], ...]:
+    with ExitStack() as stack:
+        directory = None
+        for part in (base, "story_arcs", str(arc_id)):
+            try:
+                directory = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                )
+            except FileNotFoundError:
+                if expected:
+                    raise ArcCoverChangedError from None
+                return ()
+            stack.callback(os.close, directory)
+        entries = []
+        for suffix in sorted(_SUPPORTED_COVER_SUFFIXES):
+            name = f"story_arc{suffix}"
+            try:
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ArcCoverChangedError
+            entries.append((name, info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns))
+        if expected is not None:
+            if tuple(entries) != expected:
+                raise ArcCoverChangedError
+            for entry in entries:
+                os.unlink(entry[0], dir_fd=directory)
+        return tuple(entries)
+
+
+async def review_arc_cover_cache(
+    session: AsyncSession,
+    arc_id: int,
+    *,
+    remove: tuple[tuple[str, int, int, int, int], ...] | None = None,
+) -> tuple[tuple[str, int, int, int, int], ...]:
+    """Only evict previously reviewed cache files, serialized with artwork downloads."""
+    base = await resolve_covers_dir(session)
+    async with _STORY_ARC_COVER_LOCKS.setdefault(arc_id, asyncio.Lock()):
+        try:
+            return await asyncio.to_thread(_arc_cover_entries, base, arc_id, remove)
+        except (OSError, NotImplementedError) as exc:
+            raise ArcCoverChangedError from exc
 
 
 async def resolve_story_arc_cover_file(session: AsyncSession, story_arc: StoryArc) -> Path | None:

@@ -8,10 +8,13 @@ from starlette.responses import Response
 
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.core.exceptions import ValidationError
-from pullbox.core.metadata_identity import MetadataSource
+from pullbox.core.metadata_identity import ExternalIdentityRef, IdentityNamespace, MetadataSource
 from pullbox.models import StoryArc
 from pullbox.models.story_arc import StoryArcLifecycle
+from pullbox.services.cover_cache_service import ArcCoverChangedError
+from pullbox.services.issue_unlink_library import UnlinkBlockedError
 from pullbox.services.story_arc_linked_sources import (
+    KIND,
     LABELS,
     arc_identities,
     reporting_providers,
@@ -23,6 +26,7 @@ from pullbox.services.story_arc_manual_link import (
     search_link_preview,
 )
 from pullbox.services.story_arc_service import StoryArcServiceError
+from pullbox.services.story_arc_unlink import CHANGED, preview_arc_unlink, unlink_arc_provider
 from pullbox.ui.metadata_arc_search import arc_search_context
 from pullbox.ui.metadata_series_search import SOURCE_LABELS
 from pullbox.ui.story_arc_catalog_routes import _members, _render
@@ -96,12 +100,15 @@ async def _review(
 ) -> Response:
     arc = await _get_arc(session, arc_id)
     name, username, user_id = arc.name, user.username, user.id
+    detached = arc.diagnostics.get("catalog_detached")
     url = f"/story-arcs/{arc_id}/link-provider/{source.value}/{external_id}"
     try:
         preview, proof = await search_link_preview(session, arc, source, external_id)
         if fingerprint is not None:
             await save_search_link(session, arc_id, preview, fingerprint, user_id)
             await session.commit()
+            if detached:
+                return Response(status_code=204, headers={"HX-Refresh": "true"})
             return Response(status_code=204, headers={"HX-Trigger": "arc-provider-linked"})
         return _render(
             request,
@@ -157,3 +164,68 @@ async def confirm_arc_search_link(
     fingerprint: Annotated[str, Form(pattern="^[a-f0-9]{64}$")],
 ) -> Response:
     return await _review(arc_id, source, external_id, request, user, session, fingerprint)
+
+
+_UNLINK = "/story-arcs/{arc_id}/unlink-provider/{namespace}/{external_id}"
+_COVER_ERROR = (
+    "The cached Story Arc cover changed or is unsafe to remove. "
+    "Check the cover cache and preview again."
+)
+
+
+@router.get(_UNLINK, include_in_schema=False)
+async def preview_arc_provider_unlink(
+    arc_id: int,
+    namespace: IdentityNamespace,
+    external_id: _Key,
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+) -> Response:
+    arc = await _get_arc(session, arc_id)
+    username = user.username
+    try:
+        selected = ExternalIdentityRef(namespace, KIND, external_id)
+        review = await preview_arc_unlink(session, arc, selected, user.id)
+    except UnlinkBlockedError as exc:
+        return _render(request, username, "partials/story_arc_unlink.html", error=str(exc))
+    except ArcCoverChangedError:
+        return _render(request, username, "partials/story_arc_unlink.html", error=_COVER_ERROR)
+    except (ValueError, StoryArcServiceError):
+        return _render(request, username, "partials/story_arc_unlink.html", error=CHANGED)
+    return _render(
+        request,
+        username,
+        "partials/story_arc_unlink.html",
+        review=review,
+        selected=selected,
+        labels=LABELS,
+        arc_id=arc_id,
+    )
+
+
+@router.post(_UNLINK, include_in_schema=False)
+async def confirm_arc_provider_unlink(
+    arc_id: int,
+    namespace: IdentityNamespace,
+    external_id: _Key,
+    request: Request,
+    user: InteractiveOperatorUser,
+    session: DbSession,
+    fingerprint: Annotated[str, Form(pattern="^[a-f0-9]{64}$")],
+) -> Response:
+    username = user.username
+    try:
+        selected = ExternalIdentityRef(namespace, KIND, external_id)
+        await unlink_arc_provider(session, arc_id, selected, user.id, fingerprint)
+        await session.commit()
+    except UnlinkBlockedError as exc:
+        await session.rollback()
+        return _render(request, username, "partials/story_arc_unlink.html", error=str(exc))
+    except ArcCoverChangedError:
+        await session.rollback()
+        return _render(request, username, "partials/story_arc_unlink.html", error=_COVER_ERROR)
+    except (ValueError, StoryArcServiceError, IntegrityError):
+        await session.rollback()
+        return _render(request, username, "partials/story_arc_unlink.html", error=CHANGED)
+    return Response(status_code=204, headers={"HX-Refresh": "true"})
