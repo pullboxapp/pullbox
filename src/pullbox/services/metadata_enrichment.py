@@ -33,11 +33,13 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services import locg_enrichment
+from pullbox.services.character_registry import index_issue_cast, issue_credits
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.metadata_assembly import assemble_metadata, missing_metadata_value
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_issue_collection import matches_identity
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_refresh_snapshot import (
     can_supply_issue_field,
@@ -212,6 +214,7 @@ class RecordPreview:
     identity_conflict: bool = False
     match_review: MatchReview | None = None
     library_target: int | None = None
+    cast_profiles: tuple[ProviderIssueRead, ...] = ()
 
 
 class IssueNoLongerOwnedError(ValueError):
@@ -298,6 +301,17 @@ class EnrichmentPreview:
                     if origin.resource_ids and any(p.key == origin.field for p in record.proposals):
                         evidence.update(json.dumps((origin.field, origin.resource_ids)).encode())
             evidence.update(record.notice.encode())
+            for profile in record.cast_profiles:
+                evidence.update(
+                    json.dumps(
+                        (
+                            profile.source,
+                            profile.external_id,
+                            profile.series_external_id,
+                            issue_credits(profile),
+                        )
+                    ).encode()
+                )
         return evidence.hexdigest()
 
     def confirmation(self, user_id: int) -> str:
@@ -610,6 +624,13 @@ async def _preview_record(
         match_review=MatchReview("unmatched", series=parent is None)
         if queried == {SourceStatus.NOT_FOUND}
         else None,
+        cast_profiles=tuple(
+            item
+            for item in fetched.candidates
+            if isinstance(item, ProviderIssueRead) and issue_credits(item)
+        )
+        if changes and "characters" in allowed
+        else (),
     )
 
 
@@ -995,6 +1016,8 @@ async def _save_records(
         if write.snapshot.entity_kind == MetadataEntityKind.SERIES:
             await _fill_series(session, series, write.snapshot, fields)
         else:
+            for profile in record.cast_profiles:
+                await index_issue_cast(session, write.local_id, profile)
             if record.unnumbered:
                 reader = MetadataSourceRegistry(
                     await load_source_runtime(
@@ -1089,6 +1112,15 @@ async def fill_linked_metadata(
         ):
             records.append(parent)
         for member in state.issues:
+            detail = matches[member.local_id]
+            if (
+                issue_credits(detail)
+                and matches_identity(state.series, member, detail.source, detail)
+                and normalize_issue_number_text(detail.issue_number_text)
+                == member.values.issue_number_text
+            ):
+                # Index the confirmed provider's credits even if every library field is full.
+                await index_issue_cast(session, member.local_id, detail)
             result = _linked_record(
                 state,
                 member,

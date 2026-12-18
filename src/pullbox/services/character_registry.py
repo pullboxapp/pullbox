@@ -245,15 +245,28 @@ async def relationships(db: AsyncSession, person: Person) -> dict[str, object]:
     return result
 
 
-async def index_issue_cast(db: AsyncSession, iid: int, profile: ProviderIssueRead) -> None:
+def issue_credits(profile: ProviderIssueRead) -> tuple[tuple[str, str], ...]:
+    """Only complete, unambiguous ID/name pairs can identify issue-wide credits."""
     if (
         profile.source not in (MetadataSource.METRON_API, MetadataSource.COMICVINE_API)
         or profile.identity_namespace != profile.source.identity_namespace
     ):
-        return
+        return ()
     ids = profile.resource_ids.get("characters", ())
     names = profile.list_choices.get("characters", ())
     if not ids or len(names) != len(ids) or len(set(ids)) != len(ids) or None in ids:
+        return ()
+    pairs = tuple(
+        (key, name)
+        for key, name in zip(ids, names, strict=True)
+        if key and resource_id(key) and name.strip() and len(name) <= 255
+    )
+    return pairs if len(pairs) == len(ids) else ()
+
+
+async def index_issue_cast(db: AsyncSession, iid: int, profile: ProviderIssueRead) -> None:
+    pairs = issue_credits(profile)
+    if not pairs:
         return
     # Metron's issue universe list is not a per-character attribution.
     await _store(
@@ -262,7 +275,7 @@ async def index_issue_cast(db: AsyncSession, iid: int, profile: ProviderIssueRea
         profile.source.value,
         profile.external_id,
         profile.series_external_id,
-        [_Member(k, "", name) for k, name in zip(ids, names, strict=True) if k],
+        [_Member(k, "", name) for k, name in pairs],
     )
 
 

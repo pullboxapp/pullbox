@@ -15,6 +15,7 @@ from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExtern
 from pullbox.models.provider_cache import MetadataProviderCacheEntry
 from pullbox.providers.metadata.metron import MetronSource
 from pullbox.schemas.metadata_sources import MetadataFetch, SourceStatus
+from pullbox.services.character_registry import cast
 from pullbox.services.metadata_baselines import load_metadata_baseline
 from tests.api.test_issue_metadata_links import preview, url
 from tests.api.test_metadata_sources_api import csrf, policy
@@ -74,6 +75,8 @@ async def test_individual_link_reuses_only_exact_detail_without_another_api_requ
                 page_count=32,
                 cover_date=date(2025, 2, 1),
                 content_rating="Teen",
+                list_choices={"characters": ("Jor-El",)},
+                resource_ids={"characters": ("100",)},
             ),
         )
 
@@ -112,6 +115,7 @@ async def test_individual_link_reuses_only_exact_detail_without_another_api_requ
     async with sec_db() as session:
         linked = await session.scalar(select(IssueExternalIdentity))
         assert (linked.issue_id, linked.external_id) == (pk, "123")
+        assert [c.external_id for c in await cast(session, pk)] == (["100"] if not change else [])
         assert (await session.get(Series, sid)).description is None
         assert (await session.get(Issue, sibling_id)).description is None
         saved = await session.get(Issue, pk)

@@ -448,7 +448,9 @@ async def _review(
             json.loads(raw) if raw and state in (ItemState.COMPLETED, ItemState.SKIPPED) else {}
         )
         # Sign every completed receipt in its original order, regardless of the displayed page.
-        if state == ItemState.COMPLETED and raw and not config.get("character_profiles"):
+        if state == ItemState.COMPLETED and raw and config.get("character_appearances"):
+            review.values += record["credits_added"]
+        elif state == ItemState.COMPLETED and raw and not config.get("character_profiles"):
             evidence.update(raw.encode())
             review.values += len(record["proposals"])
             if page is None:
@@ -796,6 +798,16 @@ async def job_view(
     config = json.loads(job.config)
     applying = config["mode"] == "apply"
     profiles = config.get("character_profiles", False)
+    discovery = config.get("character_appearances")
+    character_path = None
+    if profiles or discovery:
+        kind = "appearances" if discovery else "characters"
+        scope = (
+            "scope=library" if config.get("whole_library") else f"series_id={config['series_id']}"
+        )
+        character_path = f"/utilities/enrich-metadata/{kind}?{scope}"
+        if discovery:
+            character_path += f"&source={discovery}"
     total = len(config["targets"])
     done = (job.completed_items or 0) + (job.skipped_items or 0) + (job.failed_items or 0)
     token = None
@@ -803,7 +815,7 @@ async def job_view(
     review = _Review()
     if job.is_terminal:
         review = await _review(db, job, config, page=page, result=result)
-        if not profiles and result not in _MATCH_FILTERS:
+        if not character_path and result not in _MATCH_FILTERS:
             await _check_record_links(db, review.records)
         if not applying and (result == "all" or result in _MATCH_FILTERS):
             await _show_last_rechecks(db, job.id, config["owner"], review.records, result)
@@ -819,6 +831,8 @@ async def job_view(
         "single_issue": bool(config.get("recheck") and config["targets"][0]["id"]),
         "applying": applying,
         "character_profiles": profiles,
+        "character_appearances": discovery,
+        "character_path": character_path,
         "title": config["title"],
         "owned_only": config.get("owned_only", False),
         "selected_ids": config.get("selected_ids", []),

@@ -13,7 +13,30 @@ from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered
 from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_issue_contents import save_issue_contents
-from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+from pullbox.services.metadata_series_refresh_state import RefreshEntityState, SeriesRefreshState
+
+
+def matches_identity(
+    parent: RefreshEntityState,
+    member: RefreshEntityState,
+    source: MetadataSource,
+    profile: ProviderIssueRead,
+) -> bool:
+    """Require the same verified issue and parent, with no conflicting cross-IDs."""
+    links = {ref.namespace: ref.external_id for ref in member.identities}
+    parents = {ref.namespace: ref.external_id for ref in parent.identities}
+    namespace = source.identity_namespace
+    return not (
+        profile.source != source
+        or profile.identity_namespace != namespace
+        or profile.external_id != links.get(namespace)
+        or profile.series_external_id != parents.get(namespace)
+        or any(
+            ref.entity_kind != MetadataEntityKind.ISSUE
+            or links.get(ref.namespace, ref.external_id) != ref.external_id
+            for ref in profile.cross_identities
+        )
+    )
 
 
 async def matches_issue(
@@ -24,20 +47,7 @@ async def matches_issue(
 ) -> bool:
     """Require the same verified issue, parent and designation as the editor."""
     member = before.issues[0]
-    links = {ref.namespace: ref.external_id for ref in member.identities}
-    parents = {ref.namespace: ref.external_id for ref in before.series.identities}
-    namespace = source.identity_namespace
-    if (
-        profile.source != source
-        or profile.identity_namespace != namespace
-        or profile.external_id != links.get(namespace)
-        or profile.series_external_id != parents.get(namespace)
-        or any(
-            ref.entity_kind != MetadataEntityKind.ISSUE
-            or links.get(ref.namespace, ref.external_id) != ref.external_id
-            for ref in profile.cross_identities
-        )
-    ):
+    if not matches_identity(before.series, member, source, profile):
         return False
     try:
         if is_gcd_unnumbered(profile):

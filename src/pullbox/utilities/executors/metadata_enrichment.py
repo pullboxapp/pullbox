@@ -12,6 +12,7 @@ from pullbox.core.exceptions import NotFoundError
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Series
 from pullbox.schemas.metadata_sources import SourceStatus
+from pullbox.services.character_discovery import discover
 from pullbox.services.character_profiles import enrich_profile
 from pullbox.services.metadata_enrichment import (
     EnrichmentCatalog,
@@ -48,6 +49,53 @@ _PROFILE_NOTICES = {
     SourceStatus.NOT_FOUND: "Profile not found on Metron.",
     **_PROFILE_HOLDS,
 }
+
+
+_DISCOVERY_HOLDS = {
+    SourceStatus.DISABLED: "Provider settings changed. Preview again.",
+    SourceStatus.AUTHENTICATION_FAILED: "Provider rejected the credentials. Check Settings.",
+    SourceStatus.RATE_LIMITED: "Provider rate limit reached. Wait and preview again.",
+    SourceStatus.TIMEOUT: "The provider timed out. Preview again later.",
+    SourceStatus.UNAVAILABLE: "Provider unavailable. Preview again later.",
+}
+
+
+async def _appearance_item(
+    item_id: str, target: dict[str, Any], context: dict[str, Any]
+) -> ProcessedItem:
+    holds = context.setdefault("appearance_holds", {})
+    status = holds.get(target["source"]) if target["mode"] in ("online", "local") else None
+    count = 0
+    if status is None:
+        try:
+            async with context["factory"]() as db:
+                status, count = await discover(db, target)
+        except (NotFoundError, ValueError):
+            status = SourceStatus.NOT_QUERIED
+        except TimeoutError:
+            status = SourceStatus.TIMEOUT
+        if status in _DISCOVERY_HOLDS:
+            holds[target["source"]] = status
+    notices = {
+        **_DISCOVERY_HOLDS,
+        SourceStatus.NOT_QUERIED: "The selection, link or cache changed. Preview again.",
+        SourceStatus.EMPTY: "No verified character IDs supplied.",
+        SourceStatus.OK: f"{count} credit{'s' if count != 1 else ''} added.",
+    }
+    return ProcessedItem(
+        item_id,
+        ItemResult.COMPLETED if count else ItemResult.SKIPPED,
+        after_state={
+            "label": target["label"],
+            "notice": notices.get(status, "This issue could not be verified."),
+            "profile_result": "updated"
+            if count
+            else "unchanged"
+            if status == SourceStatus.EMPTY
+            else "attention",
+            "credits_added": count,
+        },
+    )
 
 
 async def _profile_item(
@@ -126,6 +174,8 @@ class EnrichmentExecutor(JobExecutor):
         assert job_context is not None
         target = job_config["targets"][item_data["index"]]
         item_id = item_data["id"]
+        if job_config.get("character_appearances"):
+            return await _appearance_item(item_id, target, job_context)
         if job_config.get("character_profiles"):
             return await _profile_item(item_id, target, job_config, job_context)
         applying = job_config["mode"] == "apply"

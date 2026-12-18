@@ -8,6 +8,7 @@ import json
 import weakref
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from typing import TYPE_CHECKING
 
 import structlog
@@ -31,7 +32,7 @@ from pullbox.schemas.metadata_sources import (
 from pullbox.services import metadata_cache_policy as policy
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 logger = structlog.get_logger(__name__)
 _KIND = policy.READ_KIND
@@ -132,41 +133,42 @@ async def cached_metron_issue_pages(
     session: AsyncSession, revision: int, series_id: str, identifiers: set[str]
 ) -> dict[str, str]:
     """Read previously verified detail slugs in batches, without a request per issue."""
-    source = MetadataSource.METRON_API
-    addresses = {
-        _address(source, revision, SourceCapability.ISSUE_DETAILS, identifier, 1)[0]: identifier
-        for identifier in identifiers
+    return {
+        row.external_id: row.resource_url
+        async for row in cached_issue_details(
+            session, MetadataSource.METRON_API, revision, identifiers
+        )
+        if row.resource_url and row.series_external_id == series_id
     }
-    keys = list(addresses)
-    pages: dict[str, str] = {}
+
+
+async def cached_issue_details(
+    session: AsyncSession, source: MetadataSource, revision: int, identifiers: set[str]
+) -> AsyncIterator[ProviderIssueRead]:
+    """Read current, source-bound issue evidence without network fallback or cache writes."""
     now = datetime.now(UTC)
-    for start in range(0, len(keys), 400):
+    for batch in batched(identifiers, 400):
+        requests = dict(
+            _address(source, revision, SourceCapability.ISSUE_DETAILS, identifier, 1)
+            for identifier in batch
+        )
         rows = await session.execute(
-            select(Entry.cache_key, Entry.payload).where(
+            select(Entry.cache_key, Entry.request, Entry.payload).where(
                 Entry.provider_name == source.value,
                 Entry.cache_kind == _KIND,
-                Entry.cache_key.in_(keys[start : start + 400]),
+                Entry.cache_key.in_(requests.keys()),
                 Entry.fetched_at <= now,
                 Entry.expires_at > now,
             )
         )
-        for key, payload in rows:
-            try:
-                result = MetadataFetch[ProviderIssueRead].model_validate(payload)
-            except ValueError:
+        for key, request, payload in rows:
+            if request != requests[key]:
                 continue
-            row = result.data
-            if (
-                result.status is SourceStatus.OK
-                and row
-                and row.resource_url
-                and row.external_id == addresses[key]
-                and row.source == source
-                and row.identity_namespace == source.identity_namespace
-                and row.series_external_id == series_id
-            ):
-                pages[row.external_id] = row.resource_url
-    return pages
+            row = _validated_detail(
+                source, request["external_id"], MetadataFetch[ProviderIssueRead], payload
+            )
+            if row:
+                yield row
 
 
 def source_read_cache(session: AsyncSession) -> MetadataReadCache | None:

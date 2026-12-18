@@ -1,7 +1,10 @@
 {% set profiles = character_profiles|default(false) %}
+{% set discovery = character_appearances|default(false) %}
+{% set scope_query = "?series_id=" ~ series_id if series_id else "?scope=library" if whole_library else "" %}
 <nav aria-label="Enrichment type" hx-boost="false">
   {{ workspace_tabs("enrichment-type", [
-    {"label": "Series and issue metadata", "href": url, "active": not profiles, "base_class": "chip-btn chip-btn-sm"},
-    {"label": "Character profiles", "href": url ~ "/characters" ~ ("?series_id=" ~ series_id if series_id else "?scope=library" if whole_library else ""), "active": profiles, "base_class": "chip-btn chip-btn-sm"}
+    {"label": "Series and issue metadata", "href": url, "active": not profiles and not discovery, "base_class": "chip-btn chip-btn-sm"},
+    {"label": "Character appearances", "href": url ~ "/appearances" ~ scope_query, "active": discovery, "base_class": "chip-btn chip-btn-sm"},
+    {"label": "Character profiles", "href": url ~ "/characters" ~ scope_query, "active": profiles, "base_class": "chip-btn chip-btn-sm"}
   ], classes="flex flex-wrap items-center gap-2") }}
 </nav>

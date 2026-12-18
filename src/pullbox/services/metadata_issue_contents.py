@@ -35,6 +35,8 @@ async def save_index(
     external_id: str,
     series_external_id: str,
     entries: tuple[IndexedContent, ...],
+    *,
+    missing_cast_only: bool = False,
 ) -> None:
     if not entries:
         return
@@ -50,6 +52,16 @@ async def save_index(
         for item in saved.values()
     ):
         return
+    if missing_cast_only:
+        # Preserve existing story metadata. Add only the story anchors and character
+        # credits needed to distinguish main stories from previews and back matter.
+        entries = tuple(
+            entry.model_copy(update={"appearances": people})
+            for entry in entries
+            if (people := tuple(a for a in entry.appearances if a.kind == "characters"))
+        )
+        if not entries:
+            return
     for entry in entries:
         columns = entry.model_dump(exclude={"credits", "appearances"})
         if source in {MetadataSource.GCD_LOCAL.value, MetadataSource.GCD_API_V2.value}:
@@ -70,6 +82,8 @@ async def save_index(
             session.add(current)
             saved[entry.external_id] = current
             continue
+        if missing_cast_only:
+            continue
         for key, value in columns.items():
             if value is None:
                 continue
@@ -84,8 +98,10 @@ async def save_index(
     ):
         await session.flush()
         by_id = {saved[e.external_id].id: e for e in entries}
-        await save_content_attribution(session, by_id)
+        if not missing_cast_only:
+            await save_content_attribution(session, by_id)
         await save_content_appearances(session, by_id)
-        await save_content_references(session, by_id)
+        if not missing_cast_only:
+            await save_content_references(session, by_id)
         if source in ("locg", "gcd_local"):
             await index_stories(session, issue_id, source, external_id, series_external_id, by_id)

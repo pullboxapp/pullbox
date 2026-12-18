@@ -40,10 +40,10 @@
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="section-title-plain break-words">{{ title }}</h2>
-      <span class="text-sm font-medium">{{ "Character profiles" if character_profiles else "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
+      <span class="text-sm font-medium">{{ "Character appearances" if character_appearances else "Character profiles" if character_profiles else "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
     </div>
     <div class="space-y-2" role="status">
-      {% if not character_profiles %}
+      {% if not character_path %}
         <p class="text-sm text-pb-text-sec">{{ catalog.label }} &middot; Field groups: {{ fields.label }}</p>
       {% endif %}
       {% if online_label %}
@@ -51,7 +51,8 @@
           Apply and Preview again use local and cached results only.</p>
       {% endif %}
       <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
-        {% if character_profiles %} &middot; Metron
+        {% if character_appearances %} &middot; Issue links
+        {% elif character_profiles %} &middot; Metron
         {% elif recheck %} &middot; {{ "Rechecked records only" if source_page else "This issue only" if single_issue else "This series record only" }}
         {% elif owned_only %} &middot; Owned issues only
         {% elif selected_ids %} &middot; Selected issues only
@@ -78,7 +79,8 @@
       </div>
     {% else %}
       <p class="text-sm font-medium">
-        {% if character_profiles %}Saved {{ count }} character profile{{ "" if count == 1 else "s" }}.
+        {% if character_appearances %}{{ count }} character credit{{ "" if count == 1 else "s" }} added.
+        {% elif character_profiles %}Saved {{ count }} character profile{{ "" if count == 1 else "s" }}.
         {% elif applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
         {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ preview_scope }}.
         {% else %}Preview incomplete. No library changes were made.{% endif %}
@@ -135,7 +137,7 @@
           {{ recheck_button() }}
         </div>
       {% endif %}
-      {% if records and character_profiles %}
+      {% if records and character_path %}
         <ul class="space-y-3 text-sm">
           {% for record in records %}
             <li class="flex flex-wrap justify-between gap-2">
@@ -165,8 +167,11 @@
         </p>
       {% endif %}
       <div class="flex flex-wrap justify-end gap-2">
-        {% if character_profiles %}
-          <a class="btn-ghost btn-sm" href="{{ base }}/characters?{{ 'scope=library' if whole_library else 'series_id=' ~ series_id }}">Preview again</a>
+        {% if character_path %}
+          <a class="btn-ghost btn-sm" href="{{ character_path }}">Preview again</a>
+          {% if character_appearances and count %}
+            <a class="btn-primary btn-sm" href="{{ base }}/characters?{{ 'scope=library' if whole_library else 'series_id=' ~ series_id }}">Preview character profiles</a>
+          {% endif %}
         {% elif recheck %}
           {{ recheck_button(recheck.item|default("")) }}
         {% else %}

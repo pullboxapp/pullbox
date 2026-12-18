@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Character appearances** in Enrich library metadata finds missing credits
+  for verified issue links in a series or the whole library. Start with
+  saved and cached data, check GCD Local, or preview Metron or Comic Vine
+  lookups before using your quota. Your Characters list and files stay unchanged.
+  Linking and applying metadata also index verified credits independently
+  of which provider supplies the displayed list.
+
 - **Enrich library metadata** can preview and fetch missing Metron character
   profiles for a selected series or the entire library. Shared characters
   count once, and portraits still load on demand.

@@ -15,16 +15,11 @@ from tests.e2e.test_utilities_enrichment import _seed
 pytestmark = pytest.mark.e2e
 
 
-def test_character_profile_selection_and_confirmed_run(
-    authed_page, seeded_server, browser_name, monkeypatch
-):
+def _linked_issue(seeded_server, name, *, with_character):
     from pullbox.core.encryption import encrypt_secret
     from pullbox.models import CharacterOccurrence, LibraryCharacter
     from pullbox.models.metadata_source import MetadataSourceConfig
-    from pullbox.providers.metadata.metron import MetronSource
-    from pullbox.providers.metadata.metron_normalization import character
 
-    name = f"Profiles {browser_name}"
     _, sid, iid = seeded_server.run_on_server(_seed(name))
     key = str(95000 + iid)
     source = MetadataSource.METRON_API
@@ -46,10 +41,13 @@ def test_character_profile_selection_and_confirmed_run(
             )
             parent = SeriesExternalIdentity(series_id=sid, external_id=key, **attrs)
             issue = IssueExternalIdentity(issue_id=iid, external_id=key, **attrs)
+            db.add_all([parent, issue])
+            if not with_character:
+                return
             hero = LibraryCharacter(
                 name="Example Hero", source=source.value, external_id=key, universe_id=""
             )
-            db.add_all([parent, issue, hero])
+            db.add(hero)
             await db.flush()
             db.add(
                 CharacterOccurrence(
@@ -60,6 +58,71 @@ def test_character_profile_selection_and_confirmed_run(
                 )
             )
 
+    seeded_server.run_on_server(populate())
+    return key
+
+
+def test_character_appearance_selection_and_confirmed_run(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    from pullbox.providers.metadata.metron import MetronSource
+    from pullbox.providers.metadata.metron_normalization import issue_detail
+
+    name = f"Discovery {browser_name}"
+    key = _linked_issue(seeded_server, name, with_character=False)
+    calls = []
+
+    async def load(self, identifier, *, validator=None):
+        calls.append(identifier)
+        data = issue_detail(
+            dict(
+                id=int(key),
+                series={"id": int(key)},
+                number="1",
+                characters=[{"id": 100, "name": "Jor-El"}],
+            )
+        )
+        return MetadataFetch(status=SourceStatus.OK, data=data)
+
+    monkeypatch.setattr(MetronSource, "issue", load)
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities/enrich-metadata")
+    page.get_by_role("link", name="Character appearances", exact=True).click()
+    page.get_by_label("Series title", exact=True).fill(name)
+    page.get_by_role("button", name="Search", exact=True).click()
+    page.get_by_role("link", name="Preview appearances", exact=True).click()
+    expect(page.get_by_text("Estimated online lookups: 0")).to_be_visible()
+    page.get_by_role("link", name="Metron", exact=True).click()
+    expect(page.get_by_text("Estimated online lookups: 1")).to_be_visible()
+    selection_url = page.url
+    assert_no_axe_violations(page, name="appearance-preview", include=["#profile-enrichment"])
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert not calls
+    page.get_by_role("button", name="Discover appearances (1 online)").click()
+    expect(page.locator("#enrichment-job")).to_contain_text("1 character credit added")
+    assert_no_axe_violations(page, name="appearance-results", include=["#enrichment-job"])
+    run_url = page.url
+    page.get_by_role("link", name="Preview character profiles", exact=True).click()
+    expect(page.get_by_text("Jor-El", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Character appearances", exact=True).click()
+    expect(page.get_by_role("heading", name=f"Example & Friends {name}")).to_be_visible()
+    expect(page.get_by_text("Estimated online lookups: 0")).to_be_visible()
+    page.goto(run_url)
+    page.get_by_role("link", name="Preview again", exact=True).click()
+    expect(page).to_have_url(selection_url)
+    expect(page.get_by_text("No missing credits available", exact=False)).to_be_visible()
+    assert calls == [key]
+
+
+def test_character_profile_selection_and_confirmed_run(
+    authed_page, seeded_server, browser_name, monkeypatch
+):
+    from pullbox.providers.metadata.metron import MetronSource
+    from pullbox.providers.metadata.metron_normalization import character
+
+    name = f"Profiles {browser_name}"
+    key = _linked_issue(seeded_server, name, with_character=True)
     calls = []
 
     async def load(self, identifier):
@@ -69,7 +132,6 @@ def test_character_profile_selection_and_confirmed_run(
         )
 
     monkeypatch.setattr(MetronSource, "character", load)
-    seeded_server.run_on_server(populate())
     page = authed_page
     page.goto(f"{seeded_server}/utilities/enrich-metadata")
     page.get_by_role("link", name="Character profiles", exact=True).click()

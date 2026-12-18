@@ -238,10 +238,12 @@ async def apply_issue_batch(
             ],
             require_current_ownership=True,
         )
+        from pullbox.services.character_registry import index_issue_cast
         from pullbox.services.issue_reference_pages import remember_metron_pages
 
         await remember_metron_pages(session, ((issue.id, row) for issue, _, row, _ in pending))
         for issue, old, metadata, snapshot in pending:
+            await index_issue_cast(session, issue.id, metadata)
             if old is None:
                 created.append(issue.id)
                 for crosswalk in snapshot.observed_identities:

@@ -21,6 +21,7 @@ from pullbox.schemas.metadata_sources import (
     ProviderIssueRead,
     SourceStatus,
 )
+from pullbox.services.character_registry import cast
 from pullbox.services.metadata_baselines import (
     MetadataBaselineWrite,
     load_metadata_baseline,
@@ -91,6 +92,34 @@ async def setup(factory, monkeypatch, priority=2):
     return sid, iid, metron
 
 
+async def test_gcd_discovery_requests_structured_stories_only_after_confirmation(
+    identity_probe_db, monkeypatch, tmp_path
+):
+    import sqlite3
+    from contextlib import closing
+
+    from pullbox.providers.metadata.gcd_local_contents import read_contents
+    from pullbox.services import character_discovery
+    from tests.integration.metadata_identity.test_character_providers import linked_catalog
+
+    _, factory, _ = identity_probe_db
+    sid, iid, _ = await setup(factory, monkeypatch)
+    with closing(sqlite3.connect(linked_catalog(tmp_path / "catalog.db"))) as connection:
+        connection.row_factory = sqlite3.Row
+        entries = read_contents(connection, 9000)
+    GcdLocalSource.issue.return_value.data.indexed_contents = entries
+    async with factory() as db:
+        plan = await character_discovery.preview(db, sid, 1, source="gcd_local")
+        assert plan.missing == 1 and plan.online == 0
+        GcdLocalSource.issue.assert_not_awaited()
+        status, count = await character_discovery.discover(db, plan.targets[0])
+        assert status == SourceStatus.OK and count > 0
+        assert GcdLocalSource.issue.await_args.kwargs["include_contents"]
+        assert {person.source for person in await cast(db, iid)} == {"gcd_local"}
+        assert not await db.scalar(select(IssueAppearance))
+        assert not (await character_discovery.preview(db, sid, 1, source="gcd_local")).missing
+
+
 async def preview(db, sid):
     return await preview_series_enrichment(
         db,
@@ -118,11 +147,14 @@ async def test_priority_is_per_list_and_apply_is_idempotent(
             "universes": ("Earth (designation: 001); Earth (designation: 2)", "Metron (cached)"),
         }
         assert not await read_appearances(db, [iid])
+        assert not await cast(db, iid)
         await save_reviewed_enrichment(db, page)
         await db.commit()
     async with factory() as db:
         issue = await db.get(Issue, iid)
         assert issue.title == "Already set" and issue.page_count is None
+        # A higher priority list in the editor must not hide verified Metron credits.
+        assert {c.external_id for c in await cast(db, iid)} == {"44", "55"}
         rows = await read_appearances(db, [iid])
         assert rows[iid, "characters"] == (
             [(0, "Wonder Woman", "metron_api", "44"), (1, "Steve Trevor", "metron_api", "55")]

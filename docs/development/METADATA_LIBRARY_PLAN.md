@@ -763,7 +763,25 @@ copying them to a comic. Comic Vine Local
 has no cast lists, and GCD API story text is not a typed roster. Do not guess
 roles from free text or request individual character pages.
 
-**Character profiles** is separate from Appearances. Preview one series or
+**Character appearances** builds the searchable index independently of the
+editable Characters list. Keep verified issue credits from linked sources
+even when a different source supplies that list. Never match by name alone.
+Discovery checks one series or the entire library for verified issue and
+series links without indexed credits. Saved and cached uses saved story
+credits and current Metron, Comic Vine and LOCG issue details. It never
+requests live data. Select GCD Local for structured story credits or choose
+Metron or Comic Vine to preview additional online issue lookups. Preview is
+offline for every choice. Confirming includes all preview pages.
+
+Recheck the selection before queueing, and verify each issue, parent,
+designation and source again before indexing. Never fall back from an
+approved cache hit to a network request. Stop further requests to a provider
+on authentication failure, rate limit or outage. Preserve separate universe
+identities and keep preview and supplemental credits out of the main cast.
+No profile or artwork downloads, changes to the editable issue list, or
+file writes are part of discovery.
+
+**Character profiles** is separate from discovery. Preview one series or
 the entire library using verified Metron issue and series links. Count each
 Metron character ID once, show how many profiles are cached, and list the
 missing profiles with an estimated lookup count. Preview makes no provider

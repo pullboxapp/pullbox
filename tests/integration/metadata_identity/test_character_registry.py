@@ -120,6 +120,48 @@ async def cast(identity_probe_db, tmp_path, monkeypatch):
     return factory, sid, iid, tmp_path, issue
 
 
+@pytest.mark.parametrize("evidence", ["saved", "cache", "changed"])
+async def test_appearance_discovery_preserves_story_scope(cast, monkeypatch, evidence):
+    from pullbox.models import CharacterOccurrence, IssueContent
+    from pullbox.providers.metadata.locg import IssueDetails
+    from pullbox.services import character_discovery as discovery
+
+    factory, sid, iid, _, _ = cast
+    monkeypatch.setattr(discovery, "locg_cache_enabled", lambda: True)
+    async with factory.begin() as db:
+        await db.execute(
+            delete(CharacterOccurrence).where(CharacterOccurrence.appearance_id.is_not(None))
+        )
+        if evidence != "saved":
+            await db.execute(delete(IssueContent).where(IssueContent.source == "locg"))
+    details = IssueDetails(contents=(story(1, "745"), story(2, "1", "preview")))
+    hits = AsyncMock(return_value={"123": (None, details)})
+    monkeypatch.setattr(discovery.locg_cache, "peek_details", hits)
+    async with factory() as db:
+        plan = await discovery.preview(db, sid, 1)
+        assert plan.missing == 1 and not plan.online
+        target = plan.targets[0]
+        assert target["mode"] == ("saved" if evidence == "saved" else "cache")
+        if evidence == "changed":
+            hits.return_value = {
+                "123": (None, IssueDetails(contents=(story(1, "9"), story(2, "1", "preview"))))
+            }
+        _, count = await discovery.discover(db, target)
+        assert count == {"saved": 3, "cache": 2, "changed": 0}[evidence]
+        main = [p for p in await registry.cast(db, iid) if p.source == "locg"]
+        assert {p.universe_id for p in main} == (set() if not count else {"745"})
+        assert (
+            len(
+                [
+                    p
+                    for p in await registry.cast(db, iid, include_supplemental=True)
+                    if p.source == "locg"
+                ]
+            )
+            == count
+        )
+
+
 async def test_registry_retains_occurrences_and_scopes(cast):
     factory, _, iid, _, profile = cast
     async with factory.begin() as db:
