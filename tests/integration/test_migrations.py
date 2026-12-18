@@ -1249,6 +1249,48 @@ def test_issue_contents_additive_and_downgrade_guard(alembic_cfg):
         engine.dispose()
 
 
+def test_backfill_story_kinds_preserves_supplements_and_prior_decisions(alembic_cfg):
+    cfg, url = alembic_cfg
+    previous = "d39201cf2345"
+    command.upgrade(cfg, previous)
+    engine = create_engine(url)
+    cases = [
+        ("gcd_local", "comic story", None, "story"),
+        ("gcd_local", "Text Story", None, "story"),
+        ("gcd_local", "cover", None, "supplement"),
+        ("gcd_local", "preview (from the publisher)", None, "supplement"),
+        ("gcd_local", "comic story", "preview", "preview"),
+        ("locg", "Story (Recolor / Remaster)", "supplement", "story"),
+        ("locg", "Story Excerpt", "preview", "preview"),
+        ("locg", "Unknown", "supplement", "supplement"),
+        ("locg", "Story (Recolor / Remaster)", "preview", "preview"),
+    ]
+    try:
+        with engine.begin() as db:
+            _, issue = _seed_reader_state_owner(db, slug="classify")
+            db.execute(
+                text(
+                    "INSERT INTO issue_contents(issue_id,source,external_id,"
+                    "issue_external_id,series_external_id,sequence_number,content_type,content_kind,"
+                    "title_inferred,page_count_uncertain) VALUES(:id,:source,:key,'9000','2999',"
+                    ":seq,:label,:kind,0,0)"
+                ),
+                [
+                    dict(id=issue, source=source, key=str(seq), seq=seq, label=label, kind=kind)
+                    for seq, (source, label, kind, _) in enumerate(cases, 1)
+                ],
+            )
+        for _ in range(2):
+            command.upgrade(cfg, "head")
+            with engine.connect() as db:
+                assert db.scalars(
+                    text("SELECT content_kind FROM issue_contents ORDER BY sequence_number")
+                ).all() == [expected for *_, expected in cases]
+            command.downgrade(cfg, previous)
+    finally:
+        engine.dispose()
+
+
 def test_issue_catalog_upgrade_keeps_existing_stories_and_guards_new_data(alembic_cfg):
     cfg, url = alembic_cfg
     previous = "c28190be1234"
@@ -1265,7 +1307,7 @@ def test_issue_catalog_upgrade_keeps_existing_stories_and_guards_new_data(alembi
                 ),
                 {"id": issue},
             )
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "d39201cf2345")
         with engine.begin() as db:
             assert db.execute(
                 text("SELECT content_type,content_kind FROM issue_contents")
@@ -3823,7 +3865,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["d39201cf2345"]
+        assert script.get_heads() == ["e4a312df3456"]
+        assert script.get_revision("e4a312df3456").down_revision == "d39201cf2345"
         assert script.get_revision("d39201cf2345").down_revision == "c28190be1234"
         assert script.get_revision("c28190be1234").down_revision == "b17089ad0123"
         assert script.get_revision("b17089ad0123").down_revision == "a06f789c9012"

@@ -15,7 +15,7 @@ async def save_issue_contents(
     session: AsyncSession, issue_id: int, profile: ProviderIssueRead
 ) -> None:
     entries = profile.indexed_contents
-    if not entries or profile.source is not MetadataSource.GCD_LOCAL:
+    if not entries or profile.source not in {MetadataSource.GCD_LOCAL, MetadataSource.GCD_API_V2}:
         return
     await save_index(
         session,
@@ -51,7 +51,7 @@ async def save_index(
         return
     for entry in entries:
         columns = entry.model_dump(exclude={"credits", "appearances"})
-        if source == MetadataSource.GCD_LOCAL.value:
+        if source in {MetadataSource.GCD_LOCAL.value, MetadataSource.GCD_API_V2.value}:
             columns["content_kind"] = (
                 "story"
                 if entry.content_type.casefold() in {"comic story", "story", "text story", "prose"}

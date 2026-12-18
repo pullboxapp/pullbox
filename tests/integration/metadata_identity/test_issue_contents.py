@@ -80,6 +80,132 @@ async def records(factory):
         ).all()
 
 
+def api_profile(stories):
+    from pullbox.providers.metadata.gcd_api_normalization import issue_detail
+
+    return issue_detail({"id": 9000, "series": {"id": 2999}, "number": "1", "stories": stories})
+
+
+def api_story():
+    return {
+        "id": 101,
+        "type": {"id": 19, "name": "comic story"},
+        "sequence_number": 1,
+        "title": "An interlude",
+        "page_count": "2.125",
+        "genre": "Fantasy; Adventure",
+        "feature": "Hero",
+        "script": ["Pat", "Jo (as J.)"],
+        "pencils": ["Kim"],
+        "characters": "Hero [Alex]; Visitor",
+        "synopsis": "Inside the story",
+        "notes": "A story note",
+        "job_number": "001",
+        "first_line": "Hello",
+        "keywords": ["Magic"],
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"id": 101},
+        {"sequence_number": 1},
+        {"type": None},
+        {"page_count": "0.1234"},
+        {"id": False},
+        {"sequence_number": False},
+        {"issue": {"id": 8099}},
+        {"title": "hidden\x00tail"},
+        {"script": ["Pat", {"name": "Other"}]},
+    ],
+)
+def test_incomplete_api_story_index_is_not_partially_applied(bad):
+    second = {**api_story(), "id": 102, "sequence_number": 2, **bad}
+    detail = api_profile([api_story(), second])
+    assert detail.external_id == "9000" and detail.indexed_contents is None
+    assert api_profile([api_story()]).indexed_contents
+
+
+async def test_gcd_api_stories_survive_cache_and_coexist_with_the_local_index(
+    identity_probe_db, tmp_path
+):
+    from pydantic import SecretStr
+
+    from pullbox.models import ContentAppearance, ContentCredit, ContentLabel
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+    from pullbox.services.metadata_sources import SourceRuntime
+    from tests.integration.metadata_identity.test_issue_refresh import IssueAdapter, reader
+
+    _, factory, _ = identity_probe_db
+    issue_id, _ = await seed_gcd_link(factory)
+    await refresh(factory, issue_id, catalog(tmp_path / "gcd.db"))
+    cover = {"id": 102, "sequence_number": 0, "type": {"id": 6, "name": "cover"}}
+    source = Source.GCD_API_V2
+    adapter = IssueAdapter(api_profile([api_story(), cover]))
+    client = reader(adapter, gcd_api_enabled=True)
+    client.runtime[source] = SourceRuntime(client.runtime[source].policy, SecretStr("test-token"))
+    client.read_cache = MetadataReadCache(factory)
+
+    async def refresh_api(cached):
+        async with factory() as db:
+            await refresh_issue_from_sources(
+                db, issue_id, registry=client, gcd_api_enabled=True, cache_first=cached
+            )
+            await db.commit()
+
+    await refresh_api(False)
+    checked, hit = await client.read_cache.peek_issue(source, 1, "9000")
+    assert checked and hit.indexed_contents == adapter.data.indexed_contents
+    assert "Inside the story" not in hit.model_dump_json()
+    await refresh_api(True)
+    assert adapter.calls == [("issue", "9000")]
+    adapter.data = api_profile([{**api_story(), "title": "Incomplete"}])
+    await refresh_api(False)
+    rows = await records(factory)
+    assert len([r for r in rows if r.source == "gcd_local"]) == 3
+    api = [r for r in rows if r.source == source.value]
+    assert [(c.external_id, c.content_kind) for c in api] == [
+        ("102", "supplement"),
+        ("101", "story"),
+    ]
+    story = api[1]
+    assert (story.title, story.page_count_thousandths, story.cast_text, story.synopsis) == (
+        "An interlude",
+        2125,
+        "Hero [Alex]; Visitor",
+        "Inside the story",
+    )
+    async with factory() as db:
+        credits = (
+            await db.scalars(
+                select(ContentCredit)
+                .where(ContentCredit.content_id == story.id)
+                .order_by(ContentCredit.position)
+            )
+        ).all()
+        assert [(c.role, c.literal_text, c.creator_external_id) for c in credits] == [
+            ("script", "Pat", None),
+            ("script", "Jo (as J.)", None),
+            ("pencils", "Kim", None),
+        ]
+        assert not await db.scalar(
+            select(ContentAppearance).where(ContentAppearance.content_id == story.id)
+        )
+        assert (
+            len(
+                (
+                    await db.scalars(
+                        select(ContentLabel).where(
+                            ContentLabel.content_id == story.id, ContentLabel.kind == "genres"
+                        )
+                    )
+                ).all()
+            )
+            == 2
+        )
+
+
 async def test_issue_contents_only_on_verified_single_issue_refresh(identity_probe_db, tmp_path):
     _, factory, _ = identity_probe_db
     issue_id, _ = await seed_gcd_link(factory)

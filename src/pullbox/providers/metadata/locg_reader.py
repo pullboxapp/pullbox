@@ -547,14 +547,9 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         credits = _credits(grids)
         characters, universes = _appearances(scope)
     entries = entries or ()
-    titles = {
-        e.title.casefold(): e.title
-        for e in entries
-        if e.content_kind == "story" and e.title and not e.title_inferred and e.title.isprintable()
-    }
     detail = IssueDetails(
         contents=entries,
-        story_titles=tuple(titles.values()) if 0 < len(titles) <= 128 else None,
+        story_titles=locg_contents.issue_titles(entries),
         alternate_covers=covers,
         credits=credits,
         characters=characters,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
@@ -14,12 +15,18 @@ from pullbox.core.issue_publication_date import gcd_publication_date
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import api_cast
+from pullbox.providers.metadata.gcd_content_attribution import story_genres
+from pullbox.providers.metadata.gcd_local_credits import ROLE_WORDS
 from pullbox.providers.metadata.gcd_publication_details import (
     api_keywords,
     api_publication_details,
     series_choices,
 )
 from pullbox.schemas.metadata_sources import (
+    MAX_CONTENT_VALUES,
+    MAX_INDEXED_CONTENTS,
+    ContentAttribution,
+    IndexedContent,
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
@@ -155,11 +162,73 @@ def issue(value: object) -> ProviderIssueRead:
     )
 
 
+def _story_text(value: object, limit: int = 255) -> str | None:
+    text = _text(value, limit=limit)
+    if text and "\x00" in text:
+        raise ValueError("Invalid GCD story text")
+    return text
+
+
+def _story(row: dict[str, object], parent: str) -> IndexedContent:
+    if "issue" in row and external_id(object_row(row["issue"]).get("id")) != parent:
+        raise ValueError("Different story parent")
+    kind = object_row(row.get("type"))
+    external_id(kind.get("id"))
+    pages = row.get("page_count")
+    if pages is not None and not re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,3})?", str(pages)):
+        raise ValueError("Invalid story length")
+    credits: list[ContentAttribution] = []
+    for role in ROLE_WORDS:
+        names = row.get(role, [])
+        if not isinstance(names, list) or len(names) + len(credits) > MAX_CONTENT_VALUES:
+            raise ValueError("Invalid story billing")
+        for name in names:
+            if literal := _story_text(name, 4096):
+                credits.append(ContentAttribution(role=role, literal_text=literal))
+    # Nested GCD responses provide literal credits and cast, not authority IDs.
+    return IndexedContent.model_validate(
+        {
+            "external_id": external_id(row.get("id")),
+            "sequence_number": row.get("sequence_number"),
+            "content_type": _story_text(kind.get("name")),
+            "title": _story_text(row.get("title")),
+            "title_inferred": row.get("title_inferred", False),
+            "feature": _story_text(row.get("feature")),
+            "first_line": _story_text(row.get("first_line")),
+            "job_number": _story_text(row.get("job_number"), 25),
+            "synopsis": _story_text(row.get("synopsis"), 20000),
+            "notes": _story_text(row.get("notes"), 20000),
+            "page_count_thousandths": int(Decimal(str(pages)) * 1000)
+            if pages is not None
+            else None,
+            "page_count_uncertain": row.get("page_count_uncertain", False),
+            "cast_text": _story_text(row.get("characters"), 4096),
+            "credits": tuple(credits),
+            "genres": story_genres(row.get("genre")),
+        }
+    )
+
+
+def _issue_contents(rows: object, parent: str) -> tuple[IndexedContent, ...] | None:
+    if not isinstance(rows, list) or not 0 < len(rows) <= MAX_INDEXED_CONTENTS:
+        return None
+    try:
+        stories = [_story(object_row(item), parent) for item in rows]
+    except ValueError:
+        return None
+    if len({s.external_id for s in stories}) != len(stories) or len(
+        {s.sequence_number for s in stories}
+    ) != len(stories):
+        return None
+    return tuple(sorted(stories, key=lambda s: s.sequence_number))
+
+
 def issue_detail(value: object) -> ProviderIssueRead:
     result = issue(value)
     row = object_row(value)
     result.edition_choices = gcd_choices(row)
     result.featured_names = api_cast(row.get("stories"))
+    result.indexed_contents = _issue_contents(row.get("stories"), result.external_id)
     api_publication_details(result, row)
     result.publication_date_choice = gcd_publication_date(
         row.get("publication_date"), row.get("key_date")

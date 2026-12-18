@@ -62,6 +62,54 @@ def reader(*adapters, gcd_api_enabled=False):
     )
 
 
+async def test_cached_refresh_persists_verified_variants_once_without_ownership(identity_probe_db):
+    from pydantic import SecretStr
+
+    from pullbox.models import IssueCoverListing, IssueEdition
+    from pullbox.providers.metadata.metron_normalization import issue_detail
+    from pullbox.services.metadata_read_cache import MetadataReadCache
+    from pullbox.services.metadata_sources import SourceRuntime
+
+    _, factory, _ = identity_probe_db
+    _, issue_id, _ = await seed(factory)
+    profile = issue_detail(
+        {
+            "id": 100,
+            "series": {"id": 42},
+            "number": "1",
+            "variants": [
+                {
+                    "name": "Cover B",
+                    "sku": "B",
+                    "price": "4.99",
+                    "image": "https://static.metron.cloud/media/variant/b.jpg",
+                }
+            ],
+        }
+    )
+    adapter = IssueAdapter(profile)
+    registry = reader(adapter)
+    registry.runtime[profile.source] = SourceRuntime(
+        registry.runtime[profile.source].policy, SecretStr("test-source-cache-token")
+    )
+    registry.read_cache = MetadataReadCache(factory)
+    for cache_first in (False, True):
+        async with factory() as session:
+            await refresh_issue_from_sources(
+                session, issue_id, gcd_api_enabled=False, registry=registry, cache_first=cache_first
+            )
+            await session.commit()
+        async with factory() as session:
+            listing = (await session.scalars(select(IssueCoverListing))).one()
+            assert (listing.name, listing.sku, listing.image_url) == (
+                "Cover B",
+                "B",
+                "https://static.metron.cloud/media/variant/b.jpg",
+            )
+            assert not await session.scalar(select(func.count()).select_from(IssueEdition))
+    assert adapter.calls == [("issue", "100")]
+
+
 async def test_issue_refresh_updates_managed_fields_credits_and_keeps_artifacts(
     identity_probe_db, tmp_path
 ):

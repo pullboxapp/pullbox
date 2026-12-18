@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 from pullbox.core.metadata_identity import MetadataSource as Source
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.schemas.metadata_sources import (
+    CatalogCover,
     EditionChoices,
     MetadataFetch,
     ProviderIssueRead,
@@ -84,7 +85,68 @@ async def test_restart_reuses_snapshot_then_revalidates_outside_transactions(ide
         assert row.provider_name == "metron_api"
 
 
-@pytest.mark.parametrize("previous", [{}, {"edition_choices": 1}])
+@pytest.mark.parametrize("source", [Source.METRON_API, Source.COMICVINE_API])
+async def test_cover_listings_survive_shared_cache_but_stay_private(identity_probe_db, source):
+    _, factory, _ = identity_probe_db
+    cover = (
+        CatalogCover(
+            category="other",
+            name="Alternate",
+            image_url="https://static.metron.cloud/media/b.jpg",
+            price="5.99",
+            barcode="123456789012",
+            sku="M-B",
+        )
+        if source == Source.METRON_API
+        else CatalogCover(
+            category="artwork", name="Artwork", image_url="https://comicvine.gamespot.com/b.jpg"
+        )
+    )
+    profile = ProviderIssueRead(
+        source=source,
+        identity_namespace=source.identity_namespace,
+        external_id="42",
+        series_external_id="1",
+        issue_number_text="2",
+        alternate_covers=(cover,),
+    )
+    model = MetadataFetch[ProviderIssueRead]
+    calls = []
+
+    async def load(validator):
+        calls.append(validator)
+        if validator:
+            return model(status=SourceStatus.NOT_MODIFIED, validator=validator)
+        return model(status=SourceStatus.OK, validator=MODIFIED, data=profile)
+
+    for revalidate in (False, False, True):
+        cache = MetadataReadCache(factory)
+        result = await cache.get(
+            source,
+            1,
+            SourceCapability.ISSUE_DETAILS,
+            "42",
+            1,
+            model,
+            load,
+            lambda row: None,
+            conditional=True,
+            revalidate=revalidate,
+        )
+        assert result.data.alternate_covers == (cover,)
+        assert "alternate_covers" not in result.model_dump_json()
+        assert (await cache.peek_issue(source, 1, "42"))[1].alternate_covers == (cover,)
+    assert calls == [None, MODIFIED]
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
+        {},
+        {"edition_choices": 1},
+        {"featured_names": 1, "edition_choices": 1, "alternative_number": 1},
+    ],
+)
 async def test_metron_issue_refresh_upgrades_older_snapshots_once(identity_probe_db, previous):
     _, factory, _ = identity_probe_db
     cache = MetadataReadCache(factory)

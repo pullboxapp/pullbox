@@ -36,6 +36,45 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 _KIND = policy.READ_KIND
 _MAX_BYTES = 256 * 1024
+_COVER_SOURCES = {MetadataSource.COMICVINE_API, MetadataSource.METRON_API}
+
+
+def _cache_payload[T](result: MetadataFetch[T]) -> bytes:
+    # Catalog facts are private to issue reads, not API responses or editor snapshots.
+    issue = result.data
+    if not isinstance(issue, ProviderIssueRead):
+        return result.model_dump_json().encode()
+    if issue.source in _COVER_SOURCES:
+        # Empty distinguishes a complete read from old data.
+        payload = result.model_dump(mode="json")
+        payload["data"]["alternate_covers"] = [
+            cover.model_dump(mode="json", exclude_none=True) for cover in issue.alternate_covers
+        ]
+    elif issue.source is MetadataSource.GCD_API_V2 and issue.indexed_contents:
+        payload = result.model_dump(mode="json")
+        payload["data"]["indexed_contents"] = [
+            {
+                **entry.model_dump(mode="json"),
+                "credits": [c.model_dump(mode="json", exclude_none=True) for c in entry.credits],
+                "genres": list(entry.genres),
+            }
+            for entry in issue.indexed_contents
+        ]
+    else:
+        return result.model_dump_json().encode()
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _from_cache[T](model: type[MetadataFetch[T]], payload: object) -> MetadataFetch[T]:
+    # Preserve strict tuple types in indexed contents when SQLite/PostgreSQL
+    # materializes the JSON arrays as Python lists.
+    if (
+        isinstance(payload, dict)
+        and isinstance(payload.get("data"), dict)
+        and "indexed_contents" in payload["data"]
+    ):
+        return model.model_validate_json(json.dumps(payload))
+    return model.model_validate(payload)
 
 
 def search_key(query: str, *filters: object) -> str:
@@ -143,7 +182,7 @@ def _validated_detail[T: (ProviderSeriesRead, ProviderStoryArcRead, ProviderIssu
     source: MetadataSource, identifier: str, model: type[MetadataFetch[T]], payload: object
 ) -> T | None:
     try:
-        result = model.model_validate(payload)
+        result = _from_cache(model, payload)
     except ValueError:
         return None
     row = result.data
@@ -342,7 +381,7 @@ class MetadataReadCache:
         cached = None
         if stored is not None:
             try:
-                cached = model.model_validate(stored[1])
+                cached = _from_cache(model, stored[1])
                 if cached.status is SourceStatus.OK and cached.data is not None:
                     validate(cached.data)
                 elif cached.status is not SourceStatus.NOT_FOUND or cached.data is not None:
@@ -363,7 +402,15 @@ class MetadataReadCache:
             )
             if stored[0] <= self.now() < stored[0] + ttl:
                 metrics.hits[source.value] += 1
-                return cached.model_dump_json().encode()
+                return _cache_payload(cached)
+        # A 304 cannot supply the missing cover list on a pre-upgrade snapshot.
+        if (
+            cached is not None
+            and source in _COVER_SOURCES
+            and isinstance(cached.data, ProviderIssueRead)
+            and "alternate_covers" not in cached.data.model_fields_set
+        ):
+            conditional = False
         validator = (
             cached.validator
             if cached is not None and cached.data is not None and conditional
@@ -382,7 +429,7 @@ class MetadataReadCache:
         task = asyncio.current_task()
         if task is not None and task.cancelling():
             raise asyncio.CancelledError
-        payload = result.model_dump_json().encode()
+        payload = _cache_payload(result)
         if result.status in {SourceStatus.OK, SourceStatus.NOT_FOUND}:
             await self._store(source, key, request, payload, started_at)
         return payload

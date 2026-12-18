@@ -18,7 +18,9 @@ from pullbox.schemas.metadata_sources import (
 _ORIGIN = "https://leagueofcomicgeeks.com"
 _HOST = r"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?"
 _MEDIA = "https://s3.amazonaws.com/comicgeeks/"
+_REMASTER = "story (recolor / remaster)"
 _STORY = {
+    _REMASTER,
     "story",
     "comic story",
     "backup",
@@ -253,6 +255,44 @@ def contents(tree: Any) -> tuple[LocgContent, ...] | None:
             )
         )
     return tuple(entries)
+
+
+def issue_titles(entries: tuple[LocgContent, ...]) -> tuple[str, ...] | None:
+    titles = {
+        e.title.casefold(): e.title
+        for e in entries
+        if e.content_kind == "story" and e.title and not e.title_inferred and e.title.isprintable()
+    }
+    return tuple(titles.values()) if 0 < len(titles) <= 128 else None
+
+
+def restore_remasters(value: object) -> object:
+    """Reclassify old detail caches and editor observations without a provider read."""
+    if not isinstance(value, dict) or not isinstance(raw := value.get("contents"), list):
+        return value
+    if len(raw) > MAX_INDEXED_CONTENTS or not any(
+        isinstance(row, dict)
+        and row.get("content_kind") == "supplement"
+        and isinstance(label := row.get("content_type"), str)
+        and label.casefold() == _REMASTER
+        for row in raw
+    ):
+        return value
+    entries = tuple(
+        e.model_copy(update={"content_kind": "story"})
+        if e.content_kind == "supplement" and e.content_type.casefold() == _REMASTER
+        else e
+        for e in map(LocgContent.model_validate, raw)
+    )
+    characters, universes = issue_cast(entries)
+    # A saved index has no cover/production roster. Never assemble partial credits from it.
+    return {
+        **value,
+        "contents": entries,
+        "characters": characters,
+        "universes": universes,
+        "story_titles": issue_titles(entries),
+    }
 
 
 def issue_cast(

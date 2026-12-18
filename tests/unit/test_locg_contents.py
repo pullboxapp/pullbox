@@ -76,6 +76,47 @@ def test_only_supplemental_material_cannot_define_issue_cast_or_titles():
     assert data.contents[0].appearances
 
 
+def test_remastered_story_is_searchable_without_including_previews_or_other_supplements():
+    data = detail(
+        '<section id="stories">'
+        + story(11, "Story (Recolor / Remaster)", "Hero")
+        + story(12, "Story Excerpt", "Visitor")
+        + story(13, "Cover Gallery", "Cover only")
+        + story(14, "Unknown", "Unconfirmed")
+        + "</section>"
+    )
+    assert [e.content_kind for e in data.contents] == [
+        "story",
+        "preview",
+        "supplement",
+        "supplement",
+    ]
+    assert data.characters == ("Hero",)
+    assert data.story_titles == ("Part 11",)
+    assert [credit.name for credit in data.credits] == ["Writer 11"]
+
+
+def test_saved_remaster_details_restore_story_choices_before_reuse():
+    data = detail(
+        '<div id="stories">'
+        + story(11, "Story (Recolor / Remaster)", "Hero")
+        + story(12, "Story Excerpt", "Visitor")
+        + "</div>"
+    )
+    old = data.model_dump(
+        mode="json",
+        exclude_none=True,
+        exclude={"credits", "characters", "story_titles", "universes"},
+    )
+    old["contents"][0]["content_kind"] = "supplement"
+    cached = IssueDetails.model_validate(old)
+    assert cached.contents[0].content_kind == "story"
+    assert cached.characters == ("Hero",)
+    assert cached.story_titles == ("Part 11",)
+    assert cached.universes and cached.universes[0].name == "Earth 745"
+    assert IssueDetails.model_validate_json(cached.model_dump_json()) == cached
+
+
 @pytest.mark.parametrize("overflow", [False, True])
 def test_incomplete_or_oversized_index_cannot_fall_back_to_combined_roster(overflow):
     from pullbox.schemas.metadata_sources import MAX_INDEXED_CONTENTS

@@ -153,8 +153,7 @@ def _story_keywords(found: list[sqlite3.Row]) -> tuple[ContentKeyword, ...]:
     return keys
 
 
-def _genres(row: sqlite3.Row) -> tuple[str, ...]:
-    value = dict(row).get("genre")
+def story_genres(value: object) -> tuple[str, ...]:
     if not isinstance(value, str) or not value.isprintable():
         return ()
     names = tuple(name.strip() for name in value.split(";"))
@@ -182,7 +181,7 @@ def with_attribution(
     return tuple(
         entry.model_copy(
             update={
-                "genres": _genres(row),
+                "genres": story_genres(dict(row).get("genre")),
                 "credits": _story_credits(row, credits.get(row["id"], []) if credits else []),
                 "keywords": _story_keywords(keywords.get(row["id"], [])) if keywords else (),
             }
