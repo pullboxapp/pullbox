@@ -1,0 +1,26 @@
+<div class="space-y-1 break-words" role="status">
+  <h3 class="text-base font-semibold">{{ character.name }}{% if character.alternate_name %} <span class="font-normal text-pb-text-sec">({{ character.alternate_name }})</span>{% endif %}</h3>
+  <p class="text-pb-text-sec">{{ result.total }} library issue{{ "" if result.total == 1 else "s" }}</p>
+</div>
+{% if result.items %}
+  <ul aria-label="Library issues" class="divide-y divide-pb-border">
+    {% for row in result.items %}
+      <li class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-3">
+        <div class="min-w-0 break-words">
+          <a href="/issues/{{ row.id }}" class="font-medium underline hover:text-pb-text-link">{{ row.series_title }}{% if row.series_year %} ({{ row.series_year }}){% endif %} #{{ row.issue_number_text }}</a>
+          {% if row.title %}<p class="text-pb-text-sec">{{ row.title }}</p>{% endif %}
+        </div>
+        <span class="text-pb-text-sec">{{ row.appearance_count }} appearance{{ "" if row.appearance_count == 1 else "s" }}</span>
+      </li>
+    {% endfor %}
+  </ul>
+{% elif not result.total %}
+  <p class="text-pb-text-sec">No main-story or issue-wide credits in your library.</p>
+{% endif %}
+{% if page > 1 or result.has_more %}
+  <nav aria-label="Character issue pages" class="flex items-center justify-between gap-3">
+    {% if page > 1 %}<button type="button" class="btn-ghost btn-sm" hx-get="/htmx/characters/{{ character_id }}/issues?page={{ page - 1 }}">Previous</button>{% endif %}
+    <span>Page {{ page }}</span>
+    {% if result.has_more %}<button type="button" class="btn-ghost btn-sm" hx-get="/htmx/characters/{{ character_id }}/issues?page={{ page + 1 }}">Next</button>{% endif %}
+  </nav>
+{% endif %}

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "components/character_issues.html" import character_dialog %}
 {% block title %}#{{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }} {{ issue.title or issue.series.title }} — {{ instance_name() }}{% endblock %}
 {% block page_title %}Issue Detail{% endblock %}
 {% block content_container_classes %}px-4 sm:px-6 pt-5 sm:pt-7{% endblock %}
@@ -80,6 +81,7 @@
   {% include "partials/issue_import_progress_modal.html" %}
   {% include "partials/issue_search_modal.html" %}
   {% include "components/cover_modal.html" %}
+  {{ character_dialog() }}
   {% if reader_enabled and issue.status.value == "owned" and issue.library_file and issue.library_file.file_format.value in ["cbz", "cbr", "cb7", "cbt", "pdf"] %}
     {% include "components/reader_dialog.html" %}
   {% endif %}

@@ -9,7 +9,7 @@ from typing import Annotated
 from urllib.parse import unquote, urlencode, urlsplit
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError as SchemaValidationError
@@ -40,11 +40,14 @@ from pullbox.models.story_arc import (
     StoryArcPlacementState,
 )
 from pullbox.schemas.whats_new import WhatsNewIssueSelection
+from pullbox.services import character_issues, character_presentation
 from pullbox.services.airdcpp_route_tokens import (
     can_override_dc_rejection,
     get_airdcpp_route_token_store,
 )
 from pullbox.services.airdcpp_search_types import AirDcppSearchProgress
+from pullbox.services.character_matches import LABELS as CHARACTER_LABELS
+from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_sync import sync_settings
 from pullbox.services.reader_arc_order import reader_arc_exists
 from pullbox.services.reader_state_service import load_reader_state
@@ -528,6 +531,8 @@ async def issue_detail(
             metadata_sync=await sync_settings(session),
             paired_import_metadata_enabled=paired_import_metadata_enabled,
             issue_metadata_credits=credits.get(issue.id, ()),
+            issue_cast=await character_presentation.issue_cast(session, issue.id),
+            character_labels=CHARACTER_LABELS,
             issue_story_arc_origin=story_arc_origin,
             issue_arc_chapter=arc_chapter,
             issue_arc_copy_paths=arc_copy_paths,
@@ -571,9 +576,44 @@ async def htmx_issue_metadata(
             user,
             issue=issue,
             issue_metadata_credits=credits.get(issue.id, ()),
+            issue_cast=await character_presentation.issue_cast(session, issue.id),
+            character_labels=CHARACTER_LABELS,
             reader_enabled=reader_enabled,
             issue_reading=reading,
         ),
+    )
+
+
+@issue_router.get(
+    "/htmx/characters/{character_id}/issues", response_class=HTMLResponse, include_in_schema=False
+)
+async def htmx_character_issues(
+    request: Request,
+    character_id: Annotated[int, Path(gt=0, le=2**31 - 1)],
+    user: AuthenticatedUser,
+    session: DbSession,
+    page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
+) -> Response:
+    """Character navigation always uses confirmed links and saved main-story credits."""
+    limit = 50
+    group, result = await character_issues.linked_issues(
+        session, character_id, limit=limit, offset=(page - 1) * limit
+    )
+    if result is None:
+        return Response(status_code=404)
+    prefs = character_presentation.Preferences(await read_source_policies(session))
+    return _templates().TemplateResponse(
+        request,
+        "partials/character_issues.html",
+        _ctx(
+            request,
+            user,
+            character=prefs.display(group),
+            character_id=character_id,
+            result=result,
+            page=page,
+        ),
+        headers={"Cache-Control": "private, no-store"},
     )
 
 

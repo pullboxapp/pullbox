@@ -113,13 +113,13 @@ async def test_explicit_links_both_directions_preserve_credits_and_local_default
         assert result["total"] == 2 and result["has_more"]
         (first,) = result["items"]
         assert first["id"] == iid and first["character_ids"] == sorted(ids.values())
-        assert first["appearance_count"] == 2 and first["roles"] == ["featured"]
+        assert first["appearance_count"] == 1 and first["roles"] == ["featured"]
         page = (await client.get(f"{key}/issues?include_linked=true&offset=1")).json()
         assert page["items"][0]["character_ids"] == [cv]
     (filtered,) = (await client.get(f"{cv}/issues?include_linked=true&role=featured")).json()[
         "items"
     ]
-    assert filtered["character_ids"] == [gcd] and filtered["appearance_count"] == 2
+    assert filtered["character_ids"] == [gcd] and filtered["appearance_count"] == 1
     assert details["relationships"]["characters"][0]["kind"] == "alias of"
     load.assert_awaited_once_with(ANY, "60")
 
@@ -152,6 +152,7 @@ async def test_issue_cast_groups_confirmed_profiles_and_keeps_every_credit(linke
     assert member["credits"] == (await client.get(f"{path}?grouped=false")).json()
     assert len(member["credits"]) == 4
     first, second = (x for x in member["credits"] if x["id"] == gcd)
+    assert first["content_id"] is not None and first["content_id"] == second["content_id"]
     assert first["name"] == "Alias" and first["name_external_id"] == "6"
     assert first["teams"][0]["name"] == "Watch" and first["is_flashback"]
     assert second["is_death"] and second["is_origin"]

@@ -70,6 +70,51 @@ async def test_roles_and_supplements_are_scoped_to_one_incarnation(lookup):
     assert (await client.get(metron, params={"role": "Main"})).json()["total"] == 0
 
 
+async def test_repeated_story_credits_keep_roles_but_count_once(lookup):
+    client, factory, iid, ids = lookup
+    cid = ids["locg", "745"]
+
+    def repeated(entry):
+        (credit,) = entry.appearances
+        return entry.model_copy(
+            update={
+                "appearances": (
+                    credit,
+                    credit.model_copy(update={"external_id": "94242"}),
+                    credit.model_copy(update={"external_id": "94243", "role": "Supporting"}),
+                )
+            }
+        )
+
+    async with factory.begin() as db:
+        await save_index(
+            db,
+            iid,
+            "locg",
+            "123",
+            "402",
+            (
+                repeated(story(1, "745")),
+                story(2, "745", role="Cameo"),
+                story(3, "1", "preview"),
+                repeated(story(4, "745", "preview")),
+            ),
+        )
+    async with factory() as db:
+        raw = await character_registry.cast(db, iid, include_supplemental=True)
+        assert len([credit for credit in raw if credit.id == cid]) == 7
+
+    url = f"{cid}/issues"
+    (main,) = (await client.get(url)).json()["items"]
+    assert main["appearance_count"] == 2
+    assert main["roles"] == ["Cameo", "Main", "Supporting"]
+    (filtered,) = (await client.get(url, params={"role": "Main"})).json()["items"]
+    assert filtered["appearance_count"] == 1 and filtered["roles"] == ["Main"]
+    (all_credits,) = (await client.get(url, params={"include_supplemental": True})).json()["items"]
+    assert all_credits["appearance_count"] == 3
+    assert all_credits["supplemental_count"] == 1
+
+
 async def test_pagination_is_by_distinct_library_issue_across_series(lookup):
     client, factory, iid, ids = lookup
     attrs = dict(

@@ -1,15 +1,15 @@
 """Reverse lookup by one local character incarnation, with no provider I/O."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.issue_numbers import format_issue_number
-from pullbox.models import CharacterOccurrence, ContentAppearance, Issue, LibraryCharacter, Series
+from pullbox.models import ContentAppearance, Issue, LibraryCharacter, Series
 from pullbox.schemas.issue import CharacterIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
-from pullbox.services.character_links import profile_groups
+from pullbox.services.character_links import ProfileGroup, profile_groups
 from pullbox.services.character_registry import appearances, supplemental
 
 
@@ -23,10 +23,59 @@ async def list_issues(
     limit: int,
     offset: int,
 ) -> PaginatedResponse[CharacterIssueRead] | None:
-    ids = {character_id}
     if include_linked:
-        groups = await profile_groups(session, {character_id})
-        ids.update(p.id for p in groups.get(character_id, ()))
+        _, result = await linked_issues(
+            session,
+            character_id,
+            role=role,
+            include_supplemental=include_supplemental,
+            limit=limit,
+            offset=offset,
+        )
+        return result
+    return await _for_ids(
+        session,
+        {character_id},
+        role=role,
+        include_supplemental=include_supplemental,
+        limit=limit,
+        offset=offset,
+    )
+
+
+async def linked_issues(
+    session: AsyncSession,
+    character_id: int,
+    *,
+    limit: int,
+    offset: int,
+    role: str | None = None,
+    include_supplemental: bool = False,
+) -> tuple[ProfileGroup, PaginatedResponse[CharacterIssueRead] | None]:
+    """Use one verified group for both the navigation header and its issue list."""
+    group = (await profile_groups(session, {character_id})).get(character_id, ())
+    if not group:
+        return (), None
+    result = await _for_ids(
+        session,
+        {p.id for p in group},
+        role=role,
+        include_supplemental=include_supplemental,
+        limit=limit,
+        offset=offset,
+    )
+    return group, result
+
+
+async def _for_ids(
+    session: AsyncSession,
+    ids: set[int],
+    *,
+    role: str | None,
+    include_supplemental: bool,
+    limit: int,
+    offset: int,
+) -> PaginatedResponse[CharacterIssueRead] | None:
     query = appearances(include_supplemental=include_supplemental).where(
         LibraryCharacter.id.in_(ids)
     )
@@ -37,12 +86,12 @@ async def list_issues(
         LibraryCharacter.id.label("character_id"),
         ContentAppearance.role,
         supplemental().label("extra"),
-        CharacterOccurrence.appearance_id.is_(None).label("issue_wide"),
+        ContentAppearance.content_id,
     ).subquery()
     total = await session.scalar(select(func.count(credits.c.issue_id.distinct()))) or 0
     if not total:
         # A known character with only previews or a nonmatching role has an empty page.
-        known = appearances(include_supplemental=True).where(LibraryCharacter.id == character_id)
+        known = appearances(include_supplemental=True).where(LibraryCharacter.id.in_(ids))
         if not await session.scalar(select(known.exists())):
             return None
 
@@ -77,23 +126,22 @@ async def list_issues(
                 .offset(offset)
             )
         ).all()
-        stories: Counter[int] = Counter()
-        extras: Counter[int] = Counter()
+        stories: dict[int, set[int]] = defaultdict(set)
+        extras: dict[int, set[int]] = defaultdict(set)
         roles: dict[int, set[str]] = defaultdict(set)
         matched: dict[int, set[int]] = defaultdict(set)
         issue_wide: set[int] = set()
-        for iid, cid, label, extra, broad, count in await session.execute(
-            select(credits, func.count())
-            .where(credits.c.issue_id.in_([row.id for row in page]))
-            .group_by(*credits.c)
+        for iid, cid, label, extra, content_id in await session.execute(
+            select(credits).where(credits.c.issue_id.in_([row.id for row in page])).distinct()
         ):
             matched[iid].add(cid)
-            if broad:
+            # A story can credit the same character more than once, even in different roles.
+            if content_id is None:
                 issue_wide.add(iid)
             elif extra:
-                extras[iid] += count
+                extras[iid].add(content_id)
             else:
-                stories[iid] += count
+                stories[iid].add(content_id)
             if label:
                 roles[iid].add(label)
         items = [
@@ -108,8 +156,9 @@ async def list_issues(
                 status=row.status,
                 has_file=row.has_file,
                 # Issue-wide provider credits corroborate a story, not a second appearance.
-                appearance_count=max(stories[row.id], int(row.id in issue_wide)) + extras[row.id],
-                supplemental_count=extras[row.id],
+                appearance_count=max(len(stories[row.id]), int(row.id in issue_wide))
+                + len(extras[row.id]),
+                supplemental_count=len(extras[row.id]),
                 roles=sorted(roles[row.id]),
                 character_ids=sorted(matched[row.id]),
             )

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "components/character_issues.html" import character_button, character_dialog %}
 {% from "components/utility_workflow.html" import utility_workflow_header %}
 {% from "components/settings_shell.html" import section_card %}
 {% from "components/chip_bars.html" import workspace_tabs %}
@@ -151,7 +152,7 @@
         <ul class="space-y-2 text-sm" aria-label="{{ 'Saved profiles' if plan.refresh else 'Missing profiles' }}">
           {% for target in plan.targets %}
             <li class="flex flex-wrap justify-between gap-2">
-              <span class="min-w-0 break-words">{{ target.label }}</span>
+              {{ character_button(target.id, target.label, "Metron #" ~ target.external_id) }}
               <span class="text-pb-text-sec">Metron #{{ target.external_id }}</span>
             </li>
           {% endfor %}
@@ -191,4 +192,5 @@
     {% endif %}
   {% endcall %}
 </div>
+{% if character_matches or character_profiles %}{{ character_dialog() }}{% endif %}
 {% endblock %}

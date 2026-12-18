@@ -54,6 +54,37 @@ async def test_automatic_match_can_be_undone_and_confirmed_by_hand(authenticated
     assert ">Manual<" in saved
 
 
+async def test_consolidated_navigation_tracks_confirmation_and_undo(authenticated_client, sec_db):
+    async with sec_db.begin() as db:
+        sid, issues, locg, cv = await roster(db, count=1)
+    client = authenticated_client
+    path = PATH + f"?series_id={sid}"
+    token, body = await review(client, path)
+    locg_path = f"/htmx/characters/{locg}/issues"
+    cv_path = f"/htmx/characters/{cv}/issues"
+    assert f'hx-get="{locg_path}"' in body and f'hx-get="{cv_path}"' in body
+    last = f'href="/issues/{issues[1]}"'
+    assert last not in (await client.get(locg_path)).text
+    assert last in (await client.get(cv_path)).text
+    await post(client, PATH, review_token=token, action="confirm")
+    undo, body = await review(client, path + "&view=confirmed")
+    assert last not in body
+    for url in (locg_path, cv_path):
+        response = await client.get(url)
+        assert response.status_code == 200
+        for iid in issues:
+            assert response.text.count(f'href="/issues/{iid}"') == 1
+    for url in (f"/issues/{issues[0]}", f"/htmx/issues/{issues[0]}/metadata"):
+        page = await client.get(url)
+        assert page.status_code == 200
+        assert page.text.count('hx-get="/htmx/characters/') == 1
+    assert (await client.get(f"/api/v1/characters/{locg}/issues")).json()["total"] == 1
+    await post(client, PATH, review_token=undo, action="undo")
+    assert last not in (await client.get(locg_path)).text
+    assert (await client.get("/htmx/characters/99999999/issues")).status_code == 404
+    assert (await client.get(cv_path + "?page=0")).status_code == 422
+
+
 async def test_invalid_decisions_and_scopes(
     authenticated_client, unauthenticated_client, sec_db, sec_api_key
 ):

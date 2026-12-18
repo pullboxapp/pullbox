@@ -430,6 +430,18 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             "character_profile_preview",
         ),
         (
+            "/utilities/enrich-metadata/character-matches",
+            ("GET",),
+            "character_profile_preview",
+            "character_profile_preview",
+        ),
+        (
+            "/utilities/enrich-metadata/character-matches",
+            ("POST",),
+            "decide_character_match",
+            "decide_character_match",
+        ),
+        (
             "/utilities/enrich-metadata/characters",
             ("POST",),
             "start_character_profiles",
@@ -885,6 +897,12 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
             ("GET",),
             "htmx_issue_metadata",
             "htmx_issue_metadata",
+        ),
+        (
+            "/htmx/characters/{character_id}/issues",
+            ("GET",),
+            "htmx_character_issues",
+            "htmx_character_issues",
         ),
         (
             "/htmx/issues/{issue_id}/reading",

@@ -101,7 +101,21 @@ def test_grouped_character_review(authed_page, seeded_server):
     expect(button("Undo decision for " + cv)).to_be_visible()
     expect(button("Confirm match for " + gcd)).to_be_visible()
     assert_no_axe_violations(page, name="grouped-review", include=["#profile-enrichment"])
+    dialog = page.get_by_role("dialog", name="Character appearances", exact=True)
+    locg = button("View issues for Bolt, LOCG #17478")
+    locg.click()
+    expect(dialog.get_by_role("link", name="Group test #9", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("link")).to_have_count(9)
+    assert_no_axe_violations(page, name="character-issue-list", include=["#character-issues"])
+    page.keyboard.press("Escape")
+    expect(locg).to_be_focused()
     page.set_viewport_size({"width": 390, "height": 844})
+    button("View issues for Bolt, Comic Vine #1395").click()
+    expect(dialog.get_by_role("link")).to_have_count(9)
+    expect(dialog).to_be_visible()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(dialog).not_to_be_visible()
     expect(cv_row.get_by_role("link", name="Group test #8", exact=True)).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     button("Confirm match for " + gcd).click()
@@ -116,6 +130,41 @@ def test_grouped_character_review(authed_page, seeded_server):
     panel.get_by_role("link", name="Rejected (1)", exact=True).click()
     expect(button("Confirm match for " + cv)).to_be_visible()
     expect(button("Undo decision for " + gcd)).to_be_visible()
+
+    page.goto(f"{seeded_server}/issues/{issues[-1]}")
+    page.get_by_role("button", name="View issues for Bolt", exact=True).click()
+    dialog.get_by_role("link", name="Group test #1", exact=True).click()
+    expect(page).to_have_url(f"{seeded_server}/issues/{issues[0]}")
+
+
+def test_character_dialog_pages_by_issue(authed_page, seeded_server):
+    from tests.integration.metadata_identity.test_character_matches import roster
+
+    async def prepare():
+        async with get_session_factory().begin() as db:
+            _, issues, *_ = await roster(
+                db,
+                title="Long run",
+                count=50,
+                name="Star",
+                cv_name="Star",
+                cv_id="1396",
+                locg_id="17479",
+            )
+            return issues[-1]
+
+    iid = seeded_server.run_on_server(prepare())
+    page = authed_page
+    page.goto(f"{seeded_server}/issues/{iid}")
+    page.get_by_role("button", name="View issues for Star", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Character appearances", exact=True)
+    expect(dialog.get_by_role("link")).to_have_count(50)
+    dialog.get_by_role("button", name="Next", exact=True).click()
+    expect(dialog.get_by_role("link", name="Long run #51", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("link")).to_have_count(1)
+    dialog.get_by_role("button", name="Previous", exact=True).click()
+    expect(dialog.get_by_role("link", name="Long run #1", exact=True)).to_be_visible()
+    expect(page).to_have_url(f"{seeded_server}/issues/{iid}")
 
 
 def _linked_issue(seeded_server, name, *, with_character):
@@ -243,6 +292,10 @@ def test_character_profile_selection_and_confirmed_run(
     page.get_by_role("link", name="Preview profiles", exact=True).click()
     expect(page.get_by_text("Example Hero", exact=True)).to_be_visible()
     assert_no_axe_violations(page, name="character-preview", include=["#profile-enrichment"])
+    page.get_by_role("button", name="View issues for Example Hero", exact=False).click()
+    dialog = page.get_by_role("dialog", name="Character appearances", exact=True)
+    expect(dialog.get_by_role("link")).to_have_count(1)
+    dialog.get_by_role("button", name="Close character appearances", exact=True).click()
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert not calls

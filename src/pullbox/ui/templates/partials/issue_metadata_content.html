@@ -1,5 +1,23 @@
+{% from "components/character_issues.html" import character_button %}
 <div id="issue-metadata-content" class="space-y-4">
   {% include "partials/issue_detail_hero.html" %}
   {% include "partials/issue_detail_description.html" %}
   {% include "partials/issue_detail_creators.html" %}
+  {% if issue_cast %}
+    <section aria-labelledby="issue-characters-title" class="series-domain-section-card">
+      <h2 id="issue-characters-title" class="series-domain-section-title">Characters</h2>
+      <div class="flex flex-wrap gap-2">
+        {% for name, entries in issue_cast|groupby("name") %}
+          {% for entry in entries %}
+            {% set label = entry.name %}
+            {% if entries|length > 1 %}
+              {% set detail = entry.alternate_name or (character_labels[entry.source] ~ " #" ~ entry.external_id ~ (", universe #" ~ entry.universe_id if entry.universe_id else "")) %}
+              {% set label = label ~ " (" ~ detail ~ ")" %}
+            {% endif %}
+            {{ character_button(entry.id, label, chip=true) }}
+          {% endfor %}
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
 </div>

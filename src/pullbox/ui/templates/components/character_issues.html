@@ -1,0 +1,29 @@
+{% from "components/provider_link_dialog.html" import dialog_panel %}
+
+{% macro character_button(id, name, context="", chip=false) %}
+  <button type="button" class="{{ 'chip-btn chip-btn-sm' if chip else 'text-left underline hover:text-pb-text-link' }} min-w-0 break-words"
+          aria-haspopup="dialog" aria-label="View issues for {{ name }}{% if context %}, {{ context }}{% endif %}"
+          hx-get="/htmx/characters/{{ id }}/issues" hx-target="#character-issue-list"
+          hx-sync="#character-issue-list:replace" hx-push-url="false">{{ name }}</button>
+{% endmacro %}
+
+{% macro character_dialog() %}
+  <dialog id="character-issues" aria-labelledby="character-issues-title"
+          class="m-auto bg-transparent p-0 text-pb-text" style="width: min(92vw, 48rem); max-width: none"
+          x-data="{ loading: false, failed: false }" x-ref="characterDialog"
+          @click.self="$el.close()"
+          @htmx:before-request.window="if ($event.detail.target === $refs.list) { failed = false; loading = true; if (!$el.open) $el.showModal() }"
+          @htmx:after-request.window="if ($event.detail.target === $refs.list) { loading = false; failed = !$event.detail.successful; $refs.list.scrollTop = 0 }">
+    {% call dialog_panel("character-issues-title", "Character appearances", "$refs.characterDialog.close()", "false", close_label="Close character appearances") %}
+      <div class="modal-body min-h-0 p-5 text-sm" x-show="loading || failed">
+        <p role="status" x-show="loading">Loading library issues...</p>
+        <p role="alert" x-show="failed">Could not load this character. Close this dialog and refresh the page.</p>
+      </div>
+      <div id="character-issue-list" x-ref="list" class="modal-body min-h-0 space-y-4 p-5 text-sm"
+           x-show="!loading && !failed" hx-target="this" hx-push-url="false" hx-boost="false"></div>
+      <footer class="modal-footer">
+        <button type="button" class="btn-ghost btn-sm" @click="$refs.characterDialog.close()">Close</button>
+      </footer>
+    {% endcall %}
+  </dialog>
+{% endmacro %}
