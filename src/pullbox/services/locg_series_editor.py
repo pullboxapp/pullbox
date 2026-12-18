@@ -20,6 +20,7 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.schemas.metadata_sources import LocgComparisonSource, SourceStatus
 from pullbox.services.editor_observations import store_series
+from pullbox.services.locg_addresses import remember_series_address
 from pullbox.services.series_metadata_editor import _display, _validated
 
 
@@ -43,6 +44,7 @@ async def remember_selection(session: AsyncSession, series_id: int, hit: SeriesH
         )
     ).one()
     facts = SeriesFacts(series_id=series_id, revision=link.revision, hit=hit)
+    await remember_series_address(session, series_id, hit)
     await store_series(
         session, link.id, str(hit.id), facts.model_dump(mode="json"), datetime.now(UTC)
     )

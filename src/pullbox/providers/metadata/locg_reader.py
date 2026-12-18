@@ -101,7 +101,7 @@ def _cover_id(node: Any) -> int | None:
 
 
 def _series(node: Any, *, standard: bool = False) -> SeriesHit:
-    title, key, _, _ = _title(node, "comics/series")
+    title, key, query, slug = _title(node, "comics/series")
     meta = [span.text().strip() for span in node.css(".copy-really-small span")]
     year = re.search(r"\b[0-9]{4}\b", " ".join(meta[1:]))
     counts = node.css(".count-issues") if standard else []
@@ -109,6 +109,7 @@ def _series(node: Any, *, standard: bool = False) -> SeriesHit:
     return SeriesHit(
         id=key,
         title=title,
+        slug=slug if not query and slug and slug[0].isalnum() else None,
         publisher=(meta[0] or None) if meta else None,
         year=int(year[0]) if year else None,
         cover_id=_cover_id(node),

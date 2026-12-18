@@ -15,7 +15,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
 )
 from pullbox.models import Issue, Series
-from pullbox.models.issue import IssueStatus
+from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.series import SeriesType
 from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
@@ -26,7 +26,7 @@ from pullbox.providers.metadata.locg import (
 )
 from pullbox.schemas.metadata_snapshot import MetadataSnapshot, MetadataValues
 from pullbox.schemas.metadata_sources import SourcePolicyRead
-from pullbox.services.locg_addresses import remember_addresses
+from pullbox.services.locg_addresses import remember_addresses, remember_series_address
 from pullbox.services.locg_budget import MIN_INTERVAL
 from pullbox.services.locg_issue_linking import catalog_request
 from pullbox.services.locg_refresh import eligible, supplement
@@ -50,6 +50,20 @@ def linked_series(reader: LocgDiscovery | None, state: SeriesRefreshState) -> st
 
 def linked_issue_count(state: SeriesRefreshState) -> int:
     return sum(_linked(issue) is not None for issue in state.issues)
+
+
+def _standalone(state: SeriesRefreshState) -> bool:
+    # Older records can carry the format only on their sole issue.
+    return state.series.values.series_type != SeriesType.STANDARD or (
+        len(state.issues) == 1 and state.issues[0].issue_type not in (None, IssueType.ISSUE)
+    )
+
+
+def _exact_standalone(state: SeriesRefreshState, selection: CatalogSelection) -> bool:
+    if len(state.issues) != 1 or len(selection.issues) != 1 or selection.publication is not None:
+        return False
+    member, hit = state.issues[0], selection.issues[0]
+    return _linked(member) == str(hit.id) and member.values.issue_number_text == hit.text
 
 
 @dataclass(frozen=True)
@@ -79,8 +93,17 @@ async def read_catalog(
     parent_id = linked_series(reader, state)
     if not reader or not parent_id:
         return None, None
-    if state.series.values.series_type != SeriesType.STANDARD or state.catalog_exclusions:
-        return None, "LOCG: only standard series without excluded editions can extend a catalog."
+    if state.catalog_exclusions:
+        return None, "LOCG: this catalog has excluded editions and cannot be extended."
+    if state.series.values.series_type not in SeriesType:
+        return None, "LOCG: review the series type before refreshing this catalog."
+    standalone = _standalone(state)
+    if standalone and (len(state.issues) != 1 or not _linked(state.issues[0])):
+        return (
+            None,
+            "LOCG: a standalone publication needs a single verified issue. "
+            "Review the issue link under Metadata Sources.",
+        )
     linked = {
         key: member.values.issue_number_text for member in state.issues if (key := _linked(member))
     }
@@ -96,12 +119,20 @@ async def read_catalog(
             usage = await reader.store.diagnostics() if reader.store else None
             held = bool(usage and usage.hold)
             selection = await reader.refresh_catalog(
-                parent, stepwise=stepwise, revalidate=not held and not cache_first
+                parent,
+                stepwise=stepwise,
+                revalidate=not held and not cache_first,
+                standalone=standalone,
             )
     except (CatalogPreviewError, LocgPausedError) as exc:
         return None, str(exc)
     except (OSError, RuntimeError, ValueError):
         return None, "LOCG could not finish the issue catalog. Try again later."
+    if standalone and not _exact_standalone(state, selection):
+        return None, (
+            "LOCG: the catalog does not match the single linked issue. "
+            "Review the series and issue links. No LOCG issues were added."
+        )
     offered = {str(row.id): row.text for row in selection.issues}
     if any(offered.get(key) != number for key, number in linked.items()):
         return None, "LOCG: a verified issue is missing or renumbered. Review the issue links."
@@ -152,11 +183,14 @@ async def apply_catalog(
     excluded: frozenset[int] = frozenset(),
 ) -> tuple[tuple[int, ...], tuple[str, ...]]:
     selection = catalog.selection
-    if (
-        _linked(state.series) != str(selection.series.id)
-        or series.series_type != SeriesType.STANDARD
+    if _linked(state.series) != str(selection.series.id) or state.catalog_exclusions:
+        raise ValueError("The linked LOCG series changed.")
+    if series.series_type != state.series.values.series_type or (
+        _standalone(state) and not _exact_standalone(state, selection)
     ):
         raise ValueError("The linked LOCG series changed.")
+    if catalog.profile:
+        await remember_series_address(session, series.id, catalog.profile[1])
     by_number = {i.values.issue_number_text: i for i in state.issues}
     if len(by_number) != len(state.issues):
         raise ValueError("The library has ambiguous issue numbers.")

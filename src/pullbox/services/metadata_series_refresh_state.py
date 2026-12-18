@@ -10,7 +10,7 @@ from pullbox.core.featured_names import APPEARANCE_FIELDS
 from pullbox.core.metadata_identity import ExternalIdentityRef, MetadataEntityKind
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, Series
-from pullbox.models.issue import IssueCoverBrand, IssueSeriesGroup
+from pullbox.models.issue import IssueCoverBrand, IssueSeriesGroup, IssueType
 from pullbox.models.metadata_baseline import IssueMetadataBaseline, SeriesMetadataBaseline
 from pullbox.models.metadata_identity import (
     IssueExternalIdentity,
@@ -95,6 +95,7 @@ class RefreshEntityState:
     # Fetching a detail can populate its address cache during the identity recheck.
     # File approvals independently bind the rendered bytes and the complete read set.
     provider_links: tuple[ProviderIssueLink, ...] = field(default=(), compare=False)
+    issue_type: IssueType | None = None
 
     @property
     def identities(self) -> tuple[ExternalIdentityRef, ...]:
@@ -482,6 +483,7 @@ async def read_series_refresh_state(
                 events.get(issue.id, 0),
                 issue.comicvine_id,
                 provider_links=pages.get(issue.id, ()),
+                issue_type=issue.issue_type,
             )
         )
     return SeriesRefreshState(

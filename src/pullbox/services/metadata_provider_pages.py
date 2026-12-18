@@ -8,8 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.core.metadata_identity_state import IdentityVerificationState as State
-from pullbox.models.metadata_identity import SeriesExternalIdentity
+from pullbox.models import Issue
+from pullbox.models.metadata_identity import (
+    IssueExternalIdentity,
+    SeriesExternalIdentity,
+    SeriesProviderObservation,
+)
 from pullbox.models.whats_new import WhatsNewReleaseCache
+from pullbox.schemas.metadata_issue_links import ProviderIssueLink
 from pullbox.schemas.metadata_sources import ProviderSeriesRead, SourcePolicyRead
 from pullbox.services.locg_cache import release_rows
 from pullbox.services.metadata_read_cache import source_read_cache
@@ -71,7 +77,67 @@ async def _locg_page(session: AsyncSession, key: str, address: str | None) -> st
         and str(row.get("locg_series_id", key)) == key
         and (page := _public_page(prefix, series.get("locg_url")))
     }
-    return pages.pop() if len(pages) == 1 else None
+    if pages or address:
+        return pages.pop() if len(pages) == 1 else None
+    return await _legacy_locg_page(session, key, prefix)
+
+
+async def _legacy_locg_page(session: AsyncSession, key: str, prefix: str) -> str | None:
+    """Recover a display-only slug from a verified issue and its confirmed LOCG parent."""
+    from pullbox.services.locg_series_editor import SeriesFacts
+
+    series = SeriesExternalIdentity
+    issue = IssueExternalIdentity
+    observation = SeriesProviderObservation
+    row = (
+        await session.execute(
+            select(
+                series.series_id,
+                series.revision,
+                observation.values_json,
+                Issue.issue_number_text,
+                issue.external_id,
+                issue.resource_url,
+            )
+            .select_from(series)
+            .join(observation, observation.identity_id == series.id)
+            .join(Issue, Issue.series_id == series.series_id)
+            .join(issue, issue.issue_id == Issue.id)
+            .where(
+                series.identity_namespace == IdentityNamespace.LOCG,
+                series.external_id == key,
+                series.verification_state == State.VERIFIED,
+                observation.external_id == key,
+                issue.identity_namespace == IdentityNamespace.LOCG,
+                issue.verification_state == State.VERIFIED,
+                issue.resource_url.is_not(None),
+            )
+            .order_by(Issue.issue_number, Issue.id)
+            .limit(1)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    try:
+        facts = SeriesFacts.model_validate(row.values_json)
+    except ValueError:
+        return None
+    if (
+        facts.series_id != row.series_id
+        or facts.revision != row.revision
+        or str(facts.hit.id) != key
+        or not row.issue_number_text
+    ):
+        return None
+    page = ProviderIssueLink.page(IdentityNamespace.LOCG, row.external_id, row.resource_url)
+    if not page:
+        return None
+    # Never use a library rename, a variant suffix or an issue URL as the series destination.
+    title = facts.hit.title.lower().replace("'", "").replace("\u2019", "")
+    slug = re.sub("[^a-z0-9]+", "-", title).strip("-")
+    if not slug or page.rstrip("/").rsplit("/", 1)[-1] != f"{slug}-{row.issue_number_text.lower()}":
+        return None
+    return prefix + slug
 
 
 async def provider_page(

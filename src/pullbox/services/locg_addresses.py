@@ -1,4 +1,4 @@
-"""Address hints owned by existing, verified LOCG issue identities."""
+"""Address hints owned by existing, verified LOCG identities."""
 
 import re
 from collections.abc import Iterable
@@ -8,11 +8,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import LinkedPublication, Publication, SeriesHit
 
 _ROOT = "https://leagueofcomicgeeks.com/comic/"
 _SLUG = r"[a-zA-Z0-9_-]{1,200}"
+
+
+async def remember_series_address(session: AsyncSession, series_id: int, hit: SeriesHit) -> None:
+    if not hit.slug:
+        return
+    link = SeriesExternalIdentity
+    page = f"https://leagueofcomicgeeks.com/comics/series/{hit.id}/{hit.slug}"
+    await session.execute(
+        update(link)
+        .where(
+            link.series_id == series_id,
+            link.identity_namespace == IdentityNamespace.LOCG,
+            link.external_id == str(hit.id),
+            link.verification_state == IdentityVerificationState.VERIFIED,
+            link.resource_url.is_distinct_from(page),
+        )
+        .values(resource_url=page)
+    )
 
 
 def linked_address(

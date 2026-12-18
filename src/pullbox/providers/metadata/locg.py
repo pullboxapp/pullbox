@@ -48,6 +48,9 @@ class _Row(BaseModel):
 class SeriesHit(_Row):
     publisher: _Text | None = None
     issue_count: int | None = Field(default=None, gt=0, le=10000, exclude=True)
+    slug: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$", exclude=True
+    )
 
 
 class IssueDetails(BaseModel):
@@ -294,6 +297,15 @@ def _designation(row: Publication) -> tuple[float, str]:
         raise CatalogPreviewError("LOCG returned an unsupported issue number.") from exc
 
 
+def _edition_designation(row: Publication) -> tuple[float, str]:
+    # Annuals keep their number. A collected book is one publication, not its contents.
+    match = re.search(r"#\s*(\d+)$", row.title) if row.format_label == "Annual" else None
+    try:
+        return parse_issue_number_text(match[1] if match else "1")
+    except ValueError as exc:
+        raise CatalogPreviewError("Unsupported annual number.") from exc
+
+
 @dataclass(slots=True)
 class _Detail:
     checked: datetime
@@ -385,7 +397,7 @@ class _Catalog:
             ready_for_review=ready and number == len(self.pages),
         )
 
-    def selection(self, series: SeriesHit) -> CatalogSelection:
+    def selection(self, series: SeriesHit, *, standalone: bool = False) -> CatalogSelection:
         # Lazy catalogs validate each raw page and its continuation flag. Never
         # infer a terminal page from the displayed (variant-filtered) row count.
         if (
@@ -395,14 +407,23 @@ class _Catalog:
         ):
             raise CatalogPreviewError("LOCG could not verify the complete issue list.")
         bases = tuple(row for page in self.pages for row in page)
+        # Never filter a parent catalog down to an apparent singleton for refresh.
+        if standalone and len(bases) != 1:
+            raise CatalogPreviewError(
+                "LOCG: expected one primary publication. Review the series and issue links. "
+                "No LOCG issues were added."
+            )
         if len(series.title) > 500 or len(series.publisher or "") > 255:
             raise CatalogPreviewError("The series or publisher name is too long to add.")
         issues = []
         seen: set[str] = set()
         for row in bases:
             if row.format_label:
-                continue
-            number, text = _designation(row)
+                if not standalone:
+                    continue
+                number, text = _edition_designation(row)
+            else:
+                number, text = _designation(row)
             if text in seen:
                 raise CatalogPreviewError(
                     f"LOCG lists more than one primary issue #{text}. No issues were added."
@@ -411,7 +432,8 @@ class _Catalog:
             seen.add(text)
         if not 1 <= len(issues) <= 10000:
             raise CatalogPreviewError("Select a series with 1 to 10,000 numbered issues.")
-        self.reviewed_count = len(issues)
+        if not standalone:
+            self.reviewed_count = len(issues)
         revision = hashlib.sha256(
             json.dumps(
                 [
@@ -426,7 +448,7 @@ class _Catalog:
             series,
             tuple(issues),
             revision,
-            edition_ids=tuple(row.id for row in bases if row.format_label),
+            edition_ids=() if standalone else tuple(row.id for row in bases if row.format_label),
         )
 
 
@@ -547,13 +569,7 @@ class _Entry:
             or len(series.publisher or "") > 255
         ):
             raise CatalogPreviewError("This edition could not be verified. Search again.")
-        # Keep numbered annuals distinct; a standalone collected book contains
-        # one library issue, not the issues collected within its covers.
-        match = re.search(r"#\s*(\d+)$", row.title) if row.format_label == "Annual" else None
-        try:
-            number, text = parse_issue_number_text(match[1] if match else "1")
-        except ValueError as exc:
-            raise CatalogPreviewError("Unsupported annual number.") from exc
+        number, text = _edition_designation(row)
         revision = hashlib.sha256(
             json.dumps(
                 [self.generation, series.model_dump(), row.model_dump(mode="json")], sort_keys=True
@@ -781,12 +797,17 @@ class LocgDiscovery:
         return current
 
     async def refresh_catalog(
-        self, parent: SeriesHit, *, stepwise: bool = False, revalidate: bool = True
+        self,
+        parent: SeriesHit,
+        *,
+        stepwise: bool = False,
+        revalidate: bool = True,
+        standalone: bool = False,
     ) -> CatalogSelection:
         """As with Add Series, ambiguous or unsupported primary issues block additions."""
         return (
             await self._complete_catalog(parent, stepwise=stepwise, refresh=revalidate)
-        ).selection(parent)
+        ).selection(parent, standalone=standalone)
 
     async def linking_publications(
         self, parent: SeriesHit, *, stepwise: bool = False

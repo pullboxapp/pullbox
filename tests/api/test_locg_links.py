@@ -144,6 +144,64 @@ async def seed_releases(db, *items, upcoming=False):
         )
 
 
+async def test_link_retains_locg_series_page_after_search_cache_expires(
+    target, authenticated_client, sec_db, sec_app
+):
+    reader, series, _ = target
+    reader.series.return_value = SeriesPage(
+        items=(SeriesHit(id=42, title="Book", year=2010, slug="the-original-book"),), total=1
+    )
+    store = LocgStore(sec_db)
+    await store.save_search("Book", reader.series.return_value)
+    sec_app.state.locg_discovery = LocgDiscovery(reader, store=store)
+    choice = await search(authenticated_client, series)
+    assert (await post(authenticated_client, series, action="confirm", **choice)).status_code == 200
+    reader.series.assert_not_awaited()
+    reader.reset_mock()
+    sec_app.state.locg_discovery = LocgDiscovery(reader)
+    expected = "https://leagueofcomicgeeks.com/comics/series/42/the-original-book"
+    async with sec_db() as db:
+        assert await db.scalar(select(SeriesExternalIdentity.resource_url)) == expected
+    panel = (await authenticated_client.get(series)).json()
+    assert panel["identities"][0]["page_url"] == expected
+    assert not reader.mock_calls
+
+
+async def test_older_locg_series_page_requires_a_matching_verified_issue_url(
+    target, authenticated_client, sec_db
+):
+    reader, series, issue = target
+    reader.series.return_value = SeriesPage(
+        items=(SeriesHit(id=42, title="Devil's Reign: Omega", year=2022),), total=1
+    )
+    choice = await search(authenticated_client, series)
+    assert (await post(authenticated_client, series, action="confirm", **choice)).status_code == 200
+    reader.reset_mock()
+
+    async def page():
+        return (await authenticated_client.get(series)).json()["identities"][0].get("page_url")
+
+    assert await page() is None
+    async with sec_db.begin() as db:
+        iid = int(issue.split("/")[4])
+        (await db.get(Issue, iid)).issue_number_text = "1"
+        db.add(
+            IssueExternalIdentity(
+                issue_id=iid,
+                identity_namespace="locg",
+                external_id="74",
+                verification_state="verified",
+                evidence_kind="user_selection",
+                resource_url="https://leagueofcomicgeeks.com/comic/74/devils-reign-omega-1",
+            )
+        )
+    assert await page() == "https://leagueofcomicgeeks.com/comics/series/42/devils-reign-omega"
+    async with sec_db.begin() as db:
+        await db.execute(update(IssueExternalIdentity).values(verification_state="stale"))
+    assert await page() is None
+    assert not reader.mock_calls
+
+
 async def test_series_card_uses_only_matching_cached_locg_series_page(
     paused, target, authenticated_client, sec_db
 ):

@@ -117,7 +117,7 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
 
     reader.issue_details.side_effect = details
     reader.series.return_value = SeriesPage(
-        items=(SeriesHit(id=42, title="Batman", year=2016),), total=1
+        items=(SeriesHit(id=42, title="Batman", year=2016, slug="batman"),), total=1
     )
     reader.catalog.side_effect = [
         CatalogPage(
@@ -194,6 +194,10 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
             reader.catalog.assert_awaited_once_with(42, 0)
         page.reload()
         expect(card).to_contain_text("LOCG " + external_id)
+        if kind == "series":
+            expect(
+                card.locator('a[href="https://leagueofcomicgeeks.com/comics/series/42/batman"]')
+            ).to_be_visible()
     reader.series.assert_awaited_once()
     reader.standard_series.assert_awaited_once()
     reader.issue_details.assert_awaited_once()

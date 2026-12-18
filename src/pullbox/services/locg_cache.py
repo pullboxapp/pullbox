@@ -177,7 +177,7 @@ class LocgStore(LocgLedger):
     async def save_search(self, query: str, page: SeriesPage, *, standard: bool = False) -> None:
         data = page.model_dump(mode="json")
         for row, item in zip(data["items"], page.items, strict=True):
-            row.update(cover_id=item.cover_id, issue_count=item.issue_count)
+            row.update(cover_id=item.cover_id, issue_count=item.issue_count, slug=item.slug)
         await self._save(_SEARCH, self._search_key(query, standard), data, self.now())
 
     async def editions(self, series_id: int) -> tuple[PublicationPage, float] | None:

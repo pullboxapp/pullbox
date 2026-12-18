@@ -301,6 +301,7 @@ async def test_group_then_scoped_page_are_paced_proxied_and_cached(transport, pr
     assert not (await discovery.search("Book", cached_only=True)).groups
     result = await discovery.search("Book")
     assert result.groups[0].series.publisher == "Press"
+    assert result.groups[0].series.slug == "book"
     assert result.groups[0].series.year == 2026
     page = result.groups[0].publications
     assert page.more and page.total == 50

@@ -7,8 +7,9 @@ import pytest
 from sqlalchemy import select, update
 
 from pullbox.models import Issue, Series
-from pullbox.models.issue import IssueStatus
+from pullbox.models.issue import IssueStatus, IssueType
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.series import SeriesType
 from pullbox.providers.metadata.locg import (
     CatalogPage,
     IssueDetails,
@@ -78,6 +79,102 @@ def pages(reader):
             ),
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    ("series_type", "issue_type", "title"),
+    [
+        (SeriesType.ONE_SHOT, IssueType.ISSUE, "Absolute Batman #1"),
+        (SeriesType.ONE_SHOT, IssueType.ONE_SHOT, "Absolute Batman #1"),
+        (SeriesType.ANNUAL, IssueType.ANNUAL, "Absolute Batman Annual #1"),
+        (SeriesType.TPB, IssueType.TPB, "Absolute Batman TPB"),
+        (SeriesType.OMNIBUS, IssueType.OMNIBUS, "Absolute Batman Omnibus HC"),
+        (SeriesType.GRAPHIC_NOVEL, IssueType.GN, "Absolute Batman GN #1"),
+        (SeriesType.GRAPHIC_NOVEL, IssueType.OGN, "Absolute Batman OGN #1"),
+        (SeriesType.HARDCOVER, IssueType.HC, "Absolute Batman HC"),
+        (SeriesType.SPECIAL, IssueType.SPECIAL, "Absolute Batman Special #1"),
+        (SeriesType.DELUXE, IssueType.DELUXE, "Absolute Batman Deluxe #1"),
+        (SeriesType.COMPENDIUM, IssueType.COMPENDIUM, "Absolute Batman Compendium #1"),
+        (SeriesType.VOLUME, IssueType.VOLUME, "Absolute Batman Volume #1"),
+        (SeriesType.STANDARD, IssueType.OMNIBUS, "Absolute Batman #1"),
+    ],
+)
+@pytest.mark.parametrize("case", ["exact", "extra", "extra_edition", "different", "renumbered"])
+async def test_linked_standalone_refresh_checks_the_single_primary_without_extension(
+    book, authenticated_client, sec_db, case, series_type, issue_type, title
+):
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        (await db.get(Series, sid)).series_type = series_type
+        member = await db.get(Issue, iid)
+        member.issue_type = issue_type
+        member.issue_number, member.issue_number_text = 1, "1"
+    base = 999 if case == "different" else 1511525
+    rows = [
+        Publication(id=1511526, title="Absolute Batman #1 Cover B", variant_of=base),
+        Publication(
+            id=base,
+            title=title.removesuffix(" #1") + " #2" if case == "renumbered" else title,
+            slug="absolute-batman-1",
+            store_date=DAY,
+        ),
+    ]
+    if case == "extra":
+        rows.append(Publication(id=1000, title="Absolute Batman #2"))
+    if case == "extra_edition":
+        rows.append(Publication(id=1000, title="Absolute Batman TPB"))
+    reader.catalog.return_value = CatalogPage(
+        series_id=178012, offset=0, total=len(rows), items=tuple(rows)
+    )
+    response = await refresh(authenticated_client, sid)
+    if case == "exact":
+        assert response.status_code == 200, response.text
+        assert response.json()["notices"] == []
+    else:
+        assert response.status_code == 409, response.text
+    async with sec_db() as db:
+        state = await read_series_refresh_state(db, sid)
+        assert state.series.values.series_type == series_type
+        assert (await db.get(Issue, iid)).issue_type == issue_type
+        assert len(state.issues) == 1
+        issue = state.issues[0]
+        assert issue.local_id == iid and issue.values.issue_number_text == "1"
+        assert issue.identities[0].external_id == "1511525"
+        assert issue.values.store_date == (DAY if case == "exact" else None)
+    reader.catalog.assert_awaited_once_with(178012, 0)
+    reader.issue_details.assert_not_awaited()
+
+
+@pytest.mark.parametrize("verified_series", [False, True])
+async def test_standalone_needs_both_verified_links_before_requesting_a_catalog(
+    book, sec_db, verified_series
+):
+    from pullbox.services.locg_catalog_refresh import read_catalog
+
+    reader, sid, iid = book
+    async with sec_db.begin() as db:
+        (await db.get(Series, sid)).series_type = SeriesType.ANNUAL
+        (await db.get(Issue, iid)).issue_type = IssueType.ANNUAL
+        if verified_series:
+            await db.execute(
+                update(IssueExternalIdentity)
+                .where(IssueExternalIdentity.issue_id == iid)
+                .values(verification_state="stale")
+            )
+        else:
+            parent = await db.scalar(
+                select(SeriesExternalIdentity).where(SeriesExternalIdentity.series_id == sid)
+            )
+            await db.delete(parent)
+        await db.flush()
+        state = await read_series_refresh_state(db, sid)
+    catalog, notice = await read_catalog(LocgDiscovery(reader), state)
+    assert catalog is None
+    if verified_series:
+        assert "single verified issue" in notice
+    else:
+        assert notice is None
+    assert not reader.mock_calls
 
 
 async def test_refresh_resumes_catalog_before_refreshing_metadata(
