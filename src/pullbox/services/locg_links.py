@@ -34,6 +34,7 @@ from pullbox.services.locg_series_editor import remember_selection
 from pullbox.services.metadata_identity_review import (
     confirm_locg_issue_selection,
     confirm_locg_series_selection,
+    is_explicit_unlink,
 )
 from pullbox.services.metadata_writer_identity import metadata_write_scope
 from pullbox.services.series_metadata_links import read_series_links
@@ -192,7 +193,12 @@ class LinkChoice:
                 IssueExternalIdentity.external_id == self.external_id,
             )
             event_query = (
-                select(IssueIdentityEvent.verification_state)
+                select(
+                    IssueIdentityEvent.id,
+                    IssueIdentityEvent.verification_state,
+                    IssueIdentityEvent.request_json,
+                    IssueIdentityEvent.request_fingerprint,
+                )
                 .where(
                     IssueIdentityEvent.issue_id == self.local_id,
                     IssueIdentityEvent.identity_namespace == IdentityNamespace.LOCG,
@@ -211,7 +217,12 @@ class LinkChoice:
                 SeriesExternalIdentity.external_id == self.external_id,
             )
             event_query = (
-                select(SeriesIdentityEvent.verification_state)
+                select(
+                    SeriesIdentityEvent.id,
+                    SeriesIdentityEvent.verification_state,
+                    SeriesIdentityEvent.request_json,
+                    SeriesIdentityEvent.request_fingerprint,
+                )
                 .where(
                     SeriesIdentityEvent.series_id == self.local_id,
                     SeriesIdentityEvent.identity_namespace == IdentityNamespace.LOCG,
@@ -220,8 +231,19 @@ class LinkChoice:
                 .order_by(SeriesIdentityEvent.id.desc())
             )
         owner = await session.scalar(owner_query)
-        last = await session.scalar(event_query.limit(1))
-        if last in {IdentityVerificationState.REJECTED, IdentityVerificationState.CONFLICTED}:
+        last = (await session.execute(event_query.limit(1))).first()
+        kind = MetadataEntityKind.ISSUE if self.parent_id else MetadataEntityKind.SERIES
+        if last and (
+            last.verification_state == IdentityVerificationState.CONFLICTED
+            or (
+                last.verification_state == IdentityVerificationState.REJECTED
+                and not (
+                    hashlib.sha256(last.request_json.encode()).hexdigest()
+                    == last.request_fingerprint
+                    and is_explicit_unlink(last.request_json, kind, self.local_id)
+                )
+            )
+        ):
             raise CatalogPreviewError(
                 "This LOCG match was rejected or disputed. Review its identity before linking."
             )
@@ -238,7 +260,8 @@ class LinkChoice:
                     {k: v for k, v in result.items() if k != "issue_count"},
                     owner,
                     [claim.model_dump(mode="json") for claim in claims],
-                    last,
+                    # A second unlink must invalidate the first relink preview.
+                    (last.id, last.verification_state) if last else None,
                 ],
                 sort_keys=True,
             ).encode()

@@ -153,8 +153,17 @@ def _references(
     before: MetadataSnapshot,
     after: MetadataSnapshot,
     removed: set[ExternalIdentityRef],
+    parents: set[ExternalIdentityRef],
 ) -> None:
     def matches(url: str) -> bool:
+        if any(
+            ref.namespace == IdentityNamespace.COMICVINE
+            and re.fullmatch(
+                rf"https?://(?:www\.)?comicvine\.gamespot\.com/[^/]+/4050-{ref.external_id}/?", url
+            )
+            for ref in parents
+        ):
+            return True
         return any(
             p.matches(url) and any(p.namespace == r.namespace for r in removed)
             for p in before.reference_pages
@@ -168,15 +177,14 @@ def _references(
 
     notes = ci.find("Notes")
     if notes is not None and notes.text:
-        for ref in removed:
+        for ref in removed | parents:
             if ref.namespace == IdentityNamespace.COMICVINE:
-                text = re.sub(
-                    rf"\[cv_issue_id:{ref.external_id}\]", "", notes.text or "", flags=re.I
-                )
+                marker = "(?:cv_vol_id|cvid)" if ref in parents else "cv_issue_id"
+                text = re.sub(rf"\[{marker}:{ref.external_id}\]", "", notes.text or "", flags=re.I)
                 if text != notes.text:
                     notes.text = text.strip()
-                    if not notes.text and not len(notes):
-                        ci.remove(notes)
+        if not notes.text and not len(notes):
+            ci.remove(notes)
     web = ci.find("Web")
     if web is not None and web.text:
         urls = web.text.split()
@@ -209,9 +217,16 @@ def unlink_documents(
     before: MetadataSnapshot,
     after: MetadataSnapshot,
     files: ArchiveMetadataFiles,
+    series_after: MetadataSnapshot | None = None,
 ) -> tuple[bytes | None, bytes | None]:
     removed = set(before.identities) - set(after.identities)
-    if not removed or not set(after.identities) < set(before.identities):
+    updated_series = series_after or series
+    parents = set(series.identities) - set(updated_series.identities)
+    if (
+        (not removed and not parents)
+        or not set(after.identities) <= set(before.identities)
+        or not set(updated_series.identities) <= set(series.identities)
+    ):
         raise ArchiveMetadataRenderError("invalid_baseline")
     archive = reconcile_archive_metadata(files, story_baseline=before)
     _identities(series, before, archive)
@@ -233,13 +248,15 @@ def unlink_documents(
         for f, name in ((files.comicinfo, "ComicInfo"), (files.metroninfo, "MetronInfo"))
     )
     original = ET.tostring(ci), ET.tostring(mi)
-    if before.values != after.values and (files.comicinfo.payload or files.metroninfo.payload):
+    if (before.values != after.values or series.values != updated_series.values) and (
+        files.comicinfo.payload or files.metroninfo.payload
+    ):
         changed = {
             k
             for k in type(before.values).model_fields
             if getattr(before.values, k) != getattr(after.values, k)
         }
-        old, new = _projection(series, before, changed), _projection(series, after, changed)
+        old, new = _projection(series, before, changed), _projection(updated_series, after, changed)
         for root, a, b in zip((ci, mi), old, new, strict=True):
             _managed_fields(root, a, b)
             if "notes" in changed and (node := root.find("Notes")) is not None:
@@ -252,8 +269,8 @@ def unlink_documents(
                     raise UnlinkBlockedError(
                         "The file has different notes. Review them before unlinking."
                     )
-    _ids(mi, removed, series, after)
-    _references(ci, mi, before, after, removed)
+    _ids(mi, removed, updated_series, after)
+    _references(ci, mi, before, after, removed, parents)
     comic = (
         files.comicinfo.payload
         if original[0] == ET.tostring(ci)
@@ -277,7 +294,7 @@ def unlink_documents(
         metroninfo=replace(files.metroninfo, payload=metron),
     )
     check = reconcile_archive_metadata(updated, story_baseline=after)
-    _identities(series, after, check)
+    _identities(updated_series, after, check)
     if any(d.code != "unmapped_content" for d in check.diagnostics) or any(
         d not in archive.differences for d in check.differences
     ):
@@ -290,8 +307,9 @@ def unlink_pair(
     before: MetadataSnapshot,
     after: MetadataSnapshot,
     files: ArchiveMetadataFiles,
+    series_after: MetadataSnapshot | None = None,
 ) -> RenderedArchiveMetadata:
-    ci, mi = unlink_documents(series, before, after, files)
+    ci, mi = unlink_documents(series, before, after, files, series_after)
     if not ci or not mi:
         raise ArchiveMetadataRenderError("invalid_output")
     return RenderedArchiveMetadata(ci, mi)

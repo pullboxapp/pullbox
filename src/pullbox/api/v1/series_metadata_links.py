@@ -10,6 +10,7 @@ from pullbox.api.deps import DbSession, InteractiveOperatorUser, Settings
 from pullbox.api.v1 import locg_links
 from pullbox.core.exceptions import PullboxError, ValidationError
 from pullbox.models.user import User
+from pullbox.schemas.issue_unlink import SeriesUnlinkPreview, UnlinkApproval, UnlinkRequest
 from pullbox.schemas.metadata_sources import Comparison, SeriesPreviewQuery
 from pullbox.schemas.series_metadata_editor import (
     SeriesMetadataEditorApproval,
@@ -38,6 +39,8 @@ from pullbox.schemas.series_sidecar import (
 )
 from pullbox.services import series_metadata_propagation as propagation
 from pullbox.services import series_provider_sync as sync
+from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
+from pullbox.services.issue_unlink_library import UnlinkBlockedError
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.metadata_sync import before_sync
 from pullbox.services.series_editor_sources import compare_series_sources
@@ -55,6 +58,7 @@ from pullbox.services.series_metadata_links import (
     read_series_links,
 )
 from pullbox.services.series_sidecar import prepare_series_sidecar, write_series_sidecar
+from pullbox.services.series_unlink import series_unlink
 from pullbox.utilities.models import JobType
 from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
@@ -317,6 +321,36 @@ async def sidecar_write(
         return await write_series_sidecar(session, series_id, body.review_key)
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from None
+
+
+async def _unlink(
+    session: DbSession, sid: int, actor: int, body: UnlinkRequest
+) -> SeriesUnlinkPreview:
+    try:
+        return await series_unlink(session, sid, actor, body)
+    except UnlinkBlockedError as exc:
+        detail = str(exc)
+    except (ValueError, PullboxError, OSError, ArchiveMetadataBindingError, DBAPIError):
+        detail = (
+            "Check the series provider links, file permissions and any unfinished metadata "
+            "updates. Preview again before unlinking."
+        )
+    await session.rollback()
+    raise HTTPException(409, detail)
+
+
+@router.post("/{series_id}/metadata-links/unlink/preview")
+async def preview_unlink(
+    series_id: LocalId, body: UnlinkRequest, session: DbSession, user: InteractiveOperatorUser
+) -> SeriesUnlinkPreview:
+    return await _unlink(session, series_id, user.id, body)
+
+
+@router.post("/{series_id}/metadata-links/unlink/confirm")
+async def confirm_unlink(
+    series_id: LocalId, body: UnlinkApproval, session: DbSession, user: InteractiveOperatorUser
+) -> SeriesUnlinkPreview:
+    return await _unlink(session, series_id, user.id, body)
 
 
 @router.get("/{series_id}/metadata-links", response_model=SeriesLinksRead)

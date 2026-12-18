@@ -643,6 +643,21 @@ async def _confirm(session: AsyncSession, request: IdentityEventRequest) -> None
         )
 
 
+def is_explicit_unlink(payload: str, kind: MetadataEntityKind, local_id: int) -> bool:
+    """A user detached a verified owner, not a rejection of disputed evidence."""
+    try:
+        request = json.loads(payload)
+    except ValueError:
+        return False
+    return (
+        isinstance(request, dict)
+        and request.get("actor") == IdentityEventActor.USER.value
+        and request.get("action") == Action.REJECT.value
+        and request.get("evidence_kind") == IdentityEvidenceKind.USER_SELECTION.value
+        and request.get("origin") == {"record_kind": kind.value, "record_id": local_id}
+    )
+
+
 async def unlinked_issue_ids(
     session: AsyncSession, series_id: int, issue_id: int | None = None
 ) -> dict[int, set[ExternalIdentityRef]]:
@@ -668,15 +683,40 @@ async def unlinked_issue_ids(
     result: dict[int, set[ExternalIdentityRef]] = {}
     for iid, namespace, external_id, state, payload in await session.execute(query):
         ref = ExternalIdentityRef(namespace, MetadataEntityKind.ISSUE, external_id)
-        if state == State.REJECTED and json.loads(payload)["origin"].get("record_kind") == "issue":
+        if state == State.REJECTED and is_explicit_unlink(payload, MetadataEntityKind.ISSUE, iid):
             result.setdefault(iid, set()).add(ref)
-        elif iid in result:
+        elif state == State.VERIFIED and iid in result:
             result[iid].discard(ref)
     return result
 
 
-async def reject_verified_issue_link(
-    session: AsyncSession, issue_id: int, identity: ExternalIdentityRef, actor_id: int, digest: str
+async def unlinked_series_ids(session: AsyncSession, series_id: int) -> set[ExternalIdentityRef]:
+    """Suppress only exact matches until the operator confirms them again."""
+    from pullbox.models.metadata_identity import SeriesIdentityEvent as Event
+
+    result: set[ExternalIdentityRef] = set()
+    for event in await session.scalars(
+        select(Event)
+        .where(
+            Event.series_id == series_id,
+            Event.evidence_kind == IdentityEvidenceKind.USER_SELECTION,
+        )
+        .order_by(Event.id)
+    ):
+        ref = ExternalIdentityRef(
+            event.identity_namespace, MetadataEntityKind.SERIES, event.external_id
+        )
+        if event.verification_state == State.REJECTED and is_explicit_unlink(
+            event.request_json, MetadataEntityKind.SERIES, series_id
+        ):
+            result.add(ref)
+        elif event.verification_state == State.VERIFIED:
+            result.discard(ref)
+    return result
+
+
+async def reject_verified_link(
+    session: AsyncSession, local_id: int, identity: ExternalIdentityRef, actor_id: int, digest: str
 ) -> None:
     """Record a deliberate unlink so automation cannot reattach the same claim."""
     from uuid import uuid4
@@ -686,22 +726,23 @@ async def reject_verified_issue_link(
         IdentityEvidenceRecordKind,
     )
 
-    owner = await _owner(session, MetadataEntityKind.ISSUE, issue_id, identity.namespace)
+    kind = identity.entity_kind
+    owner = await _owner(session, kind, local_id, identity.namespace)
     if (
-        identity.entity_kind is not MetadataEntityKind.ISSUE
+        kind not in {MetadataEntityKind.ISSUE, MetadataEntityKind.SERIES}
         or owner is None
         or owner.external_id != identity.external_id
         or owner.verification_state != State.VERIFIED
     ):
-        raise IdentityAttachmentConflictError("The linked issue changed.")
+        raise IdentityAttachmentConflictError("The linked provider changed.")
     request = IdentityEventRequest(
         uuid4(),
-        issue_id,
+        local_id,
         Action.REJECT,
         IdentityEventEvidence(
             ExactIdentityEvidence(identity, IdentityEvidenceKind.USER_SELECTION),
             digest,
-            locator=IdentityEvidenceLocator(IdentityEvidenceRecordKind.ISSUE, issue_id),
+            locator=IdentityEvidenceLocator(IdentityEvidenceRecordKind(kind.value), local_id),
         ),
         actor=IdentityEventActor.USER,
         actor_user_id=actor_id,

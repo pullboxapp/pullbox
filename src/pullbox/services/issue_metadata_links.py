@@ -60,6 +60,8 @@ from pullbox.services.metadata_identity_review import (
     apply_identity_review,
     preview_identity_review,
     record_identity_observation,
+    unlinked_issue_ids,
+    unlinked_series_ids,
 )
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_series_refresh_state import (
@@ -337,7 +339,25 @@ async def preview_issue_link(
             "This provider identifies a different issue than your existing match. "
             "No links were changed."
         )
-    additions = await issue_links(registry, candidate, context.parents, context.other_claims)
+    excluded_parents: frozenset[ExternalIdentityRef] = frozenset()
+    if candidate.cross_identities:
+        unlinked = await unlinked_issue_ids(session, context.current.series_id, issue_id)
+        excluded_parents = frozenset(await unlinked_series_ids(session, context.current.series_id))
+        await session.rollback()
+        candidate = candidate.model_copy(
+            update={
+                "cross_identities": [
+                    r for r in candidate.cross_identities if r not in unlinked.get(issue_id, ())
+                ]
+            }
+        )
+    additions = await issue_links(
+        registry,
+        candidate,
+        context.parents,
+        context.other_claims,
+        excluded_parents=excluded_parents,
+    )
     async with metadata_write_scope(session):
         await _lock(session, context, issue_id)
         updated = await _registry(session, gcd_api_enabled=gcd_api_enabled)

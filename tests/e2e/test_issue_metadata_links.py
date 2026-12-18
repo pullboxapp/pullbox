@@ -46,6 +46,7 @@ def test_issue_unlink_requires_a_current_preview(authed_page, seeded_server):
     expect(dialog).to_contain_text("GCD 500")
     expect(dialog).to_contain_text("Sample.cbz")
     expect(dialog).to_contain_text("Creator credits")
+    expect(dialog).to_contain_text("Link provider")
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
     expect(button).to_be_focused()

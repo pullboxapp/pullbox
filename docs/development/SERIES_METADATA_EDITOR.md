@@ -76,6 +76,30 @@ and the written `series.json`. For example, `R&D` stays `R&D` and a literal
 sidecars are not rewritten on opening the editor. An approved write updates
 eligible managed folders only; custom JSON and keep-in-place folders are preserved.
 
+### Unlink and relink a provider
+
+In **Metadata Sources**, choose the unlink icon beside a verified provider.
+The preview lists affected issue matches, series fields, existing
+`series.json` files and changes to each comic's XML. No provider request,
+download or library edit is needed for the preview. Cancel leaves everything
+unchanged. The series name, local edits, locked fields and independent matches
+stay. A match supplied only by Metron may also be removed; review the list
+before choosing **Unlink provider**.
+
+Pullbox checks the current records and managed files against the preview before
+writing. Resolve conflicting identities, unfinished recovery, or unsafe files
+first. Each changed comic is published separately; if interrupted, completed
+changes remain. Review recovery and preview again. The series link stays until
+the dependent issue changes have completed.
+
+Unlinking stops automatic reattachment of the exact match. If you unlinked
+by mistake, choose **Link provider** and confirm the same series again.
+This restores the connection, not a previous file version. To restore an
+individually removed issue match, confirm it on the issue page after its parent
+series is linked. A new review still checks ownership and provider evidence.
+
+### Refresh priority
+
 To change which linked provider supplies a series description, open
 **Settings > Metadata > Advanced domain priorities**, enable **Use a separate
 order for Core metadata**, move the preferred provider up, and save. On the

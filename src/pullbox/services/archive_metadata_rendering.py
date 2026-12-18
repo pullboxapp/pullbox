@@ -125,7 +125,13 @@ def render_archive_metadata(
 
         if previous_issue is None or identity_only or propagation_fields is not None:
             raise ArchiveMetadataRenderError("invalid_baseline")
-        return unlink_pair(series, previous_issue, issue, files)
+        return unlink_pair(
+            previous_series or series,
+            previous_issue,
+            issue,
+            files,
+            series if previous_series else None,
+        )
     if identity_only:
         from pullbox.services.issue_provider_id_review import corrected_pair
 

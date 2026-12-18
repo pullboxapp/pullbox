@@ -44,6 +44,7 @@ from pullbox.services.metadata_identity_review import (
     apply_identity_review,
     preview_identity_review,
     record_identity_observation,
+    unlinked_series_ids,
 )
 from pullbox.services.metadata_provider_pages import provider_page, remember_metron_series_page
 from pullbox.services.metadata_read_cache import source_read_cache
@@ -249,6 +250,11 @@ async def preview_series_link(
         raise ValueError(
             "This provider identifies a different series than your existing match. "
             "Choose another result; no links were changed."
+        )
+    if profile.cross_identities:
+        excluded = await unlinked_series_ids(session, series_id)
+        profile = profile.model_copy(
+            update={"cross_identities": [r for r in profile.cross_identities if r not in excluded]}
         )
     additions = (
         new_links(profile.cross_identities, MetadataEntityKind.SERIES, claims)

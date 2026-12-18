@@ -567,6 +567,10 @@ edited values stay. The issue number, shared creators, parent series,
 `series.json`, other issues and shared provider catalogs are not deletion
 targets. The operation cannot reconstruct overwritten values with unknown
 provenance. Identity history retains the rejection to prevent automatic relinking.
+To restore a match, choose **Link provider** and confirm a fresh review of the
+same issue under its verified series. This supersedes the unlink for that exact
+match, including LOCG. Opening a preview or refreshing does not. A new link is
+not a rollback of earlier file edits.
 
 For a managed CBZ/ZIP, Pullbox rechecks the file and library against the
 preview, then stages and verifies any necessary edits to ComicInfo.xml and

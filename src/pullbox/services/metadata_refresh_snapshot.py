@@ -213,7 +213,9 @@ async def fetch_metadata_snapshot(
             raise MetadataAssemblyError("Source metadata requires review before refresh.")
         if result.status is SourceStatus.OK and result.data is not None:
             candidate = result.data
-            if excluded_crosslinks and isinstance(candidate, ProviderIssueRead):
+            if excluded_crosslinks and isinstance(
+                candidate, (ProviderIssueRead, ProviderSeriesRead)
+            ):
                 candidate = candidate.model_copy(
                     update={
                         "cross_identities": [

@@ -36,7 +36,7 @@ from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_meta
 from pullbox.services.metadata_cache_policy import DETAIL
 from pullbox.services.metadata_credits import check_archive_credits, write_issue_credits
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
-from pullbox.services.metadata_identity_review import reject_verified_issue_link
+from pullbox.services.metadata_identity_review import reject_verified_link
 from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
 from pullbox.services.series_metadata_propagation_preview import stable_propagation_evidence
 
@@ -214,13 +214,46 @@ def _ranked_values(
 
 
 async def project_unlink(
-    db: AsyncSession, state: SeriesRefreshState, selected: ExternalIdentityRef, actor_id: int
+    db: AsyncSession,
+    state: SeriesRefreshState,
+    selected: ExternalIdentityRef | None,
+    actor_id: int,
+    series_after: MetadataSnapshot | None = None,
 ) -> tuple[UnlinkIntent, MetadataSnapshot]:
     from pullbox.services.series_provider_sync import guard_issue_unlink
 
     member = state.issues[0]
     await guard_issue_unlink(db, state.series.local_id, member.local_id)
-    removed = await _dependencies(db, state, selected)
+    if series_after is not None:
+        from pullbox.services.series_unlink_library import parent_projection
+
+        parents = tuple(r for r in state.series.identities if r not in series_after.identities)
+        if not parents or parent_projection(state.series, parents).snapshot != series_after:
+            raise UnlinkBlockedError(STALE)
+        refs: list[ExternalIdentityRef] = []
+        for ref in member.identities:
+            if any(ref.namespace == parent.namespace for parent in parents):
+                refs.extend(await _dependencies(db, state, ref))
+        removed = tuple(dict.fromkeys(refs))
+    elif selected is not None:
+        removed = await _dependencies(db, state, selected)
+    else:
+        raise UnlinkBlockedError(STALE)
+    if not removed:
+        from pullbox.services.series_metadata_propagation_preview import canonical_snapshot
+
+        return UnlinkIntent(
+            actor_id=actor_id,
+            removed=(),
+            cleared=(),
+            preserved=(),
+            replaced=(),
+            stories=(),
+            series_after=series_after,
+            evidence=hashlib.sha256(
+                stable_propagation_evidence(state.series) + stable_propagation_evidence(member)
+            ).hexdigest(),
+        ), canonical_snapshot(member, MetadataEntityKind.ISSUE)
     remaining = tuple(r for r in member.identities if r not in removed)
     pages = tuple(
         p for p in member.provider_links if not any(r.namespace == p.namespace for r in removed)
@@ -256,7 +289,9 @@ async def project_unlink(
         identities=remaining,
         values=MetadataValues.model_validate(values),
         origins=tuple(origins),
-        primary_provider=previous.primary_provider if previous else None,
+        primary_provider=previous.primary_provider
+        if previous and any(ref.namespace == previous.primary_provider for ref in remaining)
+        else None,
         observed_identities=tuple(
             r
             for r in previous.observed_identities
@@ -296,6 +331,7 @@ async def project_unlink(
     ).hexdigest()
     intent = UnlinkIntent(
         actor_id=actor_id,
+        series_after=series_after,
         removed=removed,
         cleared=tuple(sorted(clear - replaced)),
         replaced=tuple(sorted(replaced)),
@@ -320,8 +356,10 @@ async def apply_unlink(
     ):
         raise UnlinkBlockedError(STALE)
     await guard_issue_unlink(db, state.series.local_id, iid, removed=intent.removed)
+    if not intent.removed:
+        return
     for ref in intent.removed:
-        await reject_verified_issue_link(db, iid, ref, intent.actor_id, intent.evidence)
+        await reject_verified_link(db, iid, ref, intent.actor_id, intent.evidence)
         if issue.metadata_source in _sources(ref):
             issue.metadata_source = None
         # Saving a different score normally retains old observations for comparison.

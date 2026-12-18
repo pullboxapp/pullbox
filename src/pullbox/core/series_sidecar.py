@@ -136,6 +136,78 @@ def _sidecar_fields(values: MetadataValues) -> dict[str, object]:
     }
 
 
+def unlink_series_sidecar(
+    payload: bytes, before: MetadataSnapshot, after: MetadataSnapshot, updated_at: datetime
+) -> bytes:
+    """Remove only verified references and exact managed values, never adopt local edits."""
+    data = read_series_sidecar(payload)
+    original = read_series_sidecar(payload)
+    removed = {
+        ref.namespace: ref.external_id for ref in before.identities if ref not in after.identities
+    }
+    cv = next(
+        (r.external_id for r in before.identities if r.namespace == IdentityNamespace.COMICVINE),
+        None,
+    )
+    legacy = parse_source_sidecar(payload.decode("utf-8"))
+    if legacy.get("_identity_conflicts") or (
+        legacy.get("comicid") is not None and str(legacy["comicid"]) != cv
+    ):
+        raise ValueError(_REFRESH_CONFLICT)
+    before, after = plain_description_snapshot(before), plain_description_snapshot(after)
+    prior = data.get("pullbox")
+    if prior is not None:
+        if not isinstance(prior, dict) or prior.get("schema_version") != 1:
+            raise ValueError(_REFRESH_CONFLICT)
+        saved = MetadataSnapshot.model_validate(prior.get("snapshot"))
+        if saved.entity_kind != MetadataEntityKind.SERIES or not set(saved.identities) <= set(
+            before.identities
+        ):
+            raise ValueError(_REFRESH_CONFLICT)
+        if any(
+            v is not None and v not in (getattr(before.values, k), getattr(after.values, k))
+            for k in type(saved.values).model_fields
+            if (v := getattr(saved.values, k)) is not None
+        ):
+            raise ValueError(_REFRESH_CONFLICT)
+        links = prior.get("links", {})
+        if not isinstance(links, dict):
+            raise ValueError(_REFRESH_CONFLICT)
+        for namespace in removed:
+            links.pop(namespace.value, None)
+        prior["snapshot"] = after.model_dump(mode="json")
+        if data != original:
+            prior["updated_at"] = updated_at.isoformat()
+    aliases = {
+        "year": "year_start",
+        "summary": "description",
+        "volumecount": "volume_count",
+        "cover_url": "image_url",
+    }
+    cv_keys = {"comicid", "comicvine_id", "comicvineid", "cv_vol_id", "cvid"}
+    existing = before.values.model_dump(mode="json")
+    updated = after.values.model_dump(mode="json")
+    for layer in [data, *(v for k, v in data.items() if k.casefold() == "metadata")]:
+        if not isinstance(layer, dict):
+            raise ValueError(_REFRESH_CONFLICT)
+        for key in list(layer):
+            name = key.casefold()
+            field = aliases.get(name, name)
+            if name in cv_keys and IdentityNamespace.COMICVINE in removed:
+                if layer[key] is not None and str(layer[key]) != cv:
+                    raise ValueError(_REFRESH_CONFLICT)
+                del layer[key]
+            elif field in existing and existing[field] != updated[field]:
+                if layer[key] not in (None, existing[field], updated[field]):
+                    raise ValueError(_REFRESH_CONFLICT)
+                layer[key] = updated[field]
+    if original == data:
+        return payload
+    result = (json.dumps(data, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+    read_series_sidecar(result)
+    return result
+
+
 def render_series_sidecar(
     snapshot: MetadataSnapshot,
     aliases: tuple[str, ...],

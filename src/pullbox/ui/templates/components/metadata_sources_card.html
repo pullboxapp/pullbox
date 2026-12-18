@@ -25,8 +25,8 @@
         <template x-if="identity.state === 'verified'">
           <button type="button" class="icon-btn icon-btn-sm" aria-haspopup="dialog"
                   :aria-label="'Unlink ' + label(identity.namespace) + ' ' + identity.external_id"
-                  :title="'Unlink ' + label(identity.namespace) + ' from this issue'"
-                  :disabled="loading || refreshingIssue || busy || unlinkSaving"
+                  :title="'Unlink ' + label(identity.namespace) + ' from this ' + unlinkEntity"
+                  :disabled="unlinkBusy()"
                   @click="previewUnlink(identity, $event.currentTarget)">
             <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <path d="m10 13-1.5-1.5m-2 1-2.8 2.8a4 4 0 0 0 5.6 5.6l3-3m1.2-7.4L15 12m2.5-.5 2.8-2.8a4 4 0 0 0-5.6-5.6l-3 3M4 4l3 3m-5 1h2m4-6v2m9 13 3 3m-4 0v2m4-6h2"/>

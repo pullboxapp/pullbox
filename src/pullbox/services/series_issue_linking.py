@@ -249,6 +249,8 @@ async def attach_issue_groups(
 async def link_existing_issues(
     session: AsyncSession, series_id: int, check: SeriesIssueCheck
 ) -> tuple[IssueLinkSummary, dict[int, ProviderIssueRead]]:
+    from pullbox.services.metadata_identity_review import unlinked_issue_ids, unlinked_series_ids
+
     bundle = check.catalog
     if bundle is None:
         return IssueLinkSummary(unavailable=True), {}
@@ -260,6 +262,12 @@ async def link_existing_issues(
         return IssueLinkSummary(unavailable=True), {}
     members = await corroborating_members(session, series_id, members)
     profile = bundle.series
+    excluded = await unlinked_series_ids(session, series_id)
+    if excluded:
+        profile = profile.model_copy(
+            update={"cross_identities": [r for r in profile.cross_identities if r not in excluded]}
+        )
+    unlinked = await unlinked_issue_ids(session, series_id)
     parents = dict(
         (
             await session.execute(
@@ -318,6 +326,7 @@ async def link_existing_issues(
             _request(bundle, row, ref, member.id)
             for ref in refs
             if ref.namespace not in known
+            and ref not in unlinked.get(member.id, ())
             and (
                 ref.namespace == profile.identity_namespace
                 or (profile.source is MetadataSource.METRON_API and ref.namespace in paired)

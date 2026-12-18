@@ -100,6 +100,8 @@ async def issue_links(
     candidate: ProviderIssueRead,
     parents: Sequence[tuple[ExternalIdentityRef, IdentityVerificationState | None, int]],
     claims: Iterable[tuple[str, str, str, int]],
+    *,
+    excluded_parents: frozenset[ExternalIdentityRef] = frozenset(),
 ) -> tuple[ExternalIdentityRef, ...]:
     if candidate.source is not MetadataSource.METRON_API:
         return ()
@@ -125,8 +127,9 @@ async def issue_links(
         or profile.external_id != native.external_id
     ):
         raise ValueError("Metron returned a different series. Review the match.")
-    series = new_links_from_claims(profile.cross_identities, MetadataEntityKind.SERIES, parents)
-    paired = {ref.namespace for ref in profile.cross_identities}
+    active = [r for r in profile.cross_identities if r not in excluded_parents]
+    series = new_links_from_claims(active, MetadataEntityKind.SERIES, parents)
+    paired = {ref.namespace for ref in active}
     return (*series, *(ref for ref in issues if ref.namespace in paired))
 
 

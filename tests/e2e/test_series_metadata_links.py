@@ -11,6 +11,70 @@ from tests.e2e.pages.series_detail import SeriesDetailPage
 pytestmark = pytest.mark.e2e
 
 
+def test_unlink_series_shows_scope_before_confirmation(authed_page, seeded_server):
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 750})
+    endpoint = "**/api/v1/series/1/metadata-links"
+    identity = {"namespace": "locg", "external_id": "42"}
+    data = {
+        "current": {"title": "Test series"},
+        "identities": [{**identity, "state": "verified"}],
+        "sources": [],
+    }
+    review = {
+        "removed": [identity],
+        "cleared": ["description"],
+        "preserved": ["title"],
+        "issues": [
+            {
+                "issue_id": 1,
+                "number": "21",
+                "file_name": "sample.cbz",
+                "documents": ["MetronInfo.xml"],
+                "removed": [{"namespace": "locg", "external_id": "74"}],
+                "preserved": [],
+                "replaced": [],
+                "replacements": [],
+                "stories": 0,
+                "cleared": ["credits"],
+            }
+        ],
+        "sidecars": ["/comics/Test/series.json"],
+        "review_key": "a" * 64,
+    }
+    sent = []
+
+    def confirm(route):
+        sent.append(route.request.post_data_json)
+        data["identities"] = []
+        route.fulfill(json=review)
+
+    page.route(endpoint, lambda route: route.fulfill(json=data))
+    page.route(endpoint + "/unlink/preview", lambda route: route.fulfill(json=review))
+    page.route(endpoint + "/unlink/confirm", confirm)
+    SeriesDetailPage(page, seeded_server).goto(1)
+    button = page.get_by_role("button", name="Unlink LOCG 42")
+    button.click(timeout=5000)
+    dialog = page.get_by_role("dialog", name="Unlink series provider")
+    for detail in (
+        "Test series",
+        "Link provider",
+        "/comics/Test/series.json",
+        "#21",
+        "LOCG 74",
+        "sample.cbz",
+        "Creator credits",
+    ):
+        expect(dialog).to_contain_text(detail)
+    page.keyboard.press("Escape")
+    expect(button).to_be_focused()
+    assert sent == []
+    button.click()
+    dialog.get_by_role("button", name="Unlink provider", exact=True).click()
+    expect(page.get_by_text("No verified provider links yet.", exact=True)).to_be_visible()
+    assert sent == [{**identity, "review_key": review["review_key"]}]
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390)])
 def test_empty_provider_search_is_not_an_outage_and_can_be_retried(
     authed_page, seeded_server, theme, width

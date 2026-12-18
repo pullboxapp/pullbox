@@ -39,6 +39,7 @@ from pullbox.services.metadata_catalog_crosswalks import hydrate_metron_catalog_
 from pullbox.services.metadata_catalog_review import apply_catalog_exclusions
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_entity_values import apply_series_metadata_values
+from pullbox.services.metadata_identity_review import unlinked_series_ids
 from pullbox.services.metadata_issue_catalog import (
     IssueCatalogConflictError,
     SourceIssueBatch,
@@ -271,6 +272,7 @@ async def refresh_series_catalog_from_sources(
         raise SeriesRefreshError("Finish pending library changes before refreshing metadata.")
     try:
         before = await read_series_refresh_state(session, series_id)
+        excluded = frozenset(await unlinked_series_ids(session, series_id))
         release_facts = await read_series_release_facts(
             session, before.series.identities, now=datetime.now(UTC)
         )
@@ -325,6 +327,7 @@ async def refresh_series_catalog_from_sources(
                 before.series.identities,
                 now=now,
                 requested_fields=SERIES_FIELDS,
+                excluded_crosslinks=excluded,
                 cache_first=cache_first,
                 current=before.series.values,
                 previous=before.series.baseline,
@@ -342,6 +345,21 @@ async def refresh_series_catalog_from_sources(
                 if item.status not in {SourceStatus.OK, SourceStatus.NOT_QUERIED}
             }
             bundles, unavailable = await _catalogs(registry, before, profiles, failed, members)
+            # Catalog fallbacks may have obtained a new profile after the first fetch.
+            if excluded:
+                bundles = tuple(
+                    replace(
+                        bundle,
+                        series=bundle.series.model_copy(
+                            update={
+                                "cross_identities": [
+                                    r for r in bundle.series.cross_identities if r not in excluded
+                                ]
+                            }
+                        ),
+                    )
+                    for bundle in bundles
+                )
             if unavailable and not locg_catalog_refresh.linked_series(locg, before):
                 raise unavailable
             independent = frozenset(

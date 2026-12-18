@@ -310,6 +310,7 @@ def _prepare(
                 canonical_snapshot(bound.issues[0], MetadataEntityKind.ISSUE),
                 issue,
                 original,
+                unlink.series_after,
             )
         elif identity_only:
             original = read_archive_metadata(
@@ -530,7 +531,11 @@ async def publish_archive_publication(
             from pullbox.services.issue_unlink_library import project_unlink
 
             approved = await project_unlink(
-                session, plan.target.binding.metadata, plan.unlink.removed[0], plan.unlink.actor_id
+                session,
+                plan.target.binding.metadata,
+                next(iter(plan.unlink.removed), None),
+                plan.unlink.actor_id,
+                plan.unlink.series_after,
             )
             if approved != (plan.unlink, plan.issue):
                 raise ArchivePublicationError("approval_changed")

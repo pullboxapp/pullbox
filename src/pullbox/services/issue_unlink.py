@@ -102,6 +102,7 @@ def _inspect(
     series: MetadataSnapshot,
     before: MetadataSnapshot,
     after: MetadataSnapshot,
+    series_after: MetadataSnapshot | None,
 ) -> tuple[str, tuple[str, ...]]:
     target.check_unchanged()
     if target.path.lstat().st_nlink != 1:
@@ -113,21 +114,27 @@ def _inspect(
     files = read_archive_metadata(
         target.path, "cbz", max_solid_scan_bytes=4 * 1024 * 1024, inspect_pages=True
     )
-    ci, mi = unlink_documents(series, before, after, files)
+    ci, mi = unlink_documents(series, before, after, files, series_after)
     changed = tuple(
         f.name for f, data in ((files.comicinfo, ci), (files.metroninfo, mi)) if f.payload != data
     )
     return _digest(target.path, target.fingerprint, Event()), changed
 
 
-async def _review(db: AsyncSession, iid: int, actor: int, request: UnlinkRequest) -> _Review:
+async def review_issue_unlink(
+    db: AsyncSession,
+    iid: int,
+    actor: int,
+    request: UnlinkRequest,
+    series_after: MetadataSnapshot | None = None,
+) -> _Review:
     ref = ExternalIdentityRef(request.namespace, MetadataEntityKind.ISSUE, request.external_id)
     file_id = await _file(db, iid)
     binding = (
         await read_archive_metadata_binding(db, file_id, expected_issue_id=iid) if file_id else None
     )
     state = binding.metadata if binding else await issue_editor_state(db, iid)
-    intent, after = await project_unlink(db, state, ref, actor)
+    intent, after = await project_unlink(db, state, ref, actor, series_after)
     before = canonical_snapshot(state.issues[0], MetadataEntityKind.ISSUE)
     series = canonical_snapshot(state.series, MetadataEntityKind.SERIES)
     limit = await get_archive_size_limit_bytes(db) if binding else 0
@@ -135,14 +142,29 @@ async def _review(db: AsyncSession, iid: int, actor: int, request: UnlinkRequest
     target = None
     digest = ""
     documents: tuple[str, ...] = ()
-    proof = hashlib.sha256(intent.model_dump_json().encode())
-    proof.update(after.model_dump_json().encode())
     if binding:
         target = await inspect_archive_metadata_target(binding)
-        digest, documents = await asyncio.to_thread(_inspect, target, limit, series, before, after)
+        digest, documents = await asyncio.to_thread(
+            _inspect, target, limit, series, before, after, series_after
+        )
+    preview = unlink_preview(intent, after, target, digest, limit, documents)
+    return _Review(preview, intent, series, before, after, target, digest, limit)
+
+
+def unlink_preview(
+    intent: UnlinkIntent,
+    after: MetadataSnapshot,
+    target: ArchiveMetadataTarget | None = None,
+    digest: str = "",
+    limit: int = 0,
+    documents: tuple[str, ...] = (),
+) -> UnlinkPreview:
+    proof = hashlib.sha256(intent.model_dump_json().encode())
+    proof.update(after.model_dump_json().encode())
+    if target:
         proof.update(stable_propagation_evidence(target))
         proof.update(f"{digest}:{limit}:{documents}".encode())
-    preview = UnlinkPreview(
+    return UnlinkPreview(
         removed=intent.removed,
         cleared=intent.cleared,
         replaced=intent.replaced,
@@ -163,7 +185,6 @@ async def _review(db: AsyncSession, iid: int, actor: int, request: UnlinkRequest
         documents=documents,
         review_key=proof.hexdigest(),
     )
-    return _Review(preview, intent, series, before, after, target, digest, limit)
 
 
 async def _admit(db: AsyncSession, review: _Review) -> None:
@@ -183,9 +204,10 @@ async def _publish(
         async with stage_cbz_metadata_interruptible(
             target.path,
             target.path.parent,
-            review.series,
+            review.intent.series_after or review.series,
             review.after,
             max_uncompressed_bytes=review.limit,
+            previous_series=review.series if review.intent.series_after else None,
             previous_issue=review.before,
             unlink_issue=True,
         ) as staged:
@@ -212,9 +234,14 @@ async def _publish(
 
 
 async def issue_unlink(
-    db: AsyncSession, iid: int, actor: int, request: UnlinkRequest
+    db: AsyncSession,
+    iid: int,
+    actor: int,
+    request: UnlinkRequest,
+    *,
+    series_after: MetadataSnapshot | None = None,
 ) -> UnlinkPreview:
-    review = await _review(db, iid, actor, request)
+    review = await review_issue_unlink(db, iid, actor, request, series_after)
     if not isinstance(request, UnlinkApproval):
         return review.preview
     if not hmac.compare_digest(request.review_key, review.preview.review_key):
@@ -231,7 +258,9 @@ async def issue_unlink(
             if target:
                 await revalidate_archive_metadata_target(db, target)
                 await asyncio.to_thread(target.check_unchanged)
-            if await project_unlink(db, state, review.intent.removed[0], actor) != (
+            if await project_unlink(
+                db, state, next(iter(review.intent.removed), None), actor, series_after
+            ) != (
                 review.intent,
                 review.after,
             ):

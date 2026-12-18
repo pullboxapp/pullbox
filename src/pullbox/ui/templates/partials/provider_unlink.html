@@ -3,15 +3,20 @@
   <div class="modal-shell" style="align-items: center; padding: 1rem" x-cloak x-show="unlinkTarget"
        @keydown.escape.window="closeUnlink()" @keydown.tab.window="if (unlinkTarget) trapFocus($event, $refs.unlinkDialog)">
     <div class="modal-backdrop" @click="closeUnlink()"></div>
-    {% call dialog_panel("unlink-issue-title", "Unlink issue provider", "closeUnlink()", "unlinkSaving",
-                         {"role":"dialog", "aria-modal":"true", "aria-labelledby":"unlink-issue-title", "tabindex":"-1", "x-ref":"unlinkDialog"}) %}
+    {% set title_id = "unlink-" ~ entity ~ "-title" %}
+    {% call dialog_panel(title_id, "Unlink " ~ entity ~ " provider", "closeUnlink()", "unlinkSaving",
+                         {"role":"dialog", "aria-modal":"true", "aria-labelledby":title_id, "tabindex":"-1", "x-ref":"unlinkDialog"}) %}
       <div class="modal-body min-h-0 space-y-4 p-5 text-sm text-pb-text-sec" :aria-busy="unlinkSaving || (!unlinkReview && !unlinkError)">
-        <p class="font-semibold text-pb-text" x-text="unlinkTarget && label(unlinkTarget.namespace) + ' ' + unlinkTarget.external_id + ' · ' + current.series_title + ' #' + current.issue_number_text"></p>
-        <p x-show="!unlinkReview && !unlinkError" role="status">Checking linked metadata and comic file...</p>
+        <p class="font-semibold text-pb-text" x-text="unlinkTarget && label(unlinkTarget.namespace) + ' ' + unlinkTarget.external_id + ' · ' + (unlinkEntity === 'series' ? current.title : current.series_title + ' #' + current.issue_number_text)"></p>
+        <p x-show="!unlinkReview && !unlinkError" role="status">Checking linked metadata and files...</p>
         <p x-show="unlinkError" x-text="unlinkError" class="text-pb-warning" role="alert"></p>
         <template x-if="unlinkReview">
           <div class="space-y-4">
+            {% if entity == "series" %}
+            <p>Only this series and the issues listed below will change. No comics will be deleted, moved or downloaded.</p>
+            {% else %}
             <p>Only this issue will change. The series, series.json and other issues stay as they are.</p>
+            {% endif %}
             <p x-show="unlinkReview.removed.length > 1" class="text-pb-warning">
               Also unlinking matches supplied only by this provider:
               <span x-text="unlinkReview.removed.slice(1).map(r => label(r.namespace) + ' ' + r.external_id).join(', ')"></span>
@@ -23,6 +28,28 @@
                 <dd x-text="unlinkFields(unlinkReview.{{ key }})"></dd>
               </div>
               {% endfor %}
+              {% if entity == "series" %}
+              <div>
+                <dt class="font-semibold text-pb-text">Series files</dt>
+                <dd x-show="!unlinkReview.sidecars.length">No series.json changes needed.</dd>
+                <template x-for="path in unlinkReview.sidecars" :key="path"><dd class="break-words" x-text="path"></dd></template>
+              </div>
+              <div>
+                <dt class="font-semibold text-pb-text" x-text="'Affected issues (' + unlinkReview.issues.length + ')'"></dt>
+                <template x-for="item in unlinkReview.issues" :key="item.issue_id">
+                  <dd class="mt-2 space-y-1 break-words">
+                    <p class="font-semibold text-pb-text" x-text="'#' + item.number + ' · ' + (item.removed.map(r => label(r.namespace) + ' ' + r.external_id).join(', ') || 'Series fields only')"></p>
+                    <p x-show="item.cleared.length" x-text="'Clear: ' + unlinkFields(item.cleared)"></p>
+                    <p x-show="item.preserved.length" x-text="'Keep: ' + unlinkFields(item.preserved)"></p>
+                    <template x-for="field in item.replacements" :key="field.field">
+                      <p x-text="unlinkFields([field.field]) + ' (' + field.source + '): ' + field.value"></p>
+                    </template>
+                    <p x-show="item.stories" x-text="'Remove provider story records: ' + item.stories"></p>
+                    <p x-text="item.file_name ? item.file_name + ': ' + (item.documents.join(' and ') || 'No file changes needed.') : 'Library only.'"></p>
+                  </dd>
+                </template>
+              </div>
+              {% else %}
               <div x-show="unlinkReview.replaced.length">
                 <dt class="font-semibold text-pb-text">Replace from remaining providers</dt>
                 <template x-for="item in unlinkReview.replacements || []" :key="item.field">
@@ -41,8 +68,12 @@
                 <dd class="break-words" x-text="unlinkReview.file_name || 'No comic file. Library only.'"></dd>
                 <dd x-show="unlinkReview.file_name" x-text="unlinkReview.documents.length ? 'Update ' + unlinkReview.documents.join(' and ') + '. Comic pages stay unchanged.' : 'No file changes needed.'"></dd>
               </div>
+              {% endif %}
             </dl>
-            <p>Pullbox will remove the provider references and cached issue details. It will remember this decision to prevent automatic relinking.</p>
+            <p>Pullbox will remove provider references and cached details. Refresh won't relink a removed match. To link it again, choose <strong>Link provider</strong> and confirm the match.</p>
+            {% if entity == "series" %}
+            <p>Each comic is saved separately. If an update stops, completed changes are kept. Relinking the series doesn't undo file changes or restore removed issue links.</p>
+            {% endif %}
           </div>
         </template>
       </div>

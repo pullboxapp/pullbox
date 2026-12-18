@@ -24,7 +24,7 @@ from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_meta
 from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_entity_values import apply_issue_metadata_values
-from pullbox.services.metadata_identity_review import unlinked_issue_ids
+from pullbox.services.metadata_identity_review import unlinked_issue_ids, unlinked_series_ids
 from pullbox.services.metadata_issue_contents import save_issue_contents
 from pullbox.services.metadata_locg_enrichment import (
     enrich_issue_snapshot,
@@ -92,6 +92,7 @@ async def refresh_issue_from_sources(
         )
     experimental = await locg_refresh.prepare_issue(session, locg, before)
     unlinked = await unlinked_issue_ids(session, series_id, issue_id)
+    excluded_parents = frozenset(await unlinked_series_ids(session, series_id))
     if only_sources is not None:
         if "locg" not in only_sources:
             experimental = None
@@ -138,6 +139,7 @@ async def refresh_issue_from_sources(
                         (ref.namespace.value, ref.external_id, str(status), revision)
                         for ref, status, revision in member.claims
                     ),
+                    excluded_parents=excluded_parents,
                 )
     except TimeoutError as exc:
         raise ValueError(

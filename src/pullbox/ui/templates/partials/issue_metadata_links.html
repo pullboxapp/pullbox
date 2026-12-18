@@ -16,7 +16,7 @@
       <button type="button" class="btn-primary btn-sm" @click="refreshIssueMetadata()" :disabled="loading || linksUnavailable || refreshingIssue || !canRefresh">Refresh metadata</button>
     {% endif %}
   {% endcall %}
-  {% include "partials/issue_unlink.html" %}
+  {% with entity = "issue" %}{% include "partials/provider_unlink.html" %}{% endwith %}
   {% if can_edit_file_metadata %}
     {% include "partials/issue_file_metadata.html" %}
   {% endif %}
