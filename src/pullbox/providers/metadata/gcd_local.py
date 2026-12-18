@@ -25,7 +25,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import load_local_cast
-from pullbox.providers.metadata.gcd_local_contents import read_contents
+from pullbox.providers.metadata.gcd_local_contents import no_character_links, read_contents
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
     HAS_PAGE_CERTAINTY,
@@ -234,6 +234,14 @@ class GcdLocalSource:
 
     async def check(self) -> None:
         await self._read(lambda db: rows(db, series_query().limit(1)))
+
+    async def confirm_missing_cast(self, external_id: str, *, absent: bool) -> bool:
+        """Don't cache filtered editions, malformed rosters or unreadable dumps as empty."""
+        identifier = int(source_id(SOURCE, MetadataEntityKind.ISSUE, external_id))
+        if absent:
+            query = select(ISSUE.c.id).where(ISSUE.c.id == identifier)
+            return not await self._read(lambda db: rows(db, query))
+        return await self._read(lambda db: no_character_links(db, identifier))
 
     async def verified_cover_brand(
         self, series_id: str, issue_id: str, brand: str, publisher: str

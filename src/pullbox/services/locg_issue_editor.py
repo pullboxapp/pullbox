@@ -90,6 +90,30 @@ class _Facts(BaseModel):
 type _Observation = tuple[datetime, IssueDetails]
 
 
+def verified_observation(
+    record: IssueProviderObservation,
+    binding: observations.Binding,
+    external_id: str,
+    parent_id: str,
+    number: str,
+) -> _Observation | None:
+    """A saved comparison is only evidence for the exact current issue and parent."""
+    if record.source != "locg" or (
+        record.identity_id,
+        record.identity_revision,
+        record.parent_id,
+        record.parent_revision,
+    ) != (binding.id, binding.revision, binding.parent_id, binding.parent_revision):
+        return None
+    try:
+        facts = _Facts.model_validate(record.values_json)
+    except ValueError:
+        return None
+    if (facts.issue_id, facts.parent_id, facts.number) != (external_id, parent_id, number):
+        return None
+    return record.checked_at, facts.detail
+
+
 @dataclass
 class LocgEditor:
     reader: LocgDiscovery
@@ -376,16 +400,6 @@ async def prepare(
         linked=linked_address(url, parent, number, external_id),
     )
     if record:
-        editor.stale = True
-        try:
-            facts = _Facts.model_validate(record.values_json)
-        except ValueError:
-            return editor
-        if (record.identity_revision, record.parent_id, record.parent_revision) == (
-            binding.revision,
-            binding.parent_id,
-            binding.parent_revision,
-        ) and (facts.issue_id, facts.parent_id, facts.number) == (external_id, parent_id, number):
-            editor.last = record.checked_at, facts.detail
-            editor.stale = False
+        editor.last = verified_observation(record, binding, external_id, parent_id, number)
+        editor.stale = editor.last is None
     return editor

@@ -82,6 +82,8 @@ async def _appearance_item(
         SourceStatus.EMPTY: "No verified character IDs supplied.",
         SourceStatus.OK: f"{count} credit{'s' if count != 1 else ''} added.",
     }
+    if target["mode"] == "local" and status == SourceStatus.NOT_FOUND:
+        notices[status] = "This issue is not in the current GCD catalog."
     return ProcessedItem(
         item_id,
         ItemResult.COMPLETED if count else ItemResult.SKIPPED,
@@ -92,6 +94,7 @@ async def _appearance_item(
             if count
             else "unchanged"
             if status == SourceStatus.EMPTY
+            or (status == SourceStatus.NOT_FOUND and target["mode"] == "local")
             else "attention",
             "credits_added": count,
         },

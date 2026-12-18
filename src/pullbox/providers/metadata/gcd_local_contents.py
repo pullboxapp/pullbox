@@ -43,6 +43,25 @@ _STORY = table(
     ),
 )
 _TYPE = table("gcd_story_type", column("id"), column("name"))
+_CAST_LINK = table("gcd_story_character", column("story_id"), column("deleted"))
+
+
+def no_character_links(db: sqlite3.Connection, issue_id: int) -> bool:
+    """A missing or rejected optional profile is not evidence of an empty cast."""
+    if not optional_profile(db, (_STORY, _CAST_LINK)):
+        return False
+    story, link = _STORY.c, _CAST_LINK.c
+    credited = (
+        select(link.story_id)
+        .where(link.story_id == story.id, link.deleted.is_distinct_from(1))
+        .exists()
+    )
+    return not rows(
+        db,
+        select(story.id)
+        .where(story.issue_id == issue_id, story.deleted.is_distinct_from(1), credited)
+        .limit(1),
+    )
 
 
 def _text(value: object, limit: int) -> str | None:

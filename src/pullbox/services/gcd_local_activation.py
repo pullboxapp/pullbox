@@ -87,6 +87,15 @@ async def _bounded_mounted_state(snapshot: GcdSnapshot) -> GcdCatalogFileState:
     return check.result() if done else "unavailable"
 
 
+async def mounted_catalog_checksum(session: AsyncSession) -> str | None:
+    """Use the validated digest only while the same file is still mounted."""
+    row = await session.get(SystemConfig, ACTIVE_KEY, populate_existing=True)
+    snapshot = _saved_snapshot(row.value) if row else None
+    if snapshot and await _bounded_mounted_state(snapshot) == "matches":
+        return snapshot.sha256
+    return None
+
+
 async def _describe(snapshot: GcdSnapshot | None, enabled: bool) -> GcdCatalogRead | None:
     if snapshot is None:
         return None

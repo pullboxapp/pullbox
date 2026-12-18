@@ -4,7 +4,7 @@ import hashlib
 import json
 import secrets
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -18,8 +18,10 @@ from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import CharacterOccurrence, ContentAppearance, Issue, IssueContent, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
+from pullbox.models.metadata_identity import IssueProviderObservation
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
 from pullbox.models.metadata_source import MetadataSourceConfig
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.schemas.metadata_sources import (
     IndexedContent,
     MetadataFetch,
@@ -27,12 +29,14 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
-from pullbox.services import locg_cache
+from pullbox.services import character_checks, locg_cache
 from pullbox.services.character_registry import index_issue_cast, index_stories, issue_credits
 from pullbox.services.editor_observations import Binding
+from pullbox.services.gcd_local_activation import active_snapshot, mounted_catalog_checksum
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.issue_library_editor import issue_editor_state
-from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.locg_issue_editor import verified_observation
+from pullbox.services.metadata_discovery import MetadataSourceError, MetadataSourceRegistry
 from pullbox.services.metadata_enrichment import PAGE_SIZE, cached_policies, locg_cache_enabled
 from pullbox.services.metadata_issue_collection import matches_issue
 from pullbox.services.metadata_issue_contents import save_index
@@ -69,6 +73,20 @@ class _Link:
     parent: str
     binding: Binding
 
+    def catalog_proof(self, checksum: str) -> str:
+        return _digest(
+            (
+                checksum,
+                self.id,
+                self.series_id,
+                self.number,
+                self.external_id,
+                self.parent,
+                self.revision,
+                asdict(self.binding),
+            )
+        )
+
     def target(self, mode: str, proof: str = "") -> dict[str, Any]:
         return {
             **asdict(self),
@@ -88,6 +106,21 @@ class DiscoveryPreview:
     missing: int = 0
     online: int = 0
     token: str | None = None
+    checked_empty: int = 0
+    not_in_catalog: int = 0
+    catalog_unavailable: bool = False
+    locg_counts: dict[str, int] = field(default_factory=dict)
+    locg_review: list[tuple[int, str, str]] = field(default_factory=list)
+    review_page: int = 1
+
+    @property
+    def review_pages(self) -> int:
+        return (sum(self.locg_counts.values()) + PAGE_SIZE - 1) // PAGE_SIZE
+
+    def note_locg(self, row: _Link, reason: str) -> None:
+        if sum(self.locg_counts.values()) // PAGE_SIZE == self.review_page - 1:
+            self.locg_review.append((row.id, f"{row.title} #{row.number}", reason))
+        self.locg_counts[reason] = self.locg_counts.get(reason, 0) + 1
 
     @property
     def pages(self) -> int:
@@ -197,20 +230,72 @@ async def _saved_stories(db: AsyncSession, rows: list[_Link]) -> set[tuple[int, 
     }
 
 
-async def _locg(db: AsyncSession, rows: list[_Link]) -> dict[int, tuple[IndexedContent, ...]]:
+async def _locg(
+    db: AsyncSession, rows: list[_Link], plan: DiscoveryPreview | None = None
+) -> dict[int, tuple[IndexedContent, ...]]:
     groups: dict[int, list[_Link]] = defaultdict(list)
     for r in rows:
         if r.source == "locg" and r.parent.isdecimal():
             groups[int(r.parent)].append(r)
+    if not groups:
+        return {}
+    now = datetime.now(UTC)
+    observed = {
+        record.identity_id: record
+        for record in await db.scalars(
+            select(IssueProviderObservation)
+            .where(
+                IssueProviderObservation.identity_id.in_(
+                    [r.binding.id for r in rows if r.source == "locg"]
+                ),
+                IssueProviderObservation.source == "locg",
+            )
+            .execution_options(populate_existing=True)
+        )
+    }
     result: dict[int, tuple[IndexedContent, ...]] = {}
     for parent, group in groups.items():
         hits = await locg_cache.peek_details(
-            db, parent, {r.external_id: (r.number, r.binding) for r in group}, datetime.now(UTC)
+            db,
+            parent,
+            {r.external_id: (r.number, r.binding) for r in group},
+            now,
+            require_binding=frozenset(r.external_id for r in group if r.binding.id in observed),
         )
         for r in group:
             hit = hits.get(r.external_id)
-            if hit and any(a.kind == "characters" for c in hit[1].contents for a in c.appearances):
+            record = observed.get(r.binding.id)
+            if record:
+                saved = verified_observation(record, r.binding, r.external_id, r.parent, r.number)
+                if not saved:
+                    if plan:
+                        plan.note_locg(r, "stale")
+                    continue
+                if not hit or saved[0] >= hit[0]:
+                    # peek_details already bounds cache age; saved comparisons
+                    # can outlive their cached response and need the same check.
+                    if not now - locg_cache.DETAIL_TTL < saved[0] <= now:
+                        if plan:
+                            plan.note_locg(r, "stale")
+                        continue
+                    hit = saved
+            if not hit:
+                reason = "unknown"
+            elif any(
+                a.kind == "characters" and a.resource_external_id
+                for c in hit[1].contents
+                for a in c.appearances
+            ):
                 result[r.id] = hit[1].contents
+                continue
+            elif hit[1].characters:
+                reason = "names"
+            elif not hit[1].contents:
+                reason = "unstructured"
+            else:
+                reason = "no_ids"
+            if plan:
+                plan.note_locg(r, reason)
     return result
 
 
@@ -231,10 +316,17 @@ def _cast_proof(row: _Link, detail: ProviderIssueRead) -> str | None:
 
 
 async def _batch(
-    db: AsyncSession, rows: list[_Link], source: DiscoverySource
+    db: AsyncSession, rows: list[_Link], plan: DiscoveryPreview, checksum: str
 ) -> list[dict[str, Any]]:
     saved = await _saved_stories(db, rows)
-    stories = await _locg(db, rows)
+    remaining = [r for r in rows if (r.id, r.source, r.external_id, r.parent) not in saved]
+    stories = await _locg(db, remaining, plan)
+    proofs = {
+        r.binding.id: r.catalog_proof(checksum)
+        for r in remaining
+        if plan.source == _GCD and checksum and r.source == _GCD
+    }
+    checked = await character_checks.completed(db, proofs)
     cached: dict[tuple[str, str], ProviderIssueRead] = {}
     for api in _API:
         items = [r for r in rows if r.source == api]
@@ -251,12 +343,16 @@ async def _batch(
             if entries := stories.get(row.id):
                 targets.append(row.target("cache", _story_proof(entries)))
         elif row.source == _GCD:
-            if source == _GCD:
-                targets.append(row.target("local"))
+            if checked.get(row.binding.id) == SourceStatus.EMPTY:
+                plan.checked_empty += 1
+            elif checked.get(row.binding.id) == SourceStatus.NOT_FOUND:
+                plan.not_in_catalog += 1
+            elif plan.source == _GCD:
+                targets.append(row.target("local", proofs.get(row.binding.id, "")))
         elif cached_detail := cached.get((row.source, row.external_id)):
             if proof := _cast_proof(row, cached_detail):
                 targets.append(row.target("cache", proof))
-        elif source == row.source:
+        elif plan.source == row.source:
             targets.append(row.target("online"))
     return targets
 
@@ -275,6 +371,8 @@ async def preview(
     owner: int,
     page: int | None = 1,
     source: DiscoverySource = "cached",
+    *,
+    review_page: int = 1,
 ) -> DiscoveryPreview:
     title = "Entire library"
     if series_id is not None:
@@ -283,24 +381,28 @@ async def preview(
             raise ValueError("Series not found")
         title = series.title
     sources = await _sources(db)
-    plan = DiscoveryPreview(title, series_id, source, [])
+    plan = DiscoveryPreview(title, series_id, source, [], review_page=review_page)
     query = _query().order_by(Issue.series_id, Issue.issue_number, Issue.id, Link.id)
     if series_id is not None:
         query = query.where(Issue.series_id == series_id)
     if source != "cached":
         query = query.where(Link.identity_namespace == MetadataSource(source).identity_namespace)
+    checksum = None
+    if source == _GCD and source in sources:
+        checksum = await mounted_catalog_checksum(db)
+        plan.catalog_unavailable = not checksum
     digest = hashlib.sha256()
     stream = await db.stream(query.execution_options(yield_per=200))
     async for batch in stream.partitions(200):
         rows = [r for row in batch if (r := _link(row, sources))]
-        for target in await _batch(db, rows, source):
+        for target in await _batch(db, rows, plan, checksum or ""):
             digest.update(_digest(target).encode())
             if page is None or plan.missing // PAGE_SIZE == page - 1:
                 plan.targets.append(target)
             plan.missing += 1
             plan.online += int(target["mode"] == "online")
     plan.digest = digest.hexdigest()
-    if page is not None and plan.targets:
+    if page is not None and plan.targets and not plan.catalog_unavailable:
         plan.token = _signer().dumps([owner, series_id, source, plan.digest, secrets.token_hex(8)])
     return plan
 
@@ -319,7 +421,7 @@ async def queue(
     if existing:
         return existing
     plan = await preview(db, sid, owner, None, source)
-    if not plan.targets or plan.digest != digest:
+    if not plan.targets or plan.catalog_unavailable or plan.digest != digest:
         raise ValueError("The reviewed selection changed")
     return await manager.create_job(
         db,
@@ -343,8 +445,15 @@ async def _current(db: AsyncSession, target: dict[str, Any]) -> _Link | None:
     row = (await db.execute(_query().where(Link.id == target["binding"]["id"]))).one_or_none()
     if row:
         member = _link(row, await _sources(db))
-        if member and member.target(target["mode"], target["proof"]) == target:
-            return member
+        if not member or member.target(target["mode"], target["proof"]) != target:
+            return None
+        if target["mode"] == "local":
+            snapshot = await active_snapshot(db)
+            if not snapshot or member.catalog_proof(snapshot.sha256) != target["proof"]:
+                return None
+            if await character_checks.completed(db, {member.binding.id: target["proof"]}):
+                return None
+        return member
     return None
 
 
@@ -355,6 +464,7 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
         return SourceStatus.NOT_QUERIED, 0
     mode = target["mode"]
     detail = None
+    miss = None
     entries: tuple[IndexedContent, ...] = ()
     reader = MetadataSourceRegistry([])
     if mode in ("online", "local"):
@@ -370,7 +480,9 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
             return SourceStatus.DISABLED, 0
         await db.rollback()
         result = await reader.issue(source, link.external_id)
-        if result.status != SourceStatus.OK or not result.data:
+        if mode == "local" and result.status == SourceStatus.NOT_FOUND and result.data is None:
+            miss = SourceStatus.NOT_FOUND
+        elif result.status != SourceStatus.OK or not result.data:
             return (
                 result.status
                 if result.status != SourceStatus.OK
@@ -378,32 +490,42 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
                 0,
             )
         detail = result.data
-    elif mode == "cache":
-        if link.source == "locg":
-            entries = (await _locg(db, [link])).get(link.id, ())
-            if not entries or _story_proof(entries) != target["proof"]:
-                return SourceStatus.NOT_QUERIED, 0
-        else:
-            detail = await retained_detail(
-                db,
-                MetadataSource(link.source),
-                link.revision,
-                link.external_id,
-                SourceCapability.ISSUE_DETAILS,
-                MetadataFetch[ProviderIssueRead],
-            )
-            if not detail or _cast_proof(link, detail) != target["proof"]:
-                return SourceStatus.NOT_QUERIED, 0
+    elif mode == "cache" and link.source != "locg":
+        detail = await retained_detail(
+            db,
+            MetadataSource(link.source),
+            link.revision,
+            link.external_id,
+            SourceCapability.ISSUE_DETAILS,
+            MetadataFetch[ProviderIssueRead],
+        )
+        if not detail or _cast_proof(link, detail) != target["proof"]:
+            return SourceStatus.NOT_QUERIED, 0
     if detail:
         before = await issue_editor_state(db, link.id)
         if not await matches_issue(reader, before, MetadataSource(link.source), detail):
             return SourceStatus.INCOMPATIBLE_RESPONSE, 0
         if detail.source == _GCD:
             entries = detail.indexed_contents or ()
+            if not any(a.kind == "characters" for e in entries for a in e.appearances):
+                miss = SourceStatus.EMPTY
         elif not issue_credits(detail):
             if detail.list_choices.get("characters") or detail.resource_ids.get("characters"):
                 return SourceStatus.INCOMPATIBLE_RESPONSE, 0
             return SourceStatus.EMPTY, 0
+    if miss:
+        snapshot = reader.runtime[_GCD].gcd_snapshot
+        if not snapshot or link.catalog_proof(snapshot.sha256) != target["proof"]:
+            return SourceStatus.NOT_QUERIED, 0
+        await db.rollback()
+        try:
+            confirmed = await GcdLocalSource(snapshot).confirm_missing_cast(
+                link.external_id, absent=miss == SourceStatus.NOT_FOUND
+            )
+        except MetadataSourceError as exc:
+            return exc.status, 0
+        if not confirmed:
+            return SourceStatus.INCOMPATIBLE_RESPONSE, 0
     await db.rollback()
     async with metadata_write_scope(db):
         await db.execute(
@@ -417,17 +539,24 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
         if mode == "saved":
             await index_stories(db, link.id, link.source, link.external_id, link.parent, {})
         elif link.source in ("locg", "gcd_local"):
+            if link.source == "locg":
+                entries = (await _locg(db, [link])).get(link.id, ())
+                if not entries or _story_proof(entries) != target["proof"]:
+                    return SourceStatus.NOT_QUERIED, 0
             if detail and is_gcd_unnumbered(detail):
                 await recheck_standalone_issue(db, reader, link.series_id, link.id)
-            await save_index(
-                db,
-                link.id,
-                link.source,
-                link.external_id,
-                link.parent,
-                entries,
-                missing_cast_only=True,
-            )
+            if miss:
+                await character_checks.remember(db, link.binding.id, target["proof"], miss)
+            else:
+                await save_index(
+                    db,
+                    link.id,
+                    link.source,
+                    link.external_id,
+                    link.parent,
+                    entries,
+                    missing_cast_only=True,
+                )
         elif detail:
             await index_issue_cast(db, link.id, detail)
         count = await db.scalar(
@@ -436,7 +565,10 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
                 CharacterOccurrence.parent_id == link.binding.parent_id,
             )
         )
+    if miss:
+        await db.commit()
+        return miss, 0
     if not count:
-        return SourceStatus.EMPTY, 0
+        return SourceStatus.INCOMPATIBLE_RESPONSE, 0
     await db.commit()
     return SourceStatus.OK, count

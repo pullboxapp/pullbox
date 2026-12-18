@@ -456,7 +456,12 @@ async def peek_series(
 
 
 async def peek_details(
-    db: AsyncSession, parent: int, requests: dict[str, tuple[str, Hashable]], now: datetime
+    db: AsyncSession,
+    parent: int,
+    requests: dict[str, tuple[str, Hashable]],
+    now: datetime,
+    *,
+    require_binding: frozenset[str] = frozenset(),
 ) -> dict[str, tuple[datetime, IssueDetails]]:
     """One indexed read for a preview page. No address lookup, hit counter or fallback."""
     if not requests:
@@ -476,7 +481,9 @@ async def peek_details(
     for row in rows:
         identifier = keys[row.cache_key]
         number, binding = requests[identifier]
-        if hit := _validated_detail(row, parent, number, identifier, binding):
+        if hit := _validated_detail(
+            row, parent, number, identifier, binding, bound_only=identifier in require_binding
+        ):
             results[identifier] = hit
     return results
 

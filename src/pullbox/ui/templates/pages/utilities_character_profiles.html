@@ -69,6 +69,17 @@
         <span>Issue links to check: {{ plan.missing }}</span>
         <span class="font-medium">Estimated online lookups: {{ plan.online }}</span>
       </div>
+      {% if plan.catalog_unavailable %}
+        <p class="text-sm text-pb-warning">
+          The saved GCD catalog could not be verified. Check the file and
+          <a class="underline" href="/settings?tab=metadata#gcd-local-path">Revalidate GCD Local</a> before running discovery.
+        </p>
+      {% elif plan.checked_empty or plan.not_in_catalog %}
+        <p class="text-sm text-pb-text-sec">
+          Already checked against this GCD catalog: {{ plan.checked_empty }} without character IDs,
+          {{ plan.not_in_catalog }} not in the catalog. A new catalog or changed link will trigger a new check on the next run.
+        </p>
+      {% endif %}
       <ul class="space-y-2 text-sm" aria-label="Missing character credits">
         {% for target in plan.targets %}
           <li class="flex flex-wrap justify-between gap-2">
@@ -76,9 +87,46 @@
             <span class="text-pb-text-sec">{{ {"saved": "Saved stories", "cache": "Cached details", "local": "Local catalog", "online": "Online lookup"}[target.mode] }}</span>
           </li>
         {% else %}
-          {% if not plan.missing %}<li class="text-pb-text-sec">No missing credits available from this source.</li>{% endif %}
+          {% if not plan.missing and not plan.catalog_unavailable %}<li class="text-pb-text-sec">No missing credits available from this source.</li>{% endif %}
         {% endfor %}
       </ul>
+      {% if plan.locg_counts %}
+        {% set reasons = {"names": "Names without character IDs", "unstructured": "No story data",
+                          "unknown": "No cached details", "stale": "Outdated details", "no_ids": "Stories without character IDs"} %}
+        <details class="space-y-3 text-sm" id="locg-appearance-gaps"{% if "review_page" in request.query_params %} open{% endif %}>
+          <summary class="cursor-pointer font-medium">LOCG details not indexed ({{ plan.locg_counts.values()|sum }})</summary>
+          <div class="flex flex-wrap gap-3">
+            {% for key, label in reasons.items() if plan.locg_counts.get(key) %}
+              <span>{{ label }}: {{ plan.locg_counts[key] }}</span>
+            {% endfor %}
+          </div>
+          <p class="text-pb-text-sec">
+            Names alone cannot verify a character. These issues are not queued for LOCG requests.
+            To check one, open the issue and choose Edit metadata, then Refresh LOCG.
+            If there are no saved details, use Fetch provider values instead.
+          </p>
+          <ul class="space-y-2">
+            {% for iid, label, reason in plan.locg_review %}
+              <li class="flex flex-wrap justify-between gap-2">
+                <a href="/issues/{{ iid }}" class="underline">{{ label }}</a>
+                <span class="text-pb-text-sec">{{ reasons[reason] }}</span>
+              </li>
+            {% endfor %}
+          </ul>
+          {% if plan.review_pages > 1 or plan.review_page > 1 %}
+            {% set review = selection ~ "&page=" ~ page ~ "&review_page=" %}
+            <nav class="flex items-center gap-3" aria-label="LOCG issue details">
+              {% if plan.review_page > 1 %}
+                <a class="btn-ghost btn-sm" href="{{ review }}{{ plan.review_page - 1 }}#locg-appearance-gaps">Previous</a>
+              {% endif %}
+              <span>Page {{ plan.review_page }} of {{ plan.review_pages }}</span>
+              {% if plan.review_page < plan.review_pages %}
+                <a class="btn-ghost btn-sm" href="{{ review }}{{ plan.review_page + 1 }}#locg-appearance-gaps">Next</a>
+              {% endif %}
+            </nav>
+          {% endif %}
+        </details>
+      {% endif %}
     {% elif plan %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
       <div class="flex flex-wrap gap-3 text-sm" role="status">
