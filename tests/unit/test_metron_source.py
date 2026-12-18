@@ -196,6 +196,31 @@ async def test_malformed_search_identity_is_rejected_not_silently_accepted(bad):
         await client.close()
 
 
+async def test_character_profile_retains_aliases_enforces_id_and_constrains_images():
+    def handle(request):
+        return httpx.Response(
+            200,
+            json={
+                "id": 19,
+                "name": "Hero",
+                "alias": ["Secret identity"],
+                "image": "https://elsewhere.test/media/character/img.jpg",
+                "teams": [{"id": 9, "name": "Team"}],
+                "resource_url": "https://metron.cloud/character/hero/",
+            },
+        )
+
+    client = source(handle)
+    try:
+        detail = (await client.character("19")).data
+        assert detail.aliases == ["Secret identity"] and detail.image_url is None
+        assert detail.relationships["teams"] == [{"id": "9", "name": "Team"}]
+        with pytest.raises(MetadataSourceError):
+            await client.character("20")
+    finally:
+        await client.close()
+
+
 async def test_detail_normalization_and_conditional_status():
     seen = []
 

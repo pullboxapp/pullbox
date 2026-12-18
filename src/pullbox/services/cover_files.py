@@ -78,9 +78,9 @@ def thumbnail_only(path: Path) -> bool:
         return False
 
 
-def preview_bytes(data: bytes) -> bytes:
+def preview_bytes(data: bytes, *, portrait: bool = False) -> bytes:
     with _decode(data) as image:
-        image.thumbnail((320, 480), Image.Resampling.LANCZOS)
+        image.thumbnail((96, 96) if portrait else (320, 480), Image.Resampling.LANCZOS)
         image.info.clear()
         buf = io.BytesIO()
         image.save(buf, "JPEG", quality=85)
@@ -106,7 +106,7 @@ def _atomic(path: Path, content: bytes, expected: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def grid_file(source: Path, folder: Path, stem: str) -> Path:
+def grid_file(source: Path, folder: Path, stem: str, *, portrait: bool = False) -> Path:
     """Provide a local derivative on first use; fall back to original on read-only mounts."""
     target = folder / "thumbnails" / f"{stem}.jpg"
     try:
@@ -117,14 +117,20 @@ def grid_file(source: Path, folder: Path, stem: str) -> Path:
             return source
         if state != "missing" and target.stat().st_mtime_ns >= source.stat().st_mtime_ns:
             return target
-        _atomic(target, preview_bytes(read(source)), state)
+        _atomic(target, preview_bytes(read(source), portrait=portrait), state)
         return target
     except (OSError, ValueError, Image.DecompressionBombError):
         return source
 
 
 def audit(
-    folder: Path, stem: str, manual: Path | None, legacy: Path | None, managed: bool
+    folder: Path,
+    stem: str,
+    manual: Path | None,
+    legacy: Path | None,
+    managed: bool,
+    *,
+    portrait: bool = False,
 ) -> tuple[str, str]:
     try:
         if not safe_dir(folder):
@@ -146,17 +152,19 @@ def audit(
             w, h = _size(read(path))
         except (OSError, ValueError, Image.DecompressionBombError):
             return "Damaged", state
+        if portrait:
+            return ("Damaged" if min(w, h) < 32 else "Ready"), state
         return ("Thumbnail only" if w <= 160 and h <= 240 else "Ready"), state
     except OSError:
         return "Protected", "protected"
 
 
-def install(path: Path, data: bytes, expected: str) -> None:
+def install(path: Path, data: bytes, expected: str, *, portrait: bool = False) -> None:
     w, h = _size(data)
-    if w <= 160 and h <= 240:
+    if min(w, h) < 32 if portrait else w <= 160 and h <= 240:
         raise ValueError("Only a thumbnail was available")
     _atomic(path, data, expected)
-    grid_file(path, path.parent, path.stem)
+    grid_file(path, path.parent, path.stem, portrait=portrait)
 
 
 def search_cache_file(root: Path, provider: str, key: str) -> Path:

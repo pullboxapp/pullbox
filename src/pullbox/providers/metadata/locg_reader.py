@@ -855,6 +855,9 @@ class LocgPreviewReader:
     async def library_cover(self, cover_id: int) -> bytes | None:
         return await self._artwork(cover_id, full=True)
 
+    async def character_portrait(self, character_id: int) -> bytes | None:
+        return await self._artwork(character_id, full=True, portrait=True)
+
     async def _record_cover_result(self) -> None:
         # If the ledger was busy, persist the previous response before any new CDN request.
         if self._store and self._pending_cover_result:
@@ -862,7 +865,7 @@ class LocgPreviewReader:
             await self._store.artwork.finish(started, status, pause=pause, valid=valid)
             self._pending_cover_result = None
 
-    async def _artwork(self, cover_id: int, *, full: bool) -> bytes | None:
+    async def _artwork(self, cover_id: int, *, full: bool, portrait: bool = False) -> bytes | None:
         if not 0 < cover_id < 10**18:
             return None
         async with self._cover_lock:
@@ -886,14 +889,18 @@ class LocgPreviewReader:
                         raise ArtworkDeferredError(
                             "metadata", None if state.hold else state.paused_until
                         )
-                return await self._download_artwork(cover_id, full=full)
+                return await self._download_artwork(cover_id, full=full, portrait=portrait)
             except LocgProxyError:
                 raise ArtworkDeferredError("proxy") from None
             except CatalogPreviewError:
                 raise ArtworkDeferredError("history") from None
 
-    async def _download_artwork(self, cover_id: int, *, full: bool) -> bytes | None:
+    async def _download_artwork(
+        self, cover_id: int, *, full: bool, portrait: bool = False
+    ) -> bytes | None:
         root = _COVER_ROOT.removesuffix("medium-") + "large-" if full else _COVER_ROOT
+        if portrait:
+            root = "https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-"
         ledger = self._store.artwork if self._store else None
         started = await ledger.reserve(full=full, check_route=_require_proxy) if ledger else None
         status = None

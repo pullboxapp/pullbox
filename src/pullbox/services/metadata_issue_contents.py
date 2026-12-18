@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import IssueContent
 from pullbox.schemas.metadata_sources import IndexedContent, ProviderIssueRead
+from pullbox.services.character_registry import index_locg
 from pullbox.services.metadata_content_appearances import save_content_appearances
 from pullbox.services.metadata_content_attribution import save_content_attribution
 from pullbox.services.metadata_content_references import save_content_references
@@ -86,3 +87,5 @@ async def save_index(
         await save_content_attribution(session, by_id)
         await save_content_appearances(session, by_id)
         await save_content_references(session, by_id)
+        if source == "locg":
+            await index_locg(session, issue_id, external_id, series_external_id)

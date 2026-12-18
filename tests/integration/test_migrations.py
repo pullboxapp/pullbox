@@ -1249,6 +1249,66 @@ def test_issue_contents_additive_and_downgrade_guard(alembic_cfg):
         engine.dispose()
 
 
+def test_character_migration_scopes_universes_and_guards_profiles(alembic_cfg):
+    cfg, url = alembic_cfg
+    parent = "e4a312df3456"
+    command.upgrade(cfg, parent)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            _, iid = _seed_reader_state_owner(db, slug="profiles")
+            db.execute(
+                text(
+                    "INSERT INTO series_external_identities "
+                    "(series_id,identity_namespace,external_id,verification_state,evidence_kind) "
+                    "SELECT series_id,'locg','81','verified','user_selection' "
+                    "FROM issues WHERE id=:i"
+                ),
+                {"i": iid},
+            )
+            db.execute(
+                text(
+                    "INSERT INTO issue_external_identities "
+                    "(issue_id,identity_namespace,external_id,verification_state,evidence_kind) "
+                    "VALUES (:i,'locg','82','verified','user_selection')"
+                ),
+                {"i": iid},
+            )
+            for pos, world in enumerate(("745", "745", "1", None), 1):
+                db.execute(
+                    text(
+                        "INSERT INTO issue_contents "
+                        "(id,issue_id,source,external_id,issue_external_id,series_external_id,"
+                        "sequence_number,content_type,content_kind,title_inferred,"
+                        "page_count_uncertain) "
+                        "VALUES (:n,:i,'locg',:key,'82','81',:n,'Story','story',0,0)"
+                    ),
+                    {"n": pos, "key": str(pos), "i": iid},
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO content_appearances "
+                        "(content_id,position,kind,external_id,resource_external_id,name,"
+                        "universe_external_id,role) VALUES "
+                        "(:n,0,'characters','5','5','Hero',:world,'Cameo')"
+                    ),
+                    {"n": pos, "world": world},
+                )
+        command.upgrade(cfg, "f5b423ef4567")
+        with engine.connect() as db:
+            assert sorted(db.scalars(text("SELECT universe_id FROM library_characters"))) == [
+                "",
+                "1",
+                "745",
+            ]
+            assert db.scalar(text("SELECT COUNT(*) FROM character_occurrences")) == 4
+            assert not db.execute(text("PRAGMA foreign_key_check")).all()
+        with pytest.raises(RuntimeError, match="character profiles"):
+            command.downgrade(cfg, parent)
+    finally:
+        engine.dispose()
+
+
 def test_backfill_story_kinds_preserves_supplements_and_prior_decisions(alembic_cfg):
     cfg, url = alembic_cfg
     previous = "d39201cf2345"
@@ -3865,7 +3925,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["e4a312df3456"]
+        assert script.get_heads() == ["f5b423ef4567"]
+        assert script.get_revision("f5b423ef4567").down_revision == "e4a312df3456"
         assert script.get_revision("e4a312df3456").down_revision == "d39201cf2345"
         assert script.get_revision("d39201cf2345").down_revision == "c28190be1234"
         assert script.get_revision("c28190be1234").down_revision == "b17089ad0123"

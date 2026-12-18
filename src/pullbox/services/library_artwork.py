@@ -18,7 +18,14 @@ from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, IssueCoverListing, Series
 from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
-from pullbox.services import cover_files, cover_resolver, cover_sources, variant_artwork
+from pullbox.services import (
+    character_artwork,
+    cover_files,
+    cover_resolver,
+    cover_sources,
+    variant_artwork,
+)
+from pullbox.services.character_artwork import PORTRAIT_BASE
 from pullbox.services.locg_budget import ArtworkDeferredError
 from pullbox.services.provider_artwork import issue_cover_stem
 
@@ -52,7 +59,7 @@ class Item:
 
     @property
     def issue_id(self) -> int:
-        # Queue keys: zero is series, positive is issue, negative is variant listing.
+        # Negative queue keys are reserved for variant listings and portraits.
         return self.variant_issue_id or self.iid
 
     @property
@@ -157,10 +164,12 @@ async def _plan(
     writing: bool = False,
     share_representative: bool = False,
     include_variants: bool = False,
+    portraits: bool = False,
 ) -> Plan:
     query = select(Series).where(Series.id == sid)
     members = select(Issue).where(Issue.series_id == sid).order_by(Issue.issue_number, Issue.id)
-    variant_id = -iid if iid is not None and iid < 0 else None
+    cid = PORTRAIT_BASE - iid if iid is not None and iid < PORTRAIT_BASE else None
+    variant_id = -iid if iid is not None and iid < 0 and not cid else None
     if variant_id:
         members = (
             members.join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
@@ -182,8 +191,25 @@ async def _plan(
     series = await db.scalar(query)
     if not series:
         raise LookupError("Series no longer available")
-    issues = list(await db.scalars(members))
+    issues = [] if cid else list(await db.scalars(members))
     extras = []
+    if include_variants or cid:
+        for portrait in await character_artwork.repairs(db, sid, portraits, cid):
+            extras.append(
+                Item(
+                    PORTRAIT_BASE - portrait.cid,
+                    f"Portrait: {portrait.name}",
+                    portrait.path.parent,
+                    portrait.path.stem,
+                    portrait.reason,
+                    portrait.stamp,
+                    portrait.sources,
+                    (portrait.cid, sid, portrait.iid),
+                    variant_issue_id=portrait.iid,
+                )
+            )
+    if cid:
+        return Plan(sid, series.title, tuple(extras))
     if include_variants or variant_id:
         numbers = {issue.id: issue.effective_issue_number_text for issue in issues}
         for target in await variant_artwork.repairs(db, sid, locg, variant_id):
@@ -225,7 +251,14 @@ def _work(sid: int) -> Select[Entry]:
 
 
 class CoverQueue:
-    def __init__(self, factory: Factory, locg: LocgFetch | None = None):
+    def __init__(
+        self,
+        factory: Factory,
+        locg: LocgFetch | None = None,
+        *,
+        portrait_fetch: LocgFetch | None = None,
+    ):
+        self.portrait_fetch = portrait_fetch
         self.factory = factory
         self.locg = locg
         self._worker: asyncio.Task[None] | None = None
@@ -236,7 +269,11 @@ class CoverQueue:
     async def preview(self, series_id: int) -> Plan:
         async with self.factory() as db:
             return await _plan(
-                db, series_id, self.locg is not None and locg_enabled(), include_variants=True
+                db,
+                series_id,
+                self.locg is not None and locg_enabled(),
+                include_variants=True,
+                portraits=self.portrait_fetch is not None,
             )
 
     async def enqueue(self, plan: Plan) -> None:
@@ -436,13 +473,21 @@ class CoverQueue:
         previous: tuple[int, Choice, bytes] | None = None
         wait = None
         data: bytes | None
-        while work := await self._next(paused=wait is not None or self.locg is None):
+        while work := await self._next(
+            paused=wait is not None or (self.locg is None and self.portrait_fetch is None)
+        ):
             sid, iid, token = work
             success = False
             deferred = False
             try:
                 async with self.factory() as db:
-                    current = await _plan(db, sid, self.locg is not None, iid=iid)
+                    current = await _plan(
+                        db,
+                        sid,
+                        self.locg is not None,
+                        iid=iid,
+                        portraits=self.portrait_fetch is not None,
+                    )
                 item = next((i for i in current.items if i.iid == iid), None)
                 if item and item.token != token:
                     # A repair queued while LOCG was off must not gain a new fallback.
@@ -452,6 +497,25 @@ class CoverQueue:
                 if item and item.token == token and item.eligible:
                     if item.reason == "Reconnect":
                         success = await self._save(sid, item, None)
+                    elif iid < PORTRAIT_BASE:
+                        choice = item.sources[0]
+                        if wait is not None and choice.provider == "locg":
+                            raise ArtworkDeferredError(wait.reason, wait.until)
+                        async with character_artwork.lock(
+                            self.factory.kw["bind"], PORTRAIT_BASE - iid
+                        ):
+                            async with self.factory() as db:
+                                latest = await _plan(
+                                    db,
+                                    sid,
+                                    False,
+                                    iid=iid,
+                                    portraits=self.portrait_fetch is not None,
+                                )
+                            if item in latest.repairs:
+                                data = await character_artwork.download(self.portrait_fetch, choice)
+                                if data:
+                                    success = await self._save(sid, item, data)
                     elif iid < 0:
                         async with self.factory() as db:
                             data = await variant_artwork.download(
@@ -530,13 +594,22 @@ class CoverQueue:
             if not job or [item.iid, item.token] not in job.payload["pending"]:
                 return False
             current = await _plan(
-                db, sid, any(s.provider == "locg" for s in item.sources), iid=item.iid, writing=True
+                db,
+                sid,
+                any(s.provider == "locg" for s in item.sources),
+                iid=item.iid,
+                writing=True,
+                portraits=self.portrait_fetch is not None,
             )
             if item not in current.items:
                 return False
             if data is not None:
                 await asyncio.to_thread(
-                    cover_files.install, item.folder / f"{item.stem}.jpg", data, item.stamp
+                    cover_files.install,
+                    item.folder / f"{item.stem}.jpg",
+                    data,
+                    item.stamp,
+                    portrait=item.iid < PORTRAIT_BASE,
                 )
             if item.iid < 0:
                 return True

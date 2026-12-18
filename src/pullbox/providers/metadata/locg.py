@@ -480,6 +480,7 @@ class LocgReader(Protocol):
 
     async def thumbnail(self, cover_id: int) -> bytes | None: ...
     async def library_cover(self, cover_id: int) -> bytes | None: ...
+    async def character_portrait(self, character_id: int) -> bytes | None: ...
 
     def cached_thumbnail(self, cover_id: int) -> bytes | None: ...
 
@@ -660,6 +661,9 @@ class LocgDiscovery:
     async def library_cover(self, cover_id: int) -> bytes | None:
         """Internal only; the cache worker has checked the library's verified issue link."""
         return await self._reader.library_cover(cover_id)
+
+    async def character_portrait(self, character_id: int) -> bytes | None:
+        return await self._reader.character_portrait(character_id)
 
     async def thumbnail(self, cover_id: int) -> bytes | None:
         """Only recent series and standalone edition cards authorize a CDN read."""

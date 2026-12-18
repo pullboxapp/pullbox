@@ -10,7 +10,7 @@ import asyncio
 from pathlib import Path
 
 import structlog
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
@@ -22,7 +22,12 @@ from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArc
-from pullbox.services import variant_artwork
+from pullbox.services import (
+    character_artwork,
+    character_profiles,
+    character_registry,
+    variant_artwork,
+)
 from pullbox.services.cover_cache_service import (
     cache_series_cover,
     cache_story_arc_cover,
@@ -33,6 +38,7 @@ from pullbox.services.cover_files import grid_file, thumbnail_only
 from pullbox.services.cover_url_service import story_arc_provider_cover_url
 from pullbox.services.gcd_variant_artwork import Variant, artwork, list_variants
 from pullbox.services.library_artwork import active_queue
+from pullbox.services.locg_budget import ArtworkDeferredError
 
 logger = structlog.get_logger(__name__)
 
@@ -187,6 +193,54 @@ async def get_story_arc_cover(
 
 
 # ── Issue Cover ───────────────────────────────────────────────────
+
+
+@router.get("/issues/{issue_id}/characters")
+async def get_characters(
+    issue_id: int, _user: AuthenticatedUser, session: DbSession, include_supplemental: bool = False
+) -> list[character_registry.CastMember]:
+    """Read accepted provider occurrences only. No remote calls."""
+    return await character_registry.cast(
+        session, issue_id, include_supplemental=include_supplemental
+    )
+
+
+@router.get("/characters/{character_id}")
+async def get_character(
+    character_id: int, _user: AuthenticatedUser, session: DbSession
+) -> dict[str, object]:
+    person = await character_profiles.details(session, character_id)
+    if not person:
+        raise HTTPException(404, "Character details unavailable.")
+    return dict(
+        id=person.id,
+        name=person.name,
+        source=person.source,
+        external_id=person.external_id,
+        alternate_name=person.alternate_name,
+        aliases=person.aliases or [],
+        description=person.description,
+        universe_id=person.universe_id or None,
+        relationships=person.relationships or {},
+        resource_url=person.resource_url,
+        portrait_url=f"/api/v1/characters/{person.id}/portrait" if person.image_url else None,
+    )
+
+
+@router.get("/characters/{character_id}/portrait")
+async def get_portrait(
+    character_id: int, _user: AuthenticatedUser, session: DbSession, thumbnail: bool = False
+) -> Response:
+    queue = active_queue(session.bind)
+    try:
+        data = await character_artwork.portrait(
+            session, character_id, queue.portrait_fetch if queue else None, thumbnail=thumbnail
+        )
+    except ArtworkDeferredError:
+        return Response(status_code=503, headers={"Cache-Control": "no-store"})
+    if not data:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    return Response(data, media_type="image/jpeg", headers=_REVALIDATING_CACHE_HEADERS)
 
 
 @router.get("/issues/{issue_id}/variants")

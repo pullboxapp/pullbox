@@ -22,6 +22,7 @@ from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_
 from pullbox.schemas.metadata_issue_universes import universe_choices
 from pullbox.schemas.metadata_sources import (
     CatalogCover,
+    CharacterProfile,
     ProviderIssueRead,
     ProviderSeriesRead,
     ProviderStoryArcRead,
@@ -317,6 +318,44 @@ def issue_detail(value: object) -> ProviderIssueRead:
         result.alternative_number_choice = alternative
     result.imprint = _imprint(row)
     return result
+
+
+def character(value: object) -> CharacterProfile:
+    row = object_row(value)
+    related: dict[str, object] = {}
+    for group in ("creators", "teams", "universes", "attribution"):
+        items = row.get(group, [])
+        if not isinstance(items, list) or len(items) > 256:
+            raise ValueError("Unexpected character relationship list")
+        cleaned: list[dict[str, str | None]] = []
+        for item in items:
+            fields = object_row(item)
+            if group == "attribution":
+                cleaned.append(
+                    {key: v for key, v in fields.items() if isinstance(v, str) and len(v) <= 2048}
+                )
+            else:
+                cleaned.append(
+                    {
+                        "id": external_id(fields.get("id")),
+                        "name": _text(fields.get("name"), required=True),
+                    }
+                )
+        related[group] = cleaned
+    for key in ("cv_id", "gcd_id"):
+        if row.get(key) is not None:
+            related[key] = external_id(row[key])
+    return CharacterProfile.model_validate(
+        dict(
+            external_id=external_id(row.get("id")),
+            name=_text(row.get("name"), required=True, limit=255),
+            aliases=row.get("alias") or [],
+            description=_description(row),
+            image_url=_url(row.get("image"), "/media/character/", image=True),
+            resource_url=_url(row.get("resource_url"), "/character/"),
+            relationships=related,
+        )
+    )
 
 
 def story_arc(value: object) -> ProviderStoryArcRead:

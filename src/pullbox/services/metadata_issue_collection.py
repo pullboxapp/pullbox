@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceCapability, SourceStatus
+from pullbox.services.character_registry import index_metron
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
 from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -105,6 +106,7 @@ async def save_issue_catalog(
 ) -> None:
     """Save only after the caller rechecks the linked issue inside its write scope."""
     for profile in profiles:
+        await index_metron(session, issue_id, profile)
         if profile.alternate_covers:
             await save_cover_listings(
                 session,

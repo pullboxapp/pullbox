@@ -880,7 +880,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     from pullbox.services.library_artwork import CoverQueue
 
     discovery = getattr(_app.state, "locg_discovery", None)
-    artwork = CoverQueue(get_session_factory(), discovery.library_cover if discovery else None)
+    artwork = CoverQueue(
+        get_session_factory(),
+        discovery.library_cover if discovery else None,
+        portrait_fetch=discovery.character_portrait if discovery else None,
+    )
     _app.state.cover_queue = artwork
     artwork.start()
     from pullbox.services.series_provider_sync import SeriesSyncQueue

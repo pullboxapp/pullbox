@@ -7,7 +7,7 @@
 {% block content %}
 <div id="cover-rebuild" class="space-y-4" hx-boost="false">
   {{ utility_workflow_header("rebuild-covers-header", "rebuild-covers-back", "REBUILD",
-      "Repair series, issue and previously viewed variant covers. Comic files and custom covers stay unchanged.",
+      "Repair series and issue covers, previously viewed variants and character portraits. Comic files and custom covers stay unchanged.",
       "Preview first", "db-check", accent="COVER CACHE") }}
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
   {% if not plan %}

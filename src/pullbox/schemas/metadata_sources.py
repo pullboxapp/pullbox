@@ -397,6 +397,16 @@ class ContentAttribution(BaseModel):
         return self
 
 
+class CharacterProfile(BaseModel):
+    external_id: ContentId
+    name: ContentName
+    aliases: list[ContentName] = Field(max_length=128)
+    description: str | None = Field(max_length=20000)
+    resource_url: str | None = Field(max_length=2048)
+    image_url: str | None = Field(max_length=2048)
+    relationships: dict[str, object]
+
+
 class IndexedAppearance(BaseModel):
     """One explicit, typed link. A name alone cannot identify the entity."""
 
