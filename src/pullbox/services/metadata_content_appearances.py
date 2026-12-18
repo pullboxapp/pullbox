@@ -6,7 +6,7 @@ from itertools import batched
 from sqlalchemy import delete, insert, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models import ContentAppearance
+from pullbox.models import CharacterTeam, ContentAppearance
 from pullbox.schemas.metadata_sources import MAX_CONTENT_VALUES, IndexedAppearance, IndexedContent
 
 
@@ -56,12 +56,30 @@ async def save_content_appearances(
         .order_by(ContentAppearance.content_id, ContentAppearance.kind, ContentAppearance.position)
     ):
         existing[record.content_id, record.kind].append(record)
+    # Replacing a roster deletes its attached team rows by cascade. Do not let
+    # a partial snapshot silently remove a previously recorded affiliation.
+    teams: dict[int, set[tuple[str, str | None]]] = defaultdict(set)
+    if any(kind == "characters" for _, kind in existing):
+        for link in await session.scalars(
+            select(CharacterTeam)
+            .join(ContentAppearance)
+            .where(ContentAppearance.content_id.in_(entries.keys()))
+        ):
+            teams[link.appearance_id].add((link.external_id, link.universe_id))
     changes = []
     rows: list[dict[str, object]] = []
     for key, appearances in wanted.items():
         prior = existing[key]
         if not _complete(prior, appearances):
             continue
+        if teams and key[1] == "characters":
+            current = {a.external_id: a for a in appearances}
+            if any(
+                not teams[old.id]
+                <= {(team.external_id, team.universe_id) for team in current[old.external_id].teams}
+                for old in prior
+            ):
+                continue
         values = [a.model_dump() for a in appearances]
         if len(values) == len(prior) and all(
             all(getattr(record, name) == value for name, value in fields.items())

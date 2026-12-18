@@ -407,6 +407,25 @@ class CharacterProfile(BaseModel):
     relationships: dict[str, object]
 
 
+class CharacterTeamRead(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, from_attributes=True)
+    external_id: ContentId
+    name: ContentName
+    universe_id: ContentId | None = None
+
+
+class CharacterRelationRead(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, from_attributes=True)
+    relation_id: ContentId
+    type_id: ContentId
+    reverse: bool
+    kind: ContentName
+    external_id: ContentId
+    name: ContentName
+    disambiguation: ContentName | None = None
+    notes: str | None = Field(default=None, max_length=4096)
+
+
 class IndexedAppearance(BaseModel):
     """One explicit, typed link. A name alone cannot identify the entity."""
 
@@ -428,6 +447,13 @@ class IndexedAppearance(BaseModel):
     is_flashback: bool | None = None
     is_origin: bool | None = None
     is_death: bool | None = None
+    canonical_name: ContentName | None = Field(default=None, exclude=True)
+    relations: tuple[CharacterRelationRead, ...] = Field(
+        default=(), exclude=True, max_length=MAX_CONTENT_VALUES
+    )
+    teams: tuple[CharacterTeamRead, ...] = Field(
+        default=(), exclude=True, max_length=MAX_CONTENT_VALUES
+    )
 
 
 class IndexedArcReference(BaseModel):

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import column, func, select, table
 
+from pullbox.providers.metadata.gcd_character_links import with_character_links
 from pullbox.providers.metadata.gcd_content_attribution import _bounded
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
 from pullbox.schemas.metadata_sources import MAX_CONTENT_VALUES, IndexedAppearance, IndexedContent
@@ -149,6 +150,7 @@ def with_appearances(
             except ValueError:
                 continue
             collected[story_id].extend(items)
+    with_character_links(db, collected)
     result = []
     for row, entry in zip(stories, entries, strict=True):
         literal = dict(row).get("characters")

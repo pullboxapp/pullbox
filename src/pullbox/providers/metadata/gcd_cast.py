@@ -13,7 +13,7 @@ from pullbox.core.featured_names import (
     cast_names,
     resource_id,
 )
-from pullbox.providers.metadata.gcd_local_credits import CORE_STORY_TYPES, STORY
+from pullbox.providers.metadata.gcd_local_credits import STORY
 from pullbox.providers.metadata.gcd_local_database import optional_profile, rows
 from pullbox.schemas.metadata_issue_universes import universe_choices
 from pullbox.schemas.metadata_labels import selectable_labels
@@ -23,6 +23,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from pullbox.schemas.metadata_sources import ProviderIssueRead
+
+# Only comic and text stories contribute to the main cast. Unlike creator
+# credits, a cover appearance belongs solely to its supplemental record.
+_CAST_STORY_TYPES = (19, 21)
 
 
 def _plain_names(texts: Iterable[object]) -> Iterable[str]:
@@ -55,7 +59,7 @@ def api_cast(stories: object) -> FeaturedNames:
         if isinstance(story, dict)
         and (
             story.get("type") is None
-            or (isinstance(story["type"], dict) and story["type"].get("id") in CORE_STORY_TYPES)
+            or (isinstance(story["type"], dict) and story["type"].get("id") in _CAST_STORY_TYPES)
         )
     )
     return cast_names((), (), _plain_names(texts))
@@ -73,7 +77,7 @@ def load_local_cast(db: sqlite3.Connection, issue_id: int, profile: ProviderIssu
         .where(
             STORY.c.issue_id == issue_id,
             not_(STORY.c.deleted),
-            func.coalesce(STORY.c.type_id, -1).in_(CORE_STORY_TYPES),
+            func.coalesce(STORY.c.type_id, -1).in_(_CAST_STORY_TYPES),
         )
         .order_by(STORY.c.id)
         .limit(MAX_NAMES + 1)

@@ -9,7 +9,12 @@ from pullbox.models.archive_metadata_publication import ArchiveMetadataPublicati
 from pullbox.models.audit_log import AuditEventType, AuditLog
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin
 from pullbox.models.blocklist import BlocklistEntry, BlocklistReason
-from pullbox.models.character import CharacterOccurrence, LibraryCharacter
+from pullbox.models.character import (
+    CharacterOccurrence,
+    CharacterRelation,
+    CharacterTeam,
+    LibraryCharacter,
+)
 from pullbox.models.client import DownloadClientConfig
 from pullbox.models.config import SystemConfig
 from pullbox.models.content_attribution import ContentAppearance, ContentCredit, ContentLabel
@@ -168,6 +173,8 @@ __all__ = [
     "BlocklistEntry",
     "BlocklistReason",
     "CharacterOccurrence",
+    "CharacterRelation",
+    "CharacterTeam",
     "ContentAppearance",
     "ContentArcReference",
     "ContentCredit",

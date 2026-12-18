@@ -221,7 +221,7 @@ async def get_character(
         aliases=person.aliases or [],
         description=person.description,
         universe_id=person.universe_id or None,
-        relationships=person.relationships or {},
+        relationships=await character_registry.relationships(session, person),
         resource_url=person.resource_url,
         portrait_url=f"/api/v1/characters/{person.id}/portrait" if person.image_url else None,
     )

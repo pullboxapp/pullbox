@@ -12,7 +12,10 @@ class LibraryCharacter(Base, IdentityMixin, TimestampMixin):
     __tablename__ = "library_characters"
     __table_args__ = (
         UniqueConstraint("source", "external_id", "universe_id", name="uq_library_character_scope"),
-        CheckConstraint("source IN ('locg','metron_api')", name="ck_library_character_source"),
+        CheckConstraint(
+            "source IN ('locg','metron_api','comicvine_api','gcd_local')",
+            name="ck_library_character_source",
+        ),
         {"sqlite_autoincrement": True},
     )
     source: Mapped[str] = mapped_column(String(50))
@@ -30,7 +33,7 @@ class LibraryCharacter(Base, IdentityMixin, TimestampMixin):
 
 
 class CharacterOccurrence(Base, IdentityMixin, TimestampMixin):
-    """Issue-level Metron observation or a specific LOCG cast member with its own role."""
+    """An issue-level credit or a specific story appearance with its own role."""
 
     __tablename__ = "character_occurrences"
     __table_args__ = (
@@ -49,3 +52,36 @@ class CharacterOccurrence(Base, IdentityMixin, TimestampMixin):
         ForeignKey("content_appearances.id", ondelete="CASCADE"), index=True
     )
     occurrence_key: Mapped[str] = mapped_column(String(255))
+
+
+class CharacterRelation(Base, IdentityMixin, TimestampMixin):
+    """A provider edge, not an assertion that its target shares this incarnation."""
+
+    __tablename__ = "character_relations"
+    __table_args__ = (
+        UniqueConstraint("character_id", "relation_id", name="uq_character_relation"),
+    )
+    character_id: Mapped[int] = mapped_column(
+        ForeignKey("library_characters.id", ondelete="CASCADE")
+    )
+    relation_id: Mapped[str] = mapped_column(String(255))
+    type_id: Mapped[str] = mapped_column(String(255))
+    reverse: Mapped[bool]
+    kind: Mapped[str] = mapped_column(String(255))
+    external_id: Mapped[str] = mapped_column(String(255))
+    name: Mapped[str] = mapped_column(String(255))
+    disambiguation: Mapped[str | None] = mapped_column(String(255))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class CharacterTeam(Base, IdentityMixin, TimestampMixin):
+    """Team explicitly credited for this appearance, not the entire cast."""
+
+    __tablename__ = "character_teams"
+    __table_args__ = (UniqueConstraint("appearance_id", "external_id", name="uq_character_team"),)
+    appearance_id: Mapped[int] = mapped_column(
+        ForeignKey("content_appearances.id", ondelete="CASCADE")
+    )
+    external_id: Mapped[str] = mapped_column(String(255))
+    name: Mapped[str] = mapped_column(String(255))
+    universe_id: Mapped[str | None] = mapped_column(String(255))

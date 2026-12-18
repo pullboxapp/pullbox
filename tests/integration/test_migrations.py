@@ -1310,6 +1310,103 @@ def test_character_migration_scopes_universes_and_guards_profiles(alembic_cfg):
         engine.dispose()
 
 
+def test_character_expansion_preserves_profiles_and_checks_saved_provenance(alembic_cfg):
+    cfg, url = alembic_cfg
+    parent = "f5b423ef4567"
+    command.upgrade(cfg, parent)
+    engine = create_engine(url)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                text(
+                    "INSERT INTO library_characters(id,source,external_id,universe_id,name) "
+                    "VALUES(72,'locg','5','745','Hero')"
+                )
+            )
+            for key in ("123", "456"):
+                _, iid = _seed_reader_state_owner(db, slug=key)
+                for ns, issue_key in (("comicvine", key), ("gcd", key)):
+                    db.execute(
+                        text(
+                            "INSERT INTO series_external_identities(series_id,"
+                            "identity_namespace,external_id,verification_state,evidence_kind) "
+                            "SELECT series_id,:ns,:k,'verified','user_selection' FROM issues "
+                            "WHERE id=:i"
+                        ),
+                        dict(i=iid, k=key, ns=ns),
+                    )
+                    db.execute(
+                        text(
+                            "INSERT INTO issue_external_identities(issue_id,identity_namespace,"
+                            "external_id,verification_state,evidence_kind) VALUES (:i,:ns,:k,"
+                            "'verified','user_selection')"
+                        ),
+                        dict(i=iid, k=issue_key, ns=ns),
+                    )
+                saved = key if key == "123" else "unlinked"
+                payload = json.dumps(
+                    dict(
+                        identities=[
+                            dict(namespace="comicvine", entity_kind="issue", external_id=saved)
+                        ],
+                        values=dict(characters=["Hero"]),
+                        origins=[
+                            dict(
+                                field="characters",
+                                copied_from="comicvine_api",
+                                resource_ids=["5"],
+                                provider_managed=True,
+                            )
+                        ],
+                    )
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_metadata_baselines(issue_id,revision,snapshot_json) "
+                        "VALUES(:i,1,:payload)"
+                    ),
+                    dict(i=iid, payload=payload),
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_appearances(issue_id,position,kind,name,source,"
+                        "resource_id) VALUES(:i,0,'characters','Hero','comicvine_api','5')"
+                    ),
+                    dict(i=iid),
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO issue_contents(id,issue_id,source,external_id,"
+                        "issue_external_id,series_external_id,sequence_number,content_type,"
+                        "content_kind,title_inferred,page_count_uncertain) VALUES(:i,:i,"
+                        "'gcd_local','1',:k,:parent,1,'comic story','story',0,0)"
+                    ),
+                    dict(i=iid, k=key, parent=saved),
+                )
+                db.execute(
+                    text(
+                        "INSERT INTO content_appearances(content_id,position,kind,external_id,"
+                        "resource_external_id,name_external_id,name,universe_external_id) "
+                        "VALUES(:i,0,'characters','1','5','50','Hero','745')"
+                    ),
+                    dict(i=iid),
+                )
+        command.upgrade(cfg, "g6c534fa5678")
+        with engine.connect() as db:
+            assert db.execute(
+                text(
+                    "SELECT source,external_id,universe_id FROM library_characters ORDER BY source"
+                )
+            ).all() == [("comicvine_api", "5", ""), ("gcd_local", "5", "745"), ("locg", "5", "745")]
+            assert db.scalar(text("SELECT id FROM library_characters WHERE source='locg'")) == 72
+            assert db.scalar(text("SELECT count(*) FROM character_occurrences")) == 2
+            assert not db.execute(text("PRAGMA foreign_key_check")).all()
+        with pytest.raises(RuntimeError, match="character"):
+            command.downgrade(cfg, parent)
+    finally:
+        engine.dispose()
+
+
 def test_backfill_story_kinds_preserves_supplements_and_prior_decisions(alembic_cfg):
     cfg, url = alembic_cfg
     previous = "d39201cf2345"
@@ -3944,7 +4041,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["f5b423ef4567"]
+        assert script.get_heads() == ["g6c534fa5678"]
+        assert script.get_revision("g6c534fa5678").down_revision == "f5b423ef4567"
         assert script.get_revision("f5b423ef4567").down_revision == "e4a312df3456"
         assert script.get_revision("e4a312df3456").down_revision == "d39201cf2345"
         assert script.get_revision("d39201cf2345").down_revision == "c28190be1234"

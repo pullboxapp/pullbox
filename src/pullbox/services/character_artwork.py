@@ -89,7 +89,11 @@ async def repairs(db: AsyncSession, sid: int, locg: bool, cid: int | None = None
     folder = await cover_resolver.resolve_covers_dir(db) / "characters"
     if not await asyncio.to_thread(folder.is_dir):
         return []
-    q = character_registry.verified().add_columns(Issue.id).where(Issue.series_id == sid)
+    q = (
+        character_registry.verified()
+        .add_columns(Issue.id)
+        .where(Issue.series_id == sid, LibraryCharacter.source.in_(("locg", "metron_api")))
+    )
     if cid is not None:
         q = q.where(LibraryCharacter.id == cid)
     rows = await db.execute(q.order_by(LibraryCharacter.id, Issue.id))
@@ -130,7 +134,7 @@ async def _target(db: AsyncSession, cid: int, enabled: bool) -> Target | None:
         .where(LibraryCharacter.id == cid)
         .execution_options(populate_existing=True)
     )
-    if not person:
+    if not person or person.source not in ("locg", "metron_api"):
         return None
     folder = await cover_resolver.resolve_covers_dir(db) / "characters"
     policies = await read_source_policies(db)

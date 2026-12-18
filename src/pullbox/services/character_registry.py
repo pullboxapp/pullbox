@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from itertools import batched
 from typing import TYPE_CHECKING
@@ -13,16 +14,21 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from pullbox.core.featured_names import resource_id
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import CharacterOccurrence as Occurrence
-from pullbox.models import ContentAppearance, Issue, IssueContent
+from pullbox.models import CharacterRelation, CharacterTeam, ContentAppearance, Issue, IssueContent
 from pullbox.models import LibraryCharacter as Person
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
+from pullbox.schemas.metadata_sources import CharacterRelationRead, CharacterTeamRead
 
 if TYPE_CHECKING:
     from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from pullbox.schemas.metadata_sources import ProviderIssueRead
+    from pullbox.schemas.metadata_sources import (
+        IndexedAppearance,
+        IndexedContent,
+        ProviderIssueRead,
+    )
 
 
 @dataclass(frozen=True)
@@ -34,14 +40,15 @@ class _Member:
     alternate: str | None = None
     page: str | None = None
     portrait: str | None = None
+    canonical: str | None = None
 
 
 async def _store(
     db: AsyncSession, iid: int, source: str, external: str, parent: str, members: list[_Member]
-) -> None:
+) -> dict[tuple[str, str], int]:
     if not members:
-        return
-    namespace = "metron" if source == "metron_api" else "locg"
+        return {}
+    namespace = "locg" if source == "locg" else MetadataSource(source).identity_namespace
     owner = (
         await db.execute(
             select(Link.id, Parent.id)
@@ -60,15 +67,15 @@ async def _store(
         )
     ).one_or_none()
     if not owner:
-        return
+        return {}
     identity, parent_id = owner
     # A partial response cannot retire an already verified member.
     unique: dict[tuple[str, str], _Member] = {}
     for m in members:
         if not resource_id(m.key) or not 0 < len(m.name) <= 255:
-            return
+            return {}
         scope = (m.key, m.world)
-        if scope not in unique or m.portrait:
+        if scope not in unique or m.portrait or m.canonical:
             unique[scope] = m
     keys: dict[tuple[str, str], int] = {}
     for chunk in batched(sorted(unique), 80):
@@ -77,7 +84,7 @@ async def _store(
                 source=source,
                 external_id=m.key,
                 universe_id=m.world,
-                name=m.name,
+                name=m.canonical or m.name,
                 alternate_name=m.alternate,
                 resource_url=m.page,
                 image_url=m.portrait,
@@ -88,7 +95,17 @@ async def _store(
             sqlite_insert(Person) if db.get_bind().dialect.name == "sqlite" else pg_insert(Person)
         ).values(rows)
         index = [Person.source, Person.external_id, Person.universe_id]
-        if source == "locg":
+        if source == "gcd_local":
+            # A credited name is a useful initial display fallback, not authority
+            # to replace a canonical name from a more complete snapshot.
+            canonical = [k for k in chunk if unique[k].canonical]
+            stmt = stmt.on_conflict_do_update(
+                index_elements=index,
+                set_={"name": stmt.excluded.name, "updated_at": func.now()},
+                where=tuple_(Person.external_id, Person.universe_id).in_(canonical)
+                & Person.name.is_distinct_from(stmt.excluded.name),
+            )
+        elif source == "locg":
             changes = {
                 k: func.coalesce(stmt.excluded[k], getattr(Person, k))
                 for k in ("name", "alternate_name", "resource_url", "image_url")
@@ -119,8 +136,10 @@ async def _store(
             ).where(Occurrence.identity_id == identity, Occurrence.parent_id == parent_id)
         )
     )
-    if saved == desired or (source == "metron_api" and not saved.issubset(desired)):
-        return
+    if saved == desired:
+        return keys
+    if source in ("metron_api", "comicvine_api") and not saved.issubset(desired):
+        return {}
     await db.execute(delete(Occurrence).where(Occurrence.identity_id == identity))
     await db.execute(
         insert(Occurrence),
@@ -135,16 +154,24 @@ async def _store(
             for k, cid, aid in sorted(desired)
         ],
     )
+    return keys
 
 
-async def index_locg(db: AsyncSession, iid: int, external: str, parent: str) -> None:
+async def index_stories(
+    db: AsyncSession,
+    iid: int,
+    source: str,
+    external: str,
+    parent: str,
+    entries: dict[int, IndexedContent],
+) -> None:
     # Use the accepted rows, not an incoming partial or rejected roster.
     people = await db.scalars(
         select(ContentAppearance)
         .join(IssueContent)
         .where(
             IssueContent.issue_id == iid,
-            IssueContent.source == "locg",
+            IssueContent.source == source,
             IssueContent.issue_external_id == external,
             IssueContent.series_external_id == parent,
             ContentAppearance.kind == "characters",
@@ -152,13 +179,22 @@ async def index_locg(db: AsyncSession, iid: int, external: str, parent: str) -> 
         .order_by(ContentAppearance.id)
         .execution_options(populate_existing=True)
     )
-    await _store(
-        db,
-        iid,
-        "locg",
-        external,
-        parent,
-        [
+    members = []
+    accepted: dict[int, IndexedAppearance] = {}
+    incoming = {
+        (aid, a.external_id): a
+        for aid, e in entries.items()
+        for a in e.appearances
+        if a.kind == "characters"
+    }
+    for p in people:
+        canonical = None
+        if source == "gcd_local":
+            item = incoming.get((p.content_id, p.external_id))
+            if item and all(getattr(p, k) == v for k, v in item.model_dump().items()):
+                accepted[p.id] = item
+                canonical = item.canonical_name
+        members.append(
             _Member(
                 p.resource_external_id,
                 p.universe_external_id or "",
@@ -167,14 +203,53 @@ async def index_locg(db: AsyncSession, iid: int, external: str, parent: str) -> 
                 p.alternate_name,
                 p.resource_url,
                 p.image_url,
+                canonical,
             )
-            for p in people
-        ],
-    )
+        )
+    keys = await _store(db, iid, source, external, parent, members)
+    if keys and accepted:
+        await _edges(db, keys, accepted)
 
 
-async def index_metron(db: AsyncSession, iid: int, profile: ProviderIssueRead) -> None:
-    if profile.source != MetadataSource.METRON_API:
+async def _edges(
+    db: AsyncSession, keys: dict[tuple[str, str], int], accepted: dict[int, IndexedAppearance]
+) -> None:
+    # GCD's edges refer to canonical characters, not to a target universe. Never
+    # fabricate an appearance for the other end of an edge or remove one on a partial read.
+    relations = {}
+    teams: list[dict[str, object]] = []
+    for aid, item in accepted.items():
+        cid = keys[item.resource_external_id, item.universe_external_id or ""]
+        for edge in item.relations:
+            relations[cid, edge.relation_id] = dict(character_id=cid, **edge.model_dump())
+        teams.extend(dict(appearance_id=aid, **team.model_dump()) for team in item.teams)
+    for model, rows in ((CharacterRelation, list(relations.values())), (CharacterTeam, teams)):
+        for chunk in batched(rows, 100):
+            stmt = (
+                sqlite_insert(model) if db.get_bind().dialect.name == "sqlite" else pg_insert(model)
+            )
+            await db.execute(stmt.values(list(chunk)).on_conflict_do_nothing())
+
+
+async def relationships(db: AsyncSession, person: Person) -> dict[str, object]:
+    result = dict(person.relationships or {})
+    if person.source == "gcd_local":
+        records = await db.scalars(
+            select(CharacterRelation)
+            .where(CharacterRelation.character_id == person.id)
+            .order_by(CharacterRelation.relation_id)
+        )
+        result["characters"] = [
+            CharacterRelationRead.model_validate(r).model_dump() for r in records
+        ]
+    return result
+
+
+async def index_issue_cast(db: AsyncSession, iid: int, profile: ProviderIssueRead) -> None:
+    if (
+        profile.source not in (MetadataSource.METRON_API, MetadataSource.COMICVINE_API)
+        or profile.identity_namespace != profile.source.identity_namespace
+    ):
         return
     ids = profile.resource_ids.get("characters", ())
     names = profile.list_choices.get("characters", ())
@@ -184,7 +259,7 @@ async def index_metron(db: AsyncSession, iid: int, profile: ProviderIssueRead) -
     await _store(
         db,
         iid,
-        "metron_api",
+        profile.source.value,
         profile.external_id,
         profile.series_external_id,
         [_Member(k, "", name) for k, name in zip(ids, names, strict=True) if k],
@@ -206,6 +281,8 @@ def verified() -> Select[Person]:
             or_(
                 (Person.source == "locg") & (Link.identity_namespace == "locg"),
                 (Person.source == "metron_api") & (Link.identity_namespace == "metron"),
+                (Person.source == "comicvine_api") & (Link.identity_namespace == "comicvine"),
+                (Person.source == "gcd_local") & (Link.identity_namespace == "gcd"),
             ),
         )
     )
@@ -222,7 +299,13 @@ class CastMember:
     role: str | None
     content_id: int | None
     content_kind: str | None
-    portrait_url: str
+    portrait_url: str | None
+    name_external_id: str | None
+    disambiguation: str | None
+    is_flashback: bool | None
+    is_origin: bool | None
+    is_death: bool | None
+    teams: tuple[CharacterTeamRead, ...]
 
 
 async def cast(
@@ -240,6 +323,15 @@ async def cast(
     )
     if not include_supplemental:
         q = q.where(or_(Occurrence.appearance_id.is_(None), IssueContent.content_kind == "story"))
+    rows = (await db.execute(q)).all()
+    teams: dict[int, list[CharacterTeamRead]] = defaultdict(list)
+    for chunk in batched((a.id for p, a, _ in rows if a and p.source == "gcd_local"), 500):
+        for team in await db.scalars(
+            select(CharacterTeam)
+            .where(CharacterTeam.appearance_id.in_(chunk))
+            .order_by(CharacterTeam.id)
+        ):
+            teams[team.appearance_id].append(CharacterTeamRead.model_validate(team))
     return [
         CastMember(
             p.id,
@@ -251,7 +343,13 @@ async def cast(
             a.role if a else None,
             a.content_id if a else None,
             kind,
-            f"/api/v1/characters/{p.id}/portrait",
+            f"/api/v1/characters/{p.id}/portrait" if p.source in ("locg", "metron_api") else None,
+            a.name_external_id if a else None,
+            a.disambiguation if a else None,
+            a.is_flashback if a else None,
+            a.is_origin if a else None,
+            a.is_death if a else None,
+            tuple(teams[a.id]) if a else (),
         )
-        for p, a, kind in await db.execute(q)
+        for p, a, kind in rows
     ]
