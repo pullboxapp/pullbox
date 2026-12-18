@@ -15,6 +15,7 @@ from pullbox.api.v1 import covers
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.models import Issue, LibraryCharacter
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.gcd_local_contents import read_contents
 from pullbox.providers.metadata.metron_normalization import character
 from pullbox.services import character_profiles, character_registry
@@ -123,6 +124,103 @@ async def test_explicit_links_both_directions_preserve_credits_and_local_default
     load.assert_awaited_once_with(ANY, "60")
 
 
+async def test_issue_cast_groups_confirmed_profiles_and_keeps_every_credit(linked):
+    client, factory, ids, load, iid, _, _ = linked
+    metron, gcd, cv = ids["metron_api"], ids["gcd_local"], ids["comicvine_api"]
+    path = f"http://test/api/v1/issues/{iid}/characters"
+    load.return_value = character(
+        {
+            "id": 60,
+            "name": "Lee",
+            "cv_id": 67,
+            "gcd_id": 60,
+            "alias": ["Alias"],
+            "desc": "From Metron",
+            "image": "https://static.metron.cloud/media/character/2025/01/02/person.jpg",
+        }
+    )
+    before = (await client.get(path)).json()
+    assert len(before) == 3
+    assert {p["id"] for p in before} == set(ids.values())
+    load.assert_not_awaited()
+    await client.get(str(metron))
+    (member,) = (await client.get(path)).json()
+    assert member["id"] == cv and member["name"] == "Other spelling"
+    assert member["roles"] == ["featured"]
+    assert member["alternate_name"] is None  # Neither an alias nor a credited name is an alternate.
+    assert {p["id"] for p in member["identities"]} == set(ids.values())
+    assert member["credits"] == (await client.get(f"{path}?grouped=false")).json()
+    assert len(member["credits"]) == 4
+    first, second = (x for x in member["credits"] if x["id"] == gcd)
+    assert first["name"] == "Alias" and first["name_external_id"] == "6"
+    assert first["teams"][0]["name"] == "Watch" and first["is_flashback"]
+    assert second["is_death"] and second["is_origin"]
+    assert member["portrait_url"] == f"/api/v1/characters/{metron}/portrait"
+    assert member["description"] == "From Metron"
+    assert member["field_sources"] == {
+        "name": "comicvine_api",
+        "description": "metron_api",
+        "portrait_url": "metron_api",
+    }
+    async with factory() as db:
+        other = await db.scalar(select(Issue.id).where(Issue.id != iid))
+    (solo,) = (await client.get(f"http://test/api/v1/issues/{other}/characters")).json()
+    assert [c["id"] for c in solo["credits"]] == [cv]
+    assert solo["roles"] == [] and solo["description"] == "From Metron"
+    assert solo["portrait_url"] == member["portrait_url"]
+    load.assert_awaited_once()
+
+
+async def test_cast_and_profile_share_field_priority_without_changing_identity(linked):
+    client, factory, ids, load, iid, _, _ = linked
+    metron, gcd, cv = ids["metron_api"], ids["gcd_local"], ids["comicvine_api"]
+    await client.get(str(metron))
+    async with factory.begin() as db:
+        await db.execute(
+            update(MetadataSourceConfig)
+            .where(MetadataSourceConfig.source == "gcd_local")
+            .values(domain_priorities={"core": 0})
+        )
+        await db.execute(
+            update(LibraryCharacter)
+            .where(LibraryCharacter.id == cv)
+            .values(alternate_name="Other", description="From Comic Vine")
+        )
+        await db.execute(
+            update(LibraryCharacter).where(LibraryCharacter.id == gcd).values(description="  ")
+        )
+    path = f"http://test/api/v1/issues/{iid}/characters"
+    (member,) = (await client.get(path)).json()
+    assert member["id"] == gcd and member["name"] == "Lee" and member["universe_id"] == "70"
+    assert member["alternate_name"] == "Other" and member["description"] == "From Comic Vine"
+    assert member["field_sources"] == {
+        "name": "gcd_local",
+        "alternate_name": "comicvine_api",
+        "description": "comicvine_api",
+    }
+    for key in (metron, cv, gcd):
+        details = (await client.get(str(key))).json()
+        assert details["id"] == key
+        assert details["presentation"] == {k: member[k] for k in details["presentation"]}
+        assert details["presentation"]["field_sources"] == member["field_sources"]
+    async with factory.begin() as db:
+        await db.execute(
+            update(MetadataSourceConfig)
+            .where(MetadataSourceConfig.source == "gcd_local")
+            .values(domain_priorities={}, priority=0)
+        )
+    assert (await client.get(path)).json() == [member]
+    async with factory.begin() as db:
+        await db.execute(
+            update(MetadataSourceConfig)
+            .where(MetadataSourceConfig.source == "gcd_local")
+            .values(enabled=False)
+        )
+    (changed,) = (await client.get(path)).json()
+    assert changed["name"] == "Other spelling" and changed["credits"] == member["credits"]
+    load.assert_awaited_once()
+
+
 async def test_only_checked_current_ids_survive_link_changes(linked):
     client, factory, ids, load, _, _, _ = linked
     metron, cv, gcd = ids["metron_api"], ids["comicvine_api"], ids["gcd_local"]
@@ -178,6 +276,9 @@ async def test_conflicting_claims_do_not_cross_link_and_unlink_removes_evidence(
     assert (await client.get(str(cv))).json()["identity_links"] == []
     (remaining,) = (await client.get(str(metron))).json()["identity_links"]
     assert remaining["target"]["id"] == gcd
+    entries = (await client.get(f"http://test/api/v1/issues/{iid}/characters")).json()
+    assert len(entries) == 3
+    assert [row["id"] for row in entries if len(row["credits"]) > 1] == [metron]
     assert (await client.get(f"{metron}/issues?include_linked=true")).json()["total"] == 1
     async with factory.begin() as db:
         await db.execute(
@@ -225,3 +326,5 @@ async def test_no_alias_name_or_ambiguous_universe_matches(linked):
     for key in (metron, gcd):
         assert (await client.get(str(key))).json()["identity_links"] == []
         assert (await client.get(f"{key}/issues?include_linked=true")).json()["total"] == 1
+    entries = (await client.get(f"http://test/api/v1/issues/{iid}/characters")).json()
+    assert len(entries) == 3 and all(len(row["identities"]) == 1 for row in entries)

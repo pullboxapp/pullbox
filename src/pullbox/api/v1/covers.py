@@ -30,6 +30,7 @@ from pullbox.services import (
     character_artwork,
     character_issues,
     character_links,
+    character_presentation,
     character_profiles,
     character_registry,
     variant_artwork,
@@ -45,6 +46,7 @@ from pullbox.services.cover_url_service import story_arc_provider_cover_url
 from pullbox.services.gcd_variant_artwork import Variant, artwork, list_variants
 from pullbox.services.library_artwork import active_queue
 from pullbox.services.locg_budget import ArtworkDeferredError
+from pullbox.services.metadata_sources import read_source_policies
 
 logger = structlog.get_logger(__name__)
 
@@ -203,9 +205,17 @@ async def get_story_arc_cover(
 
 @router.get("/issues/{issue_id}/characters")
 async def get_characters(
-    issue_id: int, _user: AuthenticatedUser, session: DbSession, include_supplemental: bool = False
-) -> list[character_registry.CastMember]:
-    """Read accepted provider occurrences only. No remote calls."""
+    issue_id: int,
+    _user: AuthenticatedUser,
+    session: DbSession,
+    include_supplemental: bool = False,
+    grouped: bool = True,
+) -> list[character_presentation.CastEntry] | list[character_registry.CastMember]:
+    """Read one entry per confirmed character or the raw credits. No remote calls."""
+    if grouped:
+        return await character_presentation.issue_cast(
+            session, issue_id, include_supplemental=include_supplemental
+        )
     return await character_registry.cast(
         session, issue_id, include_supplemental=include_supplemental
     )
@@ -246,6 +256,11 @@ async def get_character(
     person = await character_profiles.details(session, character_id)
     if not person:
         raise HTTPException(404, "Character details unavailable.")
+    groups = await character_links.profile_groups(session, {character_id})
+    group = groups.get(character_id)
+    if not group:
+        raise HTTPException(404, "Character details unavailable.")
+    preferences = character_presentation.Preferences(await read_source_policies(session))
     return dict(
         id=person.id,
         name=person.name,
@@ -256,7 +271,8 @@ async def get_character(
         description=person.description,
         universe_id=person.universe_id or None,
         relationships=await character_registry.relationships(session, person),
-        identity_links=await character_links.identity_links(session, person.id),
+        identity_links=character_links.links_for(group),
+        presentation=preferences.display(group),
         resource_url=person.resource_url,
         portrait_url=f"/api/v1/characters/{person.id}/portrait" if person.image_url else None,
     )

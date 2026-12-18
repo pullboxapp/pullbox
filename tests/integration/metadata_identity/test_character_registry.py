@@ -6,21 +6,60 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import delete, select
 
+from pullbox.core.metadata_identity import MetadataSource
+from pullbox.models import LibraryCharacter
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.metron_normalization import character
 from pullbox.schemas.metadata_catalog import LocgContent
-from pullbox.schemas.metadata_sources import IndexedAppearance
+from pullbox.schemas.metadata_sources import IndexedAppearance, LocgPriority, MetadataDomain
 from pullbox.services import character_artwork as art
 from pullbox.services import character_profiles as profiles
 from pullbox.services import character_registry as registry
 from pullbox.services import cover_resolver, library_artwork
+from pullbox.services.character_presentation import Preferences
 from pullbox.services.metadata_issue_collection import save_issue_catalog
 from pullbox.services.metadata_issue_contents import save_index
+from pullbox.services.metadata_sources import default_policy
 from tests.integration.metadata_identity.test_series_adoption import (
     configured_sources,  # noqa: F401
 )
 from tests.integration.metadata_identity.test_series_refresh import seed
 from tests.unit.test_library_artwork import jpeg
+
+
+def test_display_priorities_are_independent_of_identity_resolution(monkeypatch):
+    # Exercise display choices in isolation. There is no LOCG identity crosswalk.
+    monkeypatch.setattr("pullbox.core.metadata_proxy._locg_enabled", True)
+    policy = default_policy(MetadataSource.METRON_API)
+    policy.enabled = True
+    policy.locg_priority = LocgPriority(priority=5, domain_priorities={MetadataDomain.ARTWORK: 55})
+    profiles = (
+        LibraryCharacter(
+            id=1,
+            name="Metron name",
+            source="metron_api",
+            external_id="61",
+            image_url="https://static.metron.cloud/media/character/2025/01/02/person.jpg",
+        ),
+        LibraryCharacter(
+            id=2,
+            name="LOCG name",
+            source="locg",
+            external_id="77",
+            image_url="https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-77.jpg",
+        ),
+    )
+    display = Preferences([policy]).display(profiles)
+    assert display["name"] == "LOCG name"
+    assert display["portrait_url"] == "/api/v1/characters/1/portrait"
+    policy.locg_priority = LocgPriority(priority=5, domain_priorities={MetadataDomain.CORE: 55})
+    display = Preferences([policy]).display(profiles)
+    assert display["name"] == "Metron name"
+    assert display["portrait_url"] == "/api/v1/characters/2/portrait"
+    profiles[1].image_url = "https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-78.jpg"
+    assert (
+        Preferences([policy]).display(profiles)["portrait_url"] == "/api/v1/characters/1/portrait"
+    )
 
 
 def story(n, world, kind="story", role="Main"):
@@ -169,8 +208,19 @@ async def test_cast_routes_are_local_until_a_profile_is_requested(cast, monkeypa
     monkeypatch.setattr(profiles, "load_metron", load)
     async with factory() as db:
         rows = await covers.get_characters(iid, None, db)
-        assert len(rows) == 3
-        key = next(x.id for x in rows if x.source == "locg")
+        assert len(rows) == 2
+        member = next(x for x in rows if x.source == "locg")
+        assert member.universe_id == "745"
+        assert member.roles == ("Main", "Cameo")
+        assert [x.role for x in member.credits] == ["Main", "Cameo"]
+        assert member.alternate_name == "Kal-El"
+        assert member.field_sources["portrait_url"] == "locg"
+        assert next(x for x in rows if x.source == "metron_api").portrait_url is None
+        assert len(await covers.get_characters(iid, None, db, grouped=False)) == 3
+        extended = await covers.get_characters(iid, None, db, include_supplemental=True)
+        assert len(extended) == 3
+        assert {x.universe_id for x in extended if x.source == "locg"} == {"745", "1"}
+        key = member.id
         local = await covers.get_character(key, None, db)
         assert local["alternate_name"] == "Kal-El"
         assert local["portrait_url"] == f"/api/v1/characters/{key}/portrait"

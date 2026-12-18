@@ -44,7 +44,7 @@ class Target:
     sources: tuple[Choice, ...]
 
 
-def _source(person: LibraryCharacter, locg: bool) -> list[Choice]:
+def portrait_sources(person: LibraryCharacter, locg: bool) -> list[Choice]:
     url = person.image_url
     if not url:
         return []
@@ -81,7 +81,13 @@ def _inspect(
         return None
     reason, stamp = cover_files.audit(folder, stem, None, None, True, portrait=True)
     return Target(
-        person.id, iid, person.name, path, reason, stamp, ordered(_source(person, locg), policies)
+        person.id,
+        iid,
+        person.name,
+        path,
+        reason,
+        stamp,
+        ordered(portrait_sources(person, locg), policies),
     )
 
 
