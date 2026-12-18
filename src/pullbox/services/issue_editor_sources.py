@@ -21,7 +21,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services import editor_observations as observations
-from pullbox.services import locg_issue_editor
+from pullbox.services import gcd_variants, locg_issue_editor
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.issue_metadata_editor import custom_issue_value, display_editor_value
@@ -296,6 +296,11 @@ async def compare_issue_sources(
     catalogs = [profile for profile, _ in fetched]
     if remote:
         catalogs.extend(await catalog_only(reader, before, local))
+    variants = (
+        await gcd_variants.issue_variants(reader, before, catalogs)
+        if remote and gcd_api_enabled
+        else ()
+    )
     await recheck()
     if any(is_gcd_unnumbered(profile) for profile in catalogs):
         await recheck_standalone_issue(session, reader, before.series.local_id, issue_id)
@@ -305,6 +310,7 @@ async def compare_issue_sources(
     for profile, checked in fetched:
         await observations.remember(session, bindings, profile, checked)
     await save_issue_catalog(session, issue_id, catalogs)
+    await gcd_variants.save_variants(session, issue_id, variants)
     if experimental:
         await experimental.remember(session)
     return Comparison(

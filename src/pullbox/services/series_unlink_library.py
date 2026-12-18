@@ -184,6 +184,10 @@ async def apply_parent(
             )
             .execution_options(synchronize_session=False)
         )
+        if ref.namespace == IdentityNamespace.GCD:
+            from pullbox.services.gcd_variants import forget_catalog
+
+            await forget_catalog(db, ref.external_id)
         if ref.namespace == IdentityNamespace.COMICVINE:
             series.comicvine_url = None
             await db.execute(

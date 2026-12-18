@@ -24,7 +24,7 @@ from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
 from pullbox.providers.metadata.locg import CatalogPendingError, LocgPausedError
 from pullbox.schemas.metadata_snapshot import MetadataValues  # noqa: TC001 - runtime Pydantic model
 from pullbox.schemas.series_metadata_links import LookupFailure, SeriesSyncStatus
-from pullbox.services import series_lookup
+from pullbox.services import gcd_variants, series_lookup
 from pullbox.services.locg_budget import DetailTiming
 from pullbox.services.metadata_issue_refresh import (
     IssueRefreshConflictError,
@@ -63,6 +63,7 @@ class _Work(BaseModel):
     created: datetime
     parents: dict[str, str]
     linked: bool
+    variants_checked: bool = False
     previous: MetadataValues | None = None
     cursor: int = 0
     last: int = 0
@@ -409,7 +410,21 @@ class SeriesSyncQueue:
                 elif phase == "issues":
                     await self._issue(db, sid, work)
                 elif phase == "files":
-                    await self._files(db, sid, work)
+                    if (
+                        "gcd" in work.parents
+                        and not work.variants_checked
+                        and not progress.retrying
+                        and get_settings().metadata_gcd_api_v2_enabled
+                    ):
+                        if not await gcd_variants.collect_series_variants(
+                            db, sid, work.parents["gcd"]
+                        ):
+                            work.notice(
+                                "GCD variants could not be verified. Existing covers were kept."
+                            )
+                        work.variants_checked = True
+                    else:
+                        await self._files(db, sid, work)
                 if not work.due:
                     work.waits = 0
             except (LocgPausedError, ProviderWaitError) as wait:

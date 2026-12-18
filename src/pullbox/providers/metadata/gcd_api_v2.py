@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, urlsplit
 
 import httpx
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from pullbox import __version__
 from pullbox.core import metadata_cache_metrics as metrics
@@ -18,6 +18,9 @@ from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, 
 from pullbox.providers.metadata import gcd_api_normalization as normalize
 from pullbox.providers.metadata.gcd_thumbnail import cover_ticket
 from pullbox.schemas.metadata_sources import (
+    CatalogCover,
+    ContentId,
+    ContentName,
     MetadataFetch,
     MetadataPage,
     ProviderIssueRead,
@@ -37,6 +40,52 @@ _HOST = "www.comics.org"
 GCD_API_ORIGIN = f"https://{_HOST}"
 _BASE = f"{GCD_API_ORIGIN}/api/v2/"
 _MAX_BYTES = 2 * 1024 * 1024
+
+
+class GcdVariant(BaseModel):
+    """Cache only stable catalog facts. Signed cover tickets are short lived."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    external_id: ContentId
+    series_id: ContentId
+    base_id: ContentId
+    name: str = Field(min_length=1, max_length=1024)
+    barcode: ContentName | None = None
+    price: ContentName | None = None
+    publication_date: ContentName | None = None
+
+    @classmethod
+    def parse_row(cls, row: object) -> GcdVariant:
+        raw = normalize.object_row(row)
+        series = normalize.object_row(raw.get("series"))
+        key = normalize.external_id(raw.get("id"))
+
+        def text(field: str, limit: int = 255) -> str | None:
+            value = raw.get(field)
+            if isinstance(value, str) and value.strip() and len(value) <= limit:
+                return value.strip()
+            return None
+
+        return cls(
+            external_id=key,
+            series_id=normalize.external_id(series.get("id")),
+            base_id=normalize.external_id(raw.get("variant_of")),
+            name=text("variant_name", 1024) or f"GCD variant {key}",
+            barcode=text("barcode"),
+            price=text("price"),
+            publication_date=text("publication_date"),
+        )
+
+    def listing(self) -> CatalogCover:
+        return CatalogCover(
+            external_id=self.external_id,
+            name=self.name,
+            category="other",
+            resource_url=f"{GCD_API_ORIGIN}/issue/{self.external_id}/",
+            barcode=self.barcode,
+            price=self.price,
+            publication_date=self.publication_date,
+        )
 
 
 async def exchange_gcd_token(
@@ -325,7 +374,9 @@ class GcdApiV2Source:
         except (ValueError, TypeError, ArithmeticError):
             raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE) from None
 
-    async def issue_cover(self, parent: str, external_id: str) -> MetadataFetch[SecretStr]:
+    async def issue_cover(
+        self, parent: str, external_id: str, *, variant_of: str | None = None
+    ) -> MetadataFetch[SecretStr]:
         identifier = normalize.external_id(external_id)
         status, payload = await self._get(f"issues/{identifier}/")
         if status is not SourceStatus.OK:
@@ -336,7 +387,15 @@ class GcdApiV2Source:
             row.external_id != identifier
             or row.series_external_id != normalize.external_id(parent)
             or "variant_of" not in raw
-            or raw["variant_of"] is not None
+            or (variant_of is None and raw["variant_of"] is not None)
+            or (
+                variant_of is not None
+                and (
+                    not raw["variant_of"]
+                    or normalize.external_id(raw["variant_of"]) != variant_of
+                    or identifier == variant_of
+                )
+            )
         ):
             return MetadataFetch(status=SourceStatus.INCOMPATIBLE_RESPONSE)
         ticket = cover_ticket(raw.get("cover_url"))
@@ -443,6 +502,31 @@ class GcdApiV2Source:
             )
         except (ValueError, TypeError, ArithmeticError):
             raise MetadataSourceError(SourceStatus.INCOMPATIBLE_RESPONSE) from None
+
+    async def variant_page(
+        self, series: str, number: str | None, page: int
+    ) -> MetadataFetch[MetadataPage[GcdVariant]]:
+        page_number(page)
+        params = {
+            "series": normalize.external_id(series),
+            "variant_of": "true",
+            "page_size": str(PAGE_SIZE),
+            "page": str(page),
+        }
+        if number is not None:
+            params["number"] = number
+        status, payload = await self._get("issues/", params)
+        if status is not SourceStatus.OK:
+            return MetadataFetch(status=status)
+        rows, total, following = _envelope(payload, "issues/", params)
+        return MetadataFetch(
+            status=status,
+            data=MetadataPage(
+                results=[GcdVariant.parse_row(row) for row in rows],
+                total=total,
+                next_page=following,
+            ),
+        )
 
     async def issues(
         self, external_id: str, *, page: int = 1, validator: str | None = None

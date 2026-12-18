@@ -22,6 +22,7 @@ from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArc
+from pullbox.services import variant_artwork
 from pullbox.services.cover_cache_service import (
     cache_series_cover,
     cache_story_arc_cover,
@@ -30,6 +31,7 @@ from pullbox.services.cover_cache_service import (
 )
 from pullbox.services.cover_files import grid_file, thumbnail_only
 from pullbox.services.cover_url_service import story_arc_provider_cover_url
+from pullbox.services.gcd_variant_artwork import Variant, artwork, list_variants
 from pullbox.services.library_artwork import active_queue
 
 logger = structlog.get_logger(__name__)
@@ -185,6 +187,45 @@ async def get_story_arc_cover(
 
 
 # ── Issue Cover ───────────────────────────────────────────────────
+
+
+@router.get("/issues/{issue_id}/variants")
+async def get_variants(
+    issue_id: int, _user: AuthenticatedUser, session: DbSession
+) -> list[variant_artwork.VariantView]:
+    """Return consolidated, local observations without warming any images."""
+    return await variant_artwork.variants(session, issue_id)
+
+
+@router.get("/issues/{issue_id}/variants/gcd")
+async def get_gcd_variants(
+    issue_id: int, _user: AuthenticatedUser, session: DbSession
+) -> list[Variant]:
+    """Local listings only; opening the list does not fetch any images."""
+    return await list_variants(session, issue_id)
+
+
+@router.get("/issues/{issue_id}/variants/gcd/{variant_id}/cover")
+async def get_gcd_variant_cover(
+    issue_id: int, variant_id: int, _user: AuthenticatedUser, session: DbSession
+) -> Response:
+    data = await artwork(session, issue_id, variant_id)
+    if not data:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    return Response(data, media_type="image/jpeg", headers=_REVALIDATING_CACHE_HEADERS)
+
+
+@router.get("/issues/{issue_id}/variants/{key}/cover")
+async def get_variant_cover(
+    issue_id: int, key: str, _user: AuthenticatedUser, session: DbSession, thumbnail: bool = False
+) -> Response:
+    queue = active_queue(session.bind)
+    data = await variant_artwork.artwork(
+        session, issue_id, key, queue.locg if queue else None, thumbnail=thumbnail
+    )
+    if not data:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    return Response(data, media_type="image/jpeg", headers=_REVALIDATING_CACHE_HEADERS)
 
 
 @router.get("/issues/{issue_id}/cover")

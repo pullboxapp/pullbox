@@ -379,6 +379,12 @@ async def apply_unlink(
             )
             .execution_options(synchronize_session=False)
         )
+        if ref.namespace == IdentityNamespace.GCD:
+            from pullbox.services.gcd_variants import forget_catalog
+
+            for parent in state.series.identities:
+                if parent.namespace == ref.namespace:
+                    await forget_catalog(db, parent.external_id)
         if ref.namespace == IdentityNamespace.LOCG:
             for parent in state.series.identities:
                 if parent.namespace == ref.namespace:

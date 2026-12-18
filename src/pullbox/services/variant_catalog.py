@@ -1,0 +1,229 @@
+"""Per-issue variant views. Original observations and owned editions stay independent."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from sqlalchemy import select
+
+from pullbox.core.issue_barcodes import barcode_gtin, upc_supplement
+from pullbox.core.metadata_identity_state import IdentityVerificationState
+from pullbox.models import Issue, IssueCoverListing
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+_NAMESPACES = {"gcd_local": "gcd", "gcd_api_v2": "gcd", "metron_api": "metron", "locg": "locg"}
+_ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
+_PRINT = re.compile(r"\b(\d{1,3}(?:st|nd|rd|th)?|" + "|".join(_ORDINALS) + r")\s+printing\b")
+_GENERIC = {"cover", "variant", "cardstock", "incentive", "exclusive", "art"}
+_SPECIAL = {
+    "virgin",
+    "foil",
+    "sketch",
+    "facsimile",
+    "blank",
+    "metal",
+    "lenticular",
+    "frame",
+    "wraparound",
+    "connecting",
+    "signed",
+    "trade",
+    "ratio",
+}
+
+
+@dataclass(frozen=True)
+class Listing:
+    id: int
+    source: str
+    external_id: str | None
+    series: str
+    base: str
+    identity: int
+    revision: int
+    name: str
+    image_url: str | None = None
+    barcode: str | None = None
+    sku: str | None = None
+    ratio: str | None = None
+    designation: str | None = None
+    printing: str | None = None
+    parent_identity: int = 0
+    parent_revision: int = 0
+
+    @property
+    def provider(self) -> str:
+        return _NAMESPACES[self.source]
+
+    @property
+    def key(self) -> str:
+        # Metron may supply no cover ID. Never put a remote URL in a filename or public route.
+        native = self.external_id or (self.sku, self.image_url, self.name)
+        identity = (self.provider, self.series, self.base, native)
+        return hashlib.sha256(repr(identity).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Group:
+    rows: tuple[Listing, ...]
+
+    @property
+    def anchor(self) -> Listing:
+        return self.rows[0]
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    upc: str | None
+    caption: str | None
+    printing: str | None
+    ratio: str | None
+    sku: str | None
+    letter: str | None
+    special: frozenset[str]
+    plain_print: bool
+
+
+def _evidence(row: Listing) -> _Evidence:
+    name = unicodedata.normalize("NFKC", row.name).casefold()
+    if row.source == "locg":
+        name = re.sub(r"^.*#\S+\s+", "", name)
+    letter = re.match(r"cover\s+([a-z]{1,2})\b", name)
+    if letter:
+        name = name[letter.end() :].strip()
+    ratio = re.search(r"\b1:\d{1,5}\b", name)
+    if ratio:
+        name = name.replace(ratio[0], "")
+    printing = None
+    if m := _PRINT.search((row.printing or name).casefold()):
+        printing = str(_ORDINALS.index(m[1]) + 1) if m[1] in _ORDINALS else m[1].rstrip("stndrh")
+    words = [w for w in re.findall(r"[^\W_]+", _PRINT.sub("", name)) if w not in _GENERIC]
+    special = frozenset(w for w in words if w in _SPECIAL)
+    significant = [w for w in words if w not in special and len(w) > 1]
+    caption = " ".join(words) if len(significant) >= 2 else None
+    code = row.barcode or ""
+    base = barcode_gtin("upc", code)
+    addon = upc_supplement(code)
+    upc = base + addon if base and len(base) == 12 and addon and len(addon) == 5 else None
+    return _Evidence(
+        upc,
+        caption,
+        printing,
+        row.ratio or (ratio[0] if ratio else None),
+        row.sku,
+        (row.designation or (letter[1] if letter else "")).upper() or None,
+        special,
+        bool(printing and not words),
+    )
+
+
+def consolidate(rows: Iterable[Listing]) -> list[Group]:
+    """Combine native IDs first, then unique proofs. A tie is not a match."""
+    native: dict[str, list[Listing]] = defaultdict(list)
+    for row in rows:
+        native[row.key].append(row)
+    groups = [sorted(items, key=lambda x: x.id) for items in native.values()]
+    evidence = {row.id: _evidence(row) for items in groups for row in items}
+    for field in ("upc", "sku", "caption", "printing"):
+        by_value: dict[str, list[int]] = defaultdict(list)
+        for i, items in enumerate(groups):
+            values = {getattr(evidence[r.id], field) for r in items} - {None}
+            # Conflicting captions within an already corroborated group cannot
+            # decide which of two different covers from a third source belongs.
+            if len(values) == 1:
+                by_value[values.pop()].append(i)
+        for value, indices in by_value.items():
+            if len(indices) < 2:
+                continue
+            joined = [r for i in indices for r in groups[i]]
+            if len({r.provider for r in joined}) != len({r.key for r in joined}):
+                continue
+            facts = [evidence[r.id] for r in joined]
+            if any(
+                len({getattr(f, k) for f in facts if getattr(f, k)}) > 1
+                for k in ("upc", "sku", "printing", "ratio", "letter")
+            ):
+                continue
+            if len({(f.special, f.printing) for f in facts}) > 1:
+                continue
+            if field == "printing":
+                # A bare ordinal is useful only with a unique edition-specific UPC,
+                # not to combine two different named covers of one printing.
+                named = {r.key for r in joined if not evidence[r.id].plain_print}
+                if (
+                    len(named) != 1
+                    or not any(f.plain_print for f in facts)
+                    or not any(f.upc and f.upc.endswith(value) and len(value) == 1 for f in facts)
+                ):
+                    continue
+            groups[indices[0]] = sorted(joined, key=lambda r: r.id)
+            for i in indices[1:]:
+                groups[i] = []
+        groups = [items for items in groups if items]
+    return sorted((Group(tuple(items)) for items in groups), key=lambda g: g.anchor.id)
+
+
+async def catalog(db: AsyncSession, sid: int, *, iid: int | None = None) -> dict[int, list[Group]]:
+    issue = IssueExternalIdentity
+    parent = SeriesExternalIdentity
+    cover = IssueCoverListing
+    stmt = (
+        select(Issue.id, issue, parent, cover)
+        .select_from(Issue)
+        .join(issue, issue.issue_id == Issue.id)
+        .join(
+            parent,
+            (parent.series_id == Issue.series_id)
+            & (parent.identity_namespace == issue.identity_namespace),
+        )
+        .join(cover, cover.identity_id == issue.id)
+        .where(
+            Issue.series_id == sid,
+            parent.verification_state == IdentityVerificationState.VERIFIED,
+            issue.verification_state == IdentityVerificationState.VERIFIED,
+            cover.source.in_(_NAMESPACES.keys()),
+        )
+    )
+    if iid is not None:
+        stmt = stmt.where(Issue.id == iid)
+    members: dict[int, list[Listing]] = defaultdict(list)
+    for key, link, series, row in await db.execute(stmt):
+        if _NAMESPACES[row.source] != link.identity_namespace:
+            continue
+        if row.source != "metron_api" and (
+            not row.external_id
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", row.external_id)
+            or row.external_id == link.external_id
+        ):
+            continue
+        members[key].append(
+            Listing(
+                row.id,
+                row.source,
+                row.external_id,
+                series.external_id,
+                link.external_id,
+                link.id,
+                link.revision,
+                row.name,
+                row.image_url,
+                row.barcode,
+                row.sku,
+                row.ratio,
+                row.designation,
+                row.printing,
+                series.id,
+                series.revision,
+            )
+        )
+    return {key: consolidate(rows) for key, rows in members.items()}

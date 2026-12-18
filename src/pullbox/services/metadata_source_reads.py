@@ -430,7 +430,11 @@ async def read_recent_issues(
 
 
 async def read_gcd_cover(
-    registry: MetadataSourceRegistry, external_id: str, *, issue_id: str | None = None
+    registry: MetadataSourceRegistry,
+    external_id: str,
+    *,
+    issue_id: str | None = None,
+    variant_of: str | None = None,
 ) -> MetadataFetch[SecretStr]:
     from pullbox.providers.metadata.gcd_api_v2 import GcdApiV2Source
 
@@ -440,7 +444,7 @@ async def read_gcd_cover(
         if not isinstance(adapter, GcdApiV2Source):
             raise MetadataSourceError(SourceStatus.UNSUPPORTED)
         if issue_id is not None:
-            return await adapter.issue_cover(external_id, issue_id)
+            return await adapter.issue_cover(external_id, issue_id, variant_of=variant_of)
         return await adapter.representative_cover(external_id)
 
     # Share account admission and cooldowns, but never enter the durable metadata cache.

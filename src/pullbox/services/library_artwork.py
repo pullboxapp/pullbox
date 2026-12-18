@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -15,9 +15,10 @@ from sqlalchemy import Select, select
 
 from pullbox.config import get_settings
 from pullbox.core.metadata_proxy import locg_enabled
-from pullbox.models import Issue, Series
+from pullbox.models import Issue, IssueCoverListing, Series
+from pullbox.models.metadata_identity import IssueExternalIdentity
 from pullbox.models.provider_cache import MetadataProviderCacheEntry as Entry
-from pullbox.services import cover_files, cover_resolver, cover_sources
+from pullbox.services import cover_files, cover_resolver, cover_sources, variant_artwork
 from pullbox.services.locg_budget import ArtworkDeferredError
 from pullbox.services.provider_artwork import issue_cover_stem
 
@@ -47,6 +48,12 @@ class Item:
     stamp: str
     sources: tuple[Choice, ...]
     identity: tuple[object, ...]
+    variant_issue_id: int | None = field(default=None, repr=False)
+
+    @property
+    def issue_id(self) -> int:
+        # Queue keys: zero is series, positive is issue, negative is variant listing.
+        return self.variant_issue_id or self.iid
 
     @property
     def token(self) -> str:
@@ -149,10 +156,18 @@ async def _plan(
     iid: int | None = None,
     writing: bool = False,
     share_representative: bool = False,
+    include_variants: bool = False,
 ) -> Plan:
     query = select(Series).where(Series.id == sid)
     members = select(Issue).where(Issue.series_id == sid).order_by(Issue.issue_number, Issue.id)
-    if iid:
+    variant_id = -iid if iid is not None and iid < 0 else None
+    if variant_id:
+        members = (
+            members.join(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
+            .join(IssueCoverListing, IssueCoverListing.identity_id == IssueExternalIdentity.id)
+            .where(IssueCoverListing.id == variant_id)
+        )
+    elif iid:
         if share_representative:
             share_representative = (
                 await db.scalar(members.with_only_columns(Issue.id).limit(1)) == iid
@@ -168,6 +183,26 @@ async def _plan(
     if not series:
         raise LookupError("Series no longer available")
     issues = list(await db.scalars(members))
+    extras = []
+    if include_variants or variant_id:
+        numbers = {issue.id: issue.effective_issue_number_text for issue in issues}
+        for target in await variant_artwork.repairs(db, sid, locg, variant_id):
+            row = target.group.anchor
+            extras.append(
+                Item(
+                    -row.id,
+                    f"Issue #{numbers[target.iid]}: {row.name}",
+                    target.path.parent,
+                    target.path.stem,
+                    target.reason,
+                    target.stamp,
+                    target.sources,
+                    (target.iid, series.id, series.created_at, target.group),
+                    variant_issue_id=target.iid,
+                )
+            )
+    if variant_id:
+        return Plan(sid, series.title, tuple(extras))
     sources = await cover_sources.choices(db, series, issues, locg, iid=iid)
     base = await cover_resolver.resolve_covers_dir(db)
     if share_representative and issues and iid is not None:
@@ -179,7 +214,8 @@ async def _plan(
             if len(pair.repairs) == 2:
                 return pair
             return Plan(sid, series.title, tuple(i for i in pair.items if i.iid == iid))
-    return await asyncio.to_thread(_inspect, base, series, issues, sources, iid)
+    primary = await asyncio.to_thread(_inspect, base, series, issues, sources, iid)
+    return replace(primary, items=(*primary.items, *extras)) if extras else primary
 
 
 def _work(sid: int) -> Select[Entry]:
@@ -199,7 +235,9 @@ class CoverQueue:
 
     async def preview(self, series_id: int) -> Plan:
         async with self.factory() as db:
-            return await _plan(db, series_id, self.locg is not None and locg_enabled())
+            return await _plan(
+                db, series_id, self.locg is not None and locg_enabled(), include_variants=True
+            )
 
     async def enqueue(self, plan: Plan) -> None:
         if not plan.repairs:
@@ -251,7 +289,8 @@ class CoverQueue:
         self._wake.set()
 
     async def queue_added(self, sid: int) -> int:
-        plan = await self.preview(sid)
+        async with self.factory() as db:
+            plan = await _plan(db, sid, self.locg is not None and locg_enabled())
         await self.enqueue(plan)
         return len(plan.repairs)
 
@@ -413,6 +452,15 @@ class CoverQueue:
                 if item and item.token == token and item.eligible:
                     if item.reason == "Reconnect":
                         success = await self._save(sid, item, None)
+                    elif iid < 0:
+                        async with self.factory() as db:
+                            data = await variant_artwork.download(
+                                db, self.locg if wait is None else None, item.sources
+                            )
+                        if data:
+                            success = await self._save(sid, item, data)
+                        elif wait is not None and any(s.provider == "locg" for s in item.sources):
+                            raise ArtworkDeferredError(wait.reason, wait.until)
                     else:
                         for choice in item.sources:
                             if choice.provider == "locg" and not locg_enabled():
@@ -490,6 +538,8 @@ class CoverQueue:
                 await asyncio.to_thread(
                     cover_files.install, item.folder / f"{item.stem}.jpg", data, item.stamp
                 )
+            if item.iid < 0:
+                return True
             if item.iid:
                 issue = await db.get(Issue, item.iid)
                 if not issue:

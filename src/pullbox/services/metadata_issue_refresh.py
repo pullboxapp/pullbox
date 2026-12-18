@@ -17,7 +17,7 @@ from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.locg import LocgDeniedError, LocgDiscovery
 from pullbox.schemas.issue_metadata_links import IssueRefreshRead
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceStatus
-from pullbox.services import locg_refresh
+from pullbox.services import gcd_variants, locg_refresh
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, recheck_standalone_issue
 from pullbox.services.locg_budget import DetailTiming, access_kind
 from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
@@ -240,6 +240,13 @@ async def refresh_issue_from_sources(
             (item.source for item in fetched.outcomes if item.status is SourceStatus.NOT_QUERIED),
         )
     )
+    variants = (
+        await gcd_variants.issue_variants(registry, before, catalogs)
+        if not series_sync
+        and gcd_api_enabled
+        and (only_sources is None or "gcd_api_v2" in only_sources)
+        else ()
+    )
     async with metadata_write_scope(session):
         await session.execute(
             select(MetadataSourceConfig)
@@ -317,6 +324,7 @@ async def refresh_issue_from_sources(
             session, [MetadataBaselineWrite(issue_id, snapshot, member.baseline_revision)]
         )
         await save_issue_catalog(session, issue_id, catalogs)
+        await gcd_variants.save_variants(session, issue_id, variants)
         await session.flush()
     logger.info(
         "metadata_issue_source_refreshed",

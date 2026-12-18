@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -310,6 +310,51 @@ class MetadataReadCache:
             return None
         metrics.hits[source.value] += 1
         return stored[0], row
+
+    async def discard_issue_list(
+        self, source: MetadataSource, revision: int, identifier: str
+    ) -> None:
+        """Individual pages passed validation but cannot form a consistent catalog."""
+        try:
+            async with asyncio.timeout(2), self.factory.begin() as session:
+                await session.execute(
+                    delete(Entry)
+                    .where(
+                        Entry.provider_name == source.value,
+                        Entry.cache_kind == _KIND,
+                        Entry.request["operation"].as_string() == SourceCapability.ISSUE_LIST.value,
+                        Entry.request["revision"].as_integer() == revision,
+                        Entry.request["external_id"].as_string() == identifier,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+        except (SQLAlchemyError, TimeoutError):
+            logger.warning("metadata_read_cache_unavailable", source=source.value)
+
+    async def peek_list_page[T](
+        self,
+        source: MetadataSource,
+        revision: int,
+        identifier: str,
+        page: int,
+        model: type[MetadataFetch[T]],
+    ) -> T | None:
+        """Consult a larger cached catalog without starting a network request."""
+        capability = SourceCapability.ISSUE_LIST
+        key, _ = _address(source, revision, capability, identifier, page)
+        stored = await self._load(source, key)
+        if stored is None or not stored[0] <= self.now() < stored[0] + policy.lifetime(
+            capability.value
+        ):
+            return None
+        try:
+            result = _from_cache(model, stored[1])
+        except (ValueError, TypeError):
+            return None
+        if result.status is not SourceStatus.OK or result.data is None:
+            return None
+        metrics.hits[source.value] += 1
+        return result.data
 
     async def _store(
         self,
