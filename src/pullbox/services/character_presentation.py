@@ -1,16 +1,20 @@
 """Local presentation of confirmed character identities, separate from credited roles."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TypedDict
 
+from sqlalchemy import and_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from pullbox.models import LibraryCharacter
+from pullbox.models import ContentAppearance, LibraryCharacter
 from pullbox.schemas.metadata_sources import MetadataDomain, SourcePolicyRead
 from pullbox.services import character_registry
 from pullbox.services.character_artwork import portrait_sources
 from pullbox.services.character_links import CharacterRef, ProfileGroup, profile_groups
+from pullbox.services.character_match_rules import profile_universes
 from pullbox.services.character_registry import CastMember
 from pullbox.services.cover_sources import ordered
 from pullbox.services.metadata_sources import read_source_policies
@@ -22,6 +26,50 @@ class Presentation(TypedDict):
     description: str | None
     portrait_url: str | None
     field_sources: dict[str, str]
+
+
+class ModalProfile(Presentation):
+    aliases: list[str]
+    universes: list[str]
+
+
+def _labels(values: Iterable[str], *exclude: str | None) -> list[str]:
+    seen = {v.strip().casefold() for v in exclude if v}
+    labels = []
+    for value in values:
+        label = value.strip()
+        if label and label.casefold() not in seen:
+            labels.append(label)
+            seen.add(label.casefold())
+    return labels
+
+
+async def _universes(db: AsyncSession, people: list[LibraryCharacter]) -> list[str]:
+    # An issue may span several universes. Only use one attributed to this incarnation.
+    names: dict[int, list[str]] = defaultdict(list)
+    scoped = [p.id for p in people if p.universe_id]
+    if scoped:
+        world = aliased(ContentAppearance)
+        query = (
+            character_registry.appearances(include_supplemental=False)
+            .join(
+                world,
+                and_(
+                    world.content_id == ContentAppearance.content_id,
+                    world.kind == "universes",
+                    world.resource_external_id == LibraryCharacter.universe_id,
+                ),
+            )
+            .where(LibraryCharacter.id.in_(scoped))
+            .with_only_columns(LibraryCharacter.id, world.name)
+            .distinct()
+            .order_by(LibraryCharacter.id, world.name)
+        )
+        for cid, name in await db.execute(query):
+            names[cid].append(name)
+    for person in people:
+        names[person.id].extend(name for _, name in profile_universes(person))
+    return _labels(name for person in people for name in names[person.id])
 
 
 @dataclass(frozen=True)
@@ -53,6 +101,19 @@ class Preferences:
 
     def rank(self, person: LibraryCharacter) -> tuple[int, str, int]:
         return self.ranks.get(person.source, 1002), person.source, person.id
+
+    async def modal_profile(self, db: AsyncSession, group: ProfileGroup) -> ModalProfile:
+        display = self.display(group)
+        people = sorted(group, key=self.rank)
+        return ModalProfile(
+            **display,
+            aliases=_labels(
+                (alias for person in people for alias in person.aliases or ()),
+                display["name"],
+                display["alternate_name"],
+            ),
+            universes=await _universes(db, people),
+        )
 
     def display(self, group: ProfileGroup) -> Presentation:
         people = sorted(group, key=self.rank)

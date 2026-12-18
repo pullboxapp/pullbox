@@ -137,6 +137,66 @@ def test_grouped_character_review(authed_page, seeded_server):
     expect(page).to_have_url(f"{seeded_server}/issues/{issues[0]}")
 
 
+def test_character_profile_on_mobile(authed_page, seeded_server, monkeypatch):
+    from pullbox.models import LibraryCharacter
+    from pullbox.services import character_artwork
+    from tests.e2e.conftest import _TEST_COVER_PNG
+    from tests.integration.metadata_identity.test_character_matches import roster
+
+    monkeypatch.setattr(character_artwork, "locg_enabled", lambda: True)
+
+    async def prepare():
+        async with get_session_factory().begin() as db:
+            _, issues, cid, _ = await roster(
+                db,
+                title="Profile test",
+                name="Ray",
+                cv_name="Ray",
+                alternate="Raymond",
+                cv_id="1397",
+                locg_id="17480",
+            )
+            hero = await db.get(LibraryCharacter, cid)
+            hero.aliases = ["A" * 80]
+            hero.description = "A long biography. " * 30
+            hero.image_url = (
+                "https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-17480.jpg"
+            )
+            return cid, issues[0]
+
+    cid, iid = seeded_server.run_on_server(prepare())
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    portrait = f"{seeded_server}/api/v1/characters/{cid}/portrait"
+    page.route(portrait, lambda r: r.fulfill(content_type="image/png", body=_TEST_COVER_PNG))
+    page.goto(f"{seeded_server}/issues/{iid}")
+    trigger = page.get_by_role("button", name="View issues for Ray", exact=True)
+    trigger.click()
+    dialog = page.get_by_role("dialog", name="Character appearances", exact=True)
+    photo = dialog.locator("img")
+    expect(photo).to_have_js_property("naturalWidth", 8)
+    expect(photo).to_be_visible()
+    expect(dialog).to_contain_text("Invincible Universe")
+    expect(dialog.get_by_text("Main", exact=True)).to_have_count(2)
+    bio = dialog.get_by_text("A long biography.", exact=False)
+    expect(bio).to_be_hidden()
+    dialog.get_by_text("Description", exact=True).click()
+    expect(bio).to_be_visible()
+    assert dialog.locator("#character-issue-list").evaluate(
+        "el => el.scrollWidth <= el.clientWidth"
+    )
+    assert_no_axe_violations(page, name="character-profile", include=["#character-issues"])
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    # A second dialog in the same document can reuse the already decoded portrait.
+    page.route(portrait, lambda r: r.fulfill(status=503))
+    page.reload()
+    with page.expect_response(portrait) as unavailable:
+        trigger.click()
+    assert unavailable.value.status == 503
+    expect(photo).to_be_hidden()
+    expect(dialog.get_by_role("link")).to_have_count(3)
+
+
 def test_character_dialog_pages_by_issue(authed_page, seeded_server):
     from tests.integration.metadata_identity.test_character_matches import roster
 

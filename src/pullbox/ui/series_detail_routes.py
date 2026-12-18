@@ -608,7 +608,7 @@ async def htmx_character_issues(
         _ctx(
             request,
             user,
-            character=prefs.display(group),
+            character=await prefs.modal_profile(session, group),
             character_id=character_id,
             result=result,
             page=page,

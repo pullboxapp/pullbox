@@ -1,16 +1,47 @@
-<div class="space-y-1 break-words" role="status">
-  <h3 class="text-base font-semibold">{{ character.name }}{% if character.alternate_name %} <span class="font-normal text-pb-text-sec">({{ character.alternate_name }})</span>{% endif %}</h3>
-  <p class="text-pb-text-sec">{{ result.total }} library issue{{ "" if result.total == 1 else "s" }}</p>
-</div>
+<section class="space-y-3 break-words" aria-labelledby="character-profile-name">
+  <div class="flex items-start gap-4">
+    {% if character.portrait_url %}
+      <img src="{{ character.portrait_url }}" alt="" width="64" height="64" decoding="async"
+           class="h-16 w-16 shrink-0 rounded-xl object-cover"
+           x-init="if ($el.complete && !$el.naturalWidth) $el.hidden = true" @error="$el.hidden = true">
+    {% endif %}
+    <div class="min-w-0 space-y-1">
+      <h3 id="character-profile-name" class="text-lg font-semibold">{{ character.name }}</h3>
+      {% if character.alternate_name %}<p class="text-pb-text-sec">{{ character.alternate_name }}</p>{% endif %}
+      {% if character.universes %}
+        <p><span class="text-pb-text-sec">Universe{{ "" if character.universes|length == 1 else "s" }}:</span> {{ character.universes|join(", ") }}</p>
+      {% endif %}
+      {% if character.aliases %}
+        <p><span class="text-pb-text-sec">Aliases:</span> {{ character.aliases|join(", ") }}</p>
+      {% endif %}
+    </div>
+  </div>
+  {% if character.description %}
+    {% if character.description|length > 300 %}
+      <details>
+        <summary class="cursor-pointer font-medium">Description</summary>
+        <p class="mt-2 whitespace-pre-line text-pb-text-sec">{{ character.description }}</p>
+      </details>
+    {% else %}
+      <p class="whitespace-pre-line text-pb-text-sec">{{ character.description }}</p>
+    {% endif %}
+  {% endif %}
+</section>
+<p class="border-t border-pb-border pt-4 font-medium" role="status">{{ result.total }} library issue{{ "" if result.total == 1 else "s" }}</p>
 {% if result.items %}
   <ul aria-label="Library issues" class="divide-y divide-pb-border">
     {% for row in result.items %}
-      <li class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-3">
-        <div class="min-w-0 break-words">
+      <li class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-3">
+        <div class="min-w-0 max-w-full break-words">
           <a href="/issues/{{ row.id }}" class="font-medium underline hover:text-pb-text-link">{{ row.series_title }}{% if row.series_year %} ({{ row.series_year }}){% endif %} #{{ row.issue_number_text }}</a>
           {% if row.title %}<p class="text-pb-text-sec">{{ row.title }}</p>{% endif %}
         </div>
-        <span class="text-pb-text-sec">{{ row.appearance_count }} appearance{{ "" if row.appearance_count == 1 else "s" }}</span>
+        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {% for role in row.roles|map("trim")|select|unique %}
+            <span class="badge-neutral max-w-full break-words">{{ role[0]|upper }}{{ role[1:] }}</span>
+          {% endfor %}
+          <span class="text-pb-text-sec">{{ row.appearance_count }} appearance{{ "" if row.appearance_count == 1 else "s" }}</span>
+        </div>
       </li>
     {% endfor %}
   </ul>

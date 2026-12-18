@@ -3,8 +3,10 @@
 import re
 
 import pytest
+from sqlalchemy import select
 
-from tests.integration.metadata_identity.test_character_matches import roster
+from pullbox.models import CharacterOccurrence, ContentAppearance, LibraryCharacter
+from tests.integration.metadata_identity.test_character_matches import add_metron, roster
 from tests.ui.test_enrichment_jobs import headers, post
 from tests.ui.test_utilities_enrichment import URL
 
@@ -83,6 +85,89 @@ async def test_consolidated_navigation_tracks_confirmation_and_undo(authenticate
     assert last not in (await client.get(locg_path)).text
     assert (await client.get("/htmx/characters/99999999/issues")).status_code == 404
     assert (await client.get(cv_path + "?page=0")).status_code == 422
+
+
+async def test_character_dialog_uses_confirmed_profiles_and_attributed_roles(
+    authenticated_client, sec_db, monkeypatch
+):
+    from pullbox.services import character_artwork
+
+    monkeypatch.setattr(character_artwork, "locg_enabled", lambda: True)
+    async with sec_db.begin() as db:
+        _, issues, locg, cv = await roster(db)
+        hero = await db.get(LibraryCharacter, locg)
+        hero.image_url = "https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-17476.jpg"
+        other = await db.get(LibraryCharacter, cv)
+        other.description = "A <strong>hero</strong>."
+        other.aliases = ["Knockout", "Sarah", "Left Hook", "left hook"]
+        occurrence = await db.scalar(
+            select(CharacterOccurrence)
+            .where(CharacterOccurrence.character_id == locg)
+            .order_by(CharacterOccurrence.id)
+        )
+        original = await db.get(ContentAppearance, occurrence.appearance_id)
+        for position, role in enumerate(["main", "supporting"], start=1):
+            credit = ContentAppearance(
+                content_id=original.content_id,
+                kind="characters",
+                position=position,
+                external_id=str(900 + position),
+                resource_external_id=hero.external_id,
+                name=hero.name,
+                role=role,
+            )
+            db.add(credit)
+            await db.flush()
+            db.add(
+                CharacterOccurrence(
+                    character_id=locg,
+                    identity_id=occurrence.identity_id,
+                    parent_id=occurrence.parent_id,
+                    occurrence_key=str(credit.id),
+                    appearance_id=credit.id,
+                )
+            )
+        db.add(
+            ContentAppearance(
+                content_id=original.content_id,
+                kind="universes",
+                position=1,
+                external_id="111",
+                resource_external_id="111",
+                name="Another universe",
+            )
+        )
+    for cid in (locg, cv):
+        response = await authenticated_client.get(f"/htmx/characters/{cid}/issues")
+        assert response.status_code == 200
+        body = response.text
+        assert f'src="/api/v1/characters/{locg}/portrait' in body
+        assert "amazonaws.com" not in body
+        assert "Invincible Universe" in body and "Another universe" not in body
+        assert "A &lt;strong&gt;hero&lt;/strong&gt;." in body
+        assert "Left Hook" in body and "left hook" not in body
+        assert body.count("Knockout") == body.count("Sarah") == 1
+        rows = body.split("</li>")
+        assert rows[0].count(">Main<") == rows[0].count(">Supporting<") == 1
+        assert "1 appearance" in rows[0] and "Supporting" not in rows[1]
+        assert f'href="/issues/{issues[-1]}"' in rows[2] and ">Main<" not in rows[2]
+
+
+async def test_character_dialog_keeps_unconfirmed_profiles_separate(authenticated_client, sec_db):
+    async with sec_db.begin() as db:
+        _, issues, locg, cv = await roster(db, count=1)
+        other = await add_metron(db, issues)
+        other.relationships = {"universes": [{"id": "15", "name": "Earth Alpha"}]}
+        mid = other.id
+    for cid, universe in ((locg, "Invincible Universe"), (mid, "Earth Alpha"), (cv, None)):
+        response = await authenticated_client.get(f"/htmx/characters/{cid}/issues")
+        assert response.status_code == 200
+        body = response.text
+        assert "<img" not in body and "Aliases" not in body
+        for world in ("Earth Alpha", "Invincible Universe"):
+            assert (world in body) == (universe == world)
+        if cid == cv:
+            assert ">Main<" not in body and "Universe" not in body
 
 
 async def test_invalid_decisions_and_scopes(
