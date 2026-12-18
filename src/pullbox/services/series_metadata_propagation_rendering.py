@@ -23,6 +23,7 @@ from pullbox.services.archive_metadata_preservation import (
     apply_metron_labels,
     apply_universes,
     preserved_roots,
+    rating_sync_state,
     review_preserved_fields,
     set_text,
 )
@@ -48,8 +49,9 @@ FIELDS = {
     "publication_titles": "Alternate publication titles",
 }
 # Full refresh may fill issue-level gaps. Manual series projections must not.
-REFRESH_FIELDS = frozenset(FIELDS).union(APPEARANCE_GROUP)
-INTERNAL_FIELDS = frozenset({"issue_count", *APPEARANCE_GROUP})
+REFRESH_ISSUE_FIELDS = frozenset({"content_rating", *APPEARANCE_GROUP})
+REFRESH_FIELDS = frozenset(FIELDS).union(REFRESH_ISSUE_FIELDS)
+INTERNAL_FIELDS = frozenset({"issue_count", *REFRESH_ISSUE_FIELDS})
 
 
 class ProtectedPublicationTitlesError(ArchiveMetadataRenderError):
@@ -153,6 +155,16 @@ def render_series_propagation(
     if conflicts:
         raise ArchiveMetadataRenderError("unreconciled_field", conflicts[0].key)
     ci, mi = preserved_roots(files)
+    if "content_rating" in fields:
+        rating_state = rating_sync_state(ci, mi, issue)
+        if rating_state == "conflict":
+            raise ArchiveMetadataRenderError("unreconciled_field", "xml.AgeRating")
+        if rating_state == "fill" and issue.values.content_rating:
+            rating = issue.values.content_rating.file_rating
+            assert rating
+            for root, label in zip((ci, mi), rating.labels, strict=True):
+                if label and root.findtext("AgeRating") != label:
+                    set_text(root, "AgeRating", label)
     if not fields.isdisjoint(APPEARANCE_GROUP):
         render_issue_pages(ci, mi, issue)
         for key, state in appearance_sync_states(ci, mi, issue.values, issue.origins).items():

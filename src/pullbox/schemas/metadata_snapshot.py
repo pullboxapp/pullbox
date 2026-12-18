@@ -58,12 +58,16 @@ class SharedAgeRating(StrEnum):
     UNKNOWN = "Unknown"
     EVERYONE = "Everyone"
     TEEN = "Teen"
+    TEEN_PLUS = "Teen Plus"
+    EXPLICIT = "Explicit"
     MATURE = "Mature"
     ADULTS_ONLY = "Adults Only"
 
     @property
-    def labels(self) -> tuple[str, str]:
+    def labels(self) -> tuple[str | None, str]:
         """ComicInfo 2.0 first, then MetronInfo 1.1."""
+        if self in (SharedAgeRating.TEEN_PLUS, SharedAgeRating.EXPLICIT):
+            return None, self.value
         if self is SharedAgeRating.MATURE:
             return "Mature 17+", "Mature"
         if self is SharedAgeRating.ADULTS_ONLY:
@@ -75,12 +79,17 @@ EXACT_XML_RATINGS = tuple(item for item in SharedAgeRating if item.labels[0] == 
 
 
 def paired_rating(
-    comicinfo: str | None, metroninfo: str | None, approved: SharedAgeRating | None
+    comicinfo: str | None,
+    metroninfo: str | None,
+    approved: SharedAgeRating | None,
+    content: "ContentRating | None" = None,
 ) -> bool:
     """Adult is not synonymous with an age threshold without an explicit choice."""
     pair = comicinfo, metroninfo
+    if content and (rating := content.file_rating) and rating.labels[0] is None:
+        return pair == rating.labels
     return pair == SharedAgeRating.MATURE.labels or (
-        approved is SharedAgeRating.ADULTS_ONLY and pair == approved.labels
+        approved is not None and pair == approved.labels
     )
 
 
@@ -93,10 +102,26 @@ class AgeClassification(StrEnum):
     EXPLICIT = "Explicit"
 
     @property
-    def file_rating(self) -> SharedAgeRating | None:
-        if self in (AgeClassification.TEEN_PLUS, AgeClassification.EXPLICIT):
-            return None
+    def file_rating(self) -> SharedAgeRating:
         return SharedAgeRating(self.value)
+
+
+# Only explicit equivalents, not age thresholds inferred from publisher names or numbers.
+RATING_ALIASES = {
+    **{entry.value.lower(): entry for entry in AgeClassification},
+    "rated t": AgeClassification.TEEN,
+    "t+": AgeClassification.TEEN_PLUS,
+    "teen+": AgeClassification.TEEN_PLUS,
+    "rated teen+": AgeClassification.TEEN_PLUS,
+    "rated t+": AgeClassification.TEEN_PLUS,
+    "rated t+ (teen plus)": AgeClassification.TEEN_PLUS,
+    "rated t+ / teen plus": AgeClassification.TEEN_PLUS,
+    "mature 17+": AgeClassification.MATURE,
+    "rated m / mature": AgeClassification.MATURE,
+    "rated m (mature)": AgeClassification.MATURE,
+    "adults only 18+": AgeClassification.ADULTS_ONLY,
+    "adult": AgeClassification.ADULTS_ONLY,
+}
 
 
 class ContentRating(BaseModel):
@@ -118,7 +143,13 @@ class ContentRating(BaseModel):
     def normalized(self) -> AgeClassification | None:
         if self.classification is not None:
             return self.classification
-        return next((item for item in AgeClassification if item == self.label), None)
+        return RATING_ALIASES.get(self.label.lower())
+
+    @property
+    def file_rating(self) -> SharedAgeRating | None:
+        if self.normalized:
+            return self.normalized.file_rating
+        return SharedAgeRating.UNKNOWN if self.label.lower() == "unknown" else None
 
 
 def field_domain(kind: MetadataEntityKind, field: str) -> MetadataDomain:

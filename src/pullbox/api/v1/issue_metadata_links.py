@@ -431,7 +431,7 @@ async def editor_write(
             raise ArchivePublicationError("approval_changed")
         if prepared.preview.rating_confirmation != review.confirmed_rating:
             raise HTTPException(
-                409, "Review and confirm the proposed adult ratings before writing."
+                409, "Review and confirm the proposed rating changes before writing."
             )
         removal = prepared.preview.publisher_id_removal
         if (removal.id if removal else None) != review.confirmed_publisher_id:

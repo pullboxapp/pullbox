@@ -320,8 +320,8 @@ are requested and no story records are created.
 
 Keep the publisher's wording in `issues.content_rating` and the optional
 classification in `issues.age_classification`. Never silently convert a label
-such as `Ages 15+` to Teen or Unknown. The issue editor derives XML ratings
-from the classification only when an edit is meant for the file.
+such as `Ages 15+` to Teen or Unknown. The issue editor shows one Content
+rating. File synchronization derives the native XML labels from that choice.
 Prove lossless database save/reload, protected blanks, stale rejection,
 unchanged unrelated fields and no implicit file write. A nonrepresentable
 value must not cause competing XML values or obstruct unrelated library edits.
@@ -340,9 +340,10 @@ Rating decisions:
   ComicInfo and Mature in MetronInfo. Adults Only 18+ and Adult require
   explicit confirmation, bound to the reviewed file and edit. See the
   [issue editor](ISSUE_METADATA_EDITOR.md) for details.
-- When no lossless representation exists, keep both embedded ratings intact,
-  explain the exception and allow unrelated safe changes. Existing conflicts
-  between the documents must still go through the paired review workflow.
+- Teen Plus and Explicit have no ComicInfo equivalent. Write the MetronInfo
+  label and leave ComicInfo unset. Removing an existing rating requires
+  confirmation. Preserve embedded values for unrecognized library labels.
+  Existing conflicts must still go through review.
 
 ### M2 edition fields
 

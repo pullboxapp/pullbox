@@ -67,6 +67,7 @@ def prepare_projection(
             "volume_count",
             "format",
             "publication_titles",
+            "content_rating",
             *APPEARANCE_GROUP,
         }
     ) | ({"series_type", "archive_format"} if "format" in fields else set())

@@ -23,7 +23,7 @@ from pullbox.schemas.issue_metadata_editor import (
     ManagedIssueReview,
     RefreshedIssueReview,
 )
-from pullbox.schemas.metadata_snapshot import MetadataValues
+from pullbox.schemas.metadata_snapshot import MetadataValues, SharedAgeRating
 from pullbox.schemas.series_metadata_propagation import (
     PropagationField,
     PropagationPlan,
@@ -219,6 +219,16 @@ def proven_count_change(prepared: PreparedFileMetadata, change: FileMetadataChan
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
     if change.field in prepared.verified_reference_fields:
         return True
+    if change.field in {"ComicInfo/AgeRating[1]", "MetronInfo/AgeRating[1]"}:
+        saved_rating = prepared.target.binding.metadata.issues[0].values.content_rating
+        if saved_rating and (rating := saved_rating.file_rating):
+            expected = rating.labels[0 if change.document == "ComicInfo.xml" else 1]
+            return bool(
+                rating is not SharedAgeRating.ADULTS_ONLY
+                and expected
+                and change.before in (None, "Unknown")
+                and change.after == expected
+            )
     if "issue.credits" in prepared.comicinfo_corrections and xml_changes_match(
         {"credits"}, [change]
     ):

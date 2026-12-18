@@ -1,5 +1,4 @@
 {% from "components/metadata_editor.html" import editor_dialog, editor_fields, provider_comparison, helper_type, label_type %}
-{% from "components/dropdown_select.html" import dropdown_select %}
 {% macro issue_field_group(collection) %}
   {% call(place) editor_fields("issue", collection, structured=true) %}
     {% if place == "extras" %}
@@ -93,7 +92,7 @@
         {% endif %}
         <div x-show="!comparingCopies()" class="space-y-4">
         {{ provider_comparison(issue=true) }}
-        {% call(place) editor_fields("issue", "fields().filter(f => !f.appearance && !f.additional && !f.xmlRating && f.row !== 'link')") %}
+        {% call(place) editor_fields("issue", "fields().filter(f => !f.appearance && !f.additional && f.row !== 'link')") %}
           {% if place == "extras" %}
           <template x-if="field.key === 'prices' && drafts.prices.pricePrompt">
             <div id="locg-price-options" tabindex="-1" role="group" aria-labelledby="locg-price-label"
@@ -137,31 +136,9 @@
               Library only. XML page counts stay unchanged.
             </p>
           </template>
-          <template x-if="field.key === 'content_rating' && drafts.content_rating?.value">
-            <div class="space-y-2">
-              <label class="{{ label_type }} block" for="issue-age-classification">Age classification</label>
-              {{ dropdown_select(name="issue-age-classification", trigger_id="issue-age-classification", local_model="drafts.content_rating.classification", options_expression="classificationOptions()", local_on_change="ratingChanged()", disabled_expression="busy || locked(field)") }}
-              {% if can_edit_file_metadata %}
-              <div class="{{ helper_type }}" aria-live="polite" x-show="mode === 'file' && drafts.content_rating?.source !== 'unchanged'">
-                <template x-if="screen === 'editor' && fileRatings()">
-                  <div>
-                    <p x-text="'ComicInfo.xml: ' + fileRatings()?.[0]"></p>
-                    <p x-text="'MetronInfo.xml: ' + fileRatings()?.[1]"></p>
-                  </div>
-                </template>
-                <p x-show="!fileRatings()">No matching rating in both formats. File ratings will stay unchanged.</p>
-              </div>
-              {% endif %}
-            </div>
-          </template>
           {% if can_edit_file_metadata %}
-          <template x-if="field.key === 'content_rating' && mode === 'file' && drafts.age_rating">
-            <div class="space-y-2">
-              {{ editor_fields("issue-xml", "fields().filter(f => f.xmlRating)") }}
-              <template x-for="option in unavailableOptions('age_rating')" :key="option.source">
-                <p class="{{ helper_type }}" x-text="option.source + ': ' + option.value + ' (no exact equivalent)'"></p>
-              </template>
-            </div>
+          <template x-if="field.key === 'content_rating' && mode === 'file' && drafts.content_rating?.value && drafts.content_rating.source !== 'unchanged' && !fileRatings()">
+            <p class="{{ helper_type }}" role="status">Library only. File ratings will stay unchanged.</p>
           </template>
           {% endif %}
           {% endif %}
@@ -215,9 +192,11 @@
         </template>
         <template x-if="preview?.rating_confirmation">
           <div class="space-y-2 text-sm text-pb-text rounded-lg border border-pb-border p-4">
-            <p class="text-pb-warning">MetronInfo uses Adult for sexual content, not just an age limit. Confirm that both ratings fit this issue, or go back and choose Keep changes in library only.</p>
-            <p x-text="'ComicInfo.xml: ' + fileRatings()?.[0]"></p>
-            <p x-text="'MetronInfo.xml: ' + fileRatings()?.[1]"></p>
+            <p class="text-pb-warning" x-show="preview.rating_confirmation === 'Adults Only'">MetronInfo uses Adult for sexual content, not just an age limit. Confirm that both ratings fit this issue, or go back and choose Keep changes in library only.</p>
+            <p class="text-pb-warning" x-show="preview.rating_confirmation === 'Remove ComicInfo rating'">ComicInfo.xml has no equivalent for this rating. Its existing rating will be removed.</p>
+            <p class="text-pb-warning" x-show="preview.rating_confirmation === 'Clear ratings'">This removes the content rating from the library and both XML files.</p>
+            <p x-text="'ComicInfo.xml: ' + (fileRatings()?.[0] ?? 'Not set')"></p>
+            <p x-text="'MetronInfo.xml: ' + (fileRatings()?.[1] ?? 'Not set')"></p>
           </div>
         </template>
         <p class="text-sm text-pb-warning" role="status" x-text="reviewReason()"></p>
@@ -247,7 +226,7 @@
       <button type="button" class="btn-primary" x-show="screen === 'editor'" :disabled="!canSave()" @click="save()" x-text="saving ? 'Saving...' : busy && original ? 'Checking file...' : comparingCopies() ? 'Continue to editor' : syncOnly() ? 'Preview file changes' : 'Save changes'"></button>
       {% if can_edit_file_metadata %}
       <button type="button" class="btn-ghost" x-show="screen === 'preview'" @click="showEditor()">Back</button>
-      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="review?.correct_provider_id ? 'Correct provider ID' : preview?.rating_confirmation ? 'Confirm adult ratings and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>
+      <button type="button" class="btn-primary" x-show="screen === 'preview'" :disabled="!canApply()" @click="apply()" x-text="review?.correct_provider_id ? 'Correct provider ID' : preview?.rating_confirmation === 'Adults Only' ? 'Confirm adult ratings and apply' : preview?.rating_confirmation ? 'Confirm rating removal and apply' : preview?.converts_to_cbz ? 'Convert to CBZ and write metadata' : 'Apply selected changes'"></button>
       {% endif %}
     {% endif %}
   {% endcall %}

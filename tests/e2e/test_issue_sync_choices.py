@@ -498,6 +498,75 @@ def test_summary_paragraphs_are_suggested_only_for_the_untouched_file_draft(
         _run_async_blocking(set_summary(previous))
 
 
+@pytest.fixture
+def rating_issue(seeded_server, credit_issue):
+    path, plan = credit_issue
+    issue = plan.target.binding.metadata.issues[0].local_id
+
+    async def set_rating(value):
+        async with get_session_factory().begin() as session:
+            item = await session.get(Issue, issue)
+            previous, item.content_rating = item.content_rating, value
+            return previous
+
+    seeded_server.run_on_server(
+        source(
+            get_session_factory(),
+            plan,
+            path,
+            "",
+            "",
+            ci_extra="<AgeRating>Mature 17+</AgeRating>",
+            mi_extra="<AgeRating>Unknown</AgeRating>",
+        )
+    )
+    previous = seeded_server.run_on_server(set_rating("Teen Plus"))
+    try:
+        yield path, issue
+    finally:
+        seeded_server.run_on_server(set_rating(previous))
+
+
+def test_single_rating_conflict_requires_explicit_removal(authed_page, seeded_server, rating_issue):
+    path, issue = rating_issue
+    original = path.read_bytes()
+    page = authed_page
+    writes = []
+
+    def write(route):
+        writes.append(route.request.post_data_json)
+        route.fulfill(status=409, json={"detail": "Stopped after confirming"})
+
+    page.route("**/metadata-editor/write", write)
+    page.goto(f"{seeded_server}/issues/{issue}")
+    page.get_by_role("button", name="Edit metadata", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit issue metadata")
+    rating = dialog.get_by_label("New Content rating", exact=True)
+    save = dialog.get_by_role("button", name="Save changes", exact=True)
+    library = dialog.get_by_role("radio", name="Library Teen Plus")
+    expect(library).to_be_visible()
+    expect(dialog.get_by_text("Age classification", exact=True)).to_have_count(0)
+    expect(dialog.get_by_text("File rating", exact=True)).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Preview file changes")).to_be_disabled()
+    dialog.get_by_role("radio", name="ComicInfo.xml Mature 17+").check()
+    expect(rating).to_have_value("Mature")
+    library.check()
+    expect(rating).to_have_value("Teen Plus")
+    save.click()
+    confirm = dialog.get_by_role("button", name="Confirm rating removal and apply")
+    expect(confirm).to_be_enabled()
+    expect(dialog.get_by_text("ComicInfo.xml: Not set", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("MetronInfo.xml: Teen Plus", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    assert not writes
+    save.click()
+    with page.expect_request("**/metadata-editor/write"):
+        confirm.click()
+    assert writes[0]["confirmed_rating"] == "Remove ComicInfo rating"
+    assert writes[0]["edits"] == {"content_rating": {"source": "library", "protect": False}}
+    assert original == path.read_bytes()
+
+
 def test_unclassified_rating_is_a_file_suggestion_not_a_library_only_edit(
     authed_page, seeded_server, credit_issue
 ):

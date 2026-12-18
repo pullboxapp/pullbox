@@ -15,7 +15,7 @@ from pullbox.schemas.metadata_issue_universes import (
     IssueUniverseEntry,
     IssueUniverseList,
 )
-from pullbox.schemas.metadata_snapshot import AgeClassification, SharedAgeRating
+from pullbox.schemas.metadata_snapshot import RATING_ALIASES, AgeClassification, SharedAgeRating
 from pullbox.schemas.metadata_sources import (
     EditorSelection,
     FeaturedChoice,
@@ -247,11 +247,11 @@ class IssueLibraryRead(BaseModel):
     flag_choices: dict[str, tuple[str, ...]] = Field(
         default_factory=lambda: {**FLAG_CHOICES, "description_kind": tuple(SummaryType)}
     )
-    classification_labels: dict[AgeClassification, tuple[str, str] | None] = Field(
-        default_factory=lambda: {
-            entry: rating.labels if (rating := entry.file_rating) else None
-            for entry in AgeClassification
-        }
+    rating_aliases: dict[str, AgeClassification] = Field(
+        default_factory=lambda: dict(RATING_ALIASES)
+    )
+    classification_labels: dict[SharedAgeRating, tuple[str | None, str]] = Field(
+        default_factory=lambda: {entry: entry.labels for entry in SharedAgeRating}
     )
     age_classification: AgeClassification | None = None
     confirmed_classification: AgeClassification | None = None
@@ -299,8 +299,8 @@ class IssueMetadataEdit(BaseModel):
 class IssueMetadataEditorReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    confirmed_rating: Literal["Adults Only"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
+    confirmed_rating: Literal["Adults Only", "Remove ComicInfo rating", "Clear ratings"] | None = (
+        Field(default=None, exclude_if=lambda v: v is None)
     )
 
     library_revision: str | None = Field(

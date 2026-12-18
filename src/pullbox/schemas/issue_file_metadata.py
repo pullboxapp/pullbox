@@ -122,9 +122,9 @@ class FileMetadataPreview(BaseModel):
         default_factory=list, exclude_if=lambda v: not v
     )
     file_page_count: int | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
-    rating_confirmation: Literal["Adults Only"] | None = Field(
-        default=None, exclude_if=lambda v: v is None
-    )
+    rating_confirmation: (
+        Literal["Adults Only", "Remove ComicInfo rating", "Clear ratings"] | None
+    ) = Field(default=None, exclude_if=lambda v: v is None)
     file_id: int
     file_name: str
     documents: tuple[str, str] = ("ComicInfo.xml", "MetronInfo.xml")

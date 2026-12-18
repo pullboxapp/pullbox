@@ -51,7 +51,12 @@ from pullbox.schemas.issue_metadata_editor import (
     ManagedIssueReview,
     RefreshedIssueReview,
 )
-from pullbox.schemas.metadata_snapshot import SharedAgeRating, paired_rating
+from pullbox.schemas.metadata_snapshot import (
+    FieldOrigin,
+    SharedAgeRating,
+    field_domain,
+    paired_rating,
+)
 from pullbox.services.archive_metadata_binding import (
     ArchiveMetadataBindingError,
     ArchiveMetadataTarget,
@@ -68,6 +73,7 @@ from pullbox.services.archive_metadata_preservation import (
     appearance_sync_states,
     comicinfo_only_rating,
     preserved_roots,
+    rating_sync_state,
     review_preserved_roots,
     shared_xml_choices,
 )
@@ -94,6 +100,7 @@ from pullbox.services.issue_file_metadata_review import (
     verified_comicinfo_corrections,
 )
 from pullbox.services.issue_sync_choices import (
+    content_rating_choices,
     fill_characters,
     fill_content_rating,
     repeated_labels,
@@ -801,6 +808,23 @@ def _for_render(
     # for this render only; publication must persist the actual refresh locks.
     prefix = f"{snapshot.entity_kind.value}."
     unlocked = {key.removeprefix(prefix) for key in corrections if key.startswith(prefix)}
+    if "content_rating" in unlocked and snapshot.values.content_rating:
+        # Use the checked library translation for this render only. Unlike a
+        # reviewed XML override, filling a gap must not pin an independent rating.
+        projected = snapshot.values.content_rating.file_rating
+        assert projected
+        origin = FieldOrigin(
+            field="age_rating",
+            domain=field_domain(snapshot.entity_kind, "age_rating"),
+            user_override=True,
+            observed_at=datetime.now(UTC),
+        )
+        snapshot = snapshot.model_copy(
+            update={
+                "values": snapshot.values.model_copy(update={"age_rating": projected}),
+                "origins": (*[o for o in snapshot.origins if o.field != "age_rating"], origin),
+            }
+        )
     if editor and editor.library_revision:
         unlocked.update(
             key
@@ -878,7 +902,7 @@ def review_metadata_pair(
     preserve_genre_variants: bool = False,
     publisher_id_removal: PublisherIdRemoval | None = None,
     fill_rating: bool = False,
-    appearance_conflicts: frozenset[str] = frozenset(),
+    sync_conflicts: frozenset[str] = frozenset(),
     corrections: frozenset[str] = frozenset(),
     roots: tuple[ET.Element, ET.Element] | None = None,
 ) -> tuple[
@@ -963,10 +987,10 @@ def review_metadata_pair(
         content_rating=issue.values.content_rating,
         approved_rating=issue.values.age_rating,
     )
-    if "issue.age_rating" in corrections:
+    if "age_rating" in reviewed_xml_fields:
         shared_conflicts = [c for c in shared_conflicts if c.key != "xml.AgeRating"]
     for field, xml_key in EDITOR_XML_FIELDS.items():
-        if field in appearance_conflicts and not any(c.key == xml_key for c in shared_conflicts):
+        if field in sync_conflicts and not any(c.key == xml_key for c in shared_conflicts):
             shared_conflicts.append(
                 FileMetadataConflict(key=xml_key, label=field.capitalize(), options=[])
             )
@@ -998,6 +1022,7 @@ def review_metadata_pair(
                         embedded.get("ComicInfo.xml"),
                         embedded.get("MetronInfo.xml"),
                         issue.values.age_rating,
+                        issue.values.content_rating,
                     )
                     or (file_rating is not None and file_rating == issue.values.content_rating)
                 )
@@ -1419,15 +1444,25 @@ def _prepare(
         or bool(managed and managed.library_revision and "genres" not in managed.edits)
     )
     fill_gaps = not converts and (suggest or (automatic_pair and editor is None))
-    appearance_conflicts = set()
+    sync_conflicts = set()
     if managed_sync:
         saved_issue = binding.metadata.issues[0]
+        if (
+            not (editor and {"age_rating", "content_rating"}.intersection(editor.edits))
+            and saved_issue.values.content_rating == issue.values.content_rating
+            and saved_issue.values.content_rating
+        ):
+            rating_state = rating_sync_state(*roots, issue)
+            if rating_state == "fill":
+                corrections = corrections | {"issue.content_rating"}
+            elif rating_state == "conflict":
+                sync_conflicts.add("age_rating")
         origins = saved_issue.baseline.origins if saved_issue.baseline else ()
         for name, status in appearance_sync_states(*roots, saved_issue.values, origins).items():
             if editor and name in editor.edits:
                 continue
             if status == "conflict":
-                appearance_conflicts.add(name)
+                sync_conflicts.add(name)
             elif getattr(saved_issue.values, name) == getattr(issue.values, name):
                 corrections = corrections | {f"issue.{name}"}
     repeated: dict[str, tuple[str, ...]] = {}
@@ -1456,7 +1491,7 @@ def _prepare(
             publisher_id_removal=removal,
             corrections=corrections,
             fill_rating=fill_gaps,
-            appearance_conflicts=frozenset(appearance_conflicts),
+            sync_conflicts=frozenset(sync_conflicts),
             roots=roots,
         )
     )
@@ -1486,6 +1521,7 @@ def _prepare(
         conflicts = [row for row in conflicts if row.key != "series.series_type"]
     if suggest:
         member = binding.metadata.issues[0]
+        content_rating_choices(member, editor_fields, conflicts)
         suggest_sync_choices(
             conflicts,
             editor_fields,
@@ -1566,6 +1602,17 @@ def _prepare(
             or any("AgeRating" in c.field for c in changes)
         )
     )
+    removed_rating = bool(
+        effective
+        and "content_rating" in effective.edits
+        and "age_rating" in effective.edits
+        and any(
+            c.field in {"ComicInfo/AgeRating[1]", "MetronInfo/AgeRating[1]"}
+            and c.before
+            and c.after is None
+            for c in changes
+        )
+    )
     review_key = hashlib.sha256(evidence + rendered.comicinfo + rendered.metroninfo).hexdigest()
     canonical_names = False
     if not converts:
@@ -1605,12 +1652,21 @@ def _prepare(
             changes=changes[:200],
             editor_file_revision=revision,
             credit_removals=credit_removals,
-            rating_confirmation="Adults Only" if confirm_adult else None,
+            rating_confirmation=(
+                "Adults Only"
+                if confirm_adult
+                else "Clear ratings"
+                if removed_rating and not issue.values.age_rating
+                else "Remove ComicInfo rating"
+                if removed_rating
+                else None
+            ),
             publisher_id_removal=removal,
             editor_direct_save=(
                 canonical_names
                 and not (managed and managed.comicinfo_merge)
                 and not confirm_adult
+                and not removed_rating
                 and not credit_removals
                 and not removal
                 and not conflicts

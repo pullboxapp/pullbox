@@ -129,6 +129,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (this.drafts[field.key]?.cleanup && !this.locked(field) && !this.busy) this.undoValue(field);
       if (field.row) option = {...option, value: this.rowsFor(field, option.rows)};
       controls.choose.call(this, field, option);
+      if (field.key === "content_rating" && !this.busy && !this.locked(field)) this.showRatingChoice(option);
     },
     confirmPrice(field, choice) {
       this.drafts.prices.pricePrompt = null;
@@ -173,9 +174,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
       const draft = controls.initialDraft.call(this, field);
       if (field.row) draft.value = this.rowsFor(field, this.original.structured?.[field.key]);
       if (field.row === "link") draft.provider = this.original.primary_provider || null;
-      if (field.key === "content_rating") {
-        draft.classification = this.original.confirmed_classification || "auto";
-      }
       return draft;
     },
     directEdit(field, badNumber = false) {
@@ -190,10 +188,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
         this.drafts.gtin = this.initialDraft(this.fields().find(f => f.key === "gtin"));
       this.drafts[field.key].autoFilled = false;
       this.drafts[field.key].combined = false;
-      if (field.key === "content_rating") {
-        const draft = this.drafts.content_rating;
-        draft.classification = draft.value === field.current ? this.original.confirmed_classification || "auto" : "auto";
-      }
+      if (field.key === "content_rating") this.drafts.content_rating.originalLabel = null;
     },
     undoValue(field) {
       if (this.drafts[field.key].cleanup) {
@@ -203,24 +198,24 @@ function issueLibraryEditor(id, managed, sync = {}) {
       }
       controls.undoValue.call(this, field);
     },
-    classificationOptions() {
-      const labels = Object.keys(this.original?.classification_labels || {});
-      const text = this.drafts.content_rating.value;
-      return [{value: "auto", label: labels.includes(text) ? "Automatic: " + text : "Unclassified"}]
-        .concat(labels.map(value => ({value, label: value})));
+    ratingLabel(text) {
+      const key = text?.trim().toLowerCase();
+      const aliases = this.original?.rating_aliases;
+      return aliases && Object.hasOwn(aliases, key) ? aliases[key] : text;
+    },
+    showRatingChoice(option) {
+      // A source proof covers the literal label, not its normalized display text.
+      const draft = this.drafts.content_rating;
+      draft.originalLabel = option.value;
+      draft.value = this.ratingLabel(option.value);
     },
     fileRatings() {
       const draft = this.drafts.content_rating;
       if (this.mode !== "file" || !draft?.value || draft.source === "unchanged") return null;
-      const key = draft.classification === "auto" ? draft.value : draft.classification;
+      const key = draft.source === "library" && this.original.confirmed_classification
+        || this.ratingLabel(draft.value);
       const labels = this.original?.classification_labels?.[key];
       return Array.isArray(labels) ? labels : null;
-    },
-    ratingChanged() {
-      const draft = this.drafts.content_rating;
-      if (draft.source === "custom" || draft.source === "clear") return;
-      const changed = draft.classification !== (this.original.confirmed_classification || "auto");
-      draft.source = changed ? "library" : "unchanged";
     },
     original: null, saving: false, stale: false, mode: "library", file: null,
     copyPreview: null, copyChoices: {},
@@ -239,7 +234,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
     dismiss() { this.dismissEditor(); },
     showEditor() { this.review = null; this.preview = this.file; this.navigate("editor"); },
     canSaveLibraryInstead() {
-      return this.mode === "file" && !this.busy && !this.fileBusy && !this.fileChoiceCount() && !this.projectingBarcode() && !this.changes().some(f => f.xmlRating)
+      return this.mode === "file" && !this.busy && !this.fileBusy && !this.fileChoiceCount() && !this.projectingBarcode()
         && (this.fileError || this.copyPreview || this.file?.provider_ids?.length || this.file?.conflicts?.length || this.file?.converts_to_cbz
           || this.file?.rating_confirmation || this.preview?.rating_confirmation || this.error);
     },
@@ -280,7 +275,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
         });
         if (generation !== this.generation || !this.open) return;
         this.file = this.preview = data;
-        this.initRating();
         this.syncFills();
         this.navigate("editor");
       } catch (error) {
@@ -322,7 +316,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       const repair = this.mode === "file" && this.file?.verified_repair;
       if (repair === "summary_note" && !this.changes().some(f => ["description", "notes"].includes(f.key)))
         fills.push("Library Summary kept; on-sale citation preserved in Notes.");
-      if (repair === "mature_rating" && !this.changes().some(f => ["age_rating", "content_rating"].includes(f.key)))
+      if (repair === "mature_rating" && !this.changes().some(f => f.key === "content_rating"))
         fills.push("Mature 17+ from ComicInfo.xml; Mature in MetronInfo.xml.");
       if (this.mode === "file" && this.file?.credit_additions?.length && !this.changes().some(f => f.key === "credits"))
         fills.push("Creator credits from the library: " + this.file.credit_additions.join("; ") + ".");
@@ -330,16 +324,18 @@ function issueLibraryEditor(id, managed, sync = {}) {
     },
     switchMode(mode) {
       this.mode = mode;
-      this.initRating();
       this.error = "";
       this.syncFills();
     },
     conflictOptions(row) {
       const options = row.options || [];
+      if (row.key === "xml.AgeRating") return options.concat(
+        this.providerChoices("content_rating").map(o => ({source: o.key, label: o.label, value: o.value})));
       if (row.summary_cleanup) return [...options, {source: "cleanup", value: row.summary_cleanup.summary}];
       return row.combined_value ? [...options, {source: "combine", value: row.combined_value}] : options;
     },
     conflictLabel(row, option) {
+      if (option.label) return option.label;
       if (option.source === "library") return "Library";
       if (option.source === "cleanup") return "Cleaned-up Summary";
       if (option.source === "combine" && row.key === "xml.Locations") return "Cleaned-up Locations";
@@ -378,6 +374,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       return !!source && source !== "unchanged";
     },
     conflictField(row) {
+      if (row.key === "xml.AgeRating") return "content_rating";
       const match = this.file?.editor_fields?.find(field => field.key === row.key || field.xml_conflict_key === row.key);
       return (match?.key || row.key).replace(/^issue\./, "");
     },
@@ -430,6 +427,7 @@ function issueLibraryEditor(id, managed, sync = {}) {
       draft.value = field.row ? this.rowsFor(field, option.rows) : option.value;
       this.directEdit(field);
       draft.source = "custom"; draft.selection = option.selection; draft.selectionLabel = option.label;
+      if (field.key === "content_rating") this.showRatingChoice(option);
     },
     selectableConflict(row, option) {
       if (option.selectable === false) return false;
@@ -503,26 +501,25 @@ function issueLibraryEditor(id, managed, sync = {}) {
       if (!this.original) return [];
       const fields = [...definitions, ...appearances, references, ...additional];
       const xmlFields = new Map((this.file?.editor_fields || []).map(row => [row.key, row]));
-      if (this.mode === "file" && xmlFields.has("issue.age_rating"))
-        fields.push({key: "age_rating", label: "File rating", input_type: "text", xmlRating: true});
       return fields.map(field => {
         const row = xmlFields.get("issue." + field.key);
         const isExtra = extraKeys.has(field.key);
         const appearance = appearanceKeys.has(field.key);
         const reviewed = isExtra || appearance || field.row === "link";
         const inFile = this.mode === "file" && row;
-        const values = field.xmlRating ? row.allowed_values || [] : this.original.flag_choices?.[field.key];
+        const values = this.original.flag_choices?.[field.key];
+        const current = this.original.values[field.key] ?? "";
         return {
           ...field, appearance, additional: isExtra, editable: true, can_clear: true,
-          requiresFileReview: reviewed || !!field.xmlRating,
+          requiresFileReview: reviewed,
           read_only: !!(inFile && reviewed && (!row.editable || row.reset_only)),
           reset_only: !!(inFile && row.reset_only),
           primary_link_locked: !!(inFile && row.primary_link_locked),
-          reason: (inFile && (reviewed || field.xmlRating) && row.reason) || field.reason,
+          reason: (inFile && reviewed && row.reason) || field.reason,
           options: (values || []).map(value => ({value, label: valueLabel(field.key, value)})),
-          current: field.xmlRating ? row.current || "" : this.original.values[field.key] ?? "",
-          current_source_label: field.xmlRating ? (row.current_source_label || (row.current ? "Custom" : "None")) : this.savedSourceLabel(field.key),
-          overridden: field.xmlRating ? !!row.overridden : this.original.protected_fields.includes(field.key),
+          current: field.key === "content_rating" ? this.ratingLabel(current) : current,
+          current_source_label: this.savedSourceLabel(field.key),
+          overridden: this.original.protected_fields.includes(field.key),
         };
       });
     },
@@ -609,25 +606,20 @@ function issueLibraryEditor(id, managed, sync = {}) {
         edits[field.key] = field.key === "gtin" && this.projectingBarcode() ? {source} : {source, protect};
         if (field.row === "link" && draft.provider !== (this.original.primary_provider || null))
           edits.web_links.primary_provider = draft.provider || "auto";
-        if (field.key === "content_rating" && draft.value) {
-          if (draft.classification !== (draft.value === field.current ? this.original.confirmed_classification || "auto" : "auto"))
-            edits.content_rating.classification = draft.classification;
-        }
         if (source === "custom") {
-          edits[field.key].value = field.row ? this.rowValues(field, draft.value) : String(draft.value);
+          edits[field.key].value = field.row ? this.rowValues(field, draft.value) : String(draft.originalLabel ?? draft.value);
           if (draft.selection) edits[field.key].selection = draft.selection;
         }
       }
       const body = {edits, library_revision: this.original.revision};
       if (this.mode === "file") {
-        if (edits.age_rating && edits.content_rating)
-          throw new Error("Choose a content rating or correct the file rating, not both in one save.");
         if (Object.keys(this.seriesChoices).length) {
           body.series_choices = {...this.seriesChoices};
         }
         if (!Object.keys(edits).length) body.sync_file = true;
         if (this.copyPreview) body.comicinfo_merge = this.mergeSelection();
         if (body.comicinfo_merge || body.sync_file || body.series_choices || this.projectingBarcode() || this.hasExtraChanges()
+            || this.drafts.content_rating?.source !== "unchanged"
             || Object.values(this.drafts).some(d => d.autoFilled || d.combined || d.cleanup))
           body.file_revision = this.file.editor_file_revision;
       }
@@ -656,10 +648,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
         if (generation === this.generation) this.error = error.message;
       } finally { if (generation === this.generation) this.busy = false; }
     },
-    initRating() {
-      const field = this.fields().find(f => f.xmlRating);
-      if (field && !this.drafts[field.key]) this.drafts[field.key] = this.initialDraft(field);
-    },
     async loadFile(revision) {
       const original = this.original;
       this.fileBusy = true;
@@ -669,7 +657,6 @@ function issueLibraryEditor(id, managed, sync = {}) {
           this.file = data;
           this.preview = data;
           if (data.comicinfo_copies) this.copyPreview = data;
-          this.initRating();
           this.syncFills();
         }
       } catch (error) {

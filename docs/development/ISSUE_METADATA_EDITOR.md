@@ -180,18 +180,15 @@ only the month and year. Labels such as `Winter 2009` stay as written.
 A date ending in `?` remains uncertain. This field is library-only: saving
 it alone does not start a file job, even with comic synchronization enabled.
 
-**Content rating** keeps the publisher's label, including wording such as
-**Parental Advisory**. The editor can show GCD Local and cached ratings on
-open. Use **Fetch provider values** to compare current Metron and GCD API
-ratings for verified issue links. The library automatically classifies labels
-that exactly match an age classification.
-Choose an **Age classification** to classify other labels without renaming them.
-Changing the label resets that decision. A community score is a different field.
+**Content rating** is one field. Choose a provider, library or embedded value,
+or enter a label. The field displays known equivalents such as **Rated T+**
+as **Teen Plus**. Choosing a source preserves its original wording and attribution
+in the library. A community score is a different field.
 
 If only ComicInfo.xml has **Parental Advisory** or **MA15+**, synchronization
 can fill an empty, unprotected Content rating from that document. The editor
 shows this under **Auto reconciled**. Pullbox preserves the original spelling,
-leaves Age classification unset and does not invent a MetronInfo.xml rating.
+does not infer an age threshold and does not invent a MetronInfo.xml rating.
 Conflicting labels and protected blanks still need review.
 
 For a verified Metron pair with **Mature 17+** in ComicInfo.xml and **Unknown**
@@ -200,15 +197,22 @@ write **Mature** to MetronInfo.xml. This requires an exact linked GCD Local
 issue and no contrary rating in its catalog or retained Metron or GCD API
 observations. A label such as **Teen Plus** still requires a choice.
 
-When you edit a rating with comic synchronization enabled, the editor shows
-what each XML document will receive. For example, choosing **Teen** for
-**Parental Advisory** writes Teen to both documents without renaming the
-library label. Everyone also uses the same spelling in both documents.
-Mature writes Mature 17+ to ComicInfo.xml and Mature to MetronInfo.xml.
-Adults Only requires confirmation: Adults Only 18+ in ComicInfo.xml describes
-an age limit, while Adult in MetronInfo.xml denotes sexual content. If that
-doesn't fit, choose **Keep changes in library only** if prompted. Unclassified, Teen Plus and Explicit
-have no agreed pair; keep the embedded ratings. Conflicts still require review.
+With comic synchronization enabled, Pullbox translates the selected rating
+for each document. Refresh can fill missing or Unknown values when the saved
+rating is unambiguous. It won't replace a conflicting rating automatically.
+
+| Content rating | ComicInfo.xml | MetronInfo.xml |
+| --- | --- | --- |
+| Everyone, Teen or Unknown | Same label | Same label |
+| Mature | Mature 17+ | Mature |
+| Teen Plus or Explicit | Not set | Teen Plus or Explicit, respectively |
+| Adults Only | Adults Only 18+ | Adult |
+
+Removing an existing rating requires confirmation. Clearing the field is
+different from choosing Unknown: clearing removes both XML elements. Adults
+Only also requires confirmation because the formats differ on the meaning
+of Adult. Other unrecognized labels stay in the library without guessing
+an XML rating.
 
 **Cover prices** uses one price per line. Enter a two-letter country before
 the amount, a three-letter currency after it, or both. For example:
@@ -633,7 +637,7 @@ or a stale link does not produce an issue shortcut.
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | PageCount | PageCount | Only exact whole counts can be written to XML. A verified file count can differ from the catalog. A fraction or uncertain count (for example `32.5?`) stays in the library. |
 | Creator credits | Up to 128 normalized Name / Role entries | Role-specific elements | Credits | An explicit edit can add a distinct creator while preserving identified Metron credits. Removing or relabeling identified entries is blocked. |
-| File rating (under Content rating) | Unknown, Everyone, Teen, or explicit clear | AgeRating | AgeRating | Direct XML corrections use identical labels. For Mature and Adults Only use Age classification in Edit metadata. |
+| Content rating | Selected or entered label | AgeRating | AgeRating | Use each format's native spelling as described above. |
 | Community rating | Exact score from 0 to 5, up to two decimal places | CommunityRating | CommunityRating/AverageRating | Zero is a score; clearing removes the rating. Metron's optional RatingCount stays only with the same numeric average. |
 | Tags | Up to 128 distinct labels, one per line, maximum 255 characters each | Tags, comma-separated | Tags/Tag | Editable; retained labels keep their resource IDs, added labels have no ID |
 | Genres, characters, teams, locations | Same limits as tags, separately per list | Genre, Characters, Teams, Locations | Genres/Genre, Characters/Character, Teams/Team, Locations/Location | Editable; IDs are preserved within the selected list only |
@@ -762,15 +766,6 @@ credentials, ambiguous text or opaque XML are left alone rather than copied.
 If an external edit makes a previously saved link override unreadable, unlock
 the field. Saving that change alone releases the override without rewriting
 the comic.
-
-Under **Content rating**, **File rating** corrects XML directly when syncing a comic. It offers only identical labels from the
-[ComicInfo 2.0 schema](https://raw.githubusercontent.com/anansi-project/comicinfo/main/schema/v2.0/ComicInfo.xsd)
-and the bundled MetronInfo 1.1 schema. A format-specific label is shown as
-evidence, not translated into a guessed audience. Explicitly clearing a rating
-removes both elements; selecting Unknown writes both elements. This direct
-XML correction does not query a provider or change the library rating label.
-Lock it to protect the correction from refresh. To use a different age
-classification, edit Content rating instead of overriding File rating.
 
 The library stores each universe name and optional designation together,
 in the order shown. You can save them without a comic. For example, Earth

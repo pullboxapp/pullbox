@@ -55,6 +55,7 @@ from pullbox.schemas.issue_metadata_editor import (
     IssueMetadataEditorField,
     IssueMetadataEditorOption,
     IssueMetadataEditorReview,
+    ManagedIssueReview,
 )
 from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, comicinfo_arcs
 from pullbox.schemas.metadata_issue_links import IssueWebLink
@@ -710,15 +711,26 @@ def prepare_issue_editor(
     effective = dict(review.edits)
     correction = review.edits.get("content_rating")
     projection = None
-    if (
+    file_choice = isinstance(review, ManagedIssueReview) and bool(review.file_revision)
+    if correction and correction.source == "clear" and file_choice:
+        effective["age_rating"] = IssueMetadataEdit(source="clear", protect=correction.protect)
+    elif (
         correction
         and rating
-        and rating.normalized
-        and (correction.source == "custom" or correction.classification is not None)
+        and (
+            correction.source == "custom"
+            or correction.classification is not None
+            or (file_choice and correction.source == "library")
+        )
     ):
-        projection = rating.normalized.file_rating
+        projection = rating.file_rating
+        # Legacy classification-only edits never authorized a one-sided file change.
+        if projection and projection.labels[0] is None and not file_choice:
+            projection = None
         if projection:
-            effective["age_rating"] = IssueMetadataEdit(source="custom", value=projection.value)
+            effective["age_rating"] = IssueMetadataEdit(
+                source="custom", value=projection.value, protect=correction.protect
+            )
             rating = rating.model_copy(update={"xml_choice": projection})
     values["content_rating"] = rating
     for key, library_edit in review.edits.items():

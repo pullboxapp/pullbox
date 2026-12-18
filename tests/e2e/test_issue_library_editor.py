@@ -1205,7 +1205,7 @@ def test_reselecting_identical_locked_credits_corrects_the_source(authed_page, s
     expect(credits).to_be_disabled()
 
 
-def test_issue_content_rating_drives_file_rating_without_a_third_input(authed_page, seeded_server):
+def test_single_content_rating_preserves_provider_wording(authed_page, seeded_server):
     page = authed_page
     errors, previews = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -1217,7 +1217,7 @@ def test_issue_content_rating_drives_file_rating_without_a_third_input(authed_pa
                     {
                         "source": "gcd_local",
                         "label": "GCD Local",
-                        "values": {"content_rating": "Parental Advisory"},
+                        "values": {"content_rating": "Rated T+ (Teen Plus)"},
                         "proofs": {"content_rating": "a" * 64},
                     }
                 ],
@@ -1247,30 +1247,24 @@ def test_issue_content_rating_drives_file_rating_without_a_third_input(authed_pa
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
     dialog.get_by_role("button", name="Compare Content rating sources").click(timeout=5000)
-    dialog.get_by_role("menuitem", name="GCD Local: Parental Advisory").click()
-    expect(dialog.get_by_label("New Content rating", exact=True)).to_have_value("Parental Advisory")
-    expect(dialog.get_by_text("Shared XML rating", exact=True)).to_be_hidden()
-    dialog.locator("#issue-age-classification").click()
-    page.get_by_role("option", name="Mature", exact=True).click()
+    dialog.get_by_role("menuitem", name="GCD Local: Rated T+ (Teen Plus)").click()
+    expect(dialog.get_by_label("New Content rating", exact=True)).to_have_value("Teen Plus")
+    expect(dialog.locator("#issue-age-classification")).to_have_count(0)
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     expect(dialog.locator("#issue-xml-rating")).to_have_count(0)
-    expect(dialog.get_by_text("ComicInfo.xml: Mature 17+")).to_be_visible()
-    expect(dialog.get_by_text("MetronInfo.xml: Mature", exact=True)).to_be_visible()
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog.get_by_role("button", name="Back", exact=True)).to_be_visible()
     assert previews[-1] == {
         "content_rating": {
             "source": "custom",
-            "value": "Parental Advisory",
+            "value": "Rated T+ (Teen Plus)",
             "protect": False,
-            "classification": "Mature",
             "selection": {"source": "gcd_local", "proof": "a" * 64},
         },
     }
     dialog.get_by_role("button", name="Back", exact=True).click()
     dialog.get_by_label("New Content rating", exact=True).fill("Ages 13+")
-    expect(dialog.get_by_text("ComicInfo.xml: Mature 17+")).to_have_count(0)
-    expect(dialog.locator("#issue-age-classification")).to_contain_text("Unclassified")
+    expect(dialog.get_by_text("File ratings will stay unchanged.", exact=False)).to_be_visible()
     assert not errors
 
 
@@ -1305,9 +1299,7 @@ def test_adult_rating_confirmation_is_explicit_and_back_discards_it(authed_page,
     page.goto(f"{seeded_server}/issues/1")
     page.get_by_role("button", name="Edit metadata", exact=True).click()
     dialog = page.get_by_role("dialog", name="Edit issue metadata")
-    dialog.get_by_label("New Content rating", exact=True).fill("Parental Advisory")
-    dialog.locator("#issue-age-classification").click()
-    page.get_by_role("option", name="Adults Only", exact=True).click()
+    dialog.get_by_label("New Content rating", exact=True).fill("Adults Only")
     expect(dialog.get_by_text("Changes sync to ComicInfo.xml", exact=False)).to_be_visible()
     save = dialog.get_by_role("button", name="Save changes")
     save.click()

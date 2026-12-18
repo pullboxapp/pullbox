@@ -160,6 +160,61 @@ def fill_content_rating(
     return filled
 
 
+def content_rating_choices(
+    member: RefreshEntityState,
+    fields: list[IssueMetadataEditorField],
+    conflicts: list[FileMetadataConflict],
+) -> None:
+    """Expose file evidence as signed content-rating choices, not raw XML edits."""
+    if any(f.key == "issue.content_rating" for f in fields):
+        return  # Already a signed gap fill.
+    xml = next((f for f in fields if f.key == "issue.age_rating"), None)
+    if xml is None:
+        return
+    saved = member.values.content_rating
+    current = saved.label if saved else ""
+    options = []
+    if saved:
+        options.append(IssueMetadataEditorOption(source="library", value=current))
+    for source in ("ComicInfo.xml", "MetronInfo.xml"):
+        value = next((o.value for o in xml.options if o.source == source), "")
+        if not value:
+            continue
+        valid = len(value) <= 128 and value.strip() == value and value.isprintable()
+        options.append(
+            IssueMetadataEditorOption(
+                source=source,
+                value=value,
+                selectable=valid,
+                proof=choice_proof(
+                    MetadataEntityKind.ISSUE, member.local_id, "content_rating", value, source
+                )
+                if valid
+                else None,
+            )
+        )
+    conflict = next((c for c in conflicts if c.key == "xml.AgeRating"), None)
+    if conflict:
+        conflict.label = "Content rating"
+        conflict.note = ""
+        conflict.options = [
+            FileMetadataOption(source=o.source, value=o.value, selectable=o.selectable)
+            for o in options
+        ]
+    fields.append(
+        IssueMetadataEditorField(
+            key="issue.content_rating",
+            label="Content rating",
+            xml_conflict_key="xml.AgeRating",
+            current=current,
+            proposed=current,
+            editable=True,
+            options=options,
+            differs=bool(conflict) or xml.differs,
+        )
+    )
+
+
 def _validated(key: str, text: str) -> str:
     value = custom_issue_value(key, text)
     if key == "credits" and any(

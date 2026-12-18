@@ -206,4 +206,7 @@ def repair_fields(corrections: frozenset[str]) -> frozenset[EditorXmlField]:
         "locations",
         "universes",
     )
-    return frozenset(field for field in fields if f"issue.{field}" in corrections)
+    reviewed = frozenset(field for field in fields if f"issue.{field}" in corrections)
+    if "issue.content_rating" in corrections:
+        return reviewed | {"age_rating"}
+    return reviewed

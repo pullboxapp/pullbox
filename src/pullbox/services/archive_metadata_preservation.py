@@ -472,6 +472,29 @@ def _shared_lists(
     return _NON_GENRE_FIELDS
 
 
+def rating_sync_state(
+    ci: ET.Element, mi: ET.Element, issue: MetadataSnapshot
+) -> Literal["fill", "conflict"] | None:
+    """Only add missing native labels. Removing a value needs a reviewed edit."""
+    content = issue.values.content_rating
+    rating = content.file_rating if content else None
+    if not rating:
+        return None
+    current = ci.findtext("AgeRating"), mi.findtext("AgeRating")
+    if rating is SharedAgeRating.ADULTS_ONLY and (
+        not content or content.xml_choice != rating or current != rating.labels
+    ):
+        return "conflict"
+    if current == rating.labels:
+        return None
+    if any(o.field == "age_rating" and o.user_override for o in issue.origins):
+        return "conflict"
+    for old, new in zip(current, rating.labels, strict=True):
+        if old != new and (new is None or old not in (None, "", "Unknown")):
+            return "conflict"
+    return "fill"
+
+
 def comicinfo_only_rating(ci: ET.Element, mi: ET.Element) -> ContentRating | None:
     """Keep publisher/regional wording without guessing a shared age threshold."""
     label = ci.findtext("AgeRating")
@@ -751,7 +774,9 @@ def review_preserved_roots(
                 set_text(ci, field, ", ".join(right))
     for field, path in _SCALAR_FIELDS:
         left_text, right_text = ci.findtext(field), mi.findtext(path)
-        if field == "AgeRating" and paired_rating(left_text, right_text, approved_rating):
+        if field == "AgeRating" and paired_rating(
+            left_text, right_text, approved_rating, content_rating
+        ):
             continue
         if field == "AgeRating" and left_text and left_text not in _AGE_RATINGS and not right_text:
             if "xml.AgeRating" in choices:

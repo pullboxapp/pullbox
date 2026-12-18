@@ -3,7 +3,6 @@
 from typing import Any
 from uuid import UUID
 
-from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
 from pullbox.services.issue_file_metadata import (
@@ -16,6 +15,7 @@ from pullbox.services.issue_file_metadata import (
 from pullbox.services.series_metadata_propagation import PUBLICATION_REVIEW, read_plan, series_key
 from pullbox.services.series_metadata_propagation_rendering import (
     REFRESH_FIELDS,
+    REFRESH_ISSUE_FIELDS,
     ProtectedPublicationTitlesError,
 )
 from pullbox.utilities.base_executor import ItemResult, ProcessedItem
@@ -89,7 +89,9 @@ async def process_projection(
                         check_catalog_count=plan.refresh_paths is not None,
                         automatic_pair=pair,
                     )
-                    if rating_conflict and "issue.age_rating" not in prepared.comicinfo_corrections:
+                    if rating_conflict and not prepared.comicinfo_corrections.intersection(
+                        {"issue.age_rating", "issue.content_rating"}
+                    ):
                         raise ArchiveMetadataRenderError("unreconciled_field", "xml.AgeRating")
                     break
                 except ArchiveMetadataRenderError as exc:
@@ -139,7 +141,7 @@ async def process_projection(
                 write_fields = write_fields | {"issue_count"}
                 inspect_fields = inspect_fields | {"issue_count"}
             if not pair and plan.refresh_paths is not None:
-                write_fields = write_fields.union(APPEARANCE_GROUP)
+                write_fields = write_fields.union(REFRESH_ISSUE_FIELDS)
                 ci, mi = "ComicInfo/Format[1]", "MetronInfo/Series[1]/Format[1]"
                 old = {row.field: row.before for row in changes}
                 if (

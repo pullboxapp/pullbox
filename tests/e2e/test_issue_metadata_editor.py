@@ -503,8 +503,8 @@ def test_editor_select_preview_apply_and_validation_retention(
             "origin": "Manual correction",
         },
         {
-            "key": "issue.age_rating",
-            "label": "Age rating",
+            "key": "issue.content_rating",
+            "label": "Content rating",
             "current": "Everyone",
             "editable": True,
             "input_type": "text",
@@ -512,7 +512,6 @@ def test_editor_select_preview_apply_and_validation_retention(
                 {"source": "library", "value": "Everyone"},
                 {"source": "ComicInfo.xml", "value": "PG", "selectable": False},
             ],
-            "allowed_values": ["Unknown", "Everyone", "Teen"],
             "differs": False,
         },
         {
@@ -654,11 +653,8 @@ def test_editor_select_preview_apply_and_validation_retention(
     expect(dialog.get_by_role("alert")).to_contain_text("file changed")
     expect(dialog.get_by_label("New Title", exact=True)).to_have_value("Rejected")
     dialog.get_by_label("New Title", exact=True).fill("My corrected title")
-    expect(
-        dialog.get_by_text("ComicInfo.xml: PG (no exact equivalent)", exact=True)
-    ).to_be_visible()
-    dialog.get_by_role("button", name="New File rating", exact=True).click()
-    page.get_by_role("option", name="Teen", exact=True).click()
+    expect(dialog.get_by_role("button", name="New File rating", exact=True)).to_have_count(0)
+    dialog.get_by_label("New Content rating", exact=True).fill("Teen")
     dialog.get_by_role("button", name="New Manga", exact=True).click()
     page.get_by_role("option", name="Yes (right to left)", exact=True).click(timeout=4000)
 
@@ -750,7 +746,7 @@ def test_editor_select_preview_apply_and_validation_retention(
         "community_rating": {"source": "custom", "value": "0"},
         "notes": {"source": "custom", "value": "Scan note"},
         "title": {"source": "custom", "value": "My corrected title"},
-        "age_rating": {"source": "custom", "value": "Teen"},
+        "content_rating": {"source": "custom", "value": "Teen"},
         "tags": {"source": "custom", "value": "City\nHarbor"},
         "imprint": {"source": "custom", "value": "Harbor Noir"},
         "story_arcs": {
