@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.issue_numbers import parse_issue_number_text
-from pullbox.providers.metadata.locg_contents import restore_remasters
+from pullbox.providers.metadata.locg_contents import restore_story_choices
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
@@ -84,7 +84,7 @@ class IssueDetails(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def restore_cached_contents(cls, value: object) -> object:
-        return restore_remasters(value)
+        return restore_story_choices(value)
 
 
 class Publication(_Row):

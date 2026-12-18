@@ -59,6 +59,73 @@ def test_content_and_full_cast_survive_cache_without_flattening_preview():
     assert IssueDetails.model_validate(data.model_dump(mode="json", exclude_none=True)) == data
 
 
+def test_same_name_preserves_distinct_character_ids_in_fresh_and_cached_stories():
+    first = story(18987, "Story", "Comet Twin").replace("Secret", "Ed Malone")
+    second = story(18989, "Story", "Comet Twin").replace("Secret", "Marshall Winslow")
+    data = detail(
+        '<section id="stories">'
+        + first
+        + second
+        + first
+        + story(3, "Story", "Hero")
+        + story(4, "Story Excerpt", "Hero", 1)
+        + "</section>"
+    )
+    assert data.characters == ("Comet Twin (Ed Malone)", "Comet Twin (Marshall Winslow)", "Hero")
+    assert data.universes and [u.name for u in data.universes] == ["Earth 745"]
+    assert [
+        (a.resource_external_id, a.name)
+        for entry in data.contents[:3]
+        for a in entry.appearances
+        if a.kind == "characters"
+    ] == [("18987", "Comet Twin"), ("18989", "Comet Twin"), ("18987", "Comet Twin")]
+    old = data.model_dump(mode="json", exclude_none=True, exclude={"characters", "universes"})
+    assert IssueDetails.model_validate(old) == data
+
+
+@pytest.mark.parametrize("alternate", ["", "Secret"])
+def test_ambiguous_character_labels_use_stable_ids_not_encounter_order(alternate):
+    data = detail(
+        (
+            '<div id="stories">' + story(2, "Story", "Twin") + story(1, "Story", "TWIN") + "</div>"
+        ).replace("Secret", alternate)
+    )
+    assert data.characters == ("Twin (LOCG #2)", "TWIN (LOCG #1)")
+
+
+def test_qualified_name_does_not_displace_another_characters_ordinary_name():
+    data = detail(
+        '<div id="stories">'
+        + story(1, "Story", "Twin")
+        + story(2, "Story", "Twin").replace("Secret", "Other")
+        + story(3, "Story", "Twin (Secret)")
+        + "</div>"
+    )
+    assert data.characters == ("Twin (LOCG #1)", "Twin (Other)", "Twin (Secret)")
+
+
+def test_unrelated_cached_details_do_not_acquire_new_choices():
+    data = detail('<div id="stories">' + story(1, "Story", "Hero") + "</div>")
+    old = data.model_dump(mode="json", exclude_none=True, exclude={"characters", "universes"})
+    assert IssueDetails.model_validate(old).characters is None
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_duplicate_name_recovery_never_exposes_an_inconsistent_or_partial_cast(broken):
+    last = story(1, "Story", "Different name")
+    if broken:
+        last = last.replace("/character/1/", "/people/1/")
+    data = detail(
+        '<div id="stories">'
+        + story(1, "Story", "Twin")
+        + story(2, "Story", "Twin")
+        + last
+        + "</div>"
+    )
+    assert data.characters is None
+    assert IssueDetails.model_validate_json(data.model_dump_json()).characters is None
+
+
 def test_incomplete_second_story_never_offers_partial_issue_cast_or_billing():
     bad = (
         story(2, "Story", "Someone")

@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
+from pullbox.schemas.metadata_labels import selectable_labels
 from pullbox.schemas.metadata_sources import (
     MAX_CONTENT_VALUES,
     MAX_INDEXED_CONTENTS,
@@ -266,17 +267,20 @@ def issue_titles(entries: tuple[LocgContent, ...]) -> tuple[str, ...] | None:
     return tuple(titles.values()) if 0 < len(titles) <= 128 else None
 
 
-def restore_remasters(value: object) -> object:
-    """Reclassify old detail caches and editor observations without a provider read."""
+def restore_story_choices(value: object) -> object:
+    """Repair old remaster classifications and missing casts without a provider read."""
     if not isinstance(value, dict) or not isinstance(raw := value.get("contents"), list):
         return value
-    if len(raw) > MAX_INDEXED_CONTENTS or not any(
+    if not raw or len(raw) > MAX_INDEXED_CONTENTS:
+        return value
+    remaster = any(
         isinstance(row, dict)
         and row.get("content_kind") == "supplement"
         and isinstance(label := row.get("content_type"), str)
         and label.casefold() == _REMASTER
         for row in raw
-    ):
+    )
+    if not remaster and value.get("characters") is not None:
         return value
     entries = tuple(
         e.model_copy(update={"content_kind": "story"})
@@ -284,7 +288,19 @@ def restore_remasters(value: object) -> object:
         else e
         for e in map(LocgContent.model_validate, raw)
     )
-    characters, universes = issue_cast(entries)
+    # Older caches omit cast_incomplete. An empty panel could be a failed parse.
+    stories = [e for e in entries if e.content_kind == "story"]
+    characters, universes = (
+        issue_cast(entries) if all(e.appearances for e in stories) else (None, None)
+    )
+    if not remaster:
+        # Repair only a roster previously withheld for a name shared by distinct IDs.
+        names = {
+            a.name.casefold() for e in stories for a in e.appearances if a.kind == "characters"
+        }
+        if not characters or len(characters) == len(names):
+            return value
+        return {"universes": universes, **value, "contents": entries, "characters": characters}
     # A saved index has no cover/production roster. Never assemble partial credits from it.
     return {
         **value,
@@ -295,10 +311,35 @@ def restore_remasters(value: object) -> object:
     }
 
 
+def _character_labels(names: dict[str, str], alternates: dict[str, set[str]]) -> tuple[str, ...]:
+    """Disambiguate the flat editor/XML labels, never the indexed character identities."""
+    counts = Counter(name.casefold() for name in names.values())
+    labels = names.copy()
+    for key, name in names.items():
+        if counts[name.casefold()] == 1:
+            continue
+        aliases = alternates.get(key)
+        if aliases and len(aliases) == 1:
+            labels[key] = f"{name} ({next(iter(aliases))})"
+
+    # A qualified name might itself be another character's ordinary name.
+    qualified = Counter(label.casefold() for label in labels.values())
+    for key, label in labels.items():
+        if counts[names[key].casefold()] > 1 and (
+            label.casefold() in counts
+            or qualified[label.casefold()] > 1
+            or len(label) > 255
+            or not label.isprintable()
+        ):
+            labels[key] = f"{names[key]} (LOCG #{key})"
+    return tuple(labels.values())
+
+
 def issue_cast(
     entries: tuple[LocgContent, ...],
 ) -> tuple[tuple[str, ...] | None, IssueUniverseList | None]:
     names: dict[str, str] = {}
+    alternates: dict[str, set[str]] = {}
     worlds: dict[str, str] = {}
     for entry in entries:
         if entry.content_kind != "story":
@@ -306,16 +347,19 @@ def issue_cast(
         if entry.cast_incomplete:
             return None, None
         for item in entry.appearances:
+            if item.kind not in {"characters", "universes"}:
+                continue
             group = names if item.kind == "characters" else worlds
             if group.setdefault(item.resource_external_id, item.name) != item.name:
                 return None, None
-    if (
-        not 0 < len(names) <= MAX_CONTENT_VALUES
-        or len(set(n.casefold() for n in names.values())) != len(names)
-        or any(not n.isprintable() for n in names.values())
-    ):
+            if item.kind == "characters" and item.alternate_name:
+                alternates.setdefault(item.resource_external_id, set()).add(item.alternate_name)
+    if not 0 < len(names) <= MAX_CONTENT_VALUES:
         return None, None
-    return tuple(names.values()), universe_choices([{"name": n} for n in worlds.values()])
+    labels = _character_labels(names, alternates)
+    if not selectable_labels(labels, characters=True):
+        return None, None
+    return labels, universe_choices([{"name": n} for n in worlds.values()])
 
 
 def issue_credits(entries: tuple[LocgContent, ...], tree: Any) -> MetadataCredits | None:
