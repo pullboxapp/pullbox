@@ -261,6 +261,59 @@ async def test_metron_issue_refresh_upgrades_older_snapshots_once(identity_probe
     assert cached[1].alternative_number_choice == "0150-X"
 
 
+async def test_legacy_issue_stays_usable_until_creator_discovery_gets_new_data(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    source = Source.METRON_API
+    model = MetadataFetch[ProviderIssueRead]
+    issue = ProviderIssueRead(
+        source=source,
+        identity_namespace=source.identity_namespace,
+        external_id="42",
+        series_external_id="1",
+        issue_number_text="2",
+        title="Still useful",
+    )
+    calls = []
+
+    async def load(validator):
+        calls.append(validator)
+        if len(calls) == 2:
+            return model(status=SourceStatus.TIMEOUT)
+        return model(status=SourceStatus.OK, validator=MODIFIED, data=issue)
+
+    async def read_issue(*, discovery=False):
+        cache = MetadataReadCache(factory, require_creator_snapshot=discovery)
+        return await cache.get(
+            source,
+            1,
+            SourceCapability.ISSUE_DETAILS,
+            "42",
+            1,
+            model,
+            load,
+            lambda _: None,
+            conditional=True,
+        )
+
+    await read_issue()
+    async with factory.begin() as session:
+        entry = await session.scalar(select(Entry))
+        data = dict(entry.payload["data"])
+        del data["creator_credits"]
+        entry.payload = {**entry.payload, "data": data}
+
+    old = await read_issue()
+    assert "creator_credits" not in old.data.model_fields_set
+    assert (await read_issue(discovery=True)).status is SourceStatus.TIMEOUT
+    assert (await read_issue()).data.title == "Still useful"
+    assert calls == [None, None]
+    for _ in range(2):
+        current = await read_issue(discovery=True)
+        assert "creator_credits" in current.data.model_fields_set
+        assert current.data.creator_credits == ()
+    assert calls == [None, None, None]
+
+
 async def test_editor_does_not_replay_gcd_notes_in_summary(identity_probe_db):
     _, factory, _ = identity_probe_db
     cache = MetadataReadCache(factory)

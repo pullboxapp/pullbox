@@ -58,6 +58,7 @@ from pullbox.services.metadata_issue_collection import matches_issue
 from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_read_cache import (
     cached_issue_details,
+    has_creator_snapshot,
     retained_detail,
     source_read_cache,
 )
@@ -435,6 +436,8 @@ async def _batch(
             async for hit in cached_issue_details(
                 db, api, items[0].revision, {r.external_id for r in items}
             ):
+                if creators and not has_creator_snapshot(hit):
+                    continue
                 cached[api.value, hit.external_id] = hit
     targets = []
     for row in rows:
@@ -663,7 +666,9 @@ async def discover(
             return SourceStatus.NOT_QUERIED, 0
         reader = MetadataSourceRegistry(
             await load_source_runtime(db, gcd_api_enabled=False, sources=frozenset({source})),
-            read_cache=source_read_cache(db) if mode == "online" else None,
+            read_cache=source_read_cache(db, require_creator_snapshot=creators)
+            if mode == "online"
+            else None,
             include_issue_contents=True,
         )
         if reader.runtime[source].policy.revision != link.revision:

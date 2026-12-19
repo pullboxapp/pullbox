@@ -189,6 +189,63 @@ async def test_confirmed_creator_credits_use_cached_ids_only(
         assert person.external_id == "45" and not person.checked_at
 
 
+@pytest.mark.parametrize("source", [MetadataSource.COMICVINE_API, MetadataSource.METRON_API])
+@pytest.mark.parametrize("has_credits", [True, False])
+async def test_discovery_upgrades_legacy_credits_once_after_online_approval(
+    authenticated_client, sec_db, manager, monkeypatch, source, has_credits
+):
+    from pullbox.models import Creator
+    from pullbox.providers.metadata.sources import ComicVineApiSource
+    from pullbox.schemas.metadata_sources import ProviderIssueRead
+
+    sid, iid = await seed_cached_details(sec_db, source)
+    async with sec_db.begin() as db:
+        cached = await db.scalar(
+            select(Entry).where(Entry.request["operation"].as_string() == "issue_details")
+        )
+        old = dict(cached.payload["data"])
+        old.pop("creator_credits", None)
+        cached.payload = {**cached.payload, "data": old, "validator": "old-issue"}
+        if source == MetadataSource.METRON_API:
+            await db.execute(
+                update(MetadataSourceConfig).values(
+                    credential_secret=encrypt_secret("fixture-only")
+                )
+            )
+        author = Creator(name="Writer")
+        db.add(author)
+        await db.flush()
+        db.add(IssueCreator(issue_id=iid, creator_id=author.id, role="Writer"))
+    monkeypatch.setattr(
+        "pullbox.services.metadata_sources.get_comicvine_api_key",
+        AsyncMock(return_value="fixture-only"),
+    )
+    credits = billing("45", "Writer", "Writer") if has_credits else ()
+    fresh = ProviderIssueRead(**old, creator_credits=credits)
+    fetch = AsyncMock(return_value=MetadataFetch(status=SourceStatus.OK, data=fresh))
+    adapter = MetronSource if source == MetadataSource.METRON_API else ComicVineApiSource
+    monkeypatch.setattr(adapter, "issue", fetch)
+    client = authenticated_client
+    scope = CREDITS + f"?series_id={sid}&coverage=missing"
+    assert "Issue links to check: 0" in (await client.get(scope)).text
+    path = scope + f"&source={source.value}"
+    token, body = await proof(client, path)
+    assert "Estimated online lookups: 1" in body
+    fetch.assert_not_awaited()
+    await post(client, CREDITS, preview_token=token)
+    await manager.dispatch_next()
+    fetch.assert_awaited_once_with("101", validator=None)
+    async with sec_db() as db:
+        roles = list(await db.scalars(select(CreatorCredit.role)))
+        assert roles == (["writer"] if has_credits else [])
+        cached = await db.scalar(
+            select(Entry).where(Entry.request["operation"].as_string() == "issue_details")
+        )
+        assert len(cached.payload["data"]["creator_credits"]) == int(has_credits)
+    assert "Issue links to check: 0" in (await client.get(path)).text
+    assert fetch.await_count == 1
+
+
 @pytest.mark.parametrize("change", ["cache", "link", "settings"])
 async def test_creator_job_skips_drift(authenticated_client, sec_db, manager, monkeypatch, change):
     await seed_credit(sec_db)

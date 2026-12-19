@@ -40,7 +40,12 @@ _MAX_BYTES = 256 * 1024
 _COVER_SOURCES = {MetadataSource.COMICVINE_API, MetadataSource.METRON_API}
 
 
-def _cache_payload[T](result: MetadataFetch[T]) -> bytes:
+def has_creator_snapshot(issue: ProviderIssueRead) -> bool:
+    """An explicit empty list means the adapter checked for structured billing."""
+    return "creator_credits" in issue.model_fields_set
+
+
+def _cache_payload[T](result: MetadataFetch[T], *, cache_hit: bool = False) -> bytes:
     # Catalog facts are private to issue reads, not API responses or editor snapshots.
     issue = result.data
     if not isinstance(issue, ProviderIssueRead):
@@ -48,7 +53,7 @@ def _cache_payload[T](result: MetadataFetch[T]) -> bytes:
     if issue.source in _COVER_SOURCES:
         # Empty distinguishes a complete read from old data.
         payload = result.model_dump(mode="json")
-        if issue.creator_credits:
+        if not cache_hit or has_creator_snapshot(issue):
             payload["data"]["creator_credits"] = [
                 item.model_dump(mode="json", exclude_none=True) for item in issue.creator_credits
             ]
@@ -125,7 +130,7 @@ class _Flight:
 
 @dataclass
 class _Coordinator:
-    pending: dict[tuple[str, bool], _Flight] = field(default_factory=dict)
+    pending: dict[tuple[str, bool, bool], _Flight] = field(default_factory=dict)
 
 
 # Coordinators do not retain engines; active fetches own their sessions and are
@@ -175,12 +180,15 @@ async def cached_issue_details(
                 yield row
 
 
-def source_read_cache(session: AsyncSession) -> MetadataReadCache | None:
+def source_read_cache(
+    session: AsyncSession, *, require_creator_snapshot: bool = False
+) -> MetadataReadCache | None:
     """Use the caller's database without borrowing its transaction."""
     if not isinstance(session.bind, AsyncEngine):
         return None
     return MetadataReadCache(
-        async_sessionmaker(session.bind, class_=type(session), expire_on_commit=False)
+        async_sessionmaker(session.bind, class_=type(session), expire_on_commit=False),
+        require_creator_snapshot=require_creator_snapshot,
     )
 
 
@@ -236,9 +244,11 @@ class MetadataReadCache:
         factory: async_sessionmaker[AsyncSession],
         *,
         now: Callable[[], datetime] | None = None,
+        require_creator_snapshot: bool = False,
     ) -> None:
         self.factory = factory
         self.now = now or (lambda: datetime.now(UTC))
+        self.require_creator_snapshot = require_creator_snapshot
         engine = factory.kw.get("bind")
         if not isinstance(engine, AsyncEngine):
             raise ValueError("Source cache requires its own engine-bound sessions")
@@ -445,6 +455,16 @@ class MetadataReadCache:
                     raise ValueError("Invalid cached validator")
             except (ValueError, TypeError, AttributeError):
                 cached = None
+        # A validator cannot upgrade a pre-registry issue. Ordinary reads can
+        # still use it, but approved discovery needs a full detail response.
+        if (
+            cached is not None
+            and source in _COVER_SOURCES
+            and isinstance(cached.data, ProviderIssueRead)
+            and not has_creator_snapshot(cached.data)
+            and (self.require_creator_snapshot or revalidate)
+        ):
+            cached = None
         if cached is not None and stored is not None and not revalidate:
             ttl = (
                 policy.lifetime(str(request["operation"]))
@@ -453,7 +473,7 @@ class MetadataReadCache:
             )
             if stored[0] <= self.now() < stored[0] + ttl:
                 metrics.hits[source.value] += 1
-                return _cache_payload(cached)
+                return _cache_payload(cached, cache_hit=True)
         # A 304 cannot supply the missing cover list on a pre-upgrade snapshot.
         if (
             cached is not None
@@ -500,7 +520,7 @@ class MetadataReadCache:
         revalidate: bool = False,
     ) -> MetadataFetch[T]:
         key, request = _address(source, revision, capability, identifier, page)
-        flight_key = (key, revalidate)
+        flight_key = (key, revalidate, self.require_creator_snapshot)
         flight = self.coordinator.pending.get(flight_key)
         if flight is not None and flight.task.cancelling():
             return model(status=SourceStatus.UNAVAILABLE, retry_after_seconds=1)
