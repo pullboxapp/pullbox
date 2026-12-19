@@ -14,7 +14,7 @@ from typing import Any
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
-from pullbox.core.file_safety import FileSafetyError
+from pullbox.core.file_safety import FileSafetyError, classify_resource_safety_exception
 from pullbox.core.metadata_identity import ExternalIdentityRef
 from pullbox.core.metadata_pdf_source import PdfQuality
 from pullbox.schemas.issue_file_metadata import PublisherIdRemoval, SharedXmlChoices
@@ -73,6 +73,21 @@ class _StagingResult(BaseModel):
 
 class ArchiveMetadataStagingError(RuntimeError):
     """Fixed worker diagnostic, without request contents or archive metadata."""
+
+    def __init__(self, code: str) -> None:
+        self.code = (
+            code
+            if code
+            in {
+                "invalid_plan",
+                "unsafe_archive",
+                "archive_decompressed_size",
+                "metadata_conflict",
+                "source_changed",
+            }
+            else "worker_failed"
+        )
+        super().__init__(self.code)
 
 
 @dataclass(frozen=True)
@@ -306,7 +321,10 @@ def worker_stage_metadata(payload: dict[str, Any]) -> dict[str, Any]:
         _check_fingerprint(request.source_path, request.source_fingerprint)
     except (ArchiveMetadataRenderError, MetadataAssemblyError):
         raise ArchiveMetadataStagingError("metadata_conflict") from None
-    except (FileSafetyError, zipfile.BadZipFile):
+    except (FileSafetyError, zipfile.BadZipFile) as exc:
+        block = classify_resource_safety_exception(exc)
+        if block is not None and block.kind == "archive_decompressed_size":
+            raise ArchiveMetadataStagingError(block.kind) from None
         raise ArchiveMetadataStagingError("unsafe_archive") from None
     except (OSError, ValueError, RuntimeError):
         raise ArchiveMetadataStagingError("worker_failed") from None

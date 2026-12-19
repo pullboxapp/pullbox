@@ -161,8 +161,8 @@ async def read_archive_metadata_binding(
     )
 
 
-def _require_verified(entity: RefreshEntityState) -> None:
-    if not entity.claims or any(
+def _require_verified(entity: RefreshEntityState, *, standalone: bool = False) -> None:
+    if (not entity.claims and not standalone) or any(
         state is not IdentityVerificationState.VERIFIED for _, state, _ in entity.claims
     ):
         raise ArchiveMetadataBindingError("identity_requires_review")
@@ -179,11 +179,28 @@ def require_verified_archive_metadata(metadata: SeriesRefreshState) -> None:
     """Apply the same identity/baseline guard before an unregistered import is staged."""
     if len(metadata.issues) != 1:
         raise ArchiveMetadataBindingError("invalid_target")
-    for entity in (metadata.series, metadata.issues[0]):
-        _require_verified(entity)
-    if not {ref.namespace for ref in metadata.issues[0].identities} <= {
-        ref.namespace for ref in metadata.series.identities
-    }:
+    series, issue = metadata.series, metadata.issues[0]
+    _require_verified(issue)
+    # locg_editions.target has verified the confirmation event and the sole library
+    # issue. This publication can stand alone without claiming its parent catalog.
+    edition = series.edition
+    standalone = (
+        edition is not None
+        and edition.issue_id == issue.local_id
+        and any(
+            ref.namespace is IdentityNamespace.LOCG
+            and ref.external_id == edition.external_id
+            and revision == edition.revision
+            for ref, _, revision in issue.claims
+        )
+    )
+    _require_verified(series, standalone=standalone)
+    missing = {ref.namespace for ref in issue.identities} - {
+        ref.namespace for ref in series.identities
+    }
+    if standalone:
+        missing.discard(IdentityNamespace.LOCG)
+    if missing:
         raise ArchiveMetadataBindingError("parent_identity_missing")
     assemble_archive_metadata_state(metadata, None, now=datetime.now(UTC))
 

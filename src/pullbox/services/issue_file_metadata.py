@@ -155,6 +155,10 @@ def file_metadata_error(exc: BaseException) -> str:
     if isinstance(exc, (IssueMetadataEditError, AmbiguousCreatorError)):
         return str(exc)
     code = getattr(exc, "code", "")
+    if code == "archive_decompressed_size":
+        return (
+            "The expanded comic exceeds the archive size limit. The original comic was not changed."
+        )
     if code == "unsafe_comicinfo_archive":
         return (
             "The comic failed the archive safety check. Check the file paths, duplicate "

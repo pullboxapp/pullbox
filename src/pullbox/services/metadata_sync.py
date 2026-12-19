@@ -14,6 +14,7 @@ from pullbox.core.archive_metadata_fields import (
     distinct_penciller_billing,
 )
 from pullbox.core.featured_names import APPEARANCE_GROUP
+from pullbox.core.log_sanitizer import sanitize_log_string
 from pullbox.models import Issue, LibraryFile
 from pullbox.models.config import SystemConfig
 from pullbox.models.library import FileFormat, LibraryFileStorageMode
@@ -181,10 +182,11 @@ async def queue_series_sync(
             for issue_id, number, file_id in rows
         ),
     )
+    title = sanitize_log_string(" ".join((after.values.title or "Untitled").split())[:160])
     await manager.create_job(
         session,
         JobType.FILE_METADATA,
-        "Synchronize series metadata",
+        f"Synchronize series metadata: {title} (series {after.local_id})",
         {KEY: plan.model_dump(mode="json")},
         created_by=username,
     )

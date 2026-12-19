@@ -541,12 +541,7 @@ def _raise_worker_error(
         code = "worker_failed"
         with contextlib.suppress(ValueError, TypeError, AttributeError):
             diagnostic = json.loads(stderr).get("message")
-            if diagnostic in {
-                "invalid_plan",
-                "unsafe_archive",
-                "metadata_conflict",
-                "source_changed",
-            }:
+            if isinstance(diagnostic, str):
                 code = diagnostic
         raise ArchiveMetadataStagingError(code)
     details: dict[str, Any] | None = None

@@ -1,8 +1,17 @@
 """Selected-field series jobs share the guarded issue writer, not another file lifecycle."""
 
+import asyncio
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from pullbox.core.exceptions import JobCancelledError
+from pullbox.models import Issue, Series
+from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.schemas.series_metadata_propagation import PropagationPlan, PropagationTarget
+from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
 from pullbox.services.archive_metadata_publication import ArchivePublicationError
 from pullbox.services.archive_metadata_rendering import ArchiveMetadataRenderError
 from pullbox.services.issue_file_metadata import (
@@ -19,6 +28,89 @@ from pullbox.services.series_metadata_propagation_rendering import (
     ProtectedPublicationTitlesError,
 )
 from pullbox.utilities.base_executor import ItemResult, ProcessedItem
+from pullbox.utilities.executors.archive_metadata_staging import ArchiveMetadataStagingError
+
+
+async def _log_sync_failure(
+    result: ProcessedItem,
+    plan: PropagationPlan,
+    target: PropagationTarget,
+    context: dict[str, Any],
+    error: Exception | None,
+) -> None:
+    title = "Unknown series"
+    provider_ids: dict[str, str] = {}
+    try:
+        async with context["factory"]() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        Series.title,
+                        IssueExternalIdentity.identity_namespace,
+                        IssueExternalIdentity.external_id,
+                    )
+                    .select_from(Series)
+                    .outerjoin(
+                        Issue, (Issue.series_id == Series.id) & (Issue.id == target.issue_id)
+                    )
+                    .outerjoin(IssueExternalIdentity, IssueExternalIdentity.issue_id == Issue.id)
+                    .where(Series.id == plan.series_id)
+                )
+            ).all()
+            for name, namespace, external_id in rows:
+                title = " ".join(name.split())[:160]
+                if namespace is not None:
+                    provider_ids[str(namespace)] = " ".join(external_id.split())[:64]
+    except SQLAlchemyError:
+        # Diagnostics must never replace the original failure if the database is unavailable.
+        pass
+
+    reason = result.error_message
+    fields = result.after_state.get("fields", [])
+    if isinstance(
+        error,
+        (
+            ArchiveMetadataBindingError,
+            ArchiveMetadataRenderError,
+            ArchivePublicationError,
+            ArchiveMetadataStagingError,
+        ),
+    ):
+        code = error.code
+        if code == "archive_decompressed_size":
+            reason = f"{reason} Limit: {context['limit']:,} bytes."
+        if isinstance(error, ArchiveMetadataRenderError) and error.field:
+            fields = [error.field]
+    elif error is not None:
+        code = type(error).__name__
+        reason = "File synchronization failed."
+    elif result.after_state.get("changes"):
+        code = "existing_value_differs"
+        fields = [change["field"] for change in result.after_state["changes"]]
+    else:
+        code = result.after_state.get("outcome", "metadata_review")
+    links = ", ".join(f"{key}: {value}" for key, value in sorted(provider_ids.items()))
+    label = " ".join(target.label.split())
+    message = (
+        f"{title}, {label} (series {plan.series_id}, issue {target.issue_id}, "
+        f"file {target.file_id}; {links or 'no provider IDs available'}): [{code}] {reason}"
+    )
+    result.log_entries.append(
+        (
+            "ERROR",
+            message,
+            {
+                "series_id": plan.series_id,
+                "series_title": title,
+                "issue_id": target.issue_id,
+                "issue_number": label.removeprefix("Issue "),
+                "file_id": target.file_id,
+                "provider_ids": provider_ids,
+                "error_code": code,
+                "fields": fields,
+            },
+        )
+    )
 
 
 async def process_projection(
@@ -31,6 +123,32 @@ async def process_projection(
 ) -> ProcessedItem:
     plan = read_plan(config)
     target = plan.targets[item_data["target_index"]]
+    error: Exception | None = None
+    try:
+        result = await _project(item_data, plan, target, context, check_control, progress, job_id)
+    except (JobCancelledError, asyncio.CancelledError):
+        raise
+    except Exception as exc:
+        if plan.mode != "sync":
+            raise
+        error = exc
+        result = ProcessedItem(
+            item_data["id"], ItemResult.FAILED, error_message=file_metadata_error(exc)
+        )
+    if plan.mode == "sync" and result.result == ItemResult.FAILED:
+        await _log_sync_failure(result, plan, target, context, error)
+    return result
+
+
+async def _project(
+    item_data: dict[str, Any],
+    plan: PropagationPlan,
+    target: PropagationTarget,
+    context: dict[str, Any],
+    check_control: Any,
+    progress: Any,
+    job_id: str,
+) -> ProcessedItem:
     await check_control()
     if plan.mode == "preview":
         async with context["factory"]() as session:
@@ -134,7 +252,10 @@ async def process_projection(
                     item_data["id"],
                     ItemResult.FAILED,
                     error_message=reason,
-                    after_state={"file_name": prepared.preview.file_name},
+                    after_state={
+                        "file_name": prepared.preview.file_name,
+                        "fields": [conflict.key for conflict in prepared.preview.conflicts],
+                    },
                 )
             changes = prepared.preview.changes
             if prepared.previous_catalog_count is not None:

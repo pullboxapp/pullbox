@@ -1,12 +1,13 @@
 """Automatic file synchronization must prove existing values before filling gaps."""
 
+import json
 from datetime import UTC, date, datetime
 from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
 from defusedxml.ElementTree import fromstring
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from pullbox.models import Issue, LibraryFile, Series
 from pullbox.models.config import SystemConfig
@@ -17,6 +18,7 @@ from pullbox.services.issue_library_editor import issue_editor_state
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_sync import inspect_issue_sync
 from pullbox.utilities import router as utilities
+from pullbox.utilities.models import UtilityJob, UtilityJobLog
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_metadata_sources_api import csrf, policy
 from tests.api.test_series_metadata_propagation import queue as queue
@@ -50,6 +52,137 @@ def refresh(authenticated_client, queue, monkeypatch):
         return (await client.get(f"/api/v1/series/{sid}/metadata-propagation/job")).json()
 
     return run
+
+
+@pytest.mark.parametrize(
+    "case", ["mixed", "locg_only", "missing_event", "second_issue", "other_parent", "stale"]
+)
+async def test_standalone_sync_requires_exact_edition_evidence(
+    sec_db, sec_user, tmp_path, refresh, case
+):
+    from pullbox.models.metadata_identity import IssueIdentityEvent
+    from pullbox.models.series import SeriesType
+    from pullbox.providers.metadata.locg import (
+        CatalogIssue,
+        CatalogSelection,
+        Publication,
+        SeriesHit,
+    )
+    from pullbox.services.locg_series_add import record_edition_identity
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Series, sid)).series_type = SeriesType.OMNIBUS
+            if case in {"locg_only", "other_parent"}:
+                await session.execute(delete(SeriesExternalIdentity))
+            if case == "locg_only":
+                await session.execute(delete(IssueExternalIdentity))
+            selection = CatalogSelection(
+                SeriesHit(id=100, title="Parent"),
+                (CatalogIssue(74, 50, "50-X"),),
+                "a" * 64,
+                Publication(id=74, title="Example Omnibus HC", slug="example-omnibus-hc"),
+            )
+            await record_edition_identity(
+                session, await session.get(Issue, iid), selection, sec_user.id
+            )
+            if case == "missing_event":
+                await session.execute(delete(IssueIdentityEvent))
+            if case == "second_issue":
+                session.add(Issue(series_id=sid, issue_number=2, issue_number_text="2"))
+            if case == "stale":
+                link = await session.scalar(
+                    select(IssueExternalIdentity).where(IssueExternalIdentity.external_id == "74")
+                )
+                link.verification_state = "stale"
+        before = path.read_bytes()
+        report = await refresh(sid)
+        if case in {"mixed", "locg_only"}:
+            assert report["counts"] == {"written": 1}, report["targets"]
+            with ZipFile(path) as archive:
+                assert archive.read("page.jpg") == b"page bytes"
+                for doc in ("ComicInfo.xml", "MetronInfo.xml"):
+                    assert b"/comic/74/example-omnibus-hc" in archive.read(doc)
+            async with sec_db() as session:
+                assert not await session.scalar(
+                    select(SeriesExternalIdentity).where(
+                        SeriesExternalIdentity.identity_namespace == "locg"
+                    )
+                )
+            return
+        assert report["counts"] == {"attention": 1}
+        assert path.read_bytes() == before
+        async with sec_db() as session:
+            job = (await session.scalars(select(UtilityJob))).one()
+            log = (
+                await session.scalars(
+                    select(UtilityJobLog).where(
+                        UtilityJobLog.job_id == job.id, UtilityJobLog.item_id.is_not(None)
+                    )
+                )
+            ).one()
+            assert "Example" in job.display_name
+            assert "Example" in log.message and "50-X" in log.message
+            assert log.level == "ERROR" and str(tmp_path) not in log.message
+            detail = json.loads(log.extra)
+            assert (detail["series_id"], detail["issue_id"]) == (sid, iid)
+            assert detail["provider_ids"]["locg"] == "74"
+            assert detail["error_code"] == (
+                "identity_requires_review" if case == "stale" else "parent_identity_missing"
+            )
+
+
+async def test_file_sync_logs_size_limit_separately_from_identity_conflicts(
+    sec_db, tmp_path, refresh, monkeypatch
+):
+    async def tiny_limit(session):
+        return 6
+
+    monkeypatch.setattr(
+        "pullbox.utilities.executors.file_metadata.get_archive_size_limit_bytes", tiny_limit
+    )
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+        before = path.read_bytes()
+        report = await refresh(sid)
+        assert report["counts"] == {"attention": 1}
+        assert path.read_bytes() == before
+        async with sec_db() as session:
+            log = (
+                await session.scalars(
+                    select(UtilityJobLog).where(UtilityJobLog.item_id.is_not(None))
+                )
+            ).one()
+            assert json.loads(log.extra)["error_code"] == "archive_decompressed_size"
+            assert "6 bytes" in log.message and "50-X" in log.message
+            assert "size limit" in json.dumps(report["targets"])
+
+
+async def test_file_sync_logs_review_fields_without_embedded_values(sec_db, tmp_path, refresh):
+    comic = "<ComicInfo><Number>50-X</Number><Summary>Private old value</Summary></ComicInfo>"
+    async with prepared(sec_db, tmp_path, comicinfo=comic) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            (await session.get(Issue, iid)).description = "Private new value"
+        before = path.read_bytes()
+        report = await refresh(sid)
+        assert report["counts"] == {"attention": 1}
+        assert path.read_bytes() == before
+        async with sec_db() as session:
+            log = (
+                await session.scalars(
+                    select(UtilityJobLog).where(UtilityJobLog.item_id.is_not(None))
+                )
+            ).one()
+            assert "Summary" in log.message and "Private" not in log.message + log.extra
+            assert json.loads(log.extra)["fields"] == ["issue.description"]
 
 
 @pytest.mark.parametrize("existing", ["", "CoverArtist", "Colorist"])

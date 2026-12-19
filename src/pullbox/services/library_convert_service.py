@@ -114,7 +114,7 @@ def _conversion_error_message(exc: Exception) -> str:
                 "The comic's embedded metadata disagrees with its library metadata. "
                 "Review the file metadata before converting."
             )
-        if str(exc) == "unsafe_archive":
+        if exc.code in {"unsafe_archive", "archive_decompressed_size"}:
             return (
                 "The source could not pass archive safety checks. "
                 "Replace or repair it before converting."
