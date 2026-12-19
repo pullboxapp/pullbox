@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -54,6 +54,9 @@ from pullbox.services.locg_budget import ARTWORK_INTERVAL, ArtworkDeferredError,
 from pullbox.services.locg_budget import HOURLY_LIMIT as _HOURLY_LIMIT
 from pullbox.services.locg_budget import MIN_INTERVAL as _MIN_INTERVAL
 from pullbox.services.locg_cache import LocgStore
+
+if TYPE_CHECKING:
+    from pullbox.schemas.creator import CreatorEvidence
 
 logger = structlog.get_logger(__name__)
 
@@ -534,9 +537,10 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     # Older pages have no typed index. Only then fall back to the overview.
     overviews = tree.css("#stories details.story-item-overview")
     credits = characters = universes = None
+    creator_credits: tuple[CreatorEvidence, ...] = ()
     if entries is not None:
         characters, universes = locg_contents.issue_cast(entries)
-        credits = locg_contents.issue_credits(entries, tree)
+        credits, creator_credits = locg_contents.issue_credits(entries, tree)
     elif len(overviews) <= 1:
         scope = overviews[0] if overviews else tree
         grids = scope.css(
@@ -548,6 +552,7 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         characters, universes = _appearances(scope)
     entries = entries or ()
     detail = IssueDetails(
+        creator_credits=creator_credits,
         contents=entries,
         story_titles=locg_contents.issue_titles(entries),
         alternate_covers=covers,

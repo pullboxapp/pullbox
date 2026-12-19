@@ -5,6 +5,7 @@ import re
 from collections import Counter
 from typing import Any, Literal
 
+from pullbox.schemas.creator import CreatorEvidence, billing
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
@@ -362,19 +363,36 @@ def issue_cast(
     return labels, universe_choices([{"name": n} for n in worlds.values()])
 
 
-def issue_credits(entries: tuple[LocgContent, ...], tree: Any) -> MetadataCredits | None:
+def issue_credits(
+    entries: tuple[LocgContent, ...], tree: Any
+) -> tuple[MetadataCredits | None, tuple[CreatorEvidence, ...]]:
+    try:
+        other = (*_credits(tree, "cover"), *_credits(tree, "production"))
+    except ValueError:
+        return None, ()
+    evidence = tuple(
+        credit
+        for c in other
+        for credit in billing(
+            c.linked_person_id, c.literal_text, c.role, scope=c.credit_scope or "issue"
+        )
+    )
+    return _display_credits(entries, other), evidence if len(evidence) <= 4096 else ()
+
+
+def _display_credits(
+    entries: tuple[LocgContent, ...], other: tuple[ContentAttribution, ...]
+) -> MetadataCredits | None:
     if any(e.credits_incomplete for e in entries if e.content_kind == "story"):
         return None
     try:
-        billing = [c for entry in entries if entry.content_kind == "story" for c in entry.credits]
-        if not billing:
+        main = [c for entry in entries if entry.content_kind == "story" for c in entry.credits]
+        if not main:
             return None
-        billing.extend(_credits(tree, "cover"))
-        billing.extend(_credits(tree, "production"))
         people: dict[str, str] = {}
         names: dict[str, str] = {}
         values = []
-        for item in billing:
+        for item in (*main, *other):
             name, key = item.literal_text, item.linked_person_id
             if (
                 not name

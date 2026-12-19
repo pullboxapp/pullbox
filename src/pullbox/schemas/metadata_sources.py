@@ -14,6 +14,7 @@ from pullbox.core.metadata_identity import (
     MetadataEntityKind,
     MetadataSource,
 )
+from pullbox.schemas.creator import CreatorEvidence
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
 from pullbox.schemas.metadata_labels import IssueTextList
@@ -534,6 +535,7 @@ class CatalogCover(BaseModel):
 
 
 class ProviderIssueRead(BaseModel):
+    creator_credits: tuple[CreatorEvidence, ...] = Field(default=(), exclude=True, max_length=4096)
     alternate_covers: tuple[CatalogCover, ...] = Field(default=(), exclude=True, max_length=1000)
     universe_choices: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
     indexed_contents: tuple[IndexedContent, ...] | None = Field(

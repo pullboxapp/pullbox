@@ -9,6 +9,7 @@ from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.schemas.metadata_sources import ProviderIssueRead, SourceCapability, SourceStatus
 from pullbox.services.character_registry import index_issue_cast
+from pullbox.services.creator_registry import index_credits
 from pullbox.services.gcd_unnumbered import is_gcd_unnumbered, verify_unnumbered_issue
 from pullbox.services.metadata_cover_listings import save_cover_listings
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -104,6 +105,7 @@ async def catalog_only(
             continue
         if (
             profile.indexed_contents
+            or profile.creator_credits
             or profile.alternate_covers
             or profile.resource_ids.get("characters")
         ) and await matches_issue(registry, before, source, profile):
@@ -119,6 +121,14 @@ async def save_issue_catalog(
     """Save only after the caller rechecks the linked issue inside its write scope."""
     for profile in profiles:
         await index_issue_cast(session, issue_id, profile)
+        await index_credits(
+            session,
+            issue_id,
+            profile.source.value,
+            profile.external_id,
+            profile.series_external_id,
+            profile.creator_credits,
+        )
         if profile.alternate_covers:
             await save_cover_listings(
                 session,

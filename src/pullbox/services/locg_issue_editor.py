@@ -31,6 +31,7 @@ from pullbox.schemas.metadata_sources import (
     SourceStatus,
 )
 from pullbox.services import editor_observations as observations
+from pullbox.services.creator_registry import index_credits
 from pullbox.services.issue_metadata_editor import (
     custom_issue_value,
     display_editor_value,
@@ -339,6 +340,14 @@ class LocgEditor:
             checked,
         )
         if saved:
+            await index_credits(
+                session,
+                self.local_id,
+                "locg",
+                self.external_id,
+                self.parent_id,
+                detail.creator_credits,
+            )
             await save_index(
                 session, self.local_id, "locg", self.external_id, self.parent_id, detail.contents
             )

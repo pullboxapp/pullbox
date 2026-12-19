@@ -87,6 +87,8 @@ async def test_restart_reuses_snapshot_then_revalidates_outside_transactions(ide
 
 @pytest.mark.parametrize("source", [Source.METRON_API, Source.COMICVINE_API])
 async def test_cover_listings_survive_shared_cache_but_stay_private(identity_probe_db, source):
+    from pullbox.schemas.creator import billing
+
     _, factory, _ = identity_probe_db
     cover = (
         CatalogCover(
@@ -109,6 +111,7 @@ async def test_cover_listings_survive_shared_cache_but_stay_private(identity_pro
         series_external_id="1",
         issue_number_text="2",
         alternate_covers=(cover,),
+        creator_credits=billing("317", "A. Artist", "Cover Artist"),
     )
     model = MetadataFetch[ProviderIssueRead]
     calls = []
@@ -135,6 +138,11 @@ async def test_cover_listings_survive_shared_cache_but_stay_private(identity_pro
         )
         assert result.data.alternate_covers == (cover,)
         assert "alternate_covers" not in result.model_dump_json()
+        assert "creator_credits" not in result.model_dump_json()
+        assert result.data.creator_credits == profile.creator_credits
+        assert (await cache.peek_issue(source, 1, "42"))[
+            1
+        ].creator_credits == profile.creator_credits
         assert (await cache.peek_issue(source, 1, "42"))[1].alternate_covers == (cover,)
     assert calls == [None, MODIFIED]
 

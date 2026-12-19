@@ -8,6 +8,7 @@ from pullbox.models import IssueContent
 from pullbox.schemas.metadata_sources import IndexedContent, ProviderIssueRead
 from pullbox.services.character_lifecycle import retire_unused
 from pullbox.services.character_registry import index_stories
+from pullbox.services.creator_registry import index_credits, locg_stories
 from pullbox.services.metadata_content_appearances import save_content_appearances
 from pullbox.services.metadata_content_attribution import save_content_attribution
 from pullbox.services.metadata_content_references import save_content_references
@@ -101,6 +102,15 @@ async def save_index(
         by_id = {saved[e.external_id].id: e for e in entries}
         if not missing_cast_only:
             await save_content_attribution(session, by_id)
+            if source == "locg":
+                await index_credits(
+                    session,
+                    issue_id,
+                    source,
+                    external_id,
+                    series_external_id,
+                    locg_stories(entries),
+                )
         previous = await save_content_appearances(session, by_id)
         if not missing_cast_only:
             await save_content_references(session, by_id)

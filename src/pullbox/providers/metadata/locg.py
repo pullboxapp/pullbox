@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.issue_numbers import parse_issue_number_text
 from pullbox.providers.metadata.locg_contents import restore_story_choices
+from pullbox.schemas.creator import CreatorEvidence
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
@@ -60,6 +61,9 @@ class IssueDetails(BaseModel):
     """Optional publisher information for display, not evidence of a match."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    creator_credits: tuple[CreatorEvidence, ...] = Field(
+        default=(), max_length=4096, exclude_if=lambda v: not v
+    )
     credits: MetadataCredits | None = Field(default=None, exclude_if=lambda v: v is None)
     characters: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
     story_titles: MetronTitleList | None = Field(default=None, exclude_if=lambda v: v is None)

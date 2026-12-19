@@ -48,6 +48,10 @@ def _cache_payload[T](result: MetadataFetch[T]) -> bytes:
     if issue.source in _COVER_SOURCES:
         # Empty distinguishes a complete read from old data.
         payload = result.model_dump(mode="json")
+        if issue.creator_credits:
+            payload["data"]["creator_credits"] = [
+                item.model_dump(mode="json", exclude_none=True) for item in issue.creator_credits
+            ]
         payload["data"]["alternate_covers"] = [
             cover.model_dump(mode="json", exclude_none=True) for cover in issue.alternate_covers
         ]

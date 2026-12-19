@@ -18,6 +18,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.providers.metadata.edition_choices import metron_choices
+from pullbox.schemas.creator import CreatorEvidence, billing
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
 from pullbox.schemas.metadata_issue_universes import universe_choices
 from pullbox.schemas.metadata_sources import (
@@ -204,7 +205,7 @@ def series(value: object, *, detail: bool = False) -> ProviderSeriesRead:
     )
 
 
-def _credits(value: object) -> tuple[MetadataCredit, ...] | None:
+def _credits(value: object, evidence: list[CreatorEvidence]) -> tuple[MetadataCredit, ...] | None:
     if value is None:
         return None
     if not isinstance(value, list) or len(value) > MAX_CREDITS:
@@ -215,6 +216,13 @@ def _credits(value: object) -> tuple[MetadataCredit, ...] | None:
         roles = row.get("role")
         if not isinstance(roles, list) or len(roles) > 32:
             raise ValueError("Expected bounded creator roles")
+        for raw in roles or [{}]:
+            role = object_row(raw)
+            evidence.extend(
+                billing(
+                    row.get("id"), row.get("creator"), role.get("name", ""), role_id=role.get("id")
+                )
+            )
         credits.append(
             {
                 "name": _text(row.get("creator"), required=True, limit=255),
@@ -268,6 +276,7 @@ def issue(value: object) -> ProviderIssueRead:
     variants = row.get("variants")
     cover_date = _date(row.get("cover_date"))
     rating = row.get("rating")
+    evidence: list[CreatorEvidence] = []
     return ProviderIssueRead(
         alternate_covers=_variants(variants),
         content_rating=provider_content_rating(
@@ -279,7 +288,8 @@ def issue(value: object) -> ProviderIssueRead:
             cover_date.year if cover_date else None,
             isbn_fact(row.get("isbn")),
         ),
-        credits=_credits(row.get("credits")),
+        credits=_credits(row.get("credits"), evidence),
+        creator_credits=tuple(evidence),
         source=MetadataSource.METRON_API,
         identity_namespace=IdentityNamespace.METRON,
         external_id=external_id(row.get("id")),

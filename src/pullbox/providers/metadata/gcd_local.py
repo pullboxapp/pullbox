@@ -25,6 +25,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import load_local_cast
+from pullbox.providers.metadata.gcd_creator_registry import read_creator_credits
 from pullbox.providers.metadata.gcd_local_contents import no_character_links, read_contents
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
@@ -577,6 +578,9 @@ class GcdLocalSource:
             local_publication_details(db, profile, row)
             if include_contents:
                 profile.indexed_contents = read_contents(db, identifier)
+                profile.creator_credits = read_creator_credits(
+                    db, identifier, profile.indexed_contents
+                )
             profile.publication_date_choice = gcd_publication_date(
                 row.get("publication_date"), row.get("key_date")
             )

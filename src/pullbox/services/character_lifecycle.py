@@ -12,9 +12,10 @@ import structlog
 from sqlalchemy import Select, delete, event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.models import CharacterOccurrence, Issue, LibraryCharacter
+from pullbox.models import CharacterOccurrence, CreatorCredit, Issue, LibraryCharacter
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.services import character_checks, cover_files, cover_resolver
+from pullbox.services.creator_registry import retire_profiles
 
 logger = structlog.get_logger(__name__)
 _PENDING = "pullbox_retired_portraits"
@@ -105,6 +106,11 @@ def series_links(series_ids: list[int]) -> Select[int]:
 
 @asynccontextmanager
 async def removing_links(db: AsyncSession, links: Select[int]) -> AsyncIterator[None]:
+    creators = set(
+        await db.scalars(
+            select(CreatorCredit.profile_id).where(CreatorCredit.identity_id.in_(links)).distinct()
+        )
+    )
     candidates = set(
         await db.scalars(
             select(CharacterOccurrence.character_id)
@@ -118,3 +124,4 @@ async def removing_links(db: AsyncSession, links: Select[int]) -> AsyncIterator[
     yield
     await db.flush()
     await retire_unused(db, candidates)
+    await retire_profiles(db, creators)

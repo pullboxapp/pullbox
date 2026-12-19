@@ -1,0 +1,196 @@
+"""Index verified provider evidence without modifying descriptive or archive credits."""
+
+from __future__ import annotations
+
+import hashlib
+from itertools import batched
+from typing import TYPE_CHECKING
+
+from sqlalchemy import delete, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from pullbox.core.metadata_identity import MetadataSource
+from pullbox.models import Creator, Issue
+from pullbox.models import CreatorCredit as Credit
+from pullbox.models import CreatorProfile as Person
+from pullbox.models.metadata_identity import IssueExternalIdentity as Link
+from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
+from pullbox.schemas.creator import CreatorEvidence, billing
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.schemas.metadata_sources import IndexedContent
+
+
+def locg_stories(entries: tuple[IndexedContent, ...]) -> tuple[CreatorEvidence, ...]:
+    result: list[CreatorEvidence] = []
+    for entry in entries:
+        for c in entry.credits:
+            if c.credit_scope == "story" and c.linked_person_id:
+                result.extend(
+                    billing(
+                        c.linked_person_id,
+                        c.literal_text,
+                        c.role,
+                        scope=getattr(entry, "content_kind", "supplement"),
+                        content=entry.external_id,
+                    )
+                )
+    return tuple(result)
+
+
+def _key(item: CreatorEvidence) -> str:
+    # Stable across reordering; distinguish multiple jobs by one person on the same page.
+    identity = (
+        item.content_external_id,
+        item.scope,
+        item.person_id,
+        item.credit_id,
+        item.role_id,
+        item.role,
+    )
+    return hashlib.sha256(repr(identity).encode()).hexdigest()
+
+
+async def _profiles(
+    db: AsyncSession, namespace: str, items: dict[str, CreatorEvidence]
+) -> dict[str, int]:
+    profiles = {}
+    for batch in batched(sorted(items), 80):
+        legacy = {}
+        if namespace == "comicvine":
+            ids = [int(key) for key in batch if int(key) <= 2147483647]
+            legacy = {
+                str(key): cid
+                for key, cid in await db.execute(
+                    select(Creator.comicvine_id, Creator.id).where(Creator.comicvine_id.in_(ids))
+                )
+            }
+        values = [
+            dict(
+                namespace=namespace,
+                external_id=key,
+                name=items[key].name,
+                creator_id=legacy.get(key),
+                resource_url=items[key].resource_url,
+            )
+            for key in batch
+        ]
+        statement = (
+            sqlite_insert(Person) if db.get_bind().dialect.name == "sqlite" else pg_insert(Person)
+        )
+        await db.execute(
+            statement.values(values).on_conflict_do_nothing(
+                index_elements=[Person.namespace, Person.external_id]
+            )
+        )
+        for person in await db.scalars(
+            select(Person)
+            .where(Person.namespace == namespace, Person.external_id.in_(batch))
+            .order_by(Person.id)
+            .with_for_update()
+        ):
+            profiles[person.external_id] = person.id
+            if not person.creator_id and person.external_id in legacy:
+                person.creator_id = legacy[person.external_id]
+            if not person.resource_url and items[person.external_id].resource_url:
+                person.resource_url = items[person.external_id].resource_url
+    return profiles
+
+
+async def index_credits(
+    db: AsyncSession,
+    issue_id: int,
+    source: str,
+    external_id: str,
+    series_external_id: str,
+    entries: tuple[CreatorEvidence, ...],
+) -> None:
+    """Caller owns transaction and source revision recheck. Never replace a shortened list."""
+    if not entries:
+        return
+    namespace = "locg" if source == "locg" else MetadataSource(source).identity_namespace.value
+    owner = (
+        await db.execute(
+            select(Link.id, Parent.id)
+            .select_from(Issue)
+            .join(Link, Link.issue_id == Issue.id)
+            .join(Parent, Parent.series_id == Issue.series_id)
+            .where(
+                Issue.id == issue_id,
+                Link.identity_namespace == namespace,
+                Parent.identity_namespace == namespace,
+                Link.external_id == external_id,
+                Parent.external_id == series_external_id,
+                Link.verification_state == "verified",
+                Parent.verification_state == "verified",
+            )
+            .with_for_update()
+        )
+    ).one_or_none()
+    if owner is None:
+        return
+    identity, parent = owner
+    by_key = {_key(c): c for c in entries}
+    # LOCG supplies story and issue billing independently. Never compare one
+    # against the other, or let a truncated scope replace its saved evidence.
+    for content in (True, False):
+        group = {k: c for k, c in by_key.items() if (c.content_external_id is not None) == content}
+        if not group:
+            continue
+        existing = {
+            row.credit_key: row
+            for row in await db.scalars(
+                select(Credit).where(
+                    Credit.identity_id == identity,
+                    Credit.source == source,
+                    Credit.content_external_id.is_not(None)
+                    if content
+                    else Credit.content_external_id.is_(None),
+                )
+            )
+        }
+        if not existing.keys() <= group.keys() or any(
+            row.parent_id != parent for row in existing.values()
+        ):
+            continue
+        people = await _profiles(db, namespace, {c.person_id: c for c in group.values()})
+        added = []
+        for position, (key, c) in enumerate(group.items()):
+            values = c.model_dump(exclude={"name", "person_id", "resource_url"})
+            if key in existing:
+                row = existing[key]
+                row.position = position
+                row.credited_as = c.credited_as
+                row.raw_role = c.raw_role
+                if c.name_id:
+                    row.name_id = c.name_id
+                continue
+            added.append(
+                dict(
+                    identity_id=identity,
+                    parent_id=parent,
+                    source=source,
+                    credit_key=key,
+                    position=position,
+                    profile_id=people[c.person_id],
+                    **values,
+                )
+            )
+        for chunk in batched(added, 50):
+            await db.execute(insert(Credit).execution_options(render_nulls=True), list(chunk))
+
+
+async def retire_profiles(db: AsyncSession, candidates: set[int]) -> None:
+    for batch in batched(sorted(candidates), 400):
+        await db.execute(
+            select(Person.id).where(Person.id.in_(batch)).order_by(Person.id).with_for_update()
+        )
+        await db.execute(
+            delete(Person).where(
+                Person.id.in_(batch),
+                ~select(Credit.id).where(Credit.profile_id == Person.id).exists(),
+            )
+        )

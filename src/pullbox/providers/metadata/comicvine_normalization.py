@@ -1,11 +1,13 @@
 """Normalize legacy ComicVine reads without inventing source identities."""
 
+import re
 from datetime import date
 
 from pullbox.core.featured_names import cast_names
 from pullbox.core.issue_numbers import normalize_issue_number_text
 from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.base import IssueMetadata, SeriesMetadata
+from pullbox.schemas.creator import billing
 from pullbox.schemas.metadata_credits import parse_credits
 from pullbox.schemas.metadata_sources import (
     CatalogCover,
@@ -56,6 +58,17 @@ def series(source: MetadataSource, row: SeriesMetadata, identifier: str) -> Prov
     )
 
 
+def _person_page(credit: dict[str, str]) -> str | None:
+    url = credit.get("comicvine_url")
+    if isinstance(url, str):
+        match = re.fullmatch(
+            r"https://comicvine\.gamespot\.com/[\w-]{1,255}/4040-([1-9][0-9]{0,31})/?", url
+        )
+        if match and match[1] == credit.get("provider_id"):
+            return url
+    return None
+
+
 def issue(source: MetadataSource, row: IssueMetadata) -> ProviderIssueRead:
     from pullbox.providers.metadata.sources import _image_url
 
@@ -69,6 +82,13 @@ def issue(source: MetadataSource, row: IssueMetadata) -> ProviderIssueRead:
     except ValueError:
         key = None
     return ProviderIssueRead(
+        creator_credits=tuple(
+            evidence
+            for c in row.creators or ()
+            for evidence in billing(
+                c.get("provider_id"), c.get("name"), c.get("role"), url=_person_page(c)
+            )
+        ),
         alternate_covers=tuple(
             CatalogCover(category="artwork", name=caption, image_url=url)
             for caption, url in row.associated_images

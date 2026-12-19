@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin
@@ -38,3 +38,60 @@ class IssueCreator(Base):
         ForeignKey("creators.id", ondelete="CASCADE"), primary_key=True
     )
     role: Mapped[str] = mapped_column(String(100))
+
+
+class CreatorProfile(Base, IdentityMixin, TimestampMixin):
+    """Only an explicit external person ID identifies a profile, never the name."""
+
+    __tablename__ = "creator_profiles"
+    __table_args__ = (
+        UniqueConstraint("namespace", "external_id", name="uq_creator_profile_identity"),
+        CheckConstraint(
+            "namespace IN ('comicvine','metron','locg','gcd')", name="ck_creator_profile_namespace"
+        ),
+    )
+    namespace: Mapped[str] = mapped_column(String(24))
+    external_id: Mapped[str] = mapped_column(String(32))
+    creator_id: Mapped[int | None] = mapped_column(
+        ForeignKey("creators.id", ondelete="SET NULL"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(255))
+    aliases: Mapped[list[str] | None] = mapped_column(JSON)
+    biography: Mapped[str | None] = mapped_column(Text)
+    resource_url: Mapped[str | None] = mapped_column(String(2048))
+    image_url: Mapped[str | None] = mapped_column(String(2048))
+
+
+class CreatorCredit(Base, IdentityMixin, TimestampMixin):
+    """A provider observation, not a replacement for the selected IssueCreator."""
+
+    __tablename__ = "creator_credits"
+    __table_args__ = (
+        UniqueConstraint(
+            "identity_id", "source", "credit_key", name="uq_creator_credit_observation"
+        ),
+        CheckConstraint(
+            "scope IN ('issue','story','cover','preview','supplement','production')",
+            name="ck_creator_credit_scope",
+        ),
+    )
+    identity_id: Mapped[int] = mapped_column(
+        ForeignKey("issue_external_identities.id", ondelete="CASCADE")
+    )
+    parent_id: Mapped[int] = mapped_column(
+        ForeignKey("series_external_identities.id", ondelete="CASCADE"), index=True
+    )
+    profile_id: Mapped[int] = mapped_column(
+        ForeignKey("creator_profiles.id", ondelete="CASCADE"), index=True
+    )
+    source: Mapped[str] = mapped_column(String(32))
+    credit_key: Mapped[str] = mapped_column(String(64))
+    position: Mapped[int]
+    scope: Mapped[str] = mapped_column(String(16))
+    content_external_id: Mapped[str | None] = mapped_column(String(255))
+    credit_id: Mapped[str | None] = mapped_column(String(32))
+    name_id: Mapped[str | None] = mapped_column(String(32))
+    role_id: Mapped[str | None] = mapped_column(String(32))
+    role: Mapped[str] = mapped_column(String(100))
+    raw_role: Mapped[str] = mapped_column(String(100))
+    credited_as: Mapped[str] = mapped_column(String(255))
