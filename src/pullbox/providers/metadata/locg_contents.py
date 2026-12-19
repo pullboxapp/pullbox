@@ -166,15 +166,25 @@ def _credits(
         "cover": "#cover-artists",
         "production": "#credits-production",
     }[scope]
+    # Portraits can be siblings of the billing cards. Never pair them by position.
+    portraits = {
+        value.partition("?")[0]
+        for img in panel.css(f"{selector} .avatar img")
+        for attr in ("src", "data-src")
+        if (value := img.attributes.get(attr))
+    }
     entries = []
     for card in panel.css(f"{selector} .col-auto:not(.avatar)"):
         names, roles = card.css(".name a"), card.css(".role")
         if len(names) != 1 or len(roles) != 1 or not (person := _link(names[0], "people")):
             raise ValueError("Ambiguous billing")
+        image = f"{_MEDIA}people/avatars/medium-{person[0]}.jpg"
         entries.append(
             ContentAttribution(
                 role=_text(roles[0]),
                 linked_person_id=person[0],
+                person_url=person[1],
+                portrait_url=image if image in portraits else None,
                 literal_text=_text(names[0]),
                 credit_scope=scope,
             )
@@ -374,7 +384,12 @@ def issue_credits(
         credit
         for c in other
         for credit in billing(
-            c.linked_person_id, c.literal_text, c.role, scope=c.credit_scope or "issue"
+            c.linked_person_id,
+            c.literal_text,
+            c.role,
+            scope=c.credit_scope or "issue",
+            url=c.person_url,
+            image=c.portrait_url,
         )
     )
     return _display_credits(entries, other), evidence if len(evidence) <= 4096 else ()

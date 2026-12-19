@@ -1,0 +1,194 @@
+"""Creator details and unambiguous external identities, independent of selected credits."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+from weakref import WeakValueDictionary
+
+from sqlalchemy import select
+
+from pullbox.core.featured_names import resource_id
+from pullbox.core.metadata_identity import MetadataSource
+from pullbox.models import CreatorCredit, CreatorProfile, Issue
+from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
+from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.providers.metadata.metron import MetronSource
+from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability
+from pullbox.services.metadata_discovery import MetadataSourceRegistry
+from pullbox.services.metadata_source_reads import _read
+from pullbox.services.metadata_sources import load_source_runtime
+
+if TYPE_CHECKING:
+    from sqlalchemy import Select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from pullbox.schemas.creator import CreatorDetails
+    from pullbox.schemas.metadata_sources import MetadataFetch, SourcePolicyRead
+    from pullbox.services.metadata_discovery import MetadataSourceAdapter
+
+_READERS = {"metron": MetadataSource.METRON_API, "gcd": MetadataSource.GCD_LOCAL}
+_CLAIMS = {"comicvine": CreatorProfile.metron_cv_id, "gcd": CreatorProfile.metron_gcd_id}
+_locks: WeakValueDictionary[tuple[object, int], asyncio.Lock] = WeakValueDictionary()
+
+
+def verified() -> Select[CreatorProfile]:
+    credit = (
+        select(CreatorCredit.id)
+        .join(IssueExternalIdentity, IssueExternalIdentity.id == CreatorCredit.identity_id)
+        .join(Issue, Issue.id == IssueExternalIdentity.issue_id)
+        .join(SeriesExternalIdentity, SeriesExternalIdentity.id == CreatorCredit.parent_id)
+        .where(
+            CreatorCredit.profile_id == CreatorProfile.id,
+            IssueExternalIdentity.identity_namespace == CreatorProfile.namespace,
+            IssueExternalIdentity.verification_state == "verified",
+            SeriesExternalIdentity.series_id == Issue.series_id,
+            SeriesExternalIdentity.identity_namespace == CreatorProfile.namespace,
+            SeriesExternalIdentity.verification_state == "verified",
+        )
+    )
+    return select(CreatorProfile).where(credit.exists()).execution_options(populate_existing=True)
+
+
+async def _owner(db: AsyncSession, namespace: str, key: str) -> CreatorProfile | None:
+    # Check for competing claims across the library, not just within this issue.
+    matches = await db.scalars(
+        verified()
+        .where(
+            CreatorProfile.namespace == "metron",
+            CreatorProfile.checked_at.is_not(None),
+            _CLAIMS[namespace] == key,
+        )
+        .limit(2)
+    )
+    people = matches.all()
+    return people[0] if len(people) == 1 else None
+
+
+async def group(db: AsyncSession, profile_id: int) -> tuple[CreatorProfile, ...]:
+    """Resolve live claims in either direction. An absent or disputed ID is not a link."""
+    person = await db.scalar(verified().where(CreatorProfile.id == profile_id))
+    if person is None:
+        return ()
+    if person.namespace in _CLAIMS:
+        anchor = await _owner(db, person.namespace, person.external_id)
+        if anchor is None:
+            return (person,)
+    elif person.namespace == "metron" and person.checked_at:
+        anchor = person
+    else:
+        return (person,)
+    people = [anchor]
+    for namespace, column in _CLAIMS.items():
+        key = resource_id(getattr(anchor, column.key))
+        if not key or await _owner(db, namespace, key) is not anchor:
+            continue
+        target = await db.scalar(
+            verified().where(
+                CreatorProfile.namespace == namespace,
+                CreatorProfile.external_id == key,
+            )
+        )
+        if target:
+            people.append(target)
+    return tuple(people) if person in people else (person,)
+
+
+async def _registry(db: AsyncSession, source: MetadataSource) -> MetadataSourceRegistry:
+    return MetadataSourceRegistry(
+        await load_source_runtime(db, gcd_api_enabled=False, sources=frozenset({source}))
+    )
+
+
+async def _fetch(db: AsyncSession, namespace: str, key: str) -> CreatorDetails | None:
+    source = _READERS[namespace]
+    cap = SourceCapability.ISSUE_DETAILS
+    reader = await _registry(db, source)
+    if reader.source_availability(source, cap) is not None:
+        return None
+    runtime = reader.runtime[source]
+    await db.rollback()
+
+    async def read(
+        adapter: MetadataSourceAdapter, _validator: str | None
+    ) -> MetadataFetch[CreatorDetails]:
+        if not isinstance(adapter, (MetronSource, GcdLocalSource)):
+            raise ValueError("Unsupported creator source")
+        return await adapter.creator(key)
+
+    def validate(data: CreatorDetails) -> None:
+        if data.external_id != key:
+            raise ValueError("Different creator identity")
+
+    result = await _read(reader, source, cap, read, validate, None)
+    current = await _registry(db, source)
+    if (
+        current.source_availability(source, cap) is not None
+        or current.runtime[source].policy.revision != runtime.policy.revision
+        or current.runtime[source].gcd_snapshot != runtime.gcd_snapshot
+    ):
+        return None
+    return result.data
+
+
+async def details(db: AsyncSession, profile_id: int) -> CreatorProfile | None:
+    """Read at most one profile on a cache miss; do no provider I/O in a transaction."""
+    async with _locks.setdefault((db.bind, profile_id), asyncio.Lock()):
+        query = verified().where(CreatorProfile.id == profile_id)
+        person = await db.scalar(query)
+        if not person or person.checked_at or person.namespace not in _READERS:
+            return person
+        namespace, key = person.namespace, person.external_id
+        if not resource_id(key):
+            return None
+        data = await _fetch(db, namespace, key)
+        person = await db.scalar(query.with_for_update())
+        if not person or (person.namespace, person.external_id) != (namespace, key):
+            return None
+        if not data or data.external_id != key or person.checked_at:
+            return person
+        person.name = data.name
+        person.aliases = data.aliases
+        person.biography = data.biography
+        person.resource_url = data.resource_url or person.resource_url
+        person.image_url = data.image_url or person.image_url
+        if namespace == "metron":
+            person.metron_cv_id = data.cv_id
+            person.metron_gcd_id = data.gcd_id
+        person.checked_at = datetime.now(UTC)
+        await db.flush()
+        db.expunge(person)
+        await db.commit()
+        return person
+
+
+def presentation(
+    people: tuple[CreatorProfile, ...], policies: list[SourcePolicyRead]
+) -> dict[str, object]:
+    """Apply configured priority to each field, without mutating the source profiles."""
+    ranks: dict[str, int] = {}
+    for policy in policies:
+        if policy.enabled:
+            namespace = policy.source.identity_namespace.value
+            rank = policy.domain_priorities.get(MetadataDomain.CORE, policy.priority)
+            ranks[namespace] = min(rank, ranks.get(namespace, 1002))
+        if policy.locg_priority:
+            ranks["locg"] = policy.locg_priority.rank(MetadataDomain.CORE)
+    ordered = sorted(people, key=lambda p: (ranks.get(p.namespace, 1002), p.namespace))
+    primary = ordered[0]
+    bio = next((p for p in ordered if p.biography), None)
+    aliases = []
+    seen = {primary.name.casefold()}
+    for person in ordered:
+        for alias in person.aliases or ():
+            if alias.strip() and alias.strip().casefold() not in seen:
+                aliases.append(alias.strip())
+                seen.add(alias.strip().casefold())
+    return dict(
+        name=primary.name,
+        name_source=primary.namespace,
+        aliases=aliases,
+        biography=bio.biography if bio else None,
+        biography_source=bio.namespace if bio else None,
+    )

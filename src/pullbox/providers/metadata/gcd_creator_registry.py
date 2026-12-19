@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING
 from sqlalchemy import column, func, select, table
 
 from pullbox.core.featured_names import resource_id
+from pullbox.core.html_sanitizer import sanitize_rich_html
 from pullbox.providers.metadata.gcd_local_credits import CREDIT_COLUMNS, ROLE, ROLE_WORDS
 from pullbox.providers.metadata.gcd_local_database import GcdDatabaseError, optional_profile, rows
-from pullbox.schemas.creator import CreatorEvidence, Scope, billing
+from pullbox.schemas.creator import CreatorDetails, CreatorEvidence, Scope, billing
 
 if TYPE_CHECKING:
     import sqlite3
@@ -20,6 +21,51 @@ if TYPE_CHECKING:
 _ISSUE = table("gcd_issue_credit", *map(column, (*CREDIT_COLUMNS, "issue_id", "credited_as")))
 _NAMES = table("gcd_creator_name_detail", *map(column, ("id", "name", "deleted", "creator_id")))
 _PEOPLE = table("gcd_creator", *map(column, ("id", "gcd_official_name", "deleted")))
+_DETAILS = table("gcd_creator", *map(column, ("id", "gcd_official_name", "deleted", "bio")))
+
+
+def read_creator_profile(db: sqlite3.Connection, key: int) -> CreatorDetails | None:
+    if not 0 < key <= 2**63 - 1 or not optional_profile(db, (_DETAILS, _NAMES)):
+        return None
+    p, n = _DETAILS.c, _NAMES.c
+    found = rows(
+        db,
+        select(p.id, func.substr(p.gcd_official_name, 1, 256), func.substr(p.bio, 1, 20001))
+        .where(p.id == key, p.deleted == 0)
+        .limit(2),
+    )
+    if len(found) != 1:
+        return None
+    identifier, name, bio = found[0]
+    if not isinstance(name, str) or not name.strip() or not name.isprintable():
+        return None
+    alternatives = rows(
+        db,
+        select(func.substr(n.name, 1, 256))
+        .where(n.creator_id == key, n.deleted == 0)
+        .order_by(n.id)
+        .limit(130),
+    )
+    aliases = []
+    seen = {name.strip().casefold()}
+    for (value,) in alternatives:
+        if (
+            not isinstance(value, str)
+            or not value.isprintable()
+            or not 0 < len(value.strip()) <= 255
+        ):
+            continue
+        alias = value.strip()
+        if alias.casefold() not in seen:
+            aliases.append(alias)
+            seen.add(alias.casefold())
+    return CreatorDetails(
+        external_id=str(identifier),
+        name=name.strip(),
+        aliases=aliases,
+        biography=sanitize_rich_html(bio) if isinstance(bio, str) and bio.strip() else None,
+        resource_url=f"https://www.comics.org/creator/{identifier}/",
+    )
 
 
 def _scope(label: str) -> Scope:

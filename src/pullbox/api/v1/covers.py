@@ -33,6 +33,7 @@ from pullbox.services import (
     character_presentation,
     character_profiles,
     character_registry,
+    creator_profiles,
     variant_artwork,
 )
 from pullbox.services.cover_cache_service import (
@@ -247,6 +248,40 @@ async def get_character_issues(
     if result is None:
         raise HTTPException(404, "Character details unavailable.")
     return result
+
+
+@router.get("/creators/{profile_id}")
+async def get_creator(
+    profile_id: int, _user: AuthenticatedUser, session: DbSession
+) -> dict[str, object]:
+    if not 0 < profile_id <= 2**63 - 1 or not await creator_profiles.details(session, profile_id):
+        raise HTTPException(404, "Creator details unavailable.")
+    people = await creator_profiles.group(session, profile_id)
+    person = next((p for p in people if p.id == profile_id), None)
+    if not person:
+        raise HTTPException(404, "Creator details unavailable.")
+    return dict(
+        id=person.id,
+        name=person.name,
+        namespace=person.namespace,
+        external_id=person.external_id,
+        aliases=person.aliases or [],
+        biography=person.biography,
+        resource_url=person.resource_url,
+        has_portrait=bool(person.image_url),
+        checked_at=person.checked_at,
+        identity_links=[
+            dict(
+                field="cv_id" if target.namespace == "comicvine" else "gcd_id",
+                metron_id=people[0].id,
+                target_id=target.id,
+                namespace=target.namespace,
+                external_id=target.external_id,
+            )
+            for target in people[1:]
+        ],
+        presentation=creator_profiles.presentation(people, await read_source_policies(session)),
+    )
 
 
 @router.get("/characters/{character_id}")

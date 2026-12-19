@@ -36,6 +36,8 @@ def locg_stories(entries: tuple[IndexedContent, ...]) -> tuple[CreatorEvidence, 
                         c.role,
                         scope=getattr(entry, "content_kind", "supplement"),
                         content=entry.external_id,
+                        url=c.person_url,
+                        image=c.portrait_url,
                     )
                 )
     return tuple(result)
@@ -75,6 +77,7 @@ async def _profiles(
                 name=items[key].name,
                 creator_id=legacy.get(key),
                 resource_url=items[key].resource_url,
+                image_url=items[key].image_url,
             )
             for key in batch
         ]
@@ -97,6 +100,8 @@ async def _profiles(
                 person.creator_id = legacy[person.external_id]
             if not person.resource_url and items[person.external_id].resource_url:
                 person.resource_url = items[person.external_id].resource_url
+            if not person.image_url and items[person.external_id].image_url:
+                person.image_url = items[person.external_id].image_url
     return profiles
 
 
@@ -159,7 +164,7 @@ async def index_credits(
         people = await _profiles(db, namespace, {c.person_id: c for c in group.values()})
         added = []
         for position, (key, c) in enumerate(group.items()):
-            values = c.model_dump(exclude={"name", "person_id", "resource_url"})
+            values = c.model_dump(exclude={"name", "person_id", "resource_url", "image_url"})
             if key in existing:
                 row = existing[key]
                 row.position = position

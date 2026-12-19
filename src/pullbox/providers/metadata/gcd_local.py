@@ -25,7 +25,10 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.providers.metadata import gcd_local_arcs
 from pullbox.providers.metadata.edition_choices import gcd_choices
 from pullbox.providers.metadata.gcd_cast import load_local_cast
-from pullbox.providers.metadata.gcd_creator_registry import read_creator_credits
+from pullbox.providers.metadata.gcd_creator_registry import (
+    read_creator_credits,
+    read_creator_profile,
+)
 from pullbox.providers.metadata.gcd_local_contents import no_character_links, read_contents
 from pullbox.providers.metadata.gcd_local_credits import read_credits
 from pullbox.providers.metadata.gcd_local_database import (
@@ -47,6 +50,7 @@ from pullbox.providers.metadata.gcd_publication_details import (
     local_publication_details,
     local_series_choices,
 )
+from pullbox.schemas.creator import CreatorDetails
 from pullbox.schemas.metadata_sources import (
     CatalogCover,
     MetadataFetch,
@@ -235,6 +239,12 @@ class GcdLocalSource:
 
     async def check(self) -> None:
         await self._read(lambda db: rows(db, series_query().limit(1)))
+
+    async def creator(self, identifier: str) -> MetadataFetch[CreatorDetails]:
+        profile = await self._read(lambda db: read_creator_profile(db, int(identifier)))
+        return MetadataFetch[CreatorDetails](
+            status=SourceStatus.OK if profile else SourceStatus.NOT_FOUND, data=profile
+        )
 
     async def confirm_missing_cast(self, external_id: str, *, absent: bool) -> bool:
         """Don't cache filtered editions, malformed rosters or unreadable dumps as empty."""

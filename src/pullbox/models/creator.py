@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime  # noqa: TC003 - SQLAlchemy resolves mapped types at runtime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from pullbox.models.base import Base, IdentityMixin, TimestampMixin
+from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
 
 if TYPE_CHECKING:
     from pullbox.models.issue import Issue
@@ -60,6 +61,10 @@ class CreatorProfile(Base, IdentityMixin, TimestampMixin):
     biography: Mapped[str | None] = mapped_column(Text)
     resource_url: Mapped[str | None] = mapped_column(String(2048))
     image_url: Mapped[str | None] = mapped_column(String(2048))
+    checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # External person IDs asserted by Metron, not links to a selected library credit.
+    metron_cv_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    metron_gcd_id: Mapped[str | None] = mapped_column(String(32), index=True)
 
 
 class CreatorCredit(Base, IdentityMixin, TimestampMixin):

@@ -12,6 +12,19 @@ type Scope = Literal["issue", "story", "cover", "production", "preview", "supple
 type Name = Annotated[str, Field(min_length=1, max_length=255)]
 
 
+class CreatorDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    external_id: PersonId
+    name: Name
+    aliases: list[Name] = Field(default_factory=list, max_length=128)
+    biography: str | None = Field(default=None, max_length=20000)
+    resource_url: str | None = Field(default=None, max_length=2048)
+    image_url: str | None = Field(default=None, max_length=2048)
+    cv_id: PersonId | None = None
+    gcd_id: PersonId | None = None
+
+
 class CreatorEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -26,6 +39,7 @@ class CreatorEvidence(BaseModel):
     name_id: PersonId | None = None
     role_id: PersonId | None = None
     resource_url: str | None = Field(default=None, max_length=2048)
+    image_url: str | None = Field(default=None, max_length=2048, exclude_if=lambda v: v is None)
 
 
 def billing(
@@ -37,6 +51,7 @@ def billing(
     role_id: object = None,
     content: str | None = None,
     url: str | None = None,
+    image: str | None = None,
 ) -> tuple[CreatorEvidence, ...]:
     key = resource_id(person)
     if not key or not isinstance(name, str) or not isinstance(raw, str) or len(raw) > 100:
@@ -62,6 +77,7 @@ def billing(
                     scope=kind,
                     content_external_id=content,
                     resource_url=url,
+                    image_url=image,
                 )
             )
         return tuple(result)

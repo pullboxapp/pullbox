@@ -221,6 +221,23 @@ async def test_character_profile_retains_aliases_enforces_id_and_constrains_imag
         await client.close()
 
 
+async def test_creator_detail_validates_person_id_and_external_claims():
+    def handle(request):
+        assert request.url.path in ("/api/creator/45/", "/api/creator/46/")
+        return httpx.Response(
+            200, json={"id": 45, "name": "Writer", "alias": ["Alias"], "cv_id": 12, "gcd_id": 13}
+        )
+
+    client = source(handle)
+    try:
+        detail = (await client.creator("45")).data
+        assert (detail.cv_id, detail.gcd_id, detail.aliases) == ("12", "13", ["Alias"])
+        with pytest.raises(MetadataSourceError):
+            await client.creator("46")
+    finally:
+        await client.close()
+
+
 async def test_detail_normalization_and_conditional_status():
     seen = []
 

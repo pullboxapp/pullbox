@@ -367,6 +367,8 @@ class ContentAttribution(BaseModel):
     literal_text: str | None = Field(default=None, min_length=1, max_length=4096)
     # Some indexes link a person but supply no credit, name or role authority IDs.
     linked_person_id: ContentId | None = None
+    person_url: str | None = Field(default=None, max_length=2048, exclude_if=lambda v: v is None)
+    portrait_url: str | None = Field(default=None, max_length=2048, exclude_if=lambda v: v is None)
     credit_scope: Literal["story", "cover", "production"] | None = None
     credited_as: ContentName | None = None
     signed_as: ContentName | None = None
@@ -382,7 +384,7 @@ class ContentAttribution(BaseModel):
         if self.literal_text is not None:
             allowed = {"literal_text", "role"}
             if self.linked_person_id and self.credit_scope:
-                allowed.update(("linked_person_id", "credit_scope"))
+                allowed.update(("linked_person_id", "credit_scope", "person_url", "portrait_url"))
             if any(getattr(self, key) is not None for key in self.model_fields_set - allowed):
                 raise ValueError("A literal credit is not a verified creator.")
         elif not all(

@@ -18,7 +18,7 @@ from pullbox.core.metadata_identity import (
     MetadataSource,
 )
 from pullbox.providers.metadata.edition_choices import metron_choices
-from pullbox.schemas.creator import CreatorEvidence, billing
+from pullbox.schemas.creator import CreatorDetails, CreatorEvidence, billing
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
 from pullbox.schemas.metadata_issue_universes import universe_choices
 from pullbox.schemas.metadata_sources import (
@@ -328,6 +328,23 @@ def issue_detail(value: object) -> ProviderIssueRead:
         result.alternative_number_choice = alternative
     result.imprint = _imprint(row)
     return result
+
+
+def creator(value: object) -> CreatorDetails:
+    row = object_row(value)
+    # Assertions belong to the creator, never to a credit, role or attribution.
+    return CreatorDetails.model_validate(
+        dict(
+            external_id=external_id(row.get("id")),
+            name=_text(row.get("name"), required=True, limit=255),
+            aliases=row.get("alias") or [],
+            biography=_description(row),
+            image_url=_url(row.get("image"), "/media/creator/", image=True),
+            resource_url=_url(row.get("resource_url"), "/creator/"),
+            cv_id=external_id(row["cv_id"]) if row.get("cv_id") is not None else None,
+            gcd_id=external_id(row["gcd_id"]) if row.get("gcd_id") is not None else None,
+        )
+    )
 
 
 def character(value: object) -> CharacterProfile:

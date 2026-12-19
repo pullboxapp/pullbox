@@ -22,6 +22,7 @@ from pullbox.core.metadata_identity import MetadataEntityKind, MetadataSource
 from pullbox.core.metadata_proxy import MetadataTransport
 from pullbox.core.provider_cooldown import ProviderCooldown, provider_cooldown, retry_after_seconds
 from pullbox.providers.metadata import metron_normalization as normalize
+from pullbox.schemas.creator import CreatorDetails
 from pullbox.schemas.metadata_sources import (
     CharacterProfile,
     MetadataFetch,
@@ -432,7 +433,13 @@ class MetronSource:
         await self.client.aclose()
 
     async def _detail[
-        T: (ProviderSeriesRead, ProviderIssueRead, ProviderStoryArcRead, CharacterProfile)
+        T: (
+            ProviderSeriesRead,
+            ProviderIssueRead,
+            ProviderStoryArcRead,
+            CharacterProfile,
+            CreatorDetails,
+        )
     ](
         self,
         path: str,
@@ -489,6 +496,9 @@ class MetronSource:
 
     async def character(self, identifier: str) -> MetadataFetch[CharacterProfile]:
         return await self._detail("character", identifier, normalize.character, None)
+
+    async def creator(self, identifier: str) -> MetadataFetch[CreatorDetails]:
+        return await self._detail("creator", identifier, normalize.creator, None)
 
     async def story_arc(
         self, external_id: str, *, validator: str | None = None

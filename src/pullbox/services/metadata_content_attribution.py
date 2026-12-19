@@ -61,7 +61,8 @@ async def _save_credits(session: AsyncSession, entries: dict[int, IndexedContent
         prior = existing[key]
         if not _complete_credits(prior, credits):
             continue
-        values = [item.model_dump() for item in credits]
+        # Profile URLs travel in the cached billing, not on individual story credit rows.
+        values = [item.model_dump(exclude={"person_url", "portrait_url"}) for item in credits]
         if len(values) == len(prior) and all(
             all(getattr(record, name) == value for name, value in data.items())
             for data, record in zip(values, prior, strict=True)
