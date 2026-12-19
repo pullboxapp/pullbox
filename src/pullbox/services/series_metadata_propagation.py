@@ -17,6 +17,7 @@ from pullbox.schemas.series_metadata_propagation import (
     PropagationReceipt,
     PropagationReview,
     PropagationTarget,
+    SyncSibling,
 )
 from pullbox.services.metadata_series_refresh_state import (
     read_series_refresh_state,
@@ -36,10 +37,13 @@ def read_plan(config: dict[str, Any]) -> PropagationPlan:
         raise ValueError("Invalid propagation job")
     plan = PropagationPlan.model_validate(config[KEY])
     ids = [t.issue_id for t in plan.targets] + [r.issue_id for r in plan.previous_results]
+    ids.extend(row.issue_id for row in plan.sync_siblings)
     if (
         len(ids) > 10000
         or len(set(ids)) != len(ids)
         or (plan.previous_results and plan.mode != "write")
+        or (plan.size_approval is not None and (plan.mode != "sync" or len(plan.targets) != 1))
+        or (plan.sync_siblings and plan.size_approval is None)
         or (plan.refresh_paths is not None and plan.mode != "sync")
         or ((plan.previous_xml is not None) != (plan.mode == "sync"))
         or any((t.file_id is not None) != (plan.mode == "sync") for t in plan.targets)
@@ -260,7 +264,7 @@ async def _resolved_sync_files(
     session: AsyncSession,
     plan: PropagationPlan,
     completed_at: str | None,
-    failed: list[PropagationTarget],
+    failed: list[PropagationTarget | SyncSibling],
 ) -> set[int]:
     """Keep the job history intact. A later publication warrants a fresh check, not dismissal."""
     if not failed or not completed_at or plan.mode != "sync":
@@ -322,10 +326,23 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
     after = type_coerce(cast(UtilityJobItem.after_state, document), JSON)
     start = (page - 1) * 20
     stop = start + 20
+    # A one-file approval queues only that file. Keep the other rows visible from
+    # their original attempts without copying their XML diffs into the new plan.
+    siblings = {row.item_id: row for row in plan.sync_siblings}
+    positions = {item_id: index for index, item_id in enumerate(siblings, 1)}
+    current = UtilityJobItem.job_id == job.id
+    include = current
+    visible = current & UtilityJobItem.item_index.between(start, stop - 1)
+    if siblings:
+        include = current | UtilityJobItem.id.in_(siblings.keys())
+        visible = visible | UtilityJobItem.id.in_(
+            [key for key, pos in positions.items() if start <= pos < stop]
+        )
     # One snapshot for totals and the visible page; do not load every XML diff on each poll.
     items = (
         await session.execute(
             select(
+                UtilityJobItem.id,
                 UtilityJobItem.item_index,
                 UtilityJobItem.state,
                 UtilityJobItem.error_message,
@@ -333,27 +350,32 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
                 after["outcome"].as_string().label("outcome"),
                 case(
                     (
-                        UtilityJobItem.item_index.between(start, stop - 1),
+                        visible,
                         UtilityJobItem.after_state,
                     ),
                     else_=None,
                 ).label("details"),
             )
-            .where(UtilityJobItem.job_id == job.id)
+            .where(include)
             .order_by(UtilityJobItem.item_index)
         )
     ).all()
+    if siblings:
+        items = sorted(items, key=lambda row: positions.get(row.id, 0))
+    results = [
+        (item, siblings[item.id] if item.id in siblings else plan.targets[item.target_index])
+        for item in items
+    ]
     resolved = await _resolved_sync_files(
         session,
         plan,
         job.completed_at if job.is_terminal else None,
-        [plan.targets[i.target_index] for i in items if i.error_message and not i.outcome],
+        [target for i, target in results if i.error_message and not i.outcome],
     )
     counts: Counter[str] = Counter()
     targets = []
     ready_ids = []
-    for item in items:
-        target = plan.targets[item.target_index]
+    for item, target in results:
         outcome = item.outcome or ("attention" if item.error_message else item.state.lower())
         if item.outcome == PUBLICATION_REVIEW:
             outcome = "attention"
@@ -376,7 +398,7 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
         counts[outcome] += 1
         if outcome == "ready":
             ready_ids.append(target.issue_id)
-        if not start <= item.item_index < stop:
+        if not start <= positions.get(item.id, item.item_index) < stop:
             continue
         if target.issue_id in resolved:
             targets.append(_summary_row(target, "current"))
@@ -391,6 +413,19 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
                 "changes": details.get("changes", []),
                 "reason": item.error_message or details.get("reason", ""),
                 **(
+                    {
+                        "size_review": {
+                            key: details["size_review"][key]
+                            for key in ("limit_bytes", "expanded_bytes")
+                        }
+                    }
+                    if plan.mode == "sync"
+                    and job.is_terminal
+                    and outcome == "attention"
+                    and details.get("size_review")
+                    else {}
+                ),
+                **(
                     {"protected_titles": details["protected_titles"]}
                     if plan.mode == "preview"
                     and outcome == "attention"
@@ -400,9 +435,9 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
             }
         )
     offset = len(items)
-    unstarted = _cancelled_before_dispatch(job, offset)
+    unstarted = _cancelled_before_dispatch(job, sum(i.id not in siblings for i in items))
     if unstarted:
-        offset = len(plan.targets)
+        offset = len(plan.targets) + len(siblings)
         counts["cancelled"] = offset
         for target in plan.targets[start:stop]:
             targets.append(_summary_row(target, "cancelled"))
@@ -415,7 +450,8 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
         "fields": sorted(plan.fields),
         "counts": dict(counts),
         "sync_resolved": bool(resolved)
-        and counts["current"] + counts["written"] + counts["recovered"] == len(plan.targets),
+        and counts["current"] + counts["written"] + counts["recovered"]
+        == len(plan.targets) + len(siblings),
         "targets": targets,
         "page": page,
         "pages": max(1, (offset + len(plan.previous_results) + 19) // 20),
@@ -427,7 +463,9 @@ async def job_details(session: AsyncSession, job: UtilityJob, page: int) -> dict
     }
 
 
-def _summary_row(target: PropagationTarget | PropagationReceipt, outcome: str) -> dict[str, Any]:
+def _summary_row(
+    target: PropagationTarget | PropagationReceipt | SyncSibling, outcome: str
+) -> dict[str, Any]:
     return {
         "issue_id": target.issue_id,
         "label": target.label,

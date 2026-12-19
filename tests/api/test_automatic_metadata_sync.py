@@ -163,6 +163,117 @@ async def test_file_sync_logs_size_limit_separately_from_identity_conflicts(
             assert "size limit" in json.dumps(report["targets"])
 
 
+@pytest.mark.parametrize("case", ["approve", "file", "limit", "queued", "unsafe"])
+async def test_allow_size_once_only_for_the_reviewed_sync_target(
+    authenticated_client, sec_db, tmp_path, refresh, queue, case
+):
+    client = authenticated_client
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        iid = plan.target.binding.metadata.issues[0].local_id
+        endpoint = f"/api/v1/series/{sid}/metadata-propagation"
+        with ZipFile(path, "a") as archive:
+            archive.writestr("extra.jpg", b"x" * 1_048_576)
+            if case == "unsafe":
+                archive.writestr("../outside.jpg", b"unsafe")
+            size = sum(i.file_size for i in archive.infolist())
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            session.add(SystemConfig(key="archive_size_limit_mb", value="1", value_type="int"))
+            file = await session.get(LibraryFile, plan.target.binding.library_file_id)
+            file.file_size = path.stat().st_size
+            file.file_modified_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            if case == "approve":
+                sibling = path.with_name("sibling.cbz")
+                with ZipFile(sibling, "w") as archive:
+                    archive.writestr("page.jpg", b"y" * 1_048_577)
+                    archive.writestr("ComicInfo.xml", "<ComicInfo><Number>51</Number></ComicInfo>")
+                other = Issue(series_id=sid, issue_number=51, issue_number_text="51")
+                session.add(other)
+                await session.flush()
+                session.add(
+                    IssueExternalIdentity(
+                        issue_id=other.id,
+                        identity_namespace="metron",
+                        external_id="43",
+                        verification_state="verified",
+                        evidence_kind="provider_result",
+                    )
+                )
+                session.add(
+                    LibraryFile(
+                        file_path=str(sibling),
+                        file_name=sibling.name,
+                        file_size=sibling.stat().st_size,
+                        file_format=file.file_format,
+                        file_modified_at=datetime.fromtimestamp(sibling.stat().st_mtime, UTC),
+                        library_root_id=file.library_root_id,
+                        issue_id=other.id,
+                    )
+                )
+                untouched = sibling.read_bytes()
+        before = path.read_bytes()
+        report = await refresh(sid)
+        row = next(row for row in report["targets"] if row["issue_id"] == iid)
+        assert path.read_bytes() == before
+        body = {"job_id": report["job"]["id"], "issue_id": iid}
+
+        async def allow(**overrides):
+            return await client.post(
+                endpoint + "/allow-size-once", headers=csrf(client), json=body | overrides
+            )
+
+        if case == "unsafe":
+            assert not row.get("size_review")
+            assert (await allow()).status_code == 409
+            return
+        assert row.get("size_review") == {"expanded_bytes": size, "limit_bytes": 1_048_576}, row
+        assert (await allow(limit_bytes=2**40)).status_code == 422
+        assert (await allow(issue_id=iid + 999)).status_code == 409
+        if case == "limit":
+            async with sec_db.begin() as session:
+                (await session.get(SystemConfig, "archive_size_limit_mb")).value = "2"
+        if case == "file":
+            path.write_bytes(before)
+        response = await allow()
+        if case in {"limit", "file"}:
+            assert response.status_code == 409
+            assert path.read_bytes() == before
+            return
+        assert response.status_code == 202, response.text
+        assert (await allow()).status_code == 409
+        if case == "queued":
+            path.write_bytes(before)
+        await queue.dispatch_next()
+        final = (await client.get(endpoint + "/job")).json()
+        if case == "queued":
+            assert final["counts"] == {"attention": 1}
+            assert path.read_bytes() == before
+            return
+        assert final["counts"] == {"written": 1, "attention": 1}, final
+        assert sibling.read_bytes() == untouched
+        assert (await allow()).status_code == 409
+        with ZipFile(path) as archive:
+            assert archive.read("page.jpg") == b"page bytes"
+            assert archive.read("extra.jpg") == b"x" * 1_048_576
+            assert {"ComicInfo.xml", "MetronInfo.xml"} <= set(archive.namelist())
+        async with sec_db() as session:
+            assert (await session.get(SystemConfig, "archive_size_limit_mb")).value == "1"
+            child = await session.get(UtilityJob, final["job"]["id"])
+            copied_config = json.loads(child.config)
+        replay = await client.post(
+            "/api/v1/utilities/jobs",
+            headers=csrf(client),
+            json={"job_type": "file_metadata", "display_name": "Replay", "config": copied_config},
+        )
+        assert replay.status_code in {400, 422}, replay.status_code
+        body["job_id"] = final["job"]["id"]
+        assert (await allow()).status_code == 409
+        assert (await allow(issue_id=other.id)).status_code == 202
+        await queue.dispatch_next()
+        assert (await client.get(endpoint + "/job")).json()["counts"] == {"written": 2}
+
+
 async def test_file_sync_logs_review_fields_without_embedded_values(sec_db, tmp_path, refresh):
     comic = "<ComicInfo><Number>50-X</Number><Summary>Private old value</Summary></ComicInfo>"
     async with prepared(sec_db, tmp_path, comicinfo=comic) as (path, _, plan):

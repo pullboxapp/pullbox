@@ -31,6 +31,7 @@ from pullbox.schemas.series_metadata_propagation import (
     PropagationPlan,
     PropagationRetry,
     PropagationReview,
+    SyncSizeRequest,
 )
 from pullbox.schemas.series_sidecar import (
     SeriesSidecarApproval,
@@ -43,6 +44,7 @@ from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingErro
 from pullbox.services.issue_unlink_library import UnlinkBlockedError
 from pullbox.services.library_mutation_coordination import lock_file_mutation_admission
 from pullbox.services.metadata_sync import before_sync
+from pullbox.services.metadata_sync_size import STALE, consume_size_review, size_retry_plan
 from pullbox.services.series_editor_sources import compare_series_sources
 from pullbox.services.series_metadata_editor import (
     PLAN,
@@ -59,7 +61,7 @@ from pullbox.services.series_metadata_links import (
 )
 from pullbox.services.series_sidecar import prepare_series_sidecar, write_series_sidecar
 from pullbox.services.series_unlink import series_unlink
-from pullbox.utilities.models import JobType
+from pullbox.utilities.models import JobType, UtilityJobItem
 from pullbox.utilities.router import _get_manager, _schedule_dispatch
 
 router = APIRouter(prefix="/series", tags=["series"])
@@ -71,16 +73,23 @@ async def _queue_propagation(
     user: User,
     plan: PropagationPlan,
     parent: str | None = None,
+    size_item: UtilityJobItem | None = None,
 ) -> dict[str, object]:
     await lock_file_mutation_admission(session)
     previous = await propagation.latest_job(session, plan.series_id)
     if previous is not None and not previous.is_terminal:
         raise ValueError("This series already has comic metadata work. Wait or cancel it first.")
+    name = ("Preview" if plan.mode == "preview" else "Update") + " series comic metadata"
+    if plan.size_approval:
+        if not previous or previous.id != parent or size_item is None:
+            raise ValueError(STALE)
+        await consume_size_review(session, size_item)
+        name = f"Synchronize series {plan.series_id}: {plan.targets[0].label} (size allowed once)"
     manager = _get_manager()
     job = await manager.create_job(
         session,
         JobType.FILE_METADATA,
-        ("Preview" if plan.mode == "preview" else "Update") + " series comic metadata",
+        name,
         {propagation.KEY: plan.model_dump(mode="json")},
         created_by=user.username,
     )
@@ -121,6 +130,17 @@ async def propagation_retry(
         return await _queue_propagation(session, user, plan, body.job_id)
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/{series_id}/metadata-propagation/allow-size-once", status_code=202)
+async def propagation_allow_size_once(
+    series_id: LocalId, body: SyncSizeRequest, session: DbSession, user: InteractiveOperatorUser
+) -> dict[str, object]:
+    try:
+        plan, item = await size_retry_plan(session, series_id, body)
+        return await _queue_propagation(session, user, plan, body.job_id, item)
+    except (ValueError, ValidationError):
+        raise HTTPException(409, STALE) from None
 
 
 @router.get("/{series_id}/metadata-propagation/job")

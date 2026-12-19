@@ -35,6 +35,20 @@ class PropagationRetry(BaseModel):
     job_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class SyncSizeRequest(PropagationRetry):
+    issue_id: int = Field(gt=0, lt=2**63, strict=True)
+
+
+class SyncSizeReview(BaseModel):
+    """Server evidence for the exact managed file and rendered metadata."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    limit_bytes: int = Field(gt=0, lt=2**63, strict=True)
+    expanded_bytes: int = Field(gt=0, lt=2**63, strict=True)
+    target_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    review_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class _PropagationIssue(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     issue_id: int = Field(gt=0, strict=True)
@@ -43,6 +57,13 @@ class _PropagationIssue(BaseModel):
 
 class PropagationReceipt(_PropagationIssue):
     outcome: Literal["written", "current"]
+
+
+class SyncSibling(_PropagationIssue):
+    """Report-only reference to a sibling, never a write target."""
+
+    item_id: str = Field(min_length=1, max_length=64)
+    file_id: int = Field(gt=0, strict=True)
 
 
 class PropagationTarget(_PropagationIssue):
@@ -61,3 +82,7 @@ class PropagationPlan(PropagationReview):
     targets: tuple[PropagationTarget, ...] = Field(min_length=1, max_length=10000)
     # Report-only receipts. No review key or operation ID can authorize another write.
     previous_results: tuple[PropagationReceipt, ...] = Field(default=(), max_length=10000)
+    size_approval: SyncSizeReview | None = Field(default=None, exclude_if=lambda v: v is None)
+    sync_siblings: tuple[SyncSibling, ...] = Field(
+        default=(), max_length=9999, exclude_if=lambda v: not v
+    )

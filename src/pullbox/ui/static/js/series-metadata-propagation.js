@@ -104,6 +104,14 @@ function seriesMetadataPropagation(seriesId) {
     preview() { if (this.fields.length) return this.start("preview", {fields:this.fields}); },
     write() { if (this.ready() && this.selected.length) return this.start("write", {job_id:this.report.job.id, issue_ids:this.selected}); },
     retry() { if (this.report && this.report.retryable) return this.start("retry", {job_id:this.report.job.id}); },
+    allowSizeOnce(target) {
+      if (this.report?.mode !== "sync" || !target.size_review || this.loadError) return;
+      return this.start("allow-size-once", {job_id:this.report.job.id, issue_id:target.issue_id});
+    },
+    sizeText(review) {
+      const bytes = value => value.toLocaleString("en-US") + " bytes";
+      return "Expanded: " + bytes(review.expanded_bytes) + ". Limit: " + bytes(review.limit_bytes) + ".";
+    },
     async control(action) {
       if (this.busy || !this.active() || (action === "resume" && !this.paused())) return;
       this.busy = true; this.error = "";

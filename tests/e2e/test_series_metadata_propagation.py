@@ -10,6 +10,59 @@ from tests.e2e.accessibility import assert_no_axe_violations
 pytestmark = pytest.mark.e2e
 
 
+def test_size_approval_is_explicit_and_scoped_to_one_comic(authed_page, live_server):
+    page = authed_page
+    page.set_viewport_size({"width": 390, "height": 820})
+    job_id = "a" * 32
+    requests = []
+    state = {
+        "job": {"id": job_id, "state": "FAILED", "percent": 100},
+        "mode": "sync",
+        "counts": {"attention": 2},
+        "page": 1,
+        "pages": 1,
+        "targets": [
+            {
+                "issue_id": 1,
+                "label": "Issue 1",
+                "outcome": "attention",
+                "file_name": "Omnibus.cbz",
+                "reason": "The expanded comic exceeds the archive size limit.",
+                "size_review": {"expanded_bytes": 2608770303, "limit_bytes": 2097152000},
+            },
+            {
+                "issue_id": 2,
+                "label": "Issue 2",
+                "outcome": "attention",
+                "reason": "Review Summary.",
+            },
+        ],
+    }
+    base = "**/api/v1/series/1/metadata-propagation/"
+    page.route(base + "job*", lambda route: route.fulfill(json=state))
+
+    def approve(route):
+        requests.append(route.request.post_data_json)
+        state["targets"][0] = {"issue_id": 1, "label": "Issue 1", "outcome": "written"}
+        state["counts"] = {"attention": 1, "written": 1}
+        route.fulfill(status=202, json={"job_id": "b" * 32})
+
+    page.route(base + "allow-size-once", approve)
+    page.goto(live_server + "/series/1")
+    page.get_by_role("button", name="Review comic files").click()
+    dialog = page.get_by_role("dialog", name="Update series comic metadata")
+    button = dialog.get_by_role("button", name="Allow once and sync", exact=True)
+    expect(button).to_have_count(1)
+    expect(dialog.get_by_text("2,608,770,303 bytes", exact=False)).to_be_visible()
+    expect(dialog.get_by_text("2,097,152,000 bytes", exact=False)).to_be_visible()
+    assert not requests
+    button.click()
+    expect(dialog.get_by_text("Updated", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("Review Summary.")).to_be_visible()
+    expect(button).to_have_count(0)
+    assert requests == [{"job_id": job_id, "issue_id": 1}]
+
+
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 1280), ("tron", 390)])
 def test_preview_selection_progress_and_modal_bounds(authed_page, live_server, theme, width):
     page = authed_page

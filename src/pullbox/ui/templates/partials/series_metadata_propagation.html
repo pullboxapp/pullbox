@@ -47,6 +47,13 @@
                   </div>
                   <p class="text-xs text-pb-text-sec break-all" x-text="target.file_name"></p>
                   <p class="text-sm text-pb-warning break-words" x-show="target.reason" x-text="target.reason"></p>
+                  <template x-if="target.size_review && report?.mode === 'sync' && !active()">
+                    <div class="space-y-2">
+                      <p class="text-sm text-pb-text" x-text="sizeText(target.size_review)"></p>
+                      <p class="text-sm text-pb-text-sec">Allow this comic to exceed the limit for one sync attempt. All other safety checks still apply. The global limit stays unchanged.</p>
+                      <button type="button" class="btn-primary btn-sm" :disabled="busy || !!loadError" @click="allowSizeOnce(target)">Allow once and sync</button>
+                    </div>
+                  </template>
                   <template x-if="target.protected_titles">
                     <div class="space-y-2 text-sm">
                       <details :open="target.protected_titles.entries.length &lt;= 5">

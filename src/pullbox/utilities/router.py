@@ -197,6 +197,15 @@ async def create_job(
         raise ValidationError("Preview this series in Enrich library metadata before applying.")
     if body.job_type == JobType.STORY_ARC_CLEANUP:
         raise ValidationError("Review and confirm selected files on the Story Arc page.")
+    projection = body.config.get("series_propagation")
+    if (
+        body.job_type == JobType.FILE_METADATA
+        and isinstance(projection, dict)
+        and ("size_approval" in projection or "sync_siblings" in projection)
+    ):
+        raise ValidationError(
+            "Approve the individual comic in Review comic files on the series page."
+        )
     if body.job_type not in valid_types:
         raise ValidationError(
             f"Invalid job_type: {body.job_type}. Valid types: {', '.join(sorted(valid_types))}"

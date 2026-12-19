@@ -84,6 +84,10 @@ async def _log_sync_failure(
     elif error is not None:
         code = type(error).__name__
         reason = "File synchronization failed."
+    elif result.after_state.get("size_review"):
+        code = "archive_decompressed_size"
+        size = result.after_state["size_review"]["expanded_bytes"]
+        reason = f"{reason} Expanded: {size:,} bytes. Limit: {context['limit']:,} bytes."
     elif result.after_state.get("changes"):
         code = "existing_value_differs"
         fields = [change["field"] for change in result.after_state["changes"]]
@@ -179,7 +183,9 @@ async def _project(
     review_key = target.review_key
     write_fields: frozenset[str] = plan.fields
     pair = False
+    limit = context["limit"]
     if plan.mode == "sync":
+        from pullbox.core.file_safety import get_archive_size_limit_bytes
         from pullbox.services.metadata_sync import (
             _expected,
             enabled,
@@ -187,6 +193,7 @@ async def _project(
             safe_sync_correction,
         )
         from pullbox.services.metadata_sync_identity import verify_embedded_issue
+        from pullbox.services.metadata_sync_size import approved_sync_limit, measure_size_review
 
         async with context["factory"]() as session:
             if (
@@ -320,6 +327,16 @@ async def _project(
                     raise ArchiveMetadataRenderError("approval_changed")
                 prepared = narrowed
             review_key = prepared.preview.review_key
+            if plan.size_approval:
+                try:
+                    limit = await approved_sync_limit(
+                        plan.size_approval,
+                        prepared.target,
+                        review_key,
+                        await get_archive_size_limit_bytes(session),
+                    )
+                except ValueError:
+                    raise ArchiveMetadataRenderError("approval_changed") from None
     assert review_key is not None
     try:
         outcome = await write_file_metadata(
@@ -327,12 +344,27 @@ async def _project(
             target.issue_id,
             review_key,
             UUID(target.operation_id),
-            limit=context["limit"],
+            limit=limit,
             check_control=check_control,
             progress=progress,
             job_id=job_id,
             propagation_fields=None if pair else write_fields,
             automatic_pair=pair,
+        )
+    except ArchiveMetadataStagingError as exc:
+        if plan.mode != "sync" or plan.size_approval or exc.code != "archive_decompressed_size":
+            raise
+        offer = await asyncio.to_thread(measure_size_review, prepared.target, review_key, limit)
+        if offer is None:
+            raise
+        return ProcessedItem(
+            item_data["id"],
+            ItemResult.FAILED,
+            error_message=file_metadata_error(exc),
+            after_state={
+                "file_name": prepared.preview.file_name,
+                "size_review": offer.model_dump(),
+            },
         )
     except ArchivePublicationError as exc:
         if exc.code not in {PUBLICATION_REVIEW, "propagation_publication_review"}:
