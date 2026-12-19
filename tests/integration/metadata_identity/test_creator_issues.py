@@ -126,6 +126,32 @@ async def evidence(factory):
     return sid, iid
 
 
+async def test_creator_coverage_across_providers(lookup):
+    from pullbox.schemas.creator import billing
+    from pullbox.services.character_discovery import _query
+    from pullbox.services.creator_registry import index_credits
+
+    factory, _ = lookup
+    _, iid = await evidence(factory)
+    # A different provider's main credit covers this issue, but a preview alone does not.
+    query = _query(creators=True, missing_coverage=True).where(
+        Issue.id == iid, Link.identity_namespace == "gcd"
+    )
+    async with factory.begin() as db:
+        assert await db.scalar(query) == iid
+        entries = ()
+        for scope in ("preview", "supplement", "story"):
+            entries += billing("71", "Writer", "Writer", scope=scope)
+            await index_credits(db, iid, "locg", "100", "42", entries)
+            assert await db.scalar(query) == (None if scope == "story" else iid)
+        await db.execute(
+            update(Link)
+            .where(Link.issue_id == iid, Link.identity_namespace == "locg")
+            .values(verification_state="stale")
+        )
+        assert await db.scalar(query) == iid
+
+
 async def test_index_uses_explicit_people_and_bound_parents_only(lookup, monkeypatch):
     from pullbox.services import creator_index
     from pullbox.services.creator_index import index_saved

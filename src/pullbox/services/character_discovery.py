@@ -22,6 +22,7 @@ from pullbox.models import (
     CreatorCredit,
     Issue,
     IssueContent,
+    IssueCreator,
     Series,
 )
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
@@ -38,7 +39,13 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
-from pullbox.services import character_checks, creator_index, creator_registry, locg_cache
+from pullbox.services import (
+    character_checks,
+    creator_index,
+    creator_profiles,
+    creator_registry,
+    locg_cache,
+)
 from pullbox.services.character_registry import index_issue_cast, index_stories, issue_credits
 from pullbox.services.editor_observations import Binding
 from pullbox.services.gcd_local_activation import active_snapshot, mounted_catalog_checksum
@@ -121,6 +128,7 @@ class DiscoveryPreview:
     locg_counts: dict[str, int] = field(default_factory=dict)
     locg_review: list[tuple[int, str, str]] = field(default_factory=list)
     review_page: int = 1
+    missing_coverage: bool = False
 
     @property
     def review_pages(self) -> int:
@@ -159,7 +167,9 @@ def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def _query(creators: bool = False) -> Select[*tuple[Any, ...]]:
+def _query(
+    creators: bool = False, *, missing_coverage: bool = False, issue_id: int | None = None
+) -> Select[*tuple[Any, ...]]:
     indexed = (
         select(CharacterOccurrence.id)
         .where(
@@ -177,7 +187,7 @@ def _query(creators: bool = False) -> Select[*tuple[Any, ...]]:
             )
             .exists()
         )
-    return (
+    query = (
         select(
             Issue.id,
             Issue.series_id,
@@ -204,6 +214,22 @@ def _query(creators: bool = False) -> Select[*tuple[Any, ...]]:
             Link.verification_state == "verified", Parent.verification_state == "verified", ~indexed
         )
     )
+    if issue_id is not None:
+        query = query.where(Issue.id == issue_id)
+    if missing_coverage:
+        # Use the same verified, non-supplemental coverage as the creator cards.
+        billed = select(IssueCreator.issue_id)
+        covered = (
+            creator_profiles.verified_credits()
+            .where(CreatorCredit.scope.not_in(("preview", "supplement")))
+            .with_only_columns(Issue.id)
+            .correlate(None)
+        )
+        if issue_id is not None:
+            billed = billed.where(IssueCreator.issue_id == issue_id)
+            covered = covered.where(Issue.id == issue_id)
+        query = query.where(Issue.id.in_(billed), Issue.id.not_in(covered))
+    return query
 
 
 def _link(row: Any, sources: dict[str, int]) -> _Link | None:
@@ -401,7 +427,7 @@ async def _batch(
         for r in remaining
         if plan.source == _GCD and checksum and r.source == _GCD
     }
-    checked = {} if creators else await character_checks.completed(db, proofs)
+    checked = await character_checks.completed(db, proofs, creators=creators)
     cached: dict[tuple[str, str], ProviderIssueRead] = {}
     for api in _API:
         items = [r for r in rows if r.source == api]
@@ -444,7 +470,7 @@ def _story_proof(entries: tuple[IndexedContent, ...]) -> str:
 def _signer(creators: bool = False) -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(
         get_application_secret(),
-        salt="creator-credits-v1" if creators else "character-appearances-v1",
+        salt="creator-credits-v2" if creators else "character-appearances-v1",
     )
 
 
@@ -457,7 +483,10 @@ async def preview(
     *,
     review_page: int = 1,
     creators: bool = False,
+    missing_coverage: bool = False,
 ) -> DiscoveryPreview:
+    if missing_coverage and not creators:
+        raise ValueError("Coverage filtering requires creator credits")
     title = "Entire library"
     if series_id is not None:
         series = await db.get(Series, series_id)
@@ -465,8 +494,12 @@ async def preview(
             raise ValueError("Series not found")
         title = series.title
     sources = await _sources(db)
-    plan = DiscoveryPreview(title, series_id, source, [], review_page=review_page)
-    query = _query(creators).order_by(Issue.series_id, Issue.issue_number, Issue.id, Link.id)
+    plan = DiscoveryPreview(
+        title, series_id, source, [], review_page=review_page, missing_coverage=missing_coverage
+    )
+    query = _query(creators, missing_coverage=missing_coverage).order_by(
+        Issue.series_id, Issue.issue_number, Issue.id, Link.id
+    )
     if series_id is not None:
         query = query.where(Issue.series_id == series_id)
     if source != "cached":
@@ -480,6 +513,8 @@ async def preview(
     async for batch in stream.partitions(200):
         rows = [r for row in batch if (r := _link(row, sources))]
         for target in await _batch(db, rows, plan, checksum or "", creators):
+            if missing_coverage:
+                target["missing_coverage"] = True
             digest.update(_digest(target).encode())
             if page is None or plan.missing // PAGE_SIZE == page - 1:
                 plan.targets.append(target)
@@ -488,7 +523,13 @@ async def preview(
     plan.digest = digest.hexdigest()
     if page is not None and plan.targets and not plan.catalog_unavailable:
         plan.token = _signer(creators).dumps(
-            [owner, series_id, source, plan.digest, secrets.token_hex(8)]
+            [
+                owner,
+                series_id,
+                [source, missing_coverage] if creators else source,
+                plan.digest,
+                secrets.token_hex(8),
+            ]
         )
     return plan
 
@@ -503,8 +544,9 @@ async def queue(
     creators: bool = False,
 ) -> UtilityJob:
     try:
-        user, sid, source, digest, _ = _signer(creators).loads(token, max_age=900)
-    except BadSignature as exc:
+        user, sid, selection, digest, _ = _signer(creators).loads(token, max_age=900)
+        source, missing_coverage = selection if creators else (selection, False)
+    except (BadSignature, ValueError) as exc:
         raise ValueError("Invalid appearance preview") from exc
     if user != owner:
         raise ValueError("Invalid appearance preview")
@@ -512,7 +554,9 @@ async def queue(
     existing = await db.get(UtilityJob, key)
     if existing:
         return existing
-    plan = await preview(db, sid, owner, None, source, creators=creators)
+    plan = await preview(
+        db, sid, owner, None, source, creators=creators, missing_coverage=missing_coverage
+    )
     if not plan.targets or plan.catalog_unavailable or plan.digest != digest:
         raise ValueError("The reviewed selection changed")
     return await manager.create_job(
@@ -522,6 +566,7 @@ async def queue(
         {
             "mode": "apply",
             ("creator_credits" if creators else "character_appearances"): source,
+            "missing_coverage": missing_coverage,
             "owner": owner,
             "series_id": sid,
             "whole_library": sid is None,
@@ -536,19 +581,24 @@ async def queue(
 async def _current(
     db: AsyncSession, target: dict[str, Any], creators: bool = False
 ) -> _Link | None:
-    row = (
-        await db.execute(_query(creators).where(Link.id == target["binding"]["id"]))
-    ).one_or_none()
+    missing = creators and target.get("missing_coverage", False)
+    query = _query(creators, missing_coverage=missing, issue_id=target["id"])
+    row = (await db.execute(query.where(Link.id == target["binding"]["id"]))).one_or_none()
     if row:
         member = _link(row, await _sources(db))
-        if not member or member.target(target["mode"], target["proof"]) != target:
+        if not member:
+            return None
+        current = member.target(target["mode"], target["proof"])
+        if missing:
+            current["missing_coverage"] = True
+        if current != target:
             return None
         if target["mode"] == "local":
             snapshot = await active_snapshot(db)
             if not snapshot or member.catalog_proof(snapshot.sha256) != target["proof"]:
                 return None
-            if not creators and await character_checks.completed(
-                db, {member.binding.id: target["proof"]}
+            if await character_checks.completed(
+                db, {member.binding.id: target["proof"]}, creators=creators
             ):
                 return None
         return member
@@ -620,12 +670,7 @@ async def discover(
             return SourceStatus.DISABLED, 0
         await db.rollback()
         result = await reader.issue(source, link.external_id)
-        if (
-            not creators
-            and mode == "local"
-            and result.status == SourceStatus.NOT_FOUND
-            and result.data is None
-        ):
+        if mode == "local" and result.status == SourceStatus.NOT_FOUND and result.data is None:
             miss = SourceStatus.NOT_FOUND
         elif result.status != SourceStatus.OK or not result.data:
             return (
@@ -652,7 +697,9 @@ async def discover(
             return SourceStatus.INCOMPATIBLE_RESPONSE, 0
         if creators:
             if not detail.creator_credits:
-                return SourceStatus.EMPTY, 0
+                if mode != "local":
+                    return SourceStatus.EMPTY, 0
+                miss = SourceStatus.EMPTY
         elif detail.source == _GCD:
             entries = detail.indexed_contents or ()
             if not any(a.kind == "characters" for e in entries for a in e.appearances):
@@ -667,8 +714,8 @@ async def discover(
             return SourceStatus.NOT_QUERIED, 0
         await db.rollback()
         try:
-            confirmed = await GcdLocalSource(snapshot).confirm_missing_cast(
-                link.external_id, absent=miss == SourceStatus.NOT_FOUND
+            confirmed = await GcdLocalSource(snapshot).confirm_missing_credits(
+                link.external_id, absent=miss == SourceStatus.NOT_FOUND, creators=creators
             )
         except MetadataSourceError as exc:
             return exc.status, 0
@@ -684,7 +731,13 @@ async def discover(
         current = await issue_editor_state(db, link.id, lock=True)
         if await _current(db, target, creators) != link or (detail and before != current):
             return SourceStatus.NOT_QUERIED, 0
-        if creators:
+        if miss:
+            if detail and is_gcd_unnumbered(detail):
+                await recheck_standalone_issue(db, reader, link.series_id, link.id)
+            await character_checks.remember(
+                db, link.binding.id, target["proof"], miss, creators=creators
+            )
+        elif creators:
             count = await _index_creators(db, link, mode, target["proof"], detail, reader)
             if count is None:
                 return SourceStatus.NOT_QUERIED, 0
@@ -698,18 +751,15 @@ async def discover(
                     return SourceStatus.NOT_QUERIED, 0
             if detail and is_gcd_unnumbered(detail):
                 await recheck_standalone_issue(db, reader, link.series_id, link.id)
-            if miss:
-                await character_checks.remember(db, link.binding.id, target["proof"], miss)
-            else:
-                await save_index(
-                    db,
-                    link.id,
-                    link.source,
-                    link.external_id,
-                    link.parent,
-                    entries,
-                    missing_cast_only=True,
-                )
+            await save_index(
+                db,
+                link.id,
+                link.source,
+                link.external_id,
+                link.parent,
+                entries,
+                missing_cast_only=True,
+            )
         elif detail:
             await index_issue_cast(db, link.id, detail)
         if not creators:

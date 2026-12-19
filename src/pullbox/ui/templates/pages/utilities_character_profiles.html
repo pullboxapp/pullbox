@@ -5,6 +5,15 @@
 {% from "components/chip_bars.html" import workspace_tabs %}
 {% from "components/pagination.html" import pagination %}
 
+{% macro profile_actions(selection, refresh, kind) %}
+  <nav aria-label="{{ kind }} profile action">
+    {{ workspace_tabs("profile-action", [
+      {"label": "Missing profiles", "href": selection, "active": not refresh, "base_class": "chip-btn chip-btn-sm"},
+      {"label": "Refresh saved", "href": selection ~ "&mode=refresh", "active": refresh, "base_class": "chip-btn chip-btn-sm"}
+    ], classes="flex flex-wrap items-center gap-2") }}
+  </nav>
+{% endmacro %}
+
 {% set discovery_mode = character_appearances or creator_credits %}
 {% set reviewing = creator_matches or character_matches %}
 {% set heading = "Creator matches" if creator_matches else "Creator credits" if creator_credits else "Creator profiles" if creator_profiles else "Character matches" if character_matches else "Character appearances" if character_appearances else "Character profiles" %}
@@ -20,7 +29,7 @@
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
     "Find missing creator credits on verified issue links. Previewing never contacts providers." if creator_credits else
-    "Fill missing creator profiles from GCD Local or Metron. Previewing uses only your library." if creator_profiles else
+    "Fetch missing creator profiles or refresh saved ones from GCD Local or Metron. Previewing uses only your library." if creator_profiles else
     "Compare creator profiles using saved credits only. Review each provider separately." if creator_matches else
     "Compare LOCG characters with other providers using saved library credits only." if character_matches else
     "Find character credits missing from verified issue links. Previewing never contacts providers." if character_appearances else "Fetch missing Metron profiles or refresh saved ones. Previewing uses only your library.",
@@ -63,14 +72,25 @@
     {% elif plan and discovery_mode %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
       {% set tabs = [] %}
+      {% set coverage_suffix = "&coverage=missing" if creator_credits and plan.missing_coverage else "" %}
       {% for key, label in discovery_sources.items() %}
-        {% set _ = tabs.append({"label": label, "href": selection ~ "&source=" ~ key, "active": plan.source == key, "base_class": "chip-btn chip-btn-sm"}) %}
+        {% set _ = tabs.append({"label": label, "href": selection ~ "&source=" ~ key ~ coverage_suffix, "active": plan.source == key, "base_class": "chip-btn chip-btn-sm"}) %}
       {% endfor %}
       <nav aria-label="{{ 'Credit' if creator_credits else 'Appearance' }} source">
         {{ workspace_tabs("appearance-source", tabs, classes="flex flex-wrap items-center gap-2") }}
       </nav>
       {% set selection = selection ~ "&source=" ~ plan.source %}
+      {% if creator_credits %}
+        <nav aria-label="Creator credit coverage">
+          {{ workspace_tabs("creator-coverage", [
+            {"label": "All verified links", "href": selection, "active": not plan.missing_coverage, "base_class": "chip-btn chip-btn-sm"},
+            {"label": "Missing coverage", "href": selection ~ "&coverage=missing", "active": plan.missing_coverage, "base_class": "chip-btn chip-btn-sm"}
+          ], classes="flex flex-wrap items-center gap-2") }}
+        </nav>
+        {% set selection = selection ~ coverage_suffix %}
+      {% endif %}
       <p class="text-sm text-pb-text-sec">
+        {% if coverage_suffix %}Only issues with saved credits but no verified creator IDs outside previews and supplements are included.{% endif %}
         {% if plan.source == "cached" %}Use {{ "saved credits" if creator_credits else "saved story credits" }} and current cached issue details only.
         {% elif plan.source == "gcd_local" %}Check the local GCD catalog for missing story credits.
         {% else %}Use cached details first. Looking up missing issues uses your provider quota.{% endif %}
@@ -87,7 +107,7 @@
         </p>
       {% elif plan.checked_empty or plan.not_in_catalog %}
         <p class="text-sm text-pb-text-sec">
-          Already checked against this GCD catalog: {{ plan.checked_empty }} without character IDs,
+          Already checked against this GCD catalog: {{ plan.checked_empty }} without {{ "creator" if creator_credits else "character" }} IDs,
           {{ plan.not_in_catalog }} not in the catalog. A new catalog or changed link will trigger a new check on the next run.
         </p>
       {% endif %}
@@ -143,13 +163,16 @@
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
       {% set local = creator_source == "gcd_local" %}
       {% set provider = "GCD Local" if local else "Metron" %}
+      {% set action_suffix = "&mode=refresh" if plan.refresh else "" %}
       <nav aria-label="Creator profile source">
         {{ workspace_tabs("creator-source", [
-          {"label": "GCD Local", "href": selection ~ "&source=gcd_local", "active": local, "base_class": "chip-btn chip-btn-sm"},
-          {"label": "Metron", "href": selection ~ "&source=metron_api", "active": not local, "base_class": "chip-btn chip-btn-sm"}
+          {"label": "GCD Local", "href": selection ~ "&source=gcd_local" ~ action_suffix, "active": local, "base_class": "chip-btn chip-btn-sm"},
+          {"label": "Metron", "href": selection ~ "&source=metron_api" ~ action_suffix, "active": not local, "base_class": "chip-btn chip-btn-sm"}
         ], classes="flex flex-wrap items-center gap-2") }}
       </nav>
       {% set selection = selection ~ "&source=" ~ creator_source %}
+      {{ profile_actions(selection, plan.refresh, "Creator") }}
+      {% set selection = selection ~ action_suffix %}
       <div class="flex flex-wrap gap-3 text-sm" role="status">
         <span>Verified creators: {{ plan.cached + plan.missing }}</span>
         <span>Already cached: {{ plan.cached }}</span>
@@ -157,9 +180,10 @@
       </div>
       {% if plan.pending %}
         <p class="text-sm text-pb-text-sec">Each creator is counted once across issues.
+          {% if plan.refresh %}Only saved profiles will be checked. Failed lookups keep the saved profile.{% endif %}
           {{ "Only the local catalog is used." if local else "Lookups use your Metron quota." }}
           Portraits load on demand. Issue metadata and files stay unchanged.</p>
-        <ul class="space-y-2 text-sm" aria-label="Missing creator profiles">
+        <ul class="space-y-2 text-sm" aria-label="{{ 'Saved' if plan.refresh else 'Missing' }} creator profiles">
           {% for target in plan.targets %}
             <li class="flex flex-wrap justify-between gap-2">
               <span class="min-w-0 break-words">{{ target.label }}</span>
@@ -167,6 +191,8 @@
             </li>
           {% endfor %}
         </ul>
+      {% elif plan.refresh %}
+        <p class="text-sm text-pb-text-sec">No saved {{ provider }} creator profiles to refresh.</p>
       {% elif plan.cached %}
         <p class="text-sm text-pb-text-sec">All {{ provider }} profiles are cached. No lookups are needed.</p>
       {% else %}
@@ -176,12 +202,7 @@
       {% endif %}
     {% elif plan %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
-      <nav aria-label="Character profile action">
-        {{ workspace_tabs("profile-action", [
-          {"label": "Missing profiles", "href": selection, "active": not plan.refresh, "base_class": "chip-btn chip-btn-sm"},
-          {"label": "Refresh saved", "href": selection ~ "&mode=refresh", "active": plan.refresh, "base_class": "chip-btn chip-btn-sm"}
-        ], classes="flex flex-wrap items-center gap-2") }}
-      </nav>
+      {{ profile_actions(selection, plan.refresh, "Character") }}
       {% if plan.refresh %}{% set selection = selection ~ "&mode=refresh" %}{% endif %}
       <div class="flex flex-wrap gap-3 text-sm" role="status">
         <span>Verified characters: {{ plan.cached + plan.missing }}</span>

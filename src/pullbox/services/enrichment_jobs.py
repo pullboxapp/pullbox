@@ -820,7 +820,9 @@ async def job_view(
         character_path = f"/utilities/enrich-metadata/{kind}?{scope}"
         if discovery or config.get("creator_profiles"):
             character_path += f"&source={discovery or config['creator_profiles']}"
-        elif config.get("refresh_profiles"):
+        if config.get("missing_coverage"):
+            character_path += "&coverage=missing"
+        if config.get("refresh_profiles"):
             character_path += "&mode=refresh"
     total = len(config["targets"])
     done = (job.completed_items or 0) + (job.skipped_items or 0) + (job.failed_items or 0)

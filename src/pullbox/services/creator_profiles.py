@@ -30,6 +30,7 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
+from pullbox.services.character_lifecycle import retire_creator_portraits
 from pullbox.services.creator_registry import LEGACY_CV
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_source_reads import _read
@@ -217,6 +218,8 @@ async def _fetch(db: AsyncSession, namespace: str, key: str) -> CreatorDetails |
 
 
 async def _store(db: AsyncSession, person: CreatorProfile, data: CreatorDetails) -> None:
+    if person.image_url and data.image_url and person.image_url != data.image_url:
+        await retire_creator_portraits(db, [(person.namespace, person.external_id)])
     person.name = data.name
     person.aliases = data.aliases
     person.biography = data.biography
@@ -239,6 +242,8 @@ async def enrich_profile(
     source: str,
     revision: int,
     checksum: str | None,
+    *,
+    expected_checked_at: str | None = None,
 ) -> SourceStatus:
     """Serialize with on-demand reads and recheck scope on both sides of provider I/O."""
     namespace = MetadataSource(source).identity_namespace.value
@@ -253,17 +258,17 @@ async def enrich_profile(
         person = await db.scalar(query)
         if not person:
             return SourceStatus.NOT_QUERIED
-        if person.checked_at:
+        if (person.checked_at.isoformat() if person.checked_at else None) != expected_checked_at:
             return SourceStatus.NOT_MODIFIED
         response = await _read_profile(db, namespace, key, revision, checksum)
         if response.status != SourceStatus.OK:
             return response.status
-        if not response.data or response.data.external_id != key:
+        if not response.data or response.data.external_id != key or not response.data.name.strip():
             return SourceStatus.INCOMPATIBLE_RESPONSE
         person = await db.scalar(query.with_for_update())
         if not person:
             return SourceStatus.NOT_QUERIED
-        if person.checked_at:
+        if (person.checked_at.isoformat() if person.checked_at else None) != expected_checked_at:
             return SourceStatus.NOT_MODIFIED
         await _store(db, person, response.data)
         return SourceStatus.OK

@@ -121,6 +121,7 @@ async def _profile_item(
                         config["creator_profiles"],
                         config["profile_revision"],
                         config["catalog_checksum"],
+                        expected_checked_at=target["checked_at"] if refresh else None,
                     )
                 else:
                     status = await enrich_profile(

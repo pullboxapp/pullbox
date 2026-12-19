@@ -81,7 +81,7 @@
     {% else %}
       <p class="text-sm font-medium">
         {% if creator_credits %}{{ count }} creator credit{{ "" if count == 1 else "s" }} added.
-        {% elif creator_profiles %}Saved {{ count }} creator profile{{ "" if count == 1 else "s" }}.
+        {% elif creator_profiles %}{{ "Refreshed" if refresh_profiles else "Saved" }} {{ count }} creator profile{{ "" if count == 1 else "s" }}.
         {% elif character_appearances %}{{ count }} character credit{{ "" if count == 1 else "s" }} added.
         {% elif character_profiles %}{{ "Refreshed" if refresh_profiles else "Saved" }} {{ count }} character profile{{ "" if count == 1 else "s" }}.
         {% elif applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.

@@ -1120,6 +1120,7 @@ async def character_profile_preview(
     scope: Literal["series", "library"] = "series",
     source: character_discovery.DiscoverySource = "cached",
     mode: Literal["missing", "refresh"] = "missing",
+    coverage: Literal["all", "missing"] = "all",
     view: character_matches.View = "suggested",
     series_id: int | None = Query(None, gt=0, lt=2**63),
     q: str = Query("", max_length=500),
@@ -1135,10 +1136,12 @@ async def character_profile_preview(
     allowed = {"scope", "series_id", "q", "page"}
     if discovery:
         allowed.add("source")
+        if creator_credits:
+            allowed.add("coverage")
         if source == "cached":
             allowed.add("review_page")
     elif creator_profiles:
-        allowed.add("source")
+        allowed.update(("source", "mode"))
         if "source" not in params:
             source = "gcd_local"
         if source not in ("gcd_local", "metron_api"):
@@ -1177,6 +1180,7 @@ async def character_profile_preview(
                     source,
                     review_page=review_page,
                     creators=creator_credits,
+                    missing_coverage=coverage == "missing",
                 )
             else:
                 plan = await character_enrichment.preview(

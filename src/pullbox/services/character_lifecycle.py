@@ -50,6 +50,11 @@ async def retire_portraits(db: AsyncSession, identities: Iterable[tuple[str, str
     await _retire_files(db, "characters", stems)
 
 
+async def retire_creator_portraits(db: AsyncSession, identities: Iterable[tuple[str, str]]) -> None:
+    stems = [creator_stem(ns, key) for ns, key in identities if ns in ("locg", "metron")]
+    await _retire_files(db, "creators", stems)
+
+
 async def _retire_files(db: AsyncSession, directory: str, stems: list[str]) -> None:
     if not stems:
         return
@@ -133,6 +138,4 @@ async def removing_links(db: AsyncSession, links: Select[int]) -> AsyncIterator[
     await db.flush()
     await retire_unused(db, candidates)
     retired = await retire_profiles(db, creators)
-    await _retire_files(
-        db, "creators", [creator_stem(ns, key) for ns, key in retired if ns in ("locg", "metron")]
-    )
+    await retire_creator_portraits(db, retired)

@@ -327,6 +327,66 @@ def test_character_appearance_selection_and_confirmed_run(
     assert calls == [key]
 
 
+def test_creator_coverage_and_refresh(authed_page, seeded_server, browser_name, monkeypatch):
+    from datetime import UTC, datetime
+
+    from pullbox.models import CreatorProfile, Issue
+    from pullbox.providers.metadata.metron import MetronSource
+    from pullbox.schemas.creator import CreatorDetails, billing
+    from pullbox.services.creator_registry import index_credits
+
+    key = _linked_issue(seeded_server, f"Creator {browser_name}", with_character=False)
+
+    async def prepare():
+        async with get_session_factory().begin() as db:
+            iid = await db.scalar(
+                select(IssueExternalIdentity.issue_id).where(
+                    IssueExternalIdentity.identity_namespace == "metron",
+                    IssueExternalIdentity.external_id == key,
+                )
+            )
+            await index_credits(db, iid, "metron_api", key, key, billing(key, "Sam One", "Writer"))
+            profile = await db.scalar(
+                select(CreatorProfile).where(
+                    CreatorProfile.namespace == "metron", CreatorProfile.external_id == key
+                )
+            )
+            profile.checked_at = datetime.now(UTC)
+            return (await db.get(Issue, iid)).series_id
+
+    sid = seeded_server.run_on_server(prepare())
+    calls = []
+
+    async def load(self, identifier):
+        calls.append(identifier)
+        return MetadataFetch(
+            status=SourceStatus.OK, data=CreatorDetails(external_id=identifier, name="Sam One")
+        )
+
+    monkeypatch.setattr(MetronSource, "creator", load)
+    page = authed_page
+    url = f"{seeded_server}/utilities/enrich-metadata"
+    page.goto(f"{url}/creator-credits?series_id={sid}")
+    page.get_by_role("link", name="Missing coverage", exact=True).click()
+    page.get_by_role("navigation", name="Credit source").get_by_role("link", name="Metron").click()
+    expect(page.get_by_text("Issue links to check: 0", exact=True)).to_be_visible()
+    assert "coverage=missing" in page.url
+    assert_no_axe_violations(page, name="creator-coverage", include=["#profile-enrichment"])
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{url}/creators?series_id={sid}")
+    page.get_by_role("link", name="Refresh saved", exact=True).click()
+    page.get_by_role("link", name="Metron", exact=True).click()
+    expect(page.get_by_role("list", name="Saved creator profiles")).to_contain_text("Sam One")
+    assert_no_axe_violations(page, name="creator-refresh", include=["#profile-enrichment"])
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert not calls
+    page.get_by_role("button", name="Refresh 1 profile", exact=True).click()
+    expect(page.locator("#enrichment-job")).to_contain_text("Refreshed 1 creator profile")
+    page.get_by_role("link", name="Preview again", exact=True).click()
+    expect(page.get_by_role("button", name="Refresh 1 profile", exact=True)).to_be_visible()
+    assert calls == [key]
+
+
 def test_character_profile_selection_and_confirmed_run(
     authed_page, seeded_server, browser_name, monkeypatch
 ):

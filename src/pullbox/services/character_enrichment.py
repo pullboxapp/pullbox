@@ -54,7 +54,7 @@ class ProfilePreview:
 
 
 def _signer(creators: bool = False) -> URLSafeTimedSerializer:
-    salt = "creator-profiles-v1" if creators else "character-profiles-v1"
+    salt = "creator-profiles-v2" if creators else "character-profiles-v1"
     return URLSafeTimedSerializer(get_application_secret(), salt=salt)
 
 
@@ -111,7 +111,7 @@ async def _selection(
     person = CreatorProfile if creator_source else LibraryCharacter
     people: Select[CreatorProfile] | Select[LibraryCharacter]
     if creator_source:
-        if refresh or creator_source not in ("metron_api", "gcd_local"):
+        if creator_source not in ("metron_api", "gcd_local"):
             raise ValueError("Invalid creator profile source")
         people = creator_profiles.verified(series_id).where(
             CreatorProfile.namespace == MetadataSource(creator_source).identity_namespace.value
@@ -177,7 +177,7 @@ async def preview(
                 series_id,
                 plan.revision,
                 plan.digest,
-                creator_source or refresh,
+                [creator_source, refresh] if creator_source else refresh,
                 secrets.token_hex(8),
             ]
         )
@@ -195,6 +195,7 @@ async def queue(
 ) -> UtilityJob:
     try:
         user, series_id, revision, digest, action, _ = _signer(creators).loads(token, max_age=900)
+        source, refresh = action if creators else (None, action)
     except (BadSignature, ValueError) as exc:
         raise ValueError("Invalid profile preview") from exc
     if user != owner:
@@ -203,19 +204,12 @@ async def queue(
     existing = await db.get(UtilityJob, job_id)
     if existing:
         return existing
-    refresh = False if creators else action
-    plan = await _selection(
-        db, series_id, None, refresh=refresh, creator_source=action if creators else None
-    )
+    plan = await _selection(db, series_id, None, refresh=refresh, creator_source=source)
     if plan.blocked or not plan.targets or plan.revision != revision or plan.digest != digest:
         raise ValueError("Profile selection changed")
-    label = (
-        "Creator profiles"
-        if creators
-        else "Refresh character profiles"
-        if refresh
-        else "Character profiles"
-    )
+    label = "Creator profiles" if creators else "Character profiles"
+    if refresh:
+        label = f"Refresh {label.lower()}"
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
@@ -223,7 +217,7 @@ async def queue(
         {
             "mode": "apply",
             **(
-                {"creator_profiles": action, "catalog_checksum": plan.checksum}
+                {"creator_profiles": source, "catalog_checksum": plan.checksum}
                 if creators
                 else {"character_profiles": True}
             ),

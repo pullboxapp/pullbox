@@ -1,5 +1,6 @@
 """Creator discovery never changes selected billing or widens approved provider access."""
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -27,6 +28,115 @@ pytest_plugins = ["conftest_security"]
 manager = test_enrichment_jobs.manager
 CREDITS = URL + "/creator-credits"
 PROFILES = URL + "/creators"
+
+
+@pytest.mark.parametrize("case", ["ok", "queued", "during", "timeout", "wrong", "same"])
+async def test_refresh_saved_creators_only(
+    authenticated_client, sec_db, manager, monkeypatch, tmp_path, case
+):
+    from pullbox.services import cover_resolver
+    from pullbox.services.character_lifecycle import creator_stem
+
+    sid = await people(sec_db)
+    stamp = datetime.now(UTC) - timedelta(days=2)
+    old = "https://static.metron.cloud/media/creator/old.jpg"
+    async with sec_db.begin() as db:
+        await db.execute(
+            update(CreatorProfile)
+            .where(CreatorProfile.external_id == "45")
+            .values(checked_at=stamp, biography="Before", image_url=old)
+        )
+    monkeypatch.setattr(cover_resolver, "resolve_covers_dir", AsyncMock(return_value=tmp_path))
+    portrait = tmp_path / "creators" / (creator_stem("metron", "45") + ".jpg")
+    thumb = portrait.parent / "thumbnails" / portrait.name
+    thumb.parent.mkdir(parents=True)
+    portrait.write_bytes(b"saved")
+    thumb.write_bytes(b"small")
+
+    async def newer():
+        async with sec_db.begin() as db:
+            await db.execute(
+                update(CreatorProfile)
+                .where(CreatorProfile.external_id == "45")
+                .values(checked_at=datetime.now(UTC), biography="Newer")
+            )
+
+    async def read(key):
+        if case == "during":
+            await newer()
+        if case == "timeout":
+            raise MetadataSourceError(SourceStatus.TIMEOUT)
+        return MetadataFetch[CreatorDetails](
+            status=SourceStatus.OK,
+            data=CreatorDetails(
+                external_id="987" if case == "wrong" else key,
+                name="Writer",
+                biography="After",
+                image_url=old
+                if case == "same"
+                else "https://static.metron.cloud/media/creator/new.jpg",
+            ),
+        )
+
+    fetch = AsyncMock(side_effect=read)
+    monkeypatch.setattr(MetronSource, "creator", fetch)
+    client = authenticated_client
+    path = PROFILES + f"?series_id={sid}&source=metron_api"
+    _, missing = await proof(client, path)
+    assert "Refresh saved" in missing and "Fetch 1 profile" in missing
+    token, body = await proof(client, path + "&mode=refresh")
+    assert "Refresh 1 profile" in body and "Estimated online lookups: 1" in body
+    assert "Metron #45" in body and "Metron #46" not in body
+    fetch.assert_not_awaited()
+    job = await post(client, PROFILES, preview_token=token)
+    if case == "queued":
+        await newer()
+    await manager.dispatch_next()
+    result = (await client.get(job)).text
+    assert "source=metron_api&amp;mode=refresh" in result
+    if case == "queued":
+        fetch.assert_not_awaited()
+    else:
+        fetch.assert_awaited_once_with("45")
+    async with sec_db() as db:
+        saved, untouched = (
+            await db.scalars(select(CreatorProfile).order_by(CreatorProfile.external_id))
+        ).all()
+        assert not untouched.checked_at
+        if case in ("ok", "same"):
+            assert "Refreshed 1 creator profile" in result
+            assert saved.biography == "After" and saved.checked_at > stamp
+        else:
+            assert saved.biography == ("Newer" if case in ("during", "queued") else "Before")
+            assert saved.image_url == old
+        assert portrait.exists() == thumb.exists() == (case != "ok")
+
+
+async def test_uncovered_only_rechecks_saved_billing(
+    authenticated_client, sec_db, manager, monkeypatch
+):
+    from pullbox.models import Creator
+
+    sid, iid = await seed_credit(sec_db)
+    forbid_online(monkeypatch)
+    path = CREDITS + f"?series_id={sid}&coverage=missing"
+    client = authenticated_client
+    assert "Issue links to check: 0" in (await client.get(path)).text
+    async with sec_db.begin() as db:
+        author = Creator(name="Writer")
+        db.add(author)
+        await db.flush()
+        db.add(IssueCreator(issue_id=iid, creator_id=author.id, role="Writer"))
+    token, page = await proof(client, path)
+    assert "Issue links to check: 1" in page
+    job = await post(client, CREDITS, preview_token=token)
+    async with sec_db.begin() as db:
+        await db.execute(delete(IssueCreator))
+    await manager.dispatch_next()
+    assert "coverage=missing" in (await client.get(job)).text
+    async with sec_db() as db:
+        assert not await db.scalar(select(CreatorCredit.id))
+    assert "Issue links to check: 1" in (await client.get(CREDITS + "?scope=library")).text
 
 
 async def seed_credit(factory, source=MetadataSource.METRON_API):
@@ -254,9 +364,7 @@ async def test_confirm_metron_credits_only_after_preview(
         assert (await db.scalar(select(CreatorCredit.role))) == (None if drift else "writer")
 
 
-async def test_local_catalog_creator_workflow(
-    authenticated_client, sec_db, manager, tmp_path, monkeypatch
-):
+async def local_catalog(sec_db, tmp_path, case="credits"):
     import sqlite3
     from contextlib import closing
 
@@ -273,19 +381,70 @@ async def test_local_catalog_creator_workflow(
         CREATE TABLE gcd_creator(id INTEGER PRIMARY KEY,gcd_official_name TEXT,
                                  deleted INTEGER,bio TEXT);
         INSERT INTO gcd_creator VALUES (73,'Sam One',0,'First bio'),(74,'Sam Two',0,'Second bio');
+        CREATE TABLE gcd_issue_credit(id INTEGER PRIMARY KEY, issue_id INTEGER,creator_id INTEGER,
+            credit_type_id INTEGER,credit_name TEXT,credited_as TEXT,
+            uncertain INTEGER,deleted INTEGER);
         """)
+        if case != "credits":
+            db.execute("DELETE FROM gcd_story_credit")
+        if case == "invalid":
+            db.execute("INSERT INTO gcd_issue_credit VALUES (1,9000,999,1,NULL,NULL,0,0)")
+        if case == "uncertain":
+            db.execute(
+                "INSERT INTO gcd_story_credit(id,story_id,creator_id,credit_type_id,uncertain) "
+                "VALUES (1,101,10,1,1)"
+            )
+        if case == "partial":
+            db.execute("DROP TABLE gcd_issue_credit")
     snapshot = await validate_candidate(str(path))
     async with sec_db.begin() as db:
         await db.execute(
             update(SeriesExternalIdentity).values(identity_namespace="gcd", external_id="2999")
         )
-        await db.execute(update(Link).values(identity_namespace="gcd", external_id="9000"))
+        await db.execute(
+            update(Link).values(
+                identity_namespace="gcd", external_id="99999" if case == "absent" else "9000"
+            )
+        )
         db.add(
             MetadataSourceConfig(
                 source="gcd_local", enabled=True, priority=1, settings={"database_path": str(path)}
             )
         )
         await activate_snapshot(db, snapshot)
+
+
+@pytest.mark.parametrize("case", ["empty", "absent", "invalid", "uncertain", "partial"])
+async def test_creator_check_requires_proof_and_is_separate(sec_db, tmp_path, monkeypatch, case):
+    from pullbox.services import character_discovery as discovery
+
+    await local_catalog(sec_db, tmp_path, case)
+    forbid_online(monkeypatch)
+    async with sec_db() as db:
+        plan = await discovery.preview(db, None, 1, source="gcd_local", creators=True)
+        (target,) = plan.targets
+        status, _ = await discovery.discover(db, target, creators=True)
+        again = await discovery.preview(db, None, 1, source="gcd_local", creators=True)
+        chars = await discovery.preview(db, None, 1, source="gcd_local")
+        assert chars.missing == 1
+        if case not in ("empty", "absent"):
+            assert again.missing == 1 and not again.checked_empty
+            return
+        assert status == (SourceStatus.NOT_FOUND if case == "absent" else SourceStatus.EMPTY)
+        assert not again.missing and not again.token
+        assert again.checked_empty == int(case == "empty")
+        assert again.not_in_catalog == int(case == "absent")
+        assert await discovery.discover(db, target, creators=True) == (SourceStatus.NOT_QUERIED, 0)
+        await db.execute(update(Link).values(revision=12))
+        assert (
+            await discovery.preview(db, None, 1, source="gcd_local", creators=True)
+        ).missing == 1
+
+
+async def test_local_catalog_creator_workflow(
+    authenticated_client, sec_db, manager, tmp_path, monkeypatch
+):
+    await local_catalog(sec_db, tmp_path)
     forbid_online(monkeypatch)
     for route, count in [
         (CREDITS, "2 creator credits added"),
@@ -304,6 +463,12 @@ async def test_local_catalog_creator_workflow(
             "Second bio",
         }
         assert not await db.scalar(select(IssueContent.id))
+    uri = PROFILES + "?scope=library&source=gcd_local&mode=refresh"
+    token, body = await proof(authenticated_client, uri)
+    assert "Estimated online lookups: 0" in body and "Refresh 2 profiles" in body
+    job = await post(authenticated_client, PROFILES, preview_token=token)
+    await manager.dispatch_next()
+    assert "Refreshed 2 creator profiles" in (await authenticated_client.get(job)).text
 
 
 @pytest.mark.parametrize("case", ["saved", "changed", "cache"])

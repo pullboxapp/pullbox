@@ -13,6 +13,8 @@ from pullbox.providers.metadata.gcd_local_credits import (
     CREDIT_COLUMNS,
     ROLE,
     ROLE_WORDS,
+    STORY,
+    STORY_CREDIT,
     page_assignment,
 )
 from pullbox.providers.metadata.gcd_local_database import GcdDatabaseError, optional_profile, rows
@@ -27,6 +29,23 @@ _ISSUE = table("gcd_issue_credit", *map(column, (*CREDIT_COLUMNS, "issue_id", "c
 _NAMES = table("gcd_creator_name_detail", *map(column, ("id", "name", "deleted", "creator_id")))
 _PEOPLE = table("gcd_creator", *map(column, ("id", "gcd_official_name", "deleted")))
 _DETAILS = table("gcd_creator", *map(column, ("id", "gcd_official_name", "deleted", "bio")))
+
+
+def no_creator_links(db: sqlite3.Connection, issue_id: int) -> bool:
+    """Only remember truly empty billing, not filtered, uncertain or invalid credits."""
+    if not optional_profile(db, (_ISSUE, ROLE, STORY, STORY_CREDIT, _PEOPLE, _NAMES)):
+        return False
+    issue, story, credit = _ISSUE.c, STORY.c, STORY_CREDIT.c
+    direct = select(issue.id).where(issue.issue_id == issue_id, issue.deleted.is_distinct_from(1))
+    if rows(db, direct.limit(1)):
+        return False
+    credited = select(credit.id).where(
+        credit.story_id == story.id, credit.deleted.is_distinct_from(1)
+    )
+    stories = select(story.id).where(
+        story.issue_id == issue_id, story.deleted.is_distinct_from(1), credited.exists()
+    )
+    return not rows(db, stories.limit(1))
 
 
 def read_creator_profile(db: sqlite3.Connection, key: int) -> CreatorDetails | None:
