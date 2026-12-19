@@ -173,6 +173,17 @@ def verify_upgrade(
     # A retired ID may be higher than the largest remaining Story Arc ID.
     if source.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_sequence'").fetchone():
         sequence = "SELECT name,seq FROM sqlite_sequence ORDER BY name,seq"
-        if source.execute(sequence).fetchall() != upgraded.execute(sequence).fetchall():
+        expected = source.execute(sequence).fetchall()
+        actual = upgraded.execute(sequence).fetchall()
+        # g6 rebuilds the empty character table, creating a new zero counter.
+        # Never discard an existing sequence, including IDs retired by deletes.
+        if (
+            "g6c534fa5678" in plan.revisions
+            and "library_characters" not in original_counts
+            and upgraded_counts.get("library_characters") == 0
+            and ("library_characters", 0) in actual
+        ):
+            actual.remove(("library_characters", 0))
+        if expected != actual:
             raise BackupInputError("upgrade_data_mismatch")
     return changes

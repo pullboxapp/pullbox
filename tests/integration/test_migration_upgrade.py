@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pullbox.models import Base
 from pullbox.services.backup_service import BackupService
 from pullbox.services.database_migration_preflight import SOURCE_REVISION, inspect_migration_backup
 from tests.integration import test_database_migration_preflight as preflight
@@ -130,6 +131,8 @@ def test_lack_of_scratch_space_blocks_plan(legacy, monkeypatch):
         ("interrupted", "upgrade_failed"),
         ("row", "upgrade_data_mismatch"),
         ("count", "upgrade_data_mismatch"),
+        ("character_sequence", "upgrade_data_mismatch"),
+        ("missing_sequence", "upgrade_data_mismatch"),
         ("unfinished", "archive_metadata_publications"),
         ("invalid_layout", "schema_mismatch"),
     ],
@@ -140,6 +143,10 @@ def test_bad_copy_is_removed_before_any_target_starts(legacy, monkeypatch, capsy
     monkeypatch.syspath_prepend(str(trial.ROOT / "scripts"))
     import rehearse_postgres_transfer as rehearsal
 
+    if fault.endswith("_sequence"):
+        _migrate(f"sqlite+aiosqlite:///{legacy}", "upgrade", EDGE)
+        with closing(sqlite3.connect(legacy)) as original_db, original_db:
+            original_db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('story_arcs',876)")
     original = legacy.read_bytes()
     token = inspect(legacy).upgrade_plan.confirmation
     migrate = migration_upgrade._upgrade
@@ -157,6 +164,10 @@ def test_bad_copy_is_removed_before_any_target_starts(legacy, monkeypatch, capsy
                 {
                     "row": "UPDATE series SET title='different'",
                     "count": "DELETE FROM library_files",
+                    "character_sequence": (
+                        "UPDATE sqlite_sequence SET seq=1 WHERE name='library_characters'"
+                    ),
+                    "missing_sequence": "DELETE FROM sqlite_sequence WHERE name='story_arcs'",
                     "unfinished": (
                         "INSERT INTO archive_metadata_publications "
                         "(operation_id,active_path_key,revision,state,plan_json) "
@@ -222,7 +233,7 @@ def test_populated_release_backup_to_postgresql(legacy, tmp_path, revision, majo
     assert report["verified_tables"]["issue_edition_identifiers"] == int(revision == EDGE)
     assert report["verified_tables"]["library_files"] == 1
     assert report["verified_tables"]["issues"] == 1
-    assert len(report["verified_tables"]) == 93
+    assert set(report["verified_tables"]) == set(Base.metadata.tables)
     assert report["verified_tables"]["content_arc_references"] == 0
     assert report["verified_tables"]["content_reprints"] == 0
     assert report["verified_tables"]["content_appearances"] == 0
