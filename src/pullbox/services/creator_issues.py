@@ -2,11 +2,11 @@
 
 from collections import defaultdict
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.models import CreatorCredit as Credit
-from pullbox.models import Issue
+from pullbox.models import CreatorProfile, Issue
 from pullbox.schemas.issue import CreatorIssueCredit, CreatorIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import creator_profiles
@@ -27,17 +27,59 @@ async def list_issues(
     if not people:
         return None
     ids = [p.id for p in people] if include_linked else [profile_id]
+    return await _page(session, ids, limit, offset, include_supplemental, role)
+
+
+# A cover penciller is not an interior penciller. The API still returns raw
+# role and scope separately; profile filters and badges use the scoped label.
+_role = func.lower(func.trim(Credit.role))
+_scoped_role = case(
+    ((Credit.scope == "cover") & (_role == ""), "cover"),
+    ((Credit.scope == "cover") & ~_role.startswith("cover"), "cover: " + _role),
+    else_=_role,
+)
+
+
+async def profile_page(
+    session: AsyncSession,
+    people: tuple[CreatorProfile, ...],
+    *,
+    limit: int,
+    offset: int,
+    role: str,
+) -> tuple[PaginatedResponse[CreatorIssueRead], list[str]]:
+    ids = [p.id for p in people]
+    roles = await session.scalars(
+        creator_profiles.verified_credits()
+        .where(Credit.profile_id.in_(ids), Credit.scope.not_in(("preview", "supplement")))
+        .with_only_columns(_scoped_role)
+        .distinct()
+    )
+    result = await _page(session, ids, limit, offset, False, role or None, scoped=True)
+    return result, sorted(r for r in roles if r)
+
+
+async def _page(
+    session: AsyncSession,
+    ids: list[int],
+    limit: int,
+    offset: int,
+    include_supplemental: bool,
+    role: str | None,
+    *,
+    scoped: bool = False,
+) -> PaginatedResponse[CreatorIssueRead]:
     query = creator_profiles.verified_credits().where(Credit.profile_id.in_(ids))
     if not include_supplemental:
         query = query.where(Credit.scope.not_in(("preview", "supplement")))
     if role is not None:
-        query = query.where(func.lower(func.trim(Credit.role)) == role.strip().lower())
+        query = query.where((_scoped_role if scoped else _role) == role.strip().lower())
     matches = query.with_only_columns(
         Issue.id.label("issue_id"),
         Credit.profile_id,
         Credit.source,
         Credit.scope,
-        Credit.role,
+        (_scoped_role if scoped else Credit.role).label("role"),
         Credit.credited_as,
     ).subquery()
     total = await session.scalar(select(func.count(matches.c.issue_id.distinct()))) or 0

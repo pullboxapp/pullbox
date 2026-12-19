@@ -1,14 +1,26 @@
-{% set displayed_credits = issue_metadata_credits|default(issue.creators) %}
-{% if displayed_credits %}
-<section data-testid="issue-creators-section" class="series-domain-section-card">
-  <p data-testid="issue-creators-title" class="series-domain-section-title">Creators</p>
+{% from "components/creator_portrait.html" import portrait %}
+{% if creator_cards %}
+<section data-testid="issue-creators-section" aria-labelledby="issue-creators-title" class="series-domain-section-card">
+  <h2 id="issue-creators-title" data-testid="issue-creators-title" class="series-domain-section-title">Creators</h2>
   <div data-testid="issue-creators-grid" class="issue-domain-creators-grid">
-    {% for creator in displayed_credits %}
+    {% for creator in creator_cards %}
     <div class="issue-domain-creator-card">
-      <p class="issue-domain-creator-name">{{ creator.name }}</p>
-      {% if creator.role %}
-      <p class="issue-domain-creator-role">{{ creator.role }}</p>
-      {% endif %}
+      {% set image = "/api/v1/creators/" ~ creator.portrait_id ~ "/portrait?thumbnail=true&cached_only=true" if creator.portrait_id else none %}
+      {{ portrait(creator.initials, image) }}
+      <div class="min-w-0 break-words">
+        {% if creator.profile_id %}
+          <button type="button" class="issue-domain-creator-name max-w-full text-left" aria-haspopup="dialog"
+                  aria-label="View profile for {{ creator.name }}" hx-get="/htmx/creators/{{ creator.profile_id }}/issues"
+                  hx-target="#creator-issue-list" hx-sync="#creator-issue-list:replace" hx-push-url="false">{{ creator.name }}</button>
+        {% else %}
+          <p class="issue-domain-creator-name">{{ creator.name }}</p>
+        {% endif %}
+        {% if creator.role %}<p class="issue-domain-creator-role">{{ creator.role }}</p>{% endif %}
+        {% if creator.review %}
+          <a class="text-xs text-pb-text-link underline" aria-label="Review matches for {{ creator.name }}"
+             href="/utilities/enrich-metadata/creator-matches?series_id={{ issue.series_id }}">Review matches</a>
+        {% endif %}
+      </div>
     </div>
     {% endfor %}
   </div>

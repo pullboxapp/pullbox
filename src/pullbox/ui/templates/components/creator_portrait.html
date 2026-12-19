@@ -1,0 +1,10 @@
+{% macro portrait(initials, url, size=40) %}
+  <span class="creator-portrait" aria-hidden="true" style="width: {{ size }}px; height: {{ size }}px">
+    {{ initials }}
+    {% if url %}
+      <img src="{{ url }}" alt="" width="{{ size }}" height="{{ size }}" decoding="async" loading="lazy"
+           class="absolute inset-0 h-full w-full object-cover"
+           x-init="if ($el.complete && !$el.naturalWidth) $el.hidden = true" @error="$el.hidden = true">
+    {% endif %}
+  </span>
+{% endmacro %}

@@ -73,7 +73,7 @@ def _explicit(people: dict[int, Person]) -> tuple[dict[int, Group], set[int]]:
     return groups, disputed
 
 
-def _focus(roster: Roster, person_id: int) -> set[int]:
+def _focus(roster: Roster, profiles: set[int]) -> set[int]:
     # Automatic matches require the same primary name, manual decisions can span aliases.
     by_name: dict[str, set[int]] = defaultdict(set)
     related: dict[int, set[int]] = defaultdict(set)
@@ -91,7 +91,7 @@ def _focus(roster: Roster, person_id: int) -> set[int]:
         for member in members:
             related[member].add(base)
     ids = set()
-    pending = {person_id}
+    pending = profiles.copy()
     while pending:
         current = pending.pop()
         if current in ids:
@@ -101,7 +101,7 @@ def _focus(roster: Roster, person_id: int) -> set[int]:
     return ids
 
 
-async def evidence(db: AsyncSession, focus: int | None = None) -> Roster:
+async def evidence(db: AsyncSession, focus: int | set[int] | None = None) -> Roster:
     profiles = creator_profiles.verified().with_only_columns(
         CreatorProfile.id,
         CreatorProfile.namespace,
@@ -155,7 +155,7 @@ async def evidence(db: AsyncSession, focus: int | None = None) -> Roster:
         )
     )
     if focus is not None:
-        ids = _focus(roster, focus)
+        ids = _focus(roster, {focus} if isinstance(focus, int) else focus)
         roster.groups = {k: g for k, g in groups.items() if k in ids}
         roster.saved = {k: r for k, r in saved.items() if set(k) & ids}
         if len(roster.groups) < 2:
@@ -272,17 +272,22 @@ def links(roster: Roster) -> list[Link]:
     return result
 
 
+def resolved_groups(roster: Roster, edges: list[Link]) -> dict[int, Group]:
+    """Index each confirmed group once, retaining the same anchor from any member."""
+    groups = roster.groups.copy()
+    for edge in edges:
+        if edge.active:
+            groups[edge.anchor[0].id] += edge.target
+            del groups[edge.target[0].id]
+    return {p.id: group for group in groups.values() for p in group}
+
+
 async def resolve_group(db: AsyncSession, profile_id: int) -> tuple[CreatorProfile, ...]:
     roster = await evidence(db, profile_id)
-    anchor = next((g for g in roster.groups.values() if any(p.id == profile_id for p in g)), None)
-    if not anchor:
+    group = resolved_groups(roster, links(roster)).get(profile_id)
+    if not group:
         return ()
-    active = [edge for edge in links(roster) if edge.active]
-    root = next((e.anchor for e in active if e.target == anchor), anchor)
-    ids = [p.id for p in root]
-    for edge in active:
-        if edge.anchor == root:
-            ids.extend(p.id for p in edge.target)
+    ids = [p.id for p in group]
     people = {
         p.id: p
         for p in await db.scalars(creator_profiles.verified().where(CreatorProfile.id.in_(ids)))

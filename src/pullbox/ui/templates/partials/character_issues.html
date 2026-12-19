@@ -27,31 +27,5 @@
     {% endif %}
   {% endif %}
 </section>
-<p class="border-t border-pb-border pt-4 font-medium" role="status">{{ result.total }} library issue{{ "" if result.total == 1 else "s" }}</p>
-{% if result.items %}
-  <ul aria-label="Library issues" class="divide-y divide-pb-border">
-    {% for row in result.items %}
-      <li class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 py-3">
-        <div class="min-w-0 max-w-full break-words">
-          <a href="/issues/{{ row.id }}" class="font-medium underline hover:text-pb-text-link">{{ row.series_title }}{% if row.series_year %} ({{ row.series_year }}){% endif %} #{{ row.issue_number_text }}</a>
-          {% if row.title %}<p class="text-pb-text-sec">{{ row.title }}</p>{% endif %}
-        </div>
-        <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          {% for role in row.roles|map("trim")|select|unique %}
-            <span class="badge-neutral max-w-full break-words">{{ role[0]|upper }}{{ role[1:] }}</span>
-          {% endfor %}
-          <span class="text-pb-text-sec">{{ row.appearance_count }} appearance{{ "" if row.appearance_count == 1 else "s" }}</span>
-        </div>
-      </li>
-    {% endfor %}
-  </ul>
-{% elif not result.total %}
-  <p class="text-pb-text-sec">No main-story or issue-wide credits in your library.</p>
-{% endif %}
-{% if page > 1 or result.has_more %}
-  <nav aria-label="Character issue pages" class="flex items-center justify-between gap-3">
-    {% if page > 1 %}<button type="button" class="btn-ghost btn-sm" hx-get="/htmx/characters/{{ character_id }}/issues?page={{ page - 1 }}">Previous</button>{% endif %}
-    <span>Page {{ page }}</span>
-    {% if result.has_more %}<button type="button" class="btn-ghost btn-sm" hx-get="/htmx/characters/{{ character_id }}/issues?page={{ page + 1 }}">Next</button>{% endif %}
-  </nav>
-{% endif %}
+{% from "components/profile_dialog.html" import issue_list %}
+{{ issue_list("character", result, page, "/htmx/characters/" ~ character_id ~ "/issues") }}

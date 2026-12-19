@@ -279,3 +279,27 @@ async def test_lookup_pages_issues_not_people_or_roles(lookup):
         await db.execute(delete(Link).where(Link.identity_namespace == "comicvine"))
     assert (await client.get(f"{cv}/issues")).status_code == 404
     assert (await client.get(f"{mid}/issues")).json()["total"] == 1
+
+
+async def test_creator_profile_separates_cover_and_interior(lookup):
+    from pullbox.services import creator_issues
+
+    factory, _ = lookup
+    ids = await setup(factory)
+    pid = ids["metron", "45"]
+    async with factory.begin() as db:
+        await db.execute(
+            update(CreatorCredit)
+            .where(CreatorCredit.profile_id == pid)
+            .values(scope="cover", role="artist")
+        )
+        people = await creator_profiles.group(db, pid)
+        page, roles = await creator_issues.profile_page(
+            db, people, limit=50, offset=0, role="cover: artist"
+        )
+        assert roles == ["cover: artist"]
+        assert page.total == 1 and page.items[0].roles == roles
+        interior, _ = await creator_issues.profile_page(
+            db, people, limit=50, offset=0, role="artist"
+        )
+        assert not interior.total

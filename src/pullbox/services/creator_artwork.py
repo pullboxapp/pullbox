@@ -16,12 +16,30 @@ from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.provider_artwork import allowed_artwork_url
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.models import CreatorProfile
     from pullbox.services.cover_sources import LocgFetch
+    from pullbox.services.creator_match_rules import Person
 
 _locks: WeakValueDictionary[tuple[object, str], asyncio.Lock] = WeakValueDictionary()
+
+
+async def cached_ids(db: AsyncSession, people: Iterable[Person | CreatorProfile]) -> set[int]:
+    """Check the local files in one batch; portrait serving still validates the bytes."""
+    stems = {
+        p.id: creator_stem(p.namespace, p.external_id)
+        for p in people
+        if p.namespace in ("locg", "metron")
+    }
+    if not stems:
+        return set()
+    folder = await cover_resolver.resolve_covers_dir(db) / "creators"
+    return await asyncio.to_thread(
+        lambda: {pid for pid, stem in stems.items() if (folder / f"{stem}.jpg").is_file()}
+    )
 
 
 def source(people: tuple[CreatorProfile, ...]) -> Choice | None:

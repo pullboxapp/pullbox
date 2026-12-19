@@ -1,0 +1,45 @@
+{% from "components/creator_portrait.html" import portrait %}
+{% from "components/profile_dialog.html" import issue_list %}
+{% set path = "/htmx/creators/" ~ profile_id ~ "/issues" %}
+<section class="space-y-3 break-words" aria-labelledby="creator-profile-name">
+  <div class="flex items-start gap-4">
+    {{ portrait(initials, portrait_url, 72) }}
+    <div class="min-w-0 space-y-2">
+      <h3 id="creator-profile-name" class="text-lg font-semibold">{{ creator.name }}</h3>
+      {% if creator.aliases %}
+        <p><span class="text-pb-text-sec">Aliases:</span> {{ creator.aliases|join(", ") }}</p>
+      {% endif %}
+      <ul aria-label="Linked providers" class="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {% for label, url in providers %}
+          <li>
+            {% if url %}
+              <a class="text-pb-text-link underline" href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ label }}</a>
+            {% else %}
+              <span class="text-pb-text-sec">{{ label }}</span>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+  {% if creator.biography %}
+    {% if creator.biography|length > 300 %}
+      <details>
+        <summary class="cursor-pointer font-medium">Biography</summary>
+        <p class="mt-2 whitespace-pre-line text-pb-text-sec">{{ creator.biography }}</p>
+      </details>
+    {% else %}
+      <p class="whitespace-pre-line text-pb-text-sec">{{ creator.biography }}</p>
+    {% endif %}
+  {% endif %}
+</section>
+{% if roles|length > 1 or role %}
+  <div class="flex flex-wrap gap-2" role="group" aria-label="Filter by role">
+    {% for item in [""] + roles %}
+      <button type="button" class="chip-btn chip-btn-sm {{ 'chip-btn-selected' if role == item else 'chip-btn-neutral' }}"
+              hx-get="{{ path }}{% if item %}?role={{ item|urlencode }}{% endif %}"
+              aria-pressed="{{ 'true' if role == item else 'false' }}">{{ item|title if item else 'All roles' }}</button>
+    {% endfor %}
+  </div>
+{% endif %}
+{{ issue_list("creator", result, page, path, "&role=" ~ (role|urlencode) if role else "") }}

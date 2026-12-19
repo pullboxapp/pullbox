@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -12,8 +11,7 @@ from sqlalchemy import select
 
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.models import CreatorMatch, CreatorProfile, Series
-from pullbox.services import cover_resolver, creator_links
-from pullbox.services.character_lifecycle import creator_stem
+from pullbox.services import creator_artwork, creator_links
 from pullbox.services.creator_match_rules import Group, IssueRef, Roster, key
 from pullbox.services.metadata_enrichment import PAGE_SIZE
 from pullbox.services.metadata_writer_identity import metadata_write_scope
@@ -150,16 +148,8 @@ async def preview(
                 ]
             )
     if visible and images:
-        folder = await cover_resolver.resolve_covers_dir(db) / "creators"
-        paths = {
-            p.id: folder / (creator_stem(p.namespace, p.external_id) + ".jpg")
-            for c in visible
-            for row in c.rows
-            for p in c.people + row.link.target
-            if p.namespace in ("locg", "metron")
-        }
-        plan.portraits = await asyncio.to_thread(
-            lambda: {pid for pid, path in paths.items() if path.is_file()}
+        plan.portraits = await creator_artwork.cached_ids(
+            db, (p for c in visible for row in c.rows for p in c.people + row.link.target)
         )
     return plan
 

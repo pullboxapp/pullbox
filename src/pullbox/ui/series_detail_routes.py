@@ -40,7 +40,14 @@ from pullbox.models.story_arc import (
     StoryArcPlacementState,
 )
 from pullbox.schemas.whats_new import WhatsNewIssueSelection
-from pullbox.services import character_issues, character_presentation
+from pullbox.services import (
+    character_issues,
+    character_presentation,
+    creator_artwork,
+    creator_issues,
+    creator_presentation,
+    creator_profiles,
+)
 from pullbox.services.airdcpp_route_tokens import (
     can_override_dc_rejection,
     get_airdcpp_route_token_store,
@@ -502,10 +509,6 @@ async def issue_detail(
     deep_open_requested = read == "1"
     open_reader_on_load = deep_open_requested and issue_reading.primary_label is not None
 
-    from pullbox.services.metadata_credits import read_issue_credits
-
-    credits = await read_issue_credits(session, [issue.id])
-
     paired_import_metadata_enabled = False
     if getattr(get_settings(), "metadata_paired_import_writer_enabled", False):
         from pullbox.core.library_policy import (
@@ -530,7 +533,7 @@ async def issue_detail(
             issue_cover_fallback=await _issue_cover_fallback(session, issue),
             metadata_sync=await sync_settings(session),
             paired_import_metadata_enabled=paired_import_metadata_enabled,
-            issue_metadata_credits=credits.get(issue.id, ()),
+            creator_cards=await creator_presentation.issue_cards(session, issue.id),
             issue_cast=await character_presentation.issue_cast(session, issue.id),
             character_labels=CHARACTER_LABELS,
             issue_story_arc_origin=story_arc_origin,
@@ -558,8 +561,6 @@ async def htmx_issue_metadata(
     session: DbSession,
 ) -> Response:
     """Render committed metadata only; no provider calls or full-page replacement."""
-    from pullbox.services.metadata_credits import read_issue_credits
-
     issue = await _load_issue_detail_record(session, issue_id)
     if issue is None:
         return Response(status_code=404)
@@ -567,7 +568,6 @@ async def htmx_issue_metadata(
     reading = await _issue_reading_view(
         session, user_id=user.id, issue=issue, reader_enabled=reader_enabled
     )
-    credits = await read_issue_credits(session, [issue.id])
     return _templates().TemplateResponse(
         request,
         "partials/issue_metadata_content.html",
@@ -575,7 +575,7 @@ async def htmx_issue_metadata(
             request,
             user,
             issue=issue,
-            issue_metadata_credits=credits.get(issue.id, ()),
+            creator_cards=await creator_presentation.issue_cards(session, issue.id),
             issue_cast=await character_presentation.issue_cast(session, issue.id),
             character_labels=CHARACTER_LABELS,
             reader_enabled=reader_enabled,
@@ -610,6 +610,53 @@ async def htmx_character_issues(
             user,
             character=await prefs.modal_profile(session, group),
             character_id=character_id,
+            result=result,
+            page=page,
+        ),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@issue_router.get(
+    "/htmx/creators/{profile_id}/issues", response_class=HTMLResponse, include_in_schema=False
+)
+async def htmx_creator_issues(
+    request: Request,
+    profile_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
+    user: AuthenticatedUser,
+    session: DbSession,
+    page: Annotated[int, Query(ge=1, le=2**31 - 1)] = 1,
+    role: Annotated[str, Query(max_length=107)] = "",
+) -> Response:
+    """Render saved creator details; a missing portrait never delays navigation."""
+    people = await creator_profiles.group(session, profile_id)
+    if not people:
+        return Response(status_code=404)
+    limit = 50
+    result, roles = await creator_issues.profile_page(
+        session, people, limit=limit, offset=(page - 1) * limit, role=role
+    )
+    profile = creator_profiles.presentation(people, await read_source_policies(session))
+    cached = await creator_artwork.cached_ids(session, people)
+    portrait = next((p.id for p in people if p.id in cached), None)
+    portrait_url = None
+    if portrait:
+        portrait_url = f"/api/v1/creators/{portrait}/portrait?cached_only=true"
+    elif creator_artwork.source(people):
+        portrait_url = f"/api/v1/creators/{people[0].id}/portrait"
+    return _templates().TemplateResponse(
+        request,
+        "partials/creator_issues.html",
+        _ctx(
+            request,
+            user,
+            creator=profile,
+            profile_id=profile_id,
+            initials=creator_presentation.initials(str(profile["name"])),
+            portrait_url=portrait_url,
+            providers=[creator_presentation.provider_link(p) for p in people],
+            roles=roles,
+            role=role,
             result=result,
             page=page,
         ),

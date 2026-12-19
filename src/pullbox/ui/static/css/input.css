@@ -4616,14 +4616,35 @@
   .issue-domain-creators-grid {
     display: grid;
     gap: 0.75rem;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
     margin-top: 0.75rem;
   }
   .issue-domain-creator-card {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
     padding: 0.8rem 0.9rem;
     border-radius: 10px;
     background: var(--pb-surface-app);
     border: 1px solid var(--pb-border-subtle);
+  }
+  .creator-portrait {
+    display: inline-grid;
+    position: relative;
+    flex-shrink: 0;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--pb-interactive-selected);
+    color: var(--pb-text-primary);
+    font-weight: 600;
+  }
+  button.issue-domain-creator-name {
+    color: var(--pb-interactive);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
   }
   .issue-domain-creator-name {
     font-size: 0.85rem;
@@ -4632,10 +4653,9 @@
   }
   .issue-domain-creator-role {
     margin-top: 0.2rem;
-    font-size: 0.68rem;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--pb-text-tertiary);
+    font-size: 0.75rem;
+    text-transform: capitalize;
+    color: var(--pb-text-secondary);
   }
   .issue-domain-file-grid {
     display: grid;
