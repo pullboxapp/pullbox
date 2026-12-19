@@ -128,8 +128,8 @@ class ManualFileImportProgressResponse(BaseModel):
     safety_exception: dict[str, object] | None = None
 
 
-class CharacterIssueRead(BaseModel):
-    """One library issue, with counts restricted to the requested appearances."""
+class CreditedIssue(BaseModel):
+    """One local issue, independent of how many credits identify it."""
 
     id: int
     series_id: int
@@ -140,10 +140,27 @@ class CharacterIssueRead(BaseModel):
     release_date: date | None
     status: IssueStatus
     has_file: bool
+
+
+class CharacterIssueRead(CreditedIssue):
     appearance_count: int
     supplemental_count: int
     roles: list[str]
     character_ids: list[int]
+
+
+class CreatorIssueCredit(BaseModel, frozen=True):
+    profile_id: int
+    source: str
+    scope: str
+    role: str
+    credited_as: str
+
+
+class CreatorIssueRead(CreditedIssue):
+    roles: list[str]
+    creator_ids: list[int]
+    credits: list[CreatorIssueCredit]
 
 
 class IssueListResponse(BaseModel):

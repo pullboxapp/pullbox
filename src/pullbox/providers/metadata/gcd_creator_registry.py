@@ -68,13 +68,44 @@ def read_creator_profile(db: sqlite3.Connection, key: int) -> CreatorDetails | N
     )
 
 
-def _scope(label: str) -> Scope:
+def credit_scope(label: str) -> Scope:
     kind = label.casefold()
     if kind in {"comic story", "text story", "story", "prose"}:
         return "story"
     if kind in {"cover", "cover reprint (on interior page)"}:
         return "cover"
     return "preview" if kind in {"preview", "story excerpt"} else "supplement"
+
+
+def add_credit(
+    result: list[CreatorEvidence],
+    person: object,
+    name: object,
+    role: object,
+    scope: Scope,
+    content: str | None,
+    credit_id: object,
+    name_id: object,
+    role_id: object,
+) -> None:
+    if not isinstance(role, str) or not all(
+        resource_id(v) for v in (person, credit_id, name_id, role_id)
+    ):
+        return
+    roles = (
+        role.split(" and ") if role.casefold() in {"pencils and inks", "script and art"} else [role]
+    )
+    for part in roles:
+        for item in billing(person, name, part, scope=scope, role_id=role_id, content=content):
+            result.append(
+                item.model_copy(
+                    update={
+                        "role": ROLE_WORDS.get(item.role, item.role),
+                        "name_id": str(name_id),
+                        "credit_id": str(credit_id),
+                    }
+                )
+            )
 
 
 def read_creator_credits(
@@ -90,45 +121,15 @@ def read_creator_credits(
         return ()
     result: list[CreatorEvidence] = []
 
-    def add(
-        person: object,
-        name: object,
-        role: object,
-        scope: Scope,
-        content: str | None,
-        credit_id: object,
-        name_id: object,
-        role_id: object,
-    ) -> None:
-        if not isinstance(role, str) or not all(
-            resource_id(v) for v in (person, credit_id, name_id, role_id)
-        ):
-            return
-        roles = (
-            role.split(" and ")
-            if role.casefold() in {"pencils and inks", "script and art"}
-            else [role]
-        )
-        for part in roles:
-            for item in billing(person, name, part, scope=scope, role_id=role_id, content=content):
-                result.append(
-                    item.model_copy(
-                        update={
-                            "role": ROLE_WORDS.get(item.role, item.role),
-                            "name_id": str(name_id),
-                            "credit_id": str(credit_id),
-                        }
-                    )
-                )
-
     for entry in entries or ():
         for item in entry.credits:
             if item.uncertain is False and item.creator_external_id:
-                add(
+                add_credit(
+                    result,
                     item.creator_external_id,
                     item.credited_as or item.creator_name,
                     item.credit_name or item.role,
-                    _scope(entry.content_type),
+                    credit_scope(entry.content_type),
                     entry.external_id,
                     item.external_id,
                     item.name_external_id,
@@ -162,7 +163,9 @@ def read_creator_credits(
         found = rows(db, query)
         if len(found) <= 128:
             for person, name, alias, custom, role, credit, key, kind in found:
-                add(person, alias or name, custom or role, "issue", None, credit, key, kind)
+                add_credit(
+                    result, person, alias or name, custom or role, "issue", None, credit, key, kind
+                )
     if len(result) > 4096:
         return ()
     names: dict[str, str] = {}

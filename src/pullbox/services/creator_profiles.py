@@ -7,15 +7,25 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
+from sqlalchemy.orm import aliased
 
 from pullbox.core.featured_names import resource_id
 from pullbox.core.metadata_identity import MetadataSource
-from pullbox.models import CreatorCredit, CreatorProfile, Issue
+from pullbox.models import (
+    Creator,
+    CreatorCredit,
+    CreatorProfile,
+    Issue,
+    IssueContent,
+    IssueCreator,
+    Series,
+)
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.metron import MetronSource
 from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability
+from pullbox.services.creator_registry import LEGACY_CV
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_source_reads import _read
 from pullbox.services.metadata_sources import load_source_runtime
@@ -33,14 +43,49 @@ _CLAIMS = {"comicvine": CreatorProfile.metron_cv_id, "gcd": CreatorProfile.metro
 _locks: WeakValueDictionary[tuple[object, int], asyncio.Lock] = WeakValueDictionary()
 
 
-def verified() -> Select[CreatorProfile]:
-    credit = (
-        select(CreatorCredit.id)
+def _credits() -> Select[CreatorCredit]:
+    # Legacy billing is a fallback, not a second provider. Stop using it when
+    # the user removes the credit or actual provider billing becomes available.
+    observation = aliased(CreatorCredit)
+    current = (
+        select(IssueCreator.creator_id)
+        .join(Creator, Creator.id == IssueCreator.creator_id)
+        .where(
+            IssueCreator.issue_id == Issue.id,
+            IssueCreator.creator_id == CreatorProfile.creator_id,
+            IssueCreator.role == CreatorCredit.raw_role,
+            cast(Creator.comicvine_id, String) == CreatorProfile.external_id,
+        )
+        .correlate(Issue, CreatorProfile, CreatorCredit)
+    )
+    observed = select(observation.id).where(
+        observation.identity_id == CreatorCredit.identity_id, observation.source != LEGACY_CV
+    )
+    # Billing can be returned without a full story record. An existing record
+    # that explicitly belongs to another issue or parent is contradictory.
+    conflicting = select(IssueContent.id).where(
+        IssueContent.issue_id == Issue.id,
+        IssueContent.source == CreatorCredit.source,
+        IssueContent.external_id == CreatorCredit.content_external_id,
+        (IssueContent.issue_external_id != IssueExternalIdentity.external_id)
+        | (IssueContent.series_external_id != SeriesExternalIdentity.external_id),
+    )
+    return (
+        select(CreatorCredit)
         .join(IssueExternalIdentity, IssueExternalIdentity.id == CreatorCredit.identity_id)
         .join(Issue, Issue.id == IssueExternalIdentity.issue_id)
+        .join(Series, Series.id == Issue.series_id)
         .join(SeriesExternalIdentity, SeriesExternalIdentity.id == CreatorCredit.parent_id)
         .where(
             CreatorCredit.profile_id == CreatorProfile.id,
+            ~conflicting.exists(),
+            (CreatorCredit.source != LEGACY_CV)
+            | (
+                current.exists()
+                & ~observed.exists()
+                & (cast(Issue.comicvine_id, String) == IssueExternalIdentity.external_id)
+                & (cast(Series.comicvine_id, String) == SeriesExternalIdentity.external_id)
+            ),
             IssueExternalIdentity.identity_namespace == CreatorProfile.namespace,
             IssueExternalIdentity.verification_state == "verified",
             SeriesExternalIdentity.series_id == Issue.series_id,
@@ -48,6 +93,14 @@ def verified() -> Select[CreatorProfile]:
             SeriesExternalIdentity.verification_state == "verified",
         )
     )
+
+
+def verified_credits() -> Select[CreatorCredit]:
+    return _credits().join(CreatorProfile, CreatorProfile.id == CreatorCredit.profile_id)
+
+
+def verified() -> Select[CreatorProfile]:
+    credit = _credits().correlate(CreatorProfile)
     return select(CreatorProfile).where(credit.exists()).execution_options(populate_existing=True)
 
 

@@ -5,12 +5,12 @@ from collections import defaultdict
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.issue_numbers import format_issue_number
-from pullbox.models import ContentAppearance, Issue, LibraryCharacter, Series
+from pullbox.models import ContentAppearance, Issue, LibraryCharacter
 from pullbox.schemas.issue import CharacterIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.character_links import ProfileGroup, profile_groups
 from pullbox.services.character_registry import appearances, supplemental
+from pullbox.services.credited_issues import issue_page
 
 
 async def list_issues(
@@ -98,34 +98,7 @@ async def _for_ids(
     items: list[CharacterIssueRead] = []
     if offset < total:
         # Page library issues first so multiple stories cannot split an issue across pages.
-        page = (
-            await session.execute(
-                select(
-                    Issue.id,
-                    Issue.series_id,
-                    Series.title.label("series_title"),
-                    Series.year_start.label("series_year"),
-                    Issue.issue_number,
-                    Issue.issue_number_text,
-                    Issue.title,
-                    Issue.release_date,
-                    Issue.status,
-                    Issue.library_file.has().label("has_file"),
-                )
-                .join(Series, Series.id == Issue.series_id)
-                .where(Issue.id.in_(select(credits.c.issue_id)))
-                .order_by(
-                    Series.sort_title,
-                    Series.year_start.asc().nulls_last(),
-                    Series.id,
-                    Issue.issue_number,
-                    Issue.issue_number_text.asc().nulls_last(),
-                    Issue.id,
-                )
-                .limit(limit)
-                .offset(offset)
-            )
-        ).all()
+        page = await issue_page(session, select(credits.c.issue_id), limit, offset)
         stories: dict[int, set[int]] = defaultdict(set)
         extras: dict[int, set[int]] = defaultdict(set)
         roles: dict[int, set[str]] = defaultdict(set)
@@ -146,15 +119,7 @@ async def _for_ids(
                 roles[iid].add(label)
         items = [
             CharacterIssueRead(
-                id=row.id,
-                series_id=row.series_id,
-                series_title=row.series_title,
-                series_year=row.series_year,
-                issue_number_text=row.issue_number_text or format_issue_number(row.issue_number),
-                title=row.title,
-                release_date=row.release_date,
-                status=row.status,
-                has_file=row.has_file,
+                **row.model_dump(),
                 # Issue-wide provider credits corroborate a story, not a second appearance.
                 appearance_count=max(len(stories[row.id]), int(row.id in issue_wide))
                 + len(extras[row.id]),

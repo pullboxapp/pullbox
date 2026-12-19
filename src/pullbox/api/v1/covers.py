@@ -24,7 +24,7 @@ from pullbox.core.library_root_resolution import resolve_path_inside_roots
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.models.story_arc import StoryArc
-from pullbox.schemas.issue import CharacterIssueRead
+from pullbox.schemas.issue import CharacterIssueRead, CreatorIssueRead
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import (
     character_artwork,
@@ -34,6 +34,7 @@ from pullbox.services import (
     character_profiles,
     character_registry,
     creator_artwork,
+    creator_issues,
     creator_profiles,
     variant_artwork,
 )
@@ -248,6 +249,31 @@ async def get_character_issues(
     )
     if result is None:
         raise HTTPException(404, "Character details unavailable.")
+    return result
+
+
+@router.get("/creators/{profile_id}/issues", response_model=PaginatedResponse[CreatorIssueRead])
+async def get_creator_issues(
+    profile_id: Annotated[int, PathParam(gt=0, le=2**63 - 1)],
+    _user: AuthenticatedUser,
+    session: DbSession,
+    role: Annotated[str | None, Query(max_length=100, pattern=r"^\s*[^\s\x00][^\x00]*$")] = None,
+    include_supplemental: bool = False,
+    include_linked: bool = True,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+) -> PaginatedResponse[CreatorIssueRead]:
+    result = await creator_issues.list_issues(
+        session,
+        profile_id,
+        limit=limit,
+        offset=offset,
+        role=role,
+        include_linked=include_linked,
+        include_supplemental=include_supplemental,
+    )
+    if result is None:
+        raise HTTPException(404, "Creator details unavailable.")
     return result
 
 

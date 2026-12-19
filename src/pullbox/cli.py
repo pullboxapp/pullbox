@@ -201,6 +201,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--legacy-covers-dir", type=Path, help="Separate legacy covers directory, if configured"
     )
 
+    creators = subparsers.add_parser(
+        "index-creators", help="Preview missing creator credits from saved metadata only"
+    )
+    creators.add_argument("--series-id", type=int, help="Limit to one library series")
+    creators.add_argument(
+        "--apply", action="store_true", help="Index the missing credits in batches"
+    )
+
     # reset-password
     rp = subparsers.add_parser(
         "reset-password",
@@ -269,6 +277,22 @@ def main() -> None:
     parser = build_parser()
 
     args = parser.parse_args()
+
+    if args.command == "index-creators":
+        from pullbox.database import dispose_engine, get_session_factory
+        from pullbox.services.creator_index import index_saved
+
+        async def run() -> None:
+            try:
+                result = await index_saved(
+                    get_session_factory(), series_id=args.series_id, apply=args.apply
+                )
+                print(json.dumps(dict(applied=args.apply, **asdict(result))))
+            finally:
+                await dispose_engine()
+
+        asyncio.run(run())
+        return
 
     if args.command == "migration-check-target":
         from pullbox.services.migration_target_preflight import inspect_target

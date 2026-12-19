@@ -24,6 +24,10 @@ if TYPE_CHECKING:
     from pullbox.schemas.metadata_sources import IndexedContent
 
 
+# Existing library credits with a Comic Vine ID are not a fresh API observation.
+LEGACY_CV = "comicvine_legacy"
+
+
 def locg_stories(entries: tuple[IndexedContent, ...]) -> tuple[CreatorEvidence, ...]:
     result: list[CreatorEvidence] = []
     for entry in entries:
@@ -54,6 +58,10 @@ def _key(item: CreatorEvidence) -> str:
         item.role,
     )
     return hashlib.sha256(repr(identity).encode()).hexdigest()
+
+
+def keyed(entries: tuple[CreatorEvidence, ...]) -> dict[str, CreatorEvidence]:
+    return {_key(c): c for c in entries}
 
 
 async def _profiles(
@@ -116,7 +124,10 @@ async def index_credits(
     """Caller owns transaction and source revision recheck. Never replace a shortened list."""
     if not entries:
         return
-    namespace = "locg" if source == "locg" else MetadataSource(source).identity_namespace.value
+    if source == LEGACY_CV:
+        namespace = "comicvine"
+    else:
+        namespace = "locg" if source == "locg" else MetadataSource(source).identity_namespace.value
     owner = (
         await db.execute(
             select(Link.id, Parent.id)
@@ -138,7 +149,7 @@ async def index_credits(
     if owner is None:
         return
     identity, parent = owner
-    by_key = {_key(c): c for c in entries}
+    by_key = keyed(entries)
     # LOCG supplies story and issue billing independently. Never compare one
     # against the other, or let a truncated scope replace its saved evidence.
     for content in (True, False):
