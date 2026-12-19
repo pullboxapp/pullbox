@@ -3,12 +3,13 @@
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pullbox.core.archive_metadata_fields import xml_credit_role
 from pullbox.schemas.creator import CreatorEvidence, billing
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
-from pullbox.schemas.metadata_credits import MetadataCredits, parse_credits
+from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
 from pullbox.schemas.metadata_labels import MAX_ISSUE_CHARACTERS, selectable_labels
 from pullbox.schemas.metadata_sources import (
@@ -17,6 +18,17 @@ from pullbox.schemas.metadata_sources import (
     ContentAttribution,
     IndexedAppearance,
 )
+
+MAX_CREATOR_EVIDENCE = 4096
+MAX_ALTERNATE_COVERS = 1000
+MAX_DESCRIPTION = 16000
+type LimitCheck = Callable[[str, int, int], bool]
+
+
+def _cached_limit(field: str, observed: int, limit: int) -> bool:
+    """Cache restoration must apply the same limits without repeating live diagnostics."""
+    return observed > limit
+
 
 _ORIGIN = "https://leagueofcomicgeeks.com"
 _HOST = r"(?:https://(?:www\.)?leagueofcomicgeeks\.com)?"
@@ -61,7 +73,9 @@ def _image(img: Any, path: str, key: str) -> str | None:
     return None
 
 
-def alternate_covers(tree: Any, issue_id: int, slug: str | None) -> tuple[CatalogCover, ...]:
+def alternate_covers(
+    tree: Any, issue_id: int, slug: str | None, exceeded: LimitCheck
+) -> tuple[CatalogCover, ...]:
     found: dict[str, CatalogCover] = {}
     ambiguous = set()
     for group in tree.css(".variant-cover-list details"):
@@ -111,12 +125,12 @@ def alternate_covers(tree: Any, issue_id: int, slug: str | None) -> tuple[Catalo
             )
             if found.setdefault(key, item) != item:
                 ambiguous.add(key)
-            if len(found) > 1000:
+            if exceeded("alternate_covers", len(found), MAX_ALTERNATE_COVERS):
                 return ()
     return tuple(item for key, item in found.items() if key not in ambiguous)
 
 
-def _cast(panel: Any) -> tuple[IndexedAppearance, ...]:
+def _cast(panel: Any, exceeded: LimitCheck) -> tuple[IndexedAppearance, ...]:
     worlds: dict[str, IndexedAppearance] = {}
     people: dict[str, IndexedAppearance] = {}
     for section in panel.css('section[id^="characters-"]'):
@@ -154,7 +168,9 @@ def _cast(panel: Any) -> tuple[IndexedAppearance, ...]:
             )
             if people.setdefault(key, item) != item:
                 raise ValueError("Conflicting character cards")
-    if max(len(people), len(worlds)) > MAX_CONTENT_VALUES:
+    if exceeded("story_characters", len(people), MAX_CONTENT_VALUES) or exceeded(
+        "story_universes", len(worlds), MAX_CONTENT_VALUES
+    ):
         raise ValueError("Oversized story roster")
     return (*worlds.values(), *people.values())
 
@@ -193,10 +209,10 @@ def _credits(
     return tuple(entries)
 
 
-def contents(tree: Any) -> tuple[LocgContent, ...] | None:
+def contents(tree: Any, exceeded: LimitCheck) -> tuple[LocgContent, ...] | None:
     """Only None means a legacy page where overview fallback is safe."""
     panels = tree.css("#stories details.story-item:not(.story-item-overview)")
-    if len(panels) > MAX_INDEXED_CONTENTS:
+    if exceeded("contents", len(panels), MAX_INDEXED_CONTENTS):
         return ()
     if not any(panel.css_first("summary") for panel in panels):
         return None
@@ -239,12 +255,15 @@ def contents(tree: Any) -> tuple[LocgContent, ...] | None:
         seen[key] += 1
         cast_incomplete = credits_incomplete = False
         try:
-            cast = _cast(panel)
+            cast = _cast(panel, exceeded)
         except ValueError:
             cast = ()
             cast_incomplete = True
         try:
             credits = _credits(panel, "story")
+            if exceeded("story_credits", len(credits), MAX_CONTENT_VALUES):
+                credits = ()
+                credits_incomplete = True
         except ValueError:
             credits = ()
             credits_incomplete = True
@@ -263,20 +282,26 @@ def contents(tree: Any) -> tuple[LocgContent, ...] | None:
                 page_count_uncertain=False,
                 appearances=cast,
                 cast_incomplete=cast_incomplete,
-                credits_incomplete=credits_incomplete or len(credits) > MAX_CONTENT_VALUES,
-                credits=credits if len(credits) <= MAX_CONTENT_VALUES else (),
+                credits_incomplete=credits_incomplete,
+                credits=credits,
             )
         )
     return tuple(entries)
 
 
-def issue_titles(entries: tuple[LocgContent, ...]) -> tuple[str, ...] | None:
+def issue_titles(
+    entries: tuple[LocgContent, ...], exceeded: LimitCheck = _cached_limit
+) -> tuple[str, ...] | None:
     titles = {
         e.title.casefold(): e.title
         for e in entries
         if e.content_kind == "story" and e.title and not e.title_inferred and e.title.isprintable()
     }
-    return tuple(titles.values()) if 0 < len(titles) <= 128 else None
+    return (
+        tuple(titles.values())
+        if titles and not exceeded("story_titles", len(titles), 128)
+        else None
+    )
 
 
 def restore_story_choices(value: object) -> object:
@@ -391,6 +416,7 @@ def _character_labels(names: dict[str, str], alternates: dict[str, set[str]]) ->
 
 def issue_cast(
     entries: tuple[LocgContent, ...],
+    exceeded: LimitCheck = _cached_limit,
 ) -> tuple[tuple[str, ...] | None, IssueUniverseList | None]:
     names: dict[str, str] = {}
     alternates: dict[str, set[str]] = {}
@@ -411,7 +437,7 @@ def issue_cast(
     if not names:
         return None, None
     universes = universe_choices([{"name": n} for n in worlds.values()])
-    if len(names) > MAX_ISSUE_CHARACTERS:
+    if exceeded("characters", len(names), MAX_ISSUE_CHARACTERS):
         return None, universes
     labels = _character_labels(names, alternates)
     if not selectable_labels(labels, characters=True):
@@ -420,7 +446,7 @@ def issue_cast(
 
 
 def issue_credits(
-    entries: tuple[LocgContent, ...], tree: Any
+    entries: tuple[LocgContent, ...], tree: Any, exceeded: LimitCheck
 ) -> tuple[MetadataCredits | None, tuple[CreatorEvidence, ...]]:
     try:
         other = (*_credits(tree, "cover"), *_credits(tree, "production"))
@@ -438,11 +464,15 @@ def issue_credits(
             image=c.portrait_url,
         )
     )
-    return _display_credits(entries, other), evidence if len(evidence) <= 4096 else ()
+    if exceeded("creator_credits", len(evidence), MAX_CREATOR_EVIDENCE):
+        evidence = ()
+    return _display_credits(entries, other, exceeded), evidence
 
 
 def _display_credits(
-    entries: tuple[LocgContent, ...], other: tuple[ContentAttribution, ...]
+    entries: tuple[LocgContent, ...],
+    other: tuple[ContentAttribution, ...],
+    exceeded: LimitCheck = _cached_limit,
 ) -> MetadataCredits | None:
     if any(e.credits_incomplete for e in entries if e.content_kind == "story"):
         return None
@@ -467,6 +497,8 @@ def _display_credits(
                 if not role or (item.credit_scope == "cover" and xml_credit_role(role) != "cover"):
                     return None
                 roles.setdefault(key, set()).add("cover" if role == "cover artist" else role)
+        if exceeded("credits", len(roles), MAX_CREDITS):
+            return None
         return parse_credits(
             [
                 {"name": people[key], "role": ", ".join(sorted(items))}

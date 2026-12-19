@@ -1,5 +1,7 @@
 """Issue indexes are not previews, featured lists or additional acquisitions."""
 
+from unittest.mock import Mock
+
 import pytest
 
 from pullbox.providers.metadata.locg import IssueDetails, Publication
@@ -198,6 +200,61 @@ def test_incomplete_or_oversized_index_cannot_fall_back_to_combined_roster(overf
     )
     data = detail('<div id="stories">' + overview + story(1, "Story", "Lois") + extra + "</div>")
     assert not data.characters and not data.story_titles and not data.credits
+
+
+@pytest.mark.parametrize(
+    "field,limit",
+    [
+        ("contents", 256),
+        ("creator_credits", 4096),
+        ("alternate_covers", 1000),
+        ("description", 16000),
+    ],
+)
+def test_oversized_optional_group_is_diagnosed_without_losing_other_fields(
+    monkeypatch, field, limit
+):
+    from pullbox.providers.metadata import locg_reader
+
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    items = story(1, "Story", "Hero")
+    extra = ""
+    if field == "contents":
+        items += '<details class="story-item"><summary>Private</summary></details>' * limit
+    if field == "creator_credits":
+        credit = (
+            '<div class="col-auto"><div class="role">Cover Artist</div>'
+            '<div class="name"><a href="/people/2/name">Private</a></div></div>'
+        )
+        extra = '<section id="cover-artists">' + credit * (limit + 1) + "</section>"
+    if field == "alternate_covers":
+        extra = (
+            '<div class="variant-cover-list"><details><summary>Private</summary>'
+            + "".join(
+                f'<a href="/comic/10/sample-2?variant={i}"><img alt="Private"></a>'
+                for i in range(20, 21 + limit)
+            )
+            + "</details></div>"
+        )
+    if field == "description":
+        extra = '<div class="listing-description">' + "x" * (limit + 1) + "</div>"
+    data = detail(
+        '<div class="font-italic">Comic &middot; 32 pages</div><div id="stories">'
+        + items
+        + "</div>"
+        + extra
+    )
+    assert data.page_count == 32 and not getattr(data, field)
+    if field != "contents":
+        assert data.characters == ("Hero",)
+    log.warning.assert_called_once()
+    assert log.warning.call_args.args == ("locg_issue_field_limit",)
+    details = log.warning.call_args.kwargs
+    assert details["field"] == field and details["limit"] == limit
+    assert details["observed"] == limit + 1 and details["locg_issue_id"] == 10
+    assert details["locg_series_id"] == 12
+    assert "Private" not in str(log.mock_calls)
 
 
 def test_alternates_require_parent_and_matching_artwork_and_preserve_original_label():

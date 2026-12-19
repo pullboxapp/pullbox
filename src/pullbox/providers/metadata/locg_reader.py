@@ -186,6 +186,36 @@ def _catalog_total(data: dict[str, Any], count: int, *, lazy: bool) -> int | Non
     return reported
 
 
+def _check_field_limit(
+    exc: ValidationError, operation: Operation, series_id: int | None, issue_id: int | None = None
+) -> None:
+    # Only known descriptive size constraints are local. Never downgrade an
+    # identity, type, missing-field or mixed validation error.
+    fields = IssueDetails.model_fields.keys() if issue_id is not None else {"title", "publisher"}
+    errors = exc.errors(include_input=False, include_url=False)
+    if not errors or not all(
+        e["type"] in {"string_too_long", "too_long"}
+        and len(e["loc"]) == 1
+        and e["loc"][0] in fields
+        for e in errors
+    ):
+        return
+    field = str(errors[0]["loc"][0])
+    logger.warning(
+        "locg_response_field_limit",
+        operation=operation,
+        http_status=200,
+        locg_series_id=series_id,
+        locg_issue_id=issue_id,
+        field=field,
+        limit=errors[0].get("ctx", {}).get("max_length"),
+    )
+    raise LocgResponseLimitError(
+        f"LOCG returned more {field.replace('_', ' ')} data than Pullbox can store. "
+        "Only this lookup was skipped."
+    ) from None
+
+
 def _parse(
     raw: bytearray, series_id: int | None, offset: int | None, *, operation: Operation
 ) -> SeriesPage | PublicationPage | CatalogPage:
@@ -251,7 +281,9 @@ def _parse(
         total = _catalog_total(data, count, lazy=lazy)
         try:
             items = tuple(map(_publication, nodes))
-        except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        except (ValueError, KeyError, TypeError, OverflowError, OSError) as exc:
+            if isinstance(exc, ValidationError):
+                _check_field_limit(exc, operation, series_id)
             raise CatalogPreviewError(
                 "A publication's identity, title or date could not be verified."
             ) from None
@@ -288,7 +320,7 @@ def _detail_date(value: str) -> str | None:
     return None
 
 
-def _description(tree: Any) -> str | None:
+def _description(tree: Any, exceeded: locg_contents.LimitCheck) -> str | None:
     node = tree.css_first(".listing-description")
     if not node:
         return None
@@ -301,7 +333,11 @@ def _description(tree: Any) -> str | None:
         for block in node.css("p") or [node]
     ]
     text = "\n\n".join(filter(None, paragraphs))
-    return text if 0 < len(text) <= 16000 else None
+    return (
+        text
+        if text and not exceeded("description", len(text), locg_contents.MAX_DESCRIPTION)
+        else None
+    )
 
 
 def _extra_fields(tree: Any) -> dict[str, str]:
@@ -315,14 +351,16 @@ def _extra_fields(tree: Any) -> dict[str, str]:
     return {key: next(iter(items)) for key, items in values.items() if len(items) == 1}
 
 
-def _appearances(tree: Any) -> tuple[tuple[str, ...] | None, IssueUniverseList | None]:
+def _appearances(
+    tree: Any, exceeded: locg_contents.LimitCheck
+) -> tuple[tuple[str, ...] | None, IssueUniverseList | None]:
     # The overview includes a heading column and an avatar column inside each card.
     cards = [
         card
         for card in tree.css('section[id^="characters-"] .col-auto:not(.avatar)')
         if card.css_first('.name, .avatar, .character-type, .universe, a[href*="/character/"]')
     ]
-    if not 0 < len(cards) <= MAX_NAMES:
+    if not cards or exceeded("characters", len(cards), MAX_NAMES):
         return None, None
     characters: dict[str, str] = {}
     worlds: dict[str, str] = {}
@@ -347,7 +385,7 @@ def _appearances(tree: Any) -> tuple[tuple[str, ...] | None, IssueUniverseList |
     return choices["characters"], universe_choices([{"name": name} for name in worlds.values()])
 
 
-def _credits(grids: list[Any]) -> MetadataCredits | None:
+def _credits(grids: list[Any], exceeded: locg_contents.LimitCheck) -> MetadataCredits | None:
     """One descriptive list for the verified edition, never a partial or variant roster."""
     stories, covers = [], []
     for grid in grids:
@@ -358,7 +396,7 @@ def _credits(grids: list[Any]) -> MetadataCredits | None:
         return None
     main = stories[0].css(".col-auto:not(.avatar)")
     jacket = covers[0].css(".col-auto:not(.avatar)") if covers else []
-    if not main or len(main) + len(jacket) > MAX_CREDITS:
+    if not main or exceeded("credits", len(main) + len(jacket), MAX_CREDITS):
         return None
     credits = []
     people: dict[str, str] = {}
@@ -551,19 +589,36 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
                 price = part
     stamp = tree.css_first(".release-date")
     released = _detail_date(" ".join(stamp.text().split())) if stamp else None
-    covers = locg_contents.alternate_covers(tree, row.id, row.slug)
+    warned: set[str] = set()
+
+    def exceeded(field: str, observed: int, limit: int) -> bool:
+        if observed <= limit:
+            return False
+        if field not in warned:
+            warned.add(field)
+            logger.warning(
+                "locg_issue_field_limit",
+                locg_series_id=parent_id,
+                locg_issue_id=row.id,
+                field=field,
+                observed=observed,
+                limit=limit,
+            )
+        return True
+
+    covers = locg_contents.alternate_covers(tree, row.id, row.slug, exceeded)
     # Exclude alternate editions before reading any of the selected issue's lists.
     for variants in tree.css(".variants"):
         variants.decompose()
     extra = _extra_fields(tree)
-    entries = locg_contents.contents(tree)
+    entries = locg_contents.contents(tree, exceeded)
     # Older pages have no typed index. Only then fall back to the overview.
     overviews = tree.css("#stories details.story-item-overview")
     credits = characters = universes = None
     creator_credits: tuple[CreatorEvidence, ...] = ()
     if entries is not None:
-        characters, universes = locg_contents.issue_cast(entries)
-        credits, creator_credits = locg_contents.issue_credits(entries, tree)
+        characters, universes = locg_contents.issue_cast(entries, exceeded)
+        credits, creator_credits = locg_contents.issue_credits(entries, tree, exceeded)
     elif len(overviews) <= 1:
         scope = overviews[0] if overviews else tree
         grids = scope.css(
@@ -571,13 +626,13 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
             if overviews
             else ".contributors .inner-grid, #stories details.story-item .inner-grid"
         )
-        credits = _credits(grids)
-        characters, universes = _appearances(scope)
+        credits = _credits(grids, exceeded)
+        characters, universes = _appearances(scope, exceeded)
     entries = entries or ()
     detail = IssueDetails(
         creator_credits=creator_credits,
         contents=entries,
-        story_titles=locg_contents.issue_titles(entries),
+        story_titles=locg_contents.issue_titles(entries, exceeded),
         alternate_covers=covers,
         credits=credits,
         characters=characters,
@@ -585,7 +640,7 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
         page_count=pages,
         release_date=released,
         price=price,
-        description=_description(tree),
+        description=_description(tree, exceeded),
         edition_format=parts[0] if parts and pages and parts[0] else None,
         cover_type=parts[3] if len(parts) == 4 and price and pages and parts[3] else None,
         foc_date=_detail_date(extra["final order cutoff"])
@@ -738,6 +793,7 @@ async def _fetch(
     offset: int | None = None,
     *,
     standard: bool = False,
+    diagnostics: "_ResponseDiagnostics",
 ) -> bytearray:
     formats = (1,) if standard else range(1, 7) if series_id is None else (3, 4, 6)
     params = (
@@ -766,7 +822,7 @@ async def _fetch(
             *(("format[]", str(i)) for i in formats),
         ]
     )
-    return await _download(proxy, session, params=params)
+    return await _download(proxy, session, params=params, diagnostics=diagnostics)
 
 
 class _MissingIssueError(Exception):
@@ -775,11 +831,35 @@ class _MissingIssueError(Exception):
 
 
 @dataclass(slots=True)
-class _DetailDiagnostics:
+class _ResponseDiagnostics:
     observed_bytes: int = 0
     http_status: int | None = None
 
-    def report(self, series_id: int, issue_id: int, exc: Exception) -> None:
+    def check_list_size(
+        self, operation: Operation, series_id: int | None, offset: int | None
+    ) -> None:
+        if self.observed_bytes <= _BYTE_LIMIT:
+            return
+        logger.warning(
+            "locg_response_byte_limit",
+            operation=operation,
+            locg_series_id=series_id,
+            offset=offset,
+            http_status=self.http_status,
+            observed_bytes=self.observed_bytes,
+            byte_limit=_BYTE_LIMIT,
+        )
+        guidance = (
+            "Narrow your search with a more specific title or year."
+            if operation in ("Search", "Issue counts")
+            else "Only this lookup was skipped."
+        )
+        raise LocgResponseLimitError(
+            f"LOCG {operation.lower()} exceeded the {_BYTE_LIMIT // (1024 * 1024)} MiB limit. "
+            f"{guidance}"
+        ) from None
+
+    def report_detail(self, series_id: int, issue_id: int, exc: Exception) -> None:
         # Never log the response, exception text, arbitrary field names or validation inputs.
         field = code = None
         if self.observed_bytes > DETAIL_BYTE_LIMIT:
@@ -826,7 +906,7 @@ async def _download(
     *,
     params: list[tuple[str, str]] | None = None,
     publication: Publication | None = None,
-    diagnostics: _DetailDiagnostics | None = None,
+    diagnostics: _ResponseDiagnostics | None = None,
 ) -> bytearray:
     buf = bytearray()
     limit = DETAIL_BYTE_LIMIT if publication is not None else _BYTE_LIMIT
@@ -1062,7 +1142,7 @@ class LocgPreviewReader:
             return None
         try:
             async with self._paced("Issue details") as proxy:
-                diagnostics = _DetailDiagnostics()
+                diagnostics = _ResponseDiagnostics()
                 try:
                     raw = await _download(
                         proxy, self._session, publication=row, diagnostics=diagnostics
@@ -1074,7 +1154,9 @@ class LocgPreviewReader:
                 except (_MissingIssueError, LocgDeniedError, LocgPausedError, LocgProxyError):
                     raise
                 except Exception as exc:
-                    diagnostics.report(series_id, row.id, exc)
+                    if isinstance(exc, ValidationError) and diagnostics.http_status == 200:
+                        _check_field_limit(exc, "Issue details", series_id, row.id)
+                    diagnostics.report_detail(series_id, row.id, exc)
                     if diagnostics.observed_bytes > DETAIL_BYTE_LIMIT:
                         raise LocgDetailTooLargeError() from None
                     raise
@@ -1099,8 +1181,30 @@ class LocgPreviewReader:
             else "Search"
         )
         async with self._paced(operation) as proxy:
-            raw = await _fetch(query, series_id, proxy, self._session, offset, standard=standard)
-            return _parse(raw, series_id, offset, operation=operation)
+            diagnostics = _ResponseDiagnostics()
+            try:
+                raw = await _fetch(
+                    query,
+                    series_id,
+                    proxy,
+                    self._session,
+                    offset,
+                    standard=standard,
+                    diagnostics=diagnostics,
+                )
+            except (LocgPausedError, LocgDeniedError, LocgProxyError):
+                raise
+            except Exception:
+                # A client may wrap the callback error. Trust the byte counter, not its message.
+                diagnostics.check_list_size(operation, series_id, offset)
+                raise
+            diagnostics.http_status = 200
+            diagnostics.check_list_size(operation, series_id, offset)
+            try:
+                return _parse(raw, series_id, offset, operation=operation)
+            except ValidationError as exc:
+                _check_field_limit(exc, operation, series_id)
+                raise
 
     @asynccontextmanager
     async def _paced(self, operation: Operation) -> AsyncIterator[LocgRoute]:

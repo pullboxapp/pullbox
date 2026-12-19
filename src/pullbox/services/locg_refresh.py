@@ -12,10 +12,10 @@ from pullbox.providers.metadata.locg import (
     CatalogProgress,
     IssueDetails,
     LocgDeniedError,
-    LocgDetailTooLargeError,
     LocgDiscovery,
     LocgPausedError,
     LocgProxyError,
+    LocgResponseLimitError,
 )
 from pullbox.schemas.metadata_snapshot import FieldOrigin, MetadataSnapshot, field_domain
 from pullbox.schemas.metadata_sources import SourcePolicyRead
@@ -137,7 +137,7 @@ async def issue_details(
     except LocgProxyError:
         timing.failure = "configuration"
         return None, "Check the LOCG connection in Metadata settings."
-    except LocgDetailTooLargeError as exc:
+    except LocgResponseLimitError as exc:
         timing.failure = "response_too_large"
         return None, str(exc)
     except CatalogPreviewError as exc:

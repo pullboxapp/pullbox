@@ -18,7 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from pullbox.core import metadata_cache_metrics as metrics
 from pullbox.core.issue_numbers import parse_issue_number_text
-from pullbox.providers.metadata.locg_contents import restore_story_choices
+from pullbox.providers.metadata.locg_contents import (
+    MAX_ALTERNATE_COVERS,
+    MAX_CREATOR_EVIDENCE,
+    MAX_DESCRIPTION,
+    restore_story_choices,
+)
 from pullbox.schemas.creator import CreatorEvidence
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MetadataCredits
@@ -63,7 +68,7 @@ class IssueDetails(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     creator_credits: tuple[CreatorEvidence, ...] = Field(
-        default=(), max_length=4096, exclude_if=lambda v: not v
+        default=(), max_length=MAX_CREATOR_EVIDENCE, exclude_if=lambda v: not v
     )
     credits: MetadataCredits | None = Field(default=None, exclude_if=lambda v: v is None)
     characters: CharacterList | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -72,13 +77,13 @@ class IssueDetails(BaseModel):
         default=(), max_length=MAX_INDEXED_CONTENTS, exclude_if=lambda v: not v
     )
     alternate_covers: tuple[CatalogCover, ...] = Field(
-        default=(), max_length=CATALOG_ROW_LIMIT, exclude_if=lambda v: not v
+        default=(), max_length=MAX_ALTERNATE_COVERS, exclude_if=lambda v: not v
     )
     universes: IssueUniverseList | None = Field(default=None, exclude_if=lambda v: v is None)
     page_count: int | None = Field(default=None, gt=0, le=100000)
     release_date: str | None = None
     price: str | None = None
-    description: str | None = Field(default=None, max_length=16000)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION)
     foc_date: str | None = None
     edition_format: str | None = None
     cover_type: str | None = None
@@ -393,6 +398,7 @@ class _Catalog:
     lazy: bool = False
     total: int | None = None
     failure: str = ""
+    limit_reached: bool = False
     reviewed_count: int | None = None
     details: dict[int, _Detail] = field(default_factory=dict)
 
@@ -1116,6 +1122,8 @@ class LocgDiscovery:
                 elif linked and str(linked.id) == external_id and linked.matches_issue(number):
                     hit = linked
             if not hit and catalog and catalog.failure:
+                if catalog.limit_reached:
+                    raise LocgResponseLimitError(catalog.failure)
                 raise CatalogPreviewError("Check the LOCG series link and try again later.")
             if not hit and (not catalog or catalog.more):
                 await self._catalog_page(parent, len(catalog.pages) + 1 if catalog else 1)
@@ -1175,7 +1183,7 @@ class LocgDiscovery:
                         chunk = await self._reader.catalog(series_id, offset)
                     current.append(chunk, series_id)
                     if len(current.ids) > 100_000 or len(current.pages) > 1000:
-                        raise CatalogPreviewError("LOCG catalog exceeds the series link limit.")
+                        raise LocgResponseLimitError("LOCG catalog exceeds the series link limit.")
                     if not saved and self.store:
                         await self.store.save_page(
                             chunk, current.cache_generation, refreshing=current.refreshing
@@ -1188,9 +1196,12 @@ class LocgDiscovery:
                     raise
                 except CatalogPreviewError as exc:
                     current.failure = str(exc)
+                    current.limit_reached = isinstance(exc, LocgResponseLimitError)
                 except (ValueError, RuntimeError, OSError):
                     current.failure = "LOCG could not verify this page. No issues were added."
             if current.failure:
+                if current.limit_reached:
+                    raise LocgResponseLimitError(current.failure)
                 raise CatalogPreviewError(current.failure)
         return current.preview(series, page)
 

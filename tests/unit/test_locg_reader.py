@@ -505,7 +505,7 @@ async def test_denial_stops_even_queued_searches(transport, status):
     assert get.await_count == 1
 
 
-@pytest.mark.parametrize("bad", ["parent", "variant", "count", "host", "size", "challenge"])
+@pytest.mark.parametrize("bad", ["parent", "variant", "count", "host", "id", "challenge"])
 async def test_unverified_response_stops_the_session(transport, bad):
     _, get = transport
     body = editions()
@@ -517,8 +517,8 @@ async def test_unverified_response_stops_the_session(transport, bad):
         body["count"] = 2
     elif bad == "host":
         body["list"] = body["list"].replace("/comic/4", "https://other.test/comic/4")
-    elif bad == "size":
-        body["extra"] = "a" * (2 * 1024 * 1024)
+    elif bad == "id":
+        body["list"] = body["list"].replace('data-comic="3"', 'data-comic="0"')
     else:
         body = "<html>Checking your browser</html>"
     get.side_effect = response(body)
@@ -1362,27 +1362,153 @@ async def test_detail_failure_diagnostics_are_bounded_and_private(
     get.assert_awaited_once()
 
 
-@pytest.mark.parametrize("mode", ["search", "catalog"])
-async def test_non_detail_responses_still_stop_at_two_mib(transport, mode):
-    from pullbox.providers.metadata.locg import CatalogPreviewError
+@pytest.mark.parametrize("operation", ["Search", "Issue counts", "Editions", "Catalog"])
+@pytest.mark.parametrize("callback", ["direct", "wrapped", "suppressed"])
+async def test_list_byte_limit_stops_only_one_lookup(transport, monkeypatch, operation, callback):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import LocgResponseLimitError
 
     _, get = transport
     received = []
+    log, wait = Mock(), AsyncMock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    limit = 2 * 1024 * 1024
 
     async def send(*args, content_callback, **kwargs):
-        received.append(content_callback(b"x" * (2 * 1024 * 1024)))
-        received.append(content_callback(b"x"))
+        received.append(content_callback(b"x" * limit))
+        try:
+            received.append(content_callback(b"x"))
+        except ValueError:
+            if callback == "direct":
+                raise
+            if callback == "wrapped":
+                raise RuntimeError("private URL") from None
         return SimpleNamespace(status_code=200)
 
     get.side_effect = send
-    reader = LocgPreviewReader()
-    with pytest.raises(CatalogPreviewError):
-        if mode == "search":
-            await reader.series("Book")
+    reader = LocgPreviewReader(clock=lambda: 1)
+    with pytest.raises(LocgResponseLimitError, match="2 MiB") as error:
+        if operation == "Search":
+            await reader.series("private")
+        elif operation == "Issue counts":
+            await reader.standard_series("private")
+        elif operation == "Editions":
+            await reader.publications("", 42)
         else:
             await reader.catalog(42, 0)
-    assert received == [2 * 1024 * 1024]
+    assert received == [limit]
     get.assert_awaited_once()
+    log.warning.assert_called_once()
+    fields = log.warning.call_args.kwargs
+    assert fields["operation"] == operation and fields["byte_limit"] == limit
+    assert fields["observed_bytes"] == limit + 1
+    assert fields["http_status"] == (200 if callback == "suppressed" else None)
+    assert "private" not in str(error.value) + str(log.mock_calls)
+    get.side_effect = response(titles())
+    assert (await reader.series("Book")).items[0].id == 42
+    wait.assert_awaited_once_with(30)
+
+
+@pytest.mark.parametrize("status", [403, 429])
+async def test_explicit_denial_takes_priority_over_callback_overflow(transport, status):
+    from pullbox.providers.metadata.locg import LocgDeniedError, LocgPausedError
+
+    async def send(*args, content_callback, **kwargs):
+        with pytest.raises(ValueError):
+            content_callback(b"x" * (2 * 1024 * 1024 + 1))
+        return SimpleNamespace(status_code=status, headers={})
+
+    _, get = transport
+    get.side_effect = send
+    reader = LocgPreviewReader()
+    expected = LocgDeniedError if status == 403 else LocgPausedError
+    with pytest.raises(expected):
+        await reader.series("Book")
+    with pytest.raises(expected):
+        await reader.series("Other")
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize("operation", ["Search", "Catalog", "Editions"])
+async def test_long_publication_title_is_a_local_limit(transport, monkeypatch, operation):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import LocgResponseLimitError
+
+    _, get = transport
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    data = titles() if operation == "Search" else editions()
+    data["list"] = data["list"].replace(">Book", ">private" + "x" * 512)
+    if operation == "Catalog":
+        data["configurator"].update(list="series", extendable=0, result_count=3)
+    get.side_effect = response(data)
+    reader = LocgPreviewReader()
+    with pytest.raises(LocgResponseLimitError, match="title") as error:
+        if operation == "Search":
+            await reader.series("Book")
+        elif operation == "Editions":
+            await reader.publications("", 42)
+        else:
+            await reader.catalog(42, 0)
+    assert "private" not in str(error.value) + str(log.mock_calls)
+    assert log.warning.call_args.kwargs["operation"] == operation
+    get.side_effect = response(titles())
+    assert (await reader.series("Other")).items[0].id == 42
+
+
+async def test_oversized_catalog_keeps_the_reason_on_repeated_issue_lookups(transport, monkeypatch):
+    from pullbox.providers.metadata.locg import LocgResponseLimitError, SeriesHit
+
+    _, get = transport
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    discovery = LocgDiscovery(LocgPreviewReader())
+    parent = SeriesHit(id=42, title="Book")
+    get.side_effect = response({"extra": "x" * (2 * 1024 * 1024)})
+    for number in ("1", "2"):
+        with pytest.raises(LocgResponseLimitError, match="2 MiB"):
+            await discovery.editor_issue(parent, number, number, "binding")
+    get.assert_awaited_once()
+    get.side_effect = response(titles())
+    assert (await discovery.search("Book", series_only=True)).groups
+    assert get.await_count == 2
+
+
+@pytest.mark.parametrize("malformed", [True, False])
+async def test_only_size_errors_are_isolated_in_issue_validation(transport, monkeypatch, malformed):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import (
+        CatalogPreviewError,
+        IssueDetails,
+        LocgResponseLimitError,
+        Publication,
+    )
+
+    def parse(*args):
+        return IssueDetails.model_validate(
+            {"description": "private" * 3000, "page_count": "private" if malformed else 1}
+        )
+
+    _, get = transport
+    get.side_effect = response(titles())
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    monkeypatch.setattr(locg_reader, "_parse_detail", parse)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    reader = LocgPreviewReader()
+    row = Publication(id=321, title="Book #1", slug="book-1")
+    with pytest.raises(CatalogPreviewError) as error:
+        await reader.issue_details(42, row)
+    assert "private" not in str(log.mock_calls) + str(error.value)
+    if malformed:
+        assert not isinstance(error.value, LocgResponseLimitError)
+        with pytest.raises(CatalogPreviewError, match="stopped"):
+            await reader.series("Other")
+        get.assert_awaited_once()
+    else:
+        assert isinstance(error.value, LocgResponseLimitError)
+        assert (await reader.series("Other")).items[0].id == 42
 
 
 @pytest.mark.parametrize("status", [403, 429, 503])

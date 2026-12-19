@@ -1315,15 +1315,22 @@ async def test_series_sync_mixed_retry_does_not_read_successful_sources(
         assert issue.page_count == 32 and issue.description == "Primary"
 
 
-async def test_series_sync_reports_oversized_issue_without_recommending_resume(book, series_run):
-    from pullbox.providers.metadata.locg import LocgDetailTooLargeError
+@pytest.mark.parametrize("limit", ["5 MiB", "2 MiB"])
+async def test_series_sync_reports_oversized_issue_without_recommending_resume(
+    book, series_run, limit
+):
+    from pullbox.providers.metadata.locg import LocgDetailTooLargeError, LocgResponseLimitError
 
     reader, _, _ = book
-    reader.issue_details.side_effect = LocgDetailTooLargeError()
+    reader.issue_details.side_effect = (
+        LocgDetailTooLargeError()
+        if limit == "5 MiB"
+        else LocgResponseLimitError("LOCG catalog exceeded 2 MiB.")
+    )
     progress = await series_run()
     (problem,) = progress.failures
     assert problem.code == "response_too_large"
-    assert "5 MiB" in problem.message and "Settings" not in problem.message
+    assert limit in problem.message and "Settings" not in problem.message
     assert not problem.retryable and not progress.can_retry and not progress.locg_access
     reader.issue_details.assert_awaited_once()
 

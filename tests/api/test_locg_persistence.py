@@ -462,8 +462,9 @@ async def test_queued_request_rechecks_proxy_after_reserving(sec_db, transport, 
     await reader.aclose()
 
 
+@pytest.mark.parametrize("limit", ["rows", "bytes"])
 async def test_oversize_series_search_is_not_cached_or_held_across_readers(
-    sec_db, transport, monkeypatch
+    sec_db, transport, monkeypatch, limit
 ):
     from tests.unit.test_locg_reader import large_search
 
@@ -482,9 +483,10 @@ async def test_oversize_series_search_is_not_cached_or_held_across_readers(
     def discovery():
         return LocgDiscovery(LocgPreviewReader(store=store), store=store)
 
-    get.side_effect = response(large_search(1001))
+    data = large_search(1001) if limit == "rows" else {**large_search(1), "extra": "x" * 2097152}
+    get.side_effect = response(data)
     rejected = await discovery().search("Broad", series_only=True)
-    assert not rejected.groups and "1,000" in rejected.notice
+    assert not rejected.groups and ("1,000" if limit == "rows" else "2 MiB") in rejected.notice
     assert await store.search("Broad") is None
     state = await store.diagnostics()
     assert state.used == 1 and not state.hold and not state.paused_until and not state.active_until
