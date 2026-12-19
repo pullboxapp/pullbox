@@ -23,7 +23,7 @@ from pullbox.schemas.creator import CreatorEvidence
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
 from pullbox.schemas.metadata_credits import MetadataCredits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
-from pullbox.schemas.metadata_labels import IssueTextList, MetronTitleList
+from pullbox.schemas.metadata_labels import CharacterList, MetronTitleList
 from pullbox.schemas.metadata_sources import MAX_INDEXED_CONTENTS
 
 if TYPE_CHECKING:
@@ -65,7 +65,7 @@ class IssueDetails(BaseModel):
         default=(), max_length=4096, exclude_if=lambda v: not v
     )
     credits: MetadataCredits | None = Field(default=None, exclude_if=lambda v: v is None)
-    characters: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
+    characters: CharacterList | None = Field(default=None, exclude_if=lambda v: v is None)
     story_titles: MetronTitleList | None = Field(default=None, exclude_if=lambda v: v is None)
     contents: tuple[LocgContent, ...] = Field(
         default=(), max_length=MAX_INDEXED_CONTENTS, exclude_if=lambda v: not v

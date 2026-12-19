@@ -118,6 +118,22 @@ async def appearances(factory, issue):
         ).all()
 
 
+async def test_large_omnibus_roster_survives_save_and_reopen(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    _, issue, _ = await seed(factory)
+    before = await read(factory, issue)
+    names = [f"Character {i}" for i in range(150)]
+    text_value = "\n".join(names)
+    async with factory.begin() as session:
+        await save_issue_library(
+            session,
+            issue,
+            review(before, characters=dict(source="custom", value=text_value, protect=True)),
+        )
+    assert [r.name for r in await appearances(factory, issue) if r.kind == "characters"] == names
+    assert (await read(factory, issue)).values["characters"] == text_value
+
+
 async def test_community_rating_protection_is_not_a_new_observation(identity_probe_db):
     _, factory, _ = identity_probe_db
     series, issue, data = await seed(factory)

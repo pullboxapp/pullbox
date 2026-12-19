@@ -249,3 +249,61 @@ def test_literal_comma_character_round_trips_as_one_name():
     )
     ci.find("Characters").text = "Hero, 732"
     assert embedded_labels(ci, "Characters") == ("Hero", "732")
+
+
+def test_large_book_preserves_cast_and_groups_repeated_billing_before_limits():
+    from xml.etree import ElementTree as ET
+
+    from pullbox.schemas.metadata_snapshot import MetadataValues
+    from pullbox.services.archive_metadata_preservation import (
+        apply_issue_labels,
+        coordinate_preserved_fields,
+        embedded_labels,
+    )
+    from pullbox.services.issue_metadata_editor import custom_issue_value
+
+    stories = "".join(
+        story(i, "Story", f"Hero {i}")
+        .replace(f"/people/{i}/", "/people/1/")
+        .replace(f"Writer {i}</", "Writer 1</")
+        for i in range(1, 151)
+    )
+    cover = """<section id="cover-artists"><div class="col-auto">
+        <div class="name"><a href="/people/3/person">Cover Artist</a></div>
+        <span class="role">Cover Penciller</span></div></section>"""
+    data = detail(
+        '<div id="stories">' + stories + story(151, "Preview", "Visitor", 2) + "</div>" + cover
+    )
+    assert data.credits and {(r.name, r.role) for r in data.credits} == {
+        ("Writer 1", "writer"),
+        ("Cover Artist", "cover penciller"),
+    }
+    assert data.characters == tuple(f"Hero {i}" for i in range(1, 151))
+    assert [r.name for r in data.universes] == ["Earth 745"]
+    cached = data.model_dump(
+        mode="json", exclude_none=True, exclude={"credits", "characters", "universes"}
+    )
+    assert IssueDetails.model_validate(cached) == data
+    values = custom_issue_value("characters", "\n".join(data.characters))
+    assert MetadataValues(characters=values).characters == data.characters
+    ci, mi = ET.Element("ComicInfo"), ET.Element("MetronInfo")
+    apply_issue_labels(ci, mi, "Characters", "Characters/Character", values)
+    coordinate_preserved_fields(ci, mi)
+    assert (
+        embedded_labels(ci, "Characters") == embedded_labels(mi, "Characters/Character") == values
+    )
+    with pytest.raises(ValueError):
+        custom_issue_value("characters", "\n".join(f"Hero {i}" for i in range(513)))
+
+
+def test_large_cached_book_does_not_expose_partial_or_ambiguous_data():
+    stories = "".join(story(i, "Story", f"Hero {i}") for i in range(1, 131))
+    broken = (
+        story(131, "Story", "Broken")
+        .replace("/people/131/", "/other/131/")
+        .replace("/character/131/", "/people/131/")
+    )
+    data = detail('<div id="stories">' + stories + broken + "</div>")
+    assert not data.characters and not data.credits
+    cached = IssueDetails.model_validate_json(data.model_dump_json())
+    assert not cached.characters and not cached.credits

@@ -76,7 +76,8 @@ async def _fetch_metron(
 
 def metron_cast(series_id: int | None) -> Select[LibraryCharacter]:
     """Metron credits are issue-wide and reference a single, unscoped provider ID."""
-    query = verified().where(
+    # Metron always has a real parent. PostgreSQL requires an inner join to lock it.
+    query = verified(require_series=True).where(
         LibraryCharacter.source == _METRON.value,
         LibraryCharacter.universe_id == "",
         CharacterOccurrence.appearance_id.is_(None),
@@ -151,7 +152,13 @@ async def details(db: AsyncSession, cid: int) -> LibraryCharacter | None:
         data = await load_metron(db, key)
         if not data or data.external_id != key:
             return None
-        person = await db.scalar(query.with_for_update())
+        person = await db.scalar(
+            metron_cast(None)
+            .where(LibraryCharacter.id == cid)
+            .limit(1)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        )
         if not person or person.source != "metron_api" or person.external_id != key:
             return None
         if not person.checked_at:

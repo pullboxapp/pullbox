@@ -9,6 +9,7 @@ from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, Text, UniqueCo
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
+from pullbox.models.registry_owner import RegistryOwner, owner_check
 
 if TYPE_CHECKING:
     from pullbox.models.issue import Issue
@@ -67,11 +68,12 @@ class CreatorProfile(Base, IdentityMixin, TimestampMixin):
     metron_gcd_id: Mapped[str | None] = mapped_column(String(32), index=True)
 
 
-class CreatorCredit(Base, IdentityMixin, TimestampMixin):
+class CreatorCredit(Base, IdentityMixin, TimestampMixin, RegistryOwner):
     """A provider observation, not a replacement for the selected IssueCreator."""
 
     __tablename__ = "creator_credits"
     __table_args__ = (
+        owner_check("ck_creator_registry_owner"),
         UniqueConstraint(
             "identity_id", "source", "credit_key", name="uq_creator_credit_observation"
         ),
@@ -79,12 +81,6 @@ class CreatorCredit(Base, IdentityMixin, TimestampMixin):
             "scope IN ('issue','story','cover','preview','supplement','production')",
             name="ck_creator_credit_scope",
         ),
-    )
-    identity_id: Mapped[int] = mapped_column(
-        ForeignKey("issue_external_identities.id", ondelete="CASCADE")
-    )
-    parent_id: Mapped[int] = mapped_column(
-        ForeignKey("series_external_identities.id", ondelete="CASCADE"), index=True
     )
     profile_id: Mapped[int] = mapped_column(
         ForeignKey("creator_profiles.id", ondelete="CASCADE"), index=True

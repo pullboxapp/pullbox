@@ -40,7 +40,12 @@ from pullbox.schemas.metadata_issue_arcs import IssueArcList
 from pullbox.schemas.metadata_issue_links import IssueWebLinks, ProviderIssueLink
 from pullbox.schemas.metadata_issue_prices import IssuePriceList
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList
-from pullbox.schemas.metadata_labels import IssueLabels, IssueTextList, MetronTitleList
+from pullbox.schemas.metadata_labels import (
+    CharacterList,
+    IssueLabels,
+    IssueTextList,
+    MetronTitleList,
+)
 from pullbox.schemas.metadata_sources import (
     AppearanceIds,
     EditorSource,
@@ -273,7 +278,7 @@ class MetadataValues(BaseModel):
     manga: MangaFlag | None = Field(default=None, exclude_if=lambda v: v is None)
     scan_information: str | None = Field(default=None, exclude_if=lambda v: v is None)
     genres: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
-    characters: IssueTextList | None = Field(default=None, exclude_if=lambda v: v is None)
+    characters: CharacterList | None = Field(default=None, exclude_if=lambda v: v is None)
     teams: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     locations: IssueLabels | None = Field(default=None, exclude_if=lambda v: v is None)
     image_url: str | None = Field(default=None, max_length=500)

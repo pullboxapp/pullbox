@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import batched
 from typing import TYPE_CHECKING
 
@@ -19,6 +19,7 @@ from pullbox.models import LibraryCharacter as Person
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
 from pullbox.schemas.metadata_sources import CharacterRelationRead, CharacterTeamRead
+from pullbox.services import registry_owner
 
 if TYPE_CHECKING:
     from sqlalchemy import ColumnElement, Select
@@ -49,26 +50,9 @@ async def _store(
     if not members:
         return {}
     namespace = "locg" if source == "locg" else MetadataSource(source).identity_namespace
-    owner = (
-        await db.execute(
-            select(Link.id, Parent.id)
-            .select_from(Issue)
-            .join(Link, Link.issue_id == Issue.id)
-            .join(Parent, Parent.series_id == Issue.series_id)
-            .where(
-                Issue.id == iid,
-                Link.identity_namespace == namespace,
-                Link.external_id == external,
-                Link.verification_state == "verified",
-                Parent.identity_namespace == namespace,
-                Parent.external_id == parent,
-                Parent.verification_state == "verified",
-            )
-        )
-    ).one_or_none()
+    owner = await registry_owner.resolve(db, iid, namespace, external, parent)
     if not owner:
         return {}
-    identity, parent_id = owner
     unique: dict[tuple[str, str], _Member] = {}
     for m in members:
         if not resource_id(m.key) or not 0 < len(m.name) <= 255:
@@ -81,7 +65,7 @@ async def _store(
         for key, cid, appearance in await db.execute(
             select(
                 Occurrence.occurrence_key, Occurrence.character_id, Occurrence.appearance_id
-            ).where(Occurrence.identity_id == identity, Occurrence.parent_id == parent_id)
+            ).filter_by(**asdict(owner))
         )
     )
     # Reject partial issue rosters before creating any uncredited profiles.
@@ -144,13 +128,12 @@ async def _store(
         return keys
     if source in ("metron_api", "comicvine_api") and not saved.issubset(desired):
         return {}
-    await db.execute(delete(Occurrence).where(Occurrence.identity_id == identity))
+    await db.execute(delete(Occurrence).where(Occurrence.identity_id == owner.identity_id))
     await db.execute(
         insert(Occurrence),
         [
             dict(
-                identity_id=identity,
-                parent_id=parent_id,
+                **asdict(owner),
                 occurrence_key=k,
                 character_id=cid,
                 appearance_id=aid,
@@ -283,19 +266,16 @@ async def index_issue_cast(db: AsyncSession, iid: int, profile: ProviderIssueRea
     )
 
 
-def verified() -> Select[Person]:
+def verified(*, require_series: bool = False) -> Select[Person]:
     return (
         select(Person)
         .select_from(Person)
         .join(Occurrence, Occurrence.character_id == Person.id)
         .join(Link, Link.id == Occurrence.identity_id)
         .join(Issue, Issue.id == Link.issue_id)
-        .join(Parent, Parent.id == Occurrence.parent_id)
+        .join(Parent, Parent.id == Occurrence.parent_id, isouter=not require_series)
         .where(
-            Parent.series_id == Issue.series_id,
-            Parent.identity_namespace == Link.identity_namespace,
-            Parent.verification_state == "verified",
-            Link.verification_state == "verified",
+            registry_owner.verified(Occurrence),
             or_(
                 (Person.source == "locg") & (Link.identity_namespace == "locg"),
                 (Person.source == "metron_api") & (Link.identity_namespace == "metron"),
@@ -326,7 +306,10 @@ def appearances(*, include_supplemental: bool) -> Select[Person]:
                 & (IssueContent.source == Person.source)
                 & (IssueContent.issue_id == Issue.id)
                 & (IssueContent.issue_external_id == Link.external_id)
-                & (IssueContent.series_external_id == Parent.external_id),
+                & (
+                    IssueContent.series_external_id
+                    == func.coalesce(Parent.external_id, Occurrence.edition_parent_external_id)
+                ),
             )
         )
     )

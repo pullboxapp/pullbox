@@ -578,8 +578,15 @@ async def test_standalone_links_one_publication_not_parent(
 async def test_edition_refresh_editor_enrichment_and_unlink(
     target, authenticated_client, sec_db, sec_app
 ):
+    from pullbox.models import CreatorCredit
     from pullbox.providers.metadata.locg import IssueDetails
-    from pullbox.services import locg_enrichment, locg_refresh, series_provider_sync
+    from pullbox.services import (
+        character_registry,
+        creator_profiles,
+        locg_enrichment,
+        locg_refresh,
+        series_provider_sync,
+    )
     from pullbox.services.metadata_series_refresh import refresh_series_catalog_from_sources
     from pullbox.services.metadata_series_refresh_state import read_series_refresh_state
     from tests.api.test_issue_unlink import unlink
@@ -595,8 +602,38 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         total=1,
         items=(Publication(id=74, title="Book Omnibus HC", slug="book-omnibus-hc", year=2010),),
     )
-    reader.issue_details.return_value = IssueDetails(
-        description="The selected book.", page_count=320
+    reader.issue_details.return_value = IssueDetails.model_validate(
+        {
+            "description": "The selected book.",
+            "page_count": 320,
+            "contents": [
+                dict(
+                    external_id=str(i),
+                    sequence_number=i,
+                    content_kind=kind,
+                    content_type=kind,
+                    title_inferred=False,
+                    page_count_uncertain=False,
+                    appearances=[
+                        dict(
+                            kind="characters",
+                            external_id=str(i),
+                            resource_external_id=str(i),
+                            name=name,
+                        )
+                    ],
+                    credits=[
+                        dict(
+                            role="Writer",
+                            literal_text=f"Writer {i}",
+                            linked_person_id=str(i),
+                            credit_scope="story",
+                        )
+                    ],
+                )
+                for i, (kind, name) in enumerate([("story", "Hero"), ("preview", "Guest")], 1)
+            ],
+        }
     )
     discovery = LocgDiscovery(reader, store=LocgStore(sec_db))
     sec_app.state.locg_discovery = discovery
@@ -615,6 +652,28 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         assert reader.issue_details.await_args.args[1].slug == "book-omnibus-hc"
         await editor.remember(db)
         await db.commit()
+        assert [p.name for p in await character_registry.cast(db, iid)] == ["Hero"]
+        credits = creator_profiles.verified_credits().where(
+            Issue.id == iid, CreatorCredit.scope == "story"
+        )
+        assert [c.credited_as for c in await db.scalars(credits)] == ["Writer 1"]
+        assert {
+            p.name for p in await character_registry.cast(db, iid, include_supplemental=True)
+        } == {"Hero", "Guest"}
+        assert not await db.scalar(select(SeriesExternalIdentity))
+        async with db.begin_nested() as change:
+            await db.execute(
+                update(IssueExternalIdentity).values(revision=IssueExternalIdentity.revision + 1)
+            )
+            assert not await character_registry.cast(db, iid)
+            assert not await db.scalar(credits)
+            await change.rollback()
+        async with db.begin_nested() as change:
+            db.add(Issue(series_id=sid, issue_number=2, issue_number_text="2"))
+            await db.flush()
+            assert not await character_registry.cast(db, iid)
+            assert not await db.scalar(credits)
+            await change.rollback()
         assert (await locg_enrichment.read_cached(db, state, {iid: frozenset(["description"])}))[
             iid
         ]["description"][1] == "The selected book."
@@ -631,6 +690,9 @@ async def test_edition_refresh_editor_enrichment_and_unlink(
         client, iid, preview.json()["review_key"], namespace="locg", external_id="74"
     )
     assert confirmed.status_code == 200, confirmed.text
+    async with sec_db() as db:
+        assert not await character_registry.cast(db, iid)
+        assert not await db.scalar(credits)
     assert await available(client, series)
     assert (await post(client, series, action="confirm", **choice)).status_code == 409
     again = await reviewed(client, series, **args)

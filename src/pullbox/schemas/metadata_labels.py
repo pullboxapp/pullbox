@@ -28,13 +28,21 @@ type IssueTextList = Annotated[
 ]
 
 
+MAX_ISSUE_CHARACTERS = 512
+type CharacterList = Annotated[
+    tuple[Annotated[str, Field(min_length=1, max_length=255)], ...],
+    Field(min_length=1, max_length=MAX_ISSUE_CHARACTERS),
+    AfterValidator(_distinct_lines),
+]
+
+
 type IssueLabels = Annotated[
     tuple[Annotated[str, Field(min_length=1, max_length=255)], ...],
     Field(min_length=1, max_length=128),
     AfterValidator(_labels),
 ]
 _LABELS: TypeAdapter[tuple[str, ...]] = TypeAdapter(IssueLabels)
-_CHARACTERS: TypeAdapter[tuple[str, ...]] = TypeAdapter(IssueTextList)
+_CHARACTERS: TypeAdapter[tuple[str, ...]] = TypeAdapter(CharacterList)
 type MetronTitleList = Annotated[
     tuple[Annotated[str, Field(min_length=1, max_length=MAX_METRONINFO_FIELD_LENGTH)], ...],
     Field(min_length=1, max_length=128),

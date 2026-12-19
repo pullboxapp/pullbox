@@ -65,7 +65,9 @@ async def save_index(
         if not entries:
             return
     for entry in entries:
-        columns = entry.model_dump(exclude={"credits", "appearances"})
+        columns = entry.model_dump(
+            exclude={"credits", "appearances", "cast_incomplete", "credits_incomplete"}
+        )
         if source in {MetadataSource.GCD_LOCAL.value, MetadataSource.GCD_API_V2.value}:
             columns["content_kind"] = (
                 "story"

@@ -828,6 +828,32 @@ def test_issue_universe_upgrade_keeps_only_accepted_ordered_pairs(alembic_cfg):
         engine.dispose()
 
 
+def test_collected_cast_limit_is_character_only_and_cannot_be_downgraded(alembic_cfg):
+    cfg, sync_url = alembic_cfg
+    command.upgrade(cfg, "l1b089ef0123")
+    engine = create_engine(sync_url)
+    insert = text(
+        "INSERT INTO issue_appearances(issue_id,kind,position,name) VALUES (:id,:kind,:pos,:name)"
+    )
+    try:
+        with engine.begin() as db:
+            _, iid = _seed_reader_state_owner(db, slug="edition")
+            db.execute(insert, dict(id=iid, kind="characters", pos=0, name="Hero"))
+        command.upgrade(cfg, "m2c190fa1234")
+        with engine.begin() as db:
+            assert db.scalar(text("SELECT name FROM issue_appearances")) == "Hero"
+            db.execute(insert, dict(id=iid, kind="characters", pos=511, name="Guest"))
+        for kind, pos in [("teams", 128), ("locations", 128), ("characters", 512)]:
+            with pytest.raises(IntegrityError), engine.begin() as db:
+                db.execute(insert, dict(id=iid, kind=kind, pos=pos, name="Overflow"))
+        with pytest.raises(RuntimeError, match="discard characters"):
+            command.downgrade(cfg, "l1b089ef0123")
+        with engine.connect() as db:
+            assert db.scalar(text("SELECT count(*) FROM issue_appearances")) == 2
+    finally:
+        engine.dispose()
+
+
 def test_issue_appearances_upgrade_only_projects_accepted_names(alembic_cfg):
     cfg, sync_url = alembic_cfg
     command.upgrade(cfg, "f9b0cdef3456")
@@ -4090,7 +4116,8 @@ class TestMigrationChain:
     def test_root_removal_protects_dependencies_without_losing_other_fk_actions(self, alembic_cfg):
         cfg, sync_url = alembic_cfg
         script = ScriptDirectory.from_config(cfg)
-        assert script.get_heads() == ["l1b089ef0123"]
+        assert script.get_heads() == ["m2c190fa1234"]
+        assert script.get_revision("m2c190fa1234").down_revision == "l1b089ef0123"
         assert script.get_revision("l1b089ef0123").down_revision == "k0a978de9012"
         assert script.get_revision("k0a978de9012").down_revision == "j9f867cd8901"
         assert script.get_revision("j9f867cd8901").down_revision == "i8e756bc7890"

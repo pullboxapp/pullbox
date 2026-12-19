@@ -61,7 +61,12 @@ from pullbox.schemas.metadata_issue_arcs import IssueArcEntry, comicinfo_arcs
 from pullbox.schemas.metadata_issue_links import IssueWebLink
 from pullbox.schemas.metadata_issue_prices import IssuePriceEntry, parse_cover_prices
 from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
-from pullbox.schemas.metadata_labels import LABEL_XML_PATHS, METRON_TITLE_LISTS, selectable_labels
+from pullbox.schemas.metadata_labels import (
+    LABEL_XML_PATHS,
+    MAX_ISSUE_CHARACTERS,
+    METRON_TITLE_LISTS,
+    selectable_labels,
+)
 from pullbox.schemas.metadata_snapshot import (
     EXACT_XML_RATINGS,
     ContentRating,
@@ -527,7 +532,7 @@ def custom_issue_value(field: str, text: str) -> object:
         elif field == "characters":
             if not selectable_labels(value, characters=True):
                 raise IssueMetadataEditError(
-                    "Enter up to 128 distinct character names, one per line, "
+                    f"Enter up to {MAX_ISSUE_CHARACTERS} distinct character names, one per line, "
                     "with up to 255 characters each."
                 )
         elif not selectable_labels(value):

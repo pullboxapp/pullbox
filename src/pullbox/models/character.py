@@ -15,6 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from pullbox.models.base import Base, IdentityMixin, TimestampMixin, UTCDateTime
+from pullbox.models.registry_owner import RegistryOwner, owner_check
 
 
 class LibraryCharacter(Base, IdentityMixin, TimestampMixin):
@@ -80,18 +81,13 @@ class CharacterMatch(Base, IdentityMixin, TimestampMixin):
     revision: Mapped[int] = mapped_column()
 
 
-class CharacterOccurrence(Base, IdentityMixin, TimestampMixin):
+class CharacterOccurrence(Base, IdentityMixin, TimestampMixin, RegistryOwner):
     """An issue-level credit or a specific story appearance with its own role."""
 
     __tablename__ = "character_occurrences"
     __table_args__ = (
+        owner_check("ck_character_registry_owner"),
         UniqueConstraint("identity_id", "occurrence_key", name="uq_character_occurrence"),
-    )
-    identity_id: Mapped[int] = mapped_column(
-        ForeignKey("issue_external_identities.id", ondelete="CASCADE")
-    )
-    parent_id: Mapped[int] = mapped_column(
-        ForeignKey("series_external_identities.id", ondelete="CASCADE"), index=True
     )
     character_id: Mapped[int] = mapped_column(
         ForeignKey("library_characters.id", ondelete="CASCADE"), index=True

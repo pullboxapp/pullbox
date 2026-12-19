@@ -165,7 +165,10 @@ class IssueAppearance(Base, IdentityMixin, TimestampMixin):
         CheckConstraint(
             "kind IN ('characters','teams','locations')", name="ck_issue_appearance_kind"
         ),
-        CheckConstraint("position BETWEEN 0 AND 127", name="ck_issue_appearance_position"),
+        CheckConstraint(
+            "position BETWEEN 0 AND 127 OR (kind = 'characters' AND position BETWEEN 128 AND 511)",
+            name="ck_issue_appearance_position",
+        ),
         CheckConstraint(
             "(source IS NULL AND resource_id IS NULL) OR "
             "(source IS NOT NULL AND source IN ('comicvine_api','metron_api','gcd_local') "

@@ -33,8 +33,8 @@ class LocgContent(IndexedContent):
     external_id: str = Field(pattern=r"^(?:[1-9][0-9]{0,18}|local:[0-9a-f]{32}:[0-9]+)$")
     content_kind: Literal["story", "preview", "supplement"]
     related_issue_external_id: ContentId | None = None
-    cast_incomplete: bool = Field(default=False, exclude=True)
-    credits_incomplete: bool = Field(default=False, exclude=True)
+    cast_incomplete: bool = Field(default=False, exclude_if=lambda v: not v)
+    credits_incomplete: bool = Field(default=False, exclude_if=lambda v: not v)
     credits: tuple[ContentAttribution, ...] = Field(default=(), max_length=MAX_CONTENT_VALUES)
     appearances: tuple[IndexedAppearance, ...] = Field(
         default=(), max_length=4 * MAX_CONTENT_VALUES

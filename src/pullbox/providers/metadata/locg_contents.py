@@ -5,11 +5,12 @@ import re
 from collections import Counter
 from typing import Any, Literal
 
+from pullbox.core.archive_metadata_fields import xml_credit_role
 from pullbox.schemas.creator import CreatorEvidence, billing
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
-from pullbox.schemas.metadata_credits import MetadataCredits, parse_credits
+from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
-from pullbox.schemas.metadata_labels import selectable_labels
+from pullbox.schemas.metadata_labels import MAX_ISSUE_CHARACTERS, selectable_labels
 from pullbox.schemas.metadata_sources import (
     MAX_CONTENT_VALUES,
     MAX_INDEXED_CONTENTS,
@@ -291,7 +292,8 @@ def restore_story_choices(value: object) -> object:
         and label.casefold() == _REMASTER
         for row in raw
     )
-    if not remaster and value.get("characters") is not None:
+    recover_billing = not value.get("credits") and bool(value.get("creator_credits"))
+    if not remaster and value.get("characters") is not None and not recover_billing:
         return value
     entries = tuple(
         e.model_copy(update={"content_kind": "story"})
@@ -299,19 +301,59 @@ def restore_story_choices(value: object) -> object:
         else e
         for e in map(LocgContent.model_validate, raw)
     )
-    # Older caches omit cast_incomplete. An empty panel could be a failed parse.
     stories = [e for e in entries if e.content_kind == "story"]
+    # Old detail responses contain the full story index even when the flattened
+    # issue exceeded the former limits. A story-only index lacks cover evidence.
+    if recover_billing and stories and all(e.credits for e in stories):
+        evidence = tuple(map(CreatorEvidence.model_validate, value["creator_credits"]))
+        if all(c.scope in {"cover", "production"} for c in evidence) and (
+            sum(len(e.credits) for e in stories) + len(evidence) > MAX_CREDITS
+            or any(
+                c.scope == "cover"
+                and c.role
+                in {"cover penciller", "cover inker", "cover penciler", "cover colourist"}
+                for c in evidence
+            )
+        ):
+            other = tuple(
+                ContentAttribution(
+                    literal_text=c.credited_as,
+                    linked_person_id=c.person_id,
+                    role=c.role,
+                    credit_scope="cover" if c.scope == "cover" else "production",
+                )
+                for c in evidence
+            )
+            if credits := _display_credits(entries, other):
+                value = {**value, "credits": credits}
+    if not remaster and value.get("characters") is not None:
+        return value
+    large_cast = (
+        len(
+            {
+                a.resource_external_id
+                for e in stories
+                for a in e.appearances
+                if a.kind == "characters"
+            }
+        )
+        > MAX_CONTENT_VALUES
+    )
     characters, universes = (
-        issue_cast(entries) if all(e.appearances for e in stories) else (None, None)
+        issue_cast(entries) if large_cast or all(e.appearances for e in stories) else (None, None)
     )
     if not remaster:
-        # Repair only a roster previously withheld for a name shared by distinct IDs.
         names = {
             a.name.casefold() for e in stories for a in e.appearances if a.kind == "characters"
         }
-        if not characters or len(characters) == len(names):
+        if not characters or (not large_cast and len(characters) == len(names)):
             return value
-        return {"universes": universes, **value, "contents": entries, "characters": characters}
+        return {
+            **value,
+            "universes": value.get("universes") or universes,
+            "contents": entries,
+            "characters": characters,
+        }
     # A saved index has no cover/production roster. Never assemble partial credits from it.
     return {
         **value,
@@ -365,12 +407,15 @@ def issue_cast(
                 return None, None
             if item.kind == "characters" and item.alternate_name:
                 alternates.setdefault(item.resource_external_id, set()).add(item.alternate_name)
-    if not 0 < len(names) <= MAX_CONTENT_VALUES:
+    if not names:
         return None, None
+    universes = universe_choices([{"name": n} for n in worlds.values()])
+    if len(names) > MAX_ISSUE_CHARACTERS:
+        return None, universes
     labels = _character_labels(names, alternates)
     if not selectable_labels(labels, characters=True):
         return None, None
-    return labels, universe_choices([{"name": n} for n in worlds.values()])
+    return labels, universes
 
 
 def issue_credits(
@@ -406,7 +451,7 @@ def _display_credits(
             return None
         people: dict[str, str] = {}
         names: dict[str, str] = {}
-        values = []
+        roles: dict[str, set[str]] = {}
         for item in (*main, *other):
             name, key = item.literal_text, item.linked_person_id
             if (
@@ -418,13 +463,14 @@ def _display_credits(
                 return None
             for role in item.role.lower().split(","):
                 role = role.strip()
-                if item.credit_scope == "cover" and role not in {
-                    "cover artist",
-                    "cover colorist",
-                    "cover",
-                }:
+                if not role or (item.credit_scope == "cover" and xml_credit_role(role) != "cover"):
                     return None
-                values.append({"name": name, "role": "cover" if role == "cover artist" else role})
-        return parse_credits(values)
+                roles.setdefault(key, set()).add("cover" if role == "cover artist" else role)
+        return parse_credits(
+            [
+                {"name": people[key], "role": ", ".join(sorted(items))}
+                for key, items in roles.items()
+            ]
+        )
     except ValueError:
         return None

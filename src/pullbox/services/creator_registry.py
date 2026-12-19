@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import asdict
 from itertools import batched
 from typing import TYPE_CHECKING
 
@@ -12,13 +13,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from pullbox.core.issue_barcodes import barcode_gtin, upc_supplement
 from pullbox.core.metadata_identity import MetadataSource
-from pullbox.models import Creator, Issue
+from pullbox.models import Creator
 from pullbox.models import CreatorCredit as Credit
 from pullbox.models import CreatorProfile as Person
-from pullbox.models.metadata_identity import IssueExternalIdentity as Link
-from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
 from pullbox.providers.metadata.gcd_local_credits import page_assignment
 from pullbox.schemas.creator import CreatorEvidence, billing
+from pullbox.services import registry_owner
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -193,27 +193,10 @@ async def index_credits(
         namespace = "comicvine"
     else:
         namespace = "locg" if source == "locg" else MetadataSource(source).identity_namespace.value
-    owner = (
-        await db.execute(
-            select(Link.id, Parent.id)
-            .select_from(Issue)
-            .join(Link, Link.issue_id == Issue.id)
-            .join(Parent, Parent.series_id == Issue.series_id)
-            .where(
-                Issue.id == issue_id,
-                Link.identity_namespace == namespace,
-                Parent.identity_namespace == namespace,
-                Link.external_id == external_id,
-                Parent.external_id == series_external_id,
-                Link.verification_state == "verified",
-                Parent.verification_state == "verified",
-            )
-            .with_for_update()
-        )
-    ).one_or_none()
+    owner = await registry_owner.resolve(db, issue_id, namespace, external_id, series_external_id)
     if owner is None:
         return
-    identity, parent = owner
+    binding = asdict(owner)
     by_key = keyed(entries)
     # LOCG supplies story and issue billing independently. Never compare one
     # against the other, or let a truncated scope replace its saved evidence.
@@ -226,7 +209,7 @@ async def index_credits(
             for row in await db.scalars(
                 select(Credit)
                 .where(
-                    Credit.identity_id == identity,
+                    Credit.identity_id == owner.identity_id,
                     Credit.source == source,
                     Credit.content_external_id.is_not(None)
                     if content
@@ -235,7 +218,7 @@ async def index_credits(
                 .with_for_update()
             )
         }
-        if any(row.parent_id != parent for row in existing.values()):
+        if any(getattr(row, k) != v for row in existing.values() for k, v in binding.items()):
             continue
         missing = {k: row for k, row in existing.items() if k not in group}
         if missing:
@@ -262,8 +245,7 @@ async def index_credits(
                 continue
             added.append(
                 dict(
-                    identity_id=identity,
-                    parent_id=parent,
+                    **binding,
                     source=source,
                     credit_key=key,
                     position=position,

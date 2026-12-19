@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from pullbox.core.featured_names import resource_id
 from pullbox.core.issue_numbers import format_issue_number
@@ -149,9 +149,9 @@ async def evidence(db: AsyncSession, focus: int | set[int] | None = None) -> Ros
             Credit.cover_upc,
             Credit.credited_as,
             Credit.identity_id,
-            Credit.parent_id,
+            func.coalesce(Credit.parent_id, -Credit.edition_event_id),
             IssueExternalIdentity.revision,
-            SeriesExternalIdentity.revision,
+            func.coalesce(SeriesExternalIdentity.revision, Credit.edition_revision),
         )
     )
     if focus is not None:

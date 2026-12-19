@@ -39,10 +39,9 @@ from pullbox.services.metadata_series_refresh_state import read_series_refresh_s
 from tests.ui.test_enrichment_jobs import seed_cached_details
 
 
-async def setup(factory, monkeypatch, priority=2):
+async def setup(factory, monkeypatch, priority=2, *, path="/catalog/gcd.db"):
     sid, iid = await seed_cached_details(factory, MetadataSource.METRON_API, priority=priority)
     async with factory.begin() as db:
-        path = "/catalog/gcd.db"
         db.add(
             MetadataSourceConfig(
                 source="gcd_local", enabled=True, priority=5, settings={"database_path": path}
@@ -95,6 +94,7 @@ async def setup(factory, monkeypatch, priority=2):
 async def test_gcd_discovery_requests_structured_stories_only_after_confirmation(
     identity_probe_db, monkeypatch, tmp_path
 ):
+    import hashlib
     import sqlite3
     from contextlib import closing
 
@@ -103,10 +103,20 @@ async def test_gcd_discovery_requests_structured_stories_only_after_confirmation
     from tests.integration.metadata_identity.test_character_providers import linked_catalog
 
     _, factory, _ = identity_probe_db
-    sid, iid, _ = await setup(factory, monkeypatch)
-    with closing(sqlite3.connect(linked_catalog(tmp_path / "catalog.db"))) as connection:
+    path = tmp_path / "catalog.db"
+    sid, iid, _ = await setup(factory, monkeypatch, path=str(path))
+    with closing(sqlite3.connect(linked_catalog(path))) as connection:
         connection.row_factory = sqlite3.Row
         entries = read_contents(connection, 9000)
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    snapshot = SimpleNamespace(path=str(path), sha256=checksum)
+    monkeypatch.setattr(
+        character_discovery, "mounted_catalog_checksum", AsyncMock(return_value=checksum)
+    )
+    monkeypatch.setattr(character_discovery, "active_snapshot", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(
+        "pullbox.services.gcd_local_activation.active_snapshot", AsyncMock(return_value=snapshot)
+    )
     GcdLocalSource.issue.return_value.data.indexed_contents = entries
     async with factory() as db:
         plan = await character_discovery.preview(db, sid, 1, source="gcd_local")

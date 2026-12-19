@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import aliased
 
 from pullbox.core.featured_names import resource_id
@@ -30,6 +30,7 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
+from pullbox.services import registry_owner
 from pullbox.services.character_lifecycle import retire_creator_portraits
 from pullbox.services.creator_registry import LEGACY_CV
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
@@ -74,14 +75,19 @@ def _credits() -> Select[CreatorCredit]:
         IssueContent.source == CreatorCredit.source,
         IssueContent.external_id == CreatorCredit.content_external_id,
         (IssueContent.issue_external_id != IssueExternalIdentity.external_id)
-        | (IssueContent.series_external_id != SeriesExternalIdentity.external_id),
+        | (
+            IssueContent.series_external_id
+            != func.coalesce(
+                SeriesExternalIdentity.external_id, CreatorCredit.edition_parent_external_id
+            )
+        ),
     )
     return (
         select(CreatorCredit)
         .join(IssueExternalIdentity, IssueExternalIdentity.id == CreatorCredit.identity_id)
         .join(Issue, Issue.id == IssueExternalIdentity.issue_id)
         .join(Series, Series.id == Issue.series_id)
-        .join(SeriesExternalIdentity, SeriesExternalIdentity.id == CreatorCredit.parent_id)
+        .outerjoin(SeriesExternalIdentity, SeriesExternalIdentity.id == CreatorCredit.parent_id)
         .where(
             CreatorCredit.profile_id == CreatorProfile.id,
             ~conflicting.exists(),
@@ -93,10 +99,8 @@ def _credits() -> Select[CreatorCredit]:
                 & (cast(Series.comicvine_id, String) == SeriesExternalIdentity.external_id)
             ),
             IssueExternalIdentity.identity_namespace == CreatorProfile.namespace,
-            IssueExternalIdentity.verification_state == "verified",
-            SeriesExternalIdentity.series_id == Issue.series_id,
-            SeriesExternalIdentity.identity_namespace == CreatorProfile.namespace,
-            SeriesExternalIdentity.verification_state == "verified",
+            registry_owner.verified(CreatorCredit),
+            CreatorCredit.parent_id.is_not(None) | (CreatorCredit.source == "locg"),
         )
     )
 
