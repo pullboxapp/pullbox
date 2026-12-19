@@ -1,16 +1,23 @@
-"""Present saved issue credits without changing provider matches or library billing."""
+"""Present verified issue billing alongside library credits, without persisting a merge."""
 
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.models import Creator, CreatorCredit, CreatorProfile, Issue, IssueCreator
 from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit
+from pullbox.schemas.metadata_sources import MetadataDomain
 from pullbox.services import creator_artwork, creator_links, creator_profiles
 from pullbox.services.creator_match_rules import LABELS, Group, normalized
+from pullbox.services.metadata_baselines import (
+    MetadataBaselineConflictError,
+    load_metadata_baseline,
+)
+from pullbox.services.metadata_sources import read_source_policies
 
 
 @dataclass(frozen=True)
@@ -21,6 +28,7 @@ class Card:
     profile_id: int | None
     portrait_id: int | None
     review: bool
+    provider: str | None = None
 
 
 def initials(name: str) -> str:
@@ -45,6 +53,61 @@ def provider_link(person: CreatorProfile) -> tuple[str, str | None]:
     return label, url if valid else None
 
 
+async def _credit_policy(db: AsyncSession, issue_id: int) -> tuple[bool, str | None]:
+    try:
+        baseline = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, issue_id)
+    except MetadataBaselineConflictError:
+        # If the lock cannot be read, only present saved library credits.
+        return True, None
+    if baseline:
+        for origin in baseline.snapshot.origins:
+            if origin.field == "credits":
+                source = origin.copied_from or origin.source
+                return origin.user_override, str(source) if source else None
+    return False, None
+
+
+def _role(role: str, scope: str) -> str:
+    if scope != "cover" or role.startswith("cover"):
+        return role
+    return f"cover {role}" if role else "cover"
+
+
+def _provider_card(
+    group: Group,
+    saved: list[MetadataCredit],
+    extra_roles: set[str] | None,
+    core: dict[str, int],
+    art: dict[str, int],
+    cached: set[int],
+    review: bool,
+) -> Card:
+    primary = min(group, key=lambda p: (core.get(p.namespace, 1002), p.namespace))
+    portrait = min(
+        (p for p in group if p.id in cached),
+        key=lambda p: (art.get(p.namespace, 1002), p.namespace),
+        default=None,
+    )
+    names = list(dict.fromkeys(c.name for c in saved))
+    labels = {r for c in saved for r in c.role.split(", ") if r}
+    if extra_roles is not None:
+        # Keep custom billing, but don't repeat provider spelling variants.
+        canonical = {normalized(p.name) for p in group}
+        names = [primary.name, *(n for n in names if normalized(n) not in canonical)]
+        labels.update(r for r in extra_roles if r)
+        if any(r.startswith("cover ") for r in labels):
+            labels.discard("cover")
+    return Card(
+        " / ".join(names),
+        ", ".join(sorted(labels)),
+        initials(names[0]),
+        group[0].id,
+        portrait.id if portrait else None,
+        review,
+        LABELS[primary.namespace],
+    )
+
+
 async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
     saved = (
         await db.execute(
@@ -57,7 +120,8 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
     ).all()
     if len(saved) > MAX_CREDITS:
         raise ValueError("Stored creator credits exceed the bounded metadata limit.")
-    if not saved:
+    locked, saved_source = await _credit_policy(db, issue_id)
+    if locked and not saved:
         return []
     rows = (
         await db.execute(
@@ -68,6 +132,7 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
                 CreatorCredit.credited_as,
                 CreatorCredit.role,
                 CreatorCredit.scope,
+                CreatorCredit.source,
             )
             .distinct()
         )
@@ -88,7 +153,9 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
 
     cv: dict[str, int] = {}
     billing: dict[tuple[str, str], set[int]] = defaultdict(set)
-    for pid, by, role, scope in rows:
+    preferred: dict[tuple[str, str], set[int]] = defaultdict(set)
+    roles: dict[int, set[str]] = defaultdict(set)
+    for pid, by, role, scope, source in rows:
         if pid not in groups:
             continue
         group = groups[pid]
@@ -96,14 +163,16 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
         person = next(p for p in group if p.id == pid)
         if person.namespace == "comicvine":
             cv[person.external_id] = anchor
+        scoped = _role(role, scope)
+        roles[anchor].add(scoped)
         if not role or role == "other":
             continue
-        labels = {role}
-        if scope == "cover":
-            labels = {"cover", role if role.startswith("cover") else f"cover {role}"}
+        labels = {"cover", scoped} if scope == "cover" else {role}
         for label in labels:
             for name in (person.name, by, *person.aliases):
                 billing[normalized(name), label].add(anchor)
+                if source == saved_source:
+                    preferred[normalized(name), label].add(anchor)
 
     # An explicit ID never falls back to a name. Generic credits need matching
     # billing on this very issue, with no competing group for any saved role.
@@ -117,19 +186,53 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
             if str(external_id) in cv:
                 candidates.add(cv[str(external_id)])
         elif counts[normalized(credit.name)] == 1:
+            sourced: set[int] = set()
             for role in credit.role.split(", "):
                 candidates.update(billing.get((normalized(credit.name), role), ()))
+                sourced.update(preferred.get((normalized(credit.name), role), ()))
+            if sourced:
+                candidates = sourced
         if len(candidates) == 1:
             linked.setdefault(next(iter(candidates)), []).append(credit)
         else:
             review = any(a in candidates and b in candidates for a, b in suggested)
+            # The saved label is already represented. Do not guess which profile
+            # owns it, or add a third copy of the same name and role.
+            if (
+                not locked
+                and review
+                and all(
+                    groups[k][0].name == credit.name and roles[k] == set(credit.role.split(", "))
+                    for k in candidates
+                )
+            ):
+                continue
             cards.append(Card(credit.name, credit.role, initials(credit.name), None, None, review))
-    cached = await creator_artwork.cached_ids(db, (p for key in linked for p in groups[key]))
-    for key, credits in linked.items():
-        names = list(dict.fromkeys(c.name for c in credits))
-        roles = sorted({r for c in credits for r in c.role.split(", ") if r})
-        portrait = next((p.id for p in groups[key] if p.id in cached), None)
-        cards.append(
-            Card(" / ".join(names), ", ".join(roles), initials(names[0]), key, portrait, False)
+    keys = set(linked) if locked else set(roles)
+    if keys:
+        policies = await read_source_policies(db)
+        core = creator_profiles.provider_ranks(policies, MetadataDomain.CORE)
+        art = creator_profiles.provider_ranks(policies, MetadataDomain.ARTWORK)
+        cached = await creator_artwork.cached_ids(db, (p for key in keys for p in groups[key]))
+        review_ids = {i for pair in suggested for i in pair} if not locked else set()
+        for key in sorted(keys):
+            cards.append(
+                _provider_card(
+                    groups[key],
+                    linked.get(key, []),
+                    None if locked else roles[key],
+                    core,
+                    art,
+                    cached,
+                    key in review_ids,
+                )
+            )
+    # Only disambiguate names that repeat. Never collapse unconfirmed people by spelling.
+    names_seen = Counter(normalized(c.name) for c in cards)
+    cards = [
+        replace(
+            c, provider=(c.provider or "Library") if names_seen[normalized(c.name)] > 1 else None
         )
+        for c in cards
+    ]
     return sorted(cards, key=lambda card: card.name.casefold())

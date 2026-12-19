@@ -298,18 +298,24 @@ async def details(db: AsyncSession, profile_id: int) -> CreatorProfile | None:
         return person
 
 
-def presentation(
-    people: tuple[CreatorProfile, ...], policies: list[SourcePolicyRead]
-) -> dict[str, object]:
-    """Apply configured priority to each field, without mutating the source profiles."""
+def provider_ranks(policies: list[SourcePolicyRead], domain: MetadataDomain) -> dict[str, int]:
+    """Use the same namespace priorities for issue cards and the creator modal."""
     ranks: dict[str, int] = {}
     for policy in policies:
         if policy.enabled:
             namespace = policy.source.identity_namespace.value
-            rank = policy.domain_priorities.get(MetadataDomain.CORE, policy.priority)
+            rank = policy.domain_priorities.get(domain, policy.priority)
             ranks[namespace] = min(rank, ranks.get(namespace, 1002))
         if policy.locg_priority:
-            ranks["locg"] = policy.locg_priority.rank(MetadataDomain.CORE)
+            ranks["locg"] = policy.locg_priority.rank(domain)
+    return ranks
+
+
+def presentation(
+    people: tuple[CreatorProfile, ...], policies: list[SourcePolicyRead]
+) -> dict[str, object]:
+    """Apply configured priority to each field, without mutating the source profiles."""
+    ranks = provider_ranks(policies, MetadataDomain.CORE)
     ordered = sorted(people, key=lambda p: (ranks.get(p.namespace, 1002), p.namespace))
     primary = ordered[0]
     bio = next((p for p in ordered if p.biography), None)
