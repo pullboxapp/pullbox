@@ -25,6 +25,10 @@ def portrait_stem(source: str, external_id: str, universe_id: str) -> str:
     return hashlib.sha256(repr((source, external_id, universe_id)).encode()).hexdigest()
 
 
+def creator_stem(namespace: str, external_id: str) -> str:
+    return portrait_stem(namespace, external_id, "")
+
+
 def _snapshots(folder: Path, stems: list[str]) -> list[tuple[Path, str]]:
     files = []
     for directory in (folder, folder / "thumbnails"):
@@ -43,9 +47,13 @@ def _snapshots(folder: Path, stems: list[str]) -> list[tuple[Path, str]]:
 
 async def retire_portraits(db: AsyncSession, identities: Iterable[tuple[str, str, str]]) -> None:
     stems = [portrait_stem(*key) for key in identities if key[0] in ("locg", "metron_api")]
+    await _retire_files(db, "characters", stems)
+
+
+async def _retire_files(db: AsyncSession, directory: str, stems: list[str]) -> None:
     if not stems:
         return
-    folder = await cover_resolver.resolve_covers_dir(db) / "characters"
+    folder = await cover_resolver.resolve_covers_dir(db) / directory
     files = await asyncio.to_thread(_snapshots, folder, stems)
     if files:
         session = db.sync_session
@@ -124,4 +132,7 @@ async def removing_links(db: AsyncSession, links: Select[int]) -> AsyncIterator[
     yield
     await db.flush()
     await retire_unused(db, candidates)
-    await retire_profiles(db, creators)
+    retired = await retire_profiles(db, creators)
+    await _retire_files(
+        db, "creators", [creator_stem(ns, key) for ns, key in retired if ns in ("locg", "metron")]
+    )

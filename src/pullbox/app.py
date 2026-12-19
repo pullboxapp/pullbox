@@ -884,6 +884,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         get_session_factory(),
         discovery.library_cover if discovery else None,
         portrait_fetch=discovery.character_portrait if discovery else None,
+        creator_portrait_fetch=discovery.creator_portrait if discovery else None,
     )
     _app.state.cover_queue = artwork
     artwork.start()

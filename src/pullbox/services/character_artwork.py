@@ -10,11 +10,17 @@ from weakref import WeakValueDictionary
 
 from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models import Issue, LibraryCharacter
-from pullbox.services import character_profiles, character_registry, cover_files, cover_resolver
+from pullbox.services import (
+    character_profiles,
+    character_registry,
+    cover_files,
+    cover_resolver,
+    portrait_cache,
+)
 from pullbox.services.character_lifecycle import portrait_stem
 from pullbox.services.cover_sources import Choice, ordered
 from pullbox.services.metadata_sources import read_source_policies
-from pullbox.services.provider_artwork import ProviderArtworkClient, allowed_artwork_url
+from pullbox.services.provider_artwork import allowed_artwork_url
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,14 +40,10 @@ def lock(bind: object, cid: int) -> asyncio.Lock:
 
 
 @dataclass(frozen=True)
-class Target:
+class Target(portrait_cache.Portrait):
     cid: int
     iid: int
     name: str
-    path: Path
-    reason: str
-    stamp: str
-    sources: tuple[Choice, ...]
 
 
 def portrait_sources(person: LibraryCharacter, locg: bool) -> list[Choice]:
@@ -80,13 +82,13 @@ def _inspect(
         return None
     reason, stamp = cover_files.audit(folder, stem, None, None, True, portrait=True)
     return Target(
-        person.id,
-        iid,
-        person.name,
         path,
         reason,
         stamp,
         ordered(portrait_sources(person, locg), policies),
+        person.id,
+        iid,
+        person.name,
     )
 
 
@@ -115,24 +117,6 @@ async def repairs(db: AsyncSession, sid: int, locg: bool, cid: int | None = None
     return await asyncio.to_thread(inspect)
 
 
-async def download(fetch: LocgFetch | None, choice: Choice) -> bytes | None:
-    if choice.provider == "locg" and fetch and locg_enabled():
-        data = await fetch(int(choice.key))
-    elif choice.provider == "metron_api":
-        async with ProviderArtworkClient() as client:
-            data = await client.fetch_cover(choice.key)
-    else:
-        return None
-    return await asyncio.to_thread(cover_files.clean_jpeg, data) if data else None
-
-
-def _read(t: Target, thumbnail: bool) -> bytes:
-    path = t.path
-    if thumbnail:
-        path = cover_files.grid_file(path, path.parent, path.stem, portrait=True)
-    return cover_files.read(path)
-
-
 async def _target(db: AsyncSession, cid: int, enabled: bool) -> Target | None:
     person = await db.scalar(
         character_registry.verified()
@@ -153,18 +137,8 @@ async def portrait(
         try:
             if not await character_profiles.details(db, cid):
                 return None
-            t = await _target(db, cid, fetch is not None)
-            if not t:
-                return None
-            if t.reason == "Ready":
-                return await asyncio.to_thread(_read, t, thumbnail)
-            if t.reason not in {"Missing", "Damaged"} or not t.sources:
-                return None
-            await db.rollback()
-            data = await download(fetch, t.sources[0])
-            if not data or t != await _target(db, cid, fetch is not None):
-                return None
-            await asyncio.to_thread(cover_files.install, t.path, data, t.stamp, portrait=True)
-            return await asyncio.to_thread(_read, t, thumbnail)
         except (OSError, ValueError):
             return None
+        return await portrait_cache.serve(
+            db, lambda: _target(db, cid, fetch is not None), fetch, thumbnail
+        )

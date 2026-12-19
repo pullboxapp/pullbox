@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -861,7 +861,10 @@ class LocgPreviewReader:
         return await self._artwork(cover_id, full=True)
 
     async def character_portrait(self, character_id: int) -> bytes | None:
-        return await self._artwork(character_id, full=True, portrait=True)
+        return await self._artwork(character_id, full=True, portrait="character")
+
+    async def creator_portrait(self, creator_id: int) -> bytes | None:
+        return await self._artwork(creator_id, full=True, portrait="creator")
 
     async def _record_cover_result(self) -> None:
         # If the ledger was busy, persist the previous response before any new CDN request.
@@ -870,7 +873,9 @@ class LocgPreviewReader:
             await self._store.artwork.finish(started, status, pause=pause, valid=valid)
             self._pending_cover_result = None
 
-    async def _artwork(self, cover_id: int, *, full: bool, portrait: bool = False) -> bytes | None:
+    async def _artwork(
+        self, cover_id: int, *, full: bool, portrait: Literal["character", "creator"] | None = None
+    ) -> bytes | None:
         if not 0 < cover_id < 10**18:
             return None
         async with self._cover_lock:
@@ -901,11 +906,13 @@ class LocgPreviewReader:
                 raise ArtworkDeferredError("history") from None
 
     async def _download_artwork(
-        self, cover_id: int, *, full: bool, portrait: bool = False
+        self, cover_id: int, *, full: bool, portrait: Literal["character", "creator"] | None = None
     ) -> bytes | None:
         root = _COVER_ROOT.removesuffix("medium-") + "large-" if full else _COVER_ROOT
-        if portrait:
+        if portrait == "character":
             root = "https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-"
+        elif portrait == "creator":
+            root = "https://s3.amazonaws.com/comicgeeks/people/avatars/"
         ledger = self._store.artwork if self._store else None
         started = await ledger.reserve(full=full, check_route=_require_proxy) if ledger else None
         status = None

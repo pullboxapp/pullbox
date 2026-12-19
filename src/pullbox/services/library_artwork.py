@@ -23,6 +23,7 @@ from pullbox.services import (
     cover_files,
     cover_resolver,
     cover_sources,
+    portrait_cache,
     variant_artwork,
 )
 from pullbox.services.character_artwork import PORTRAIT_BASE
@@ -257,8 +258,10 @@ class CoverQueue:
         locg: LocgFetch | None = None,
         *,
         portrait_fetch: LocgFetch | None = None,
+        creator_portrait_fetch: LocgFetch | None = None,
     ):
         self.portrait_fetch = portrait_fetch
+        self.creator_portrait_fetch = creator_portrait_fetch
         self.factory = factory
         self.locg = locg
         self._worker: asyncio.Task[None] | None = None
@@ -513,7 +516,7 @@ class CoverQueue:
                                     portraits=self.portrait_fetch is not None,
                                 )
                             if item in latest.repairs:
-                                data = await character_artwork.download(self.portrait_fetch, choice)
+                                data = await portrait_cache.download(self.portrait_fetch, choice)
                                 if data:
                                     success = await self._save(sid, item, data)
                     elif iid < 0:

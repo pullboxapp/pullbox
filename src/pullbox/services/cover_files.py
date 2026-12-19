@@ -116,7 +116,13 @@ def grid_file(source: Path, folder: Path, stem: str, *, portrait: bool = False) 
         if state == "protected":
             return source
         if state != "missing" and target.stat().st_mtime_ns >= source.stat().st_mtime_ns:
-            return target
+            if not portrait:
+                return target
+            try:
+                if max(_size(read(target))) <= 96:
+                    return target
+            except (OSError, ValueError, Image.DecompressionBombError):
+                pass  # Regenerate a damaged derivative from the permanent original.
         _atomic(target, preview_bytes(read(source), portrait=portrait), state)
         return target
     except (OSError, ValueError, Image.DecompressionBombError):

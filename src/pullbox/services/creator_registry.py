@@ -188,14 +188,19 @@ async def index_credits(
             await db.execute(insert(Credit).execution_options(render_nulls=True), list(chunk))
 
 
-async def retire_profiles(db: AsyncSession, candidates: set[int]) -> None:
+async def retire_profiles(db: AsyncSession, candidates: set[int]) -> list[tuple[str, str]]:
+    retired: list[tuple[str, str]] = []
     for batch in batched(sorted(candidates), 400):
         await db.execute(
             select(Person.id).where(Person.id.in_(batch)).order_by(Person.id).with_for_update()
         )
-        await db.execute(
-            delete(Person).where(
+        removed = await db.execute(
+            delete(Person)
+            .where(
                 Person.id.in_(batch),
                 ~select(Credit.id).where(Credit.profile_id == Person.id).exists(),
             )
+            .returning(Person.namespace, Person.external_id)
         )
+        retired.extend((namespace, key) for namespace, key in removed)
+    return retired

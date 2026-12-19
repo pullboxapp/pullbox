@@ -33,6 +33,7 @@ from pullbox.services import (
     character_presentation,
     character_profiles,
     character_registry,
+    creator_artwork,
     creator_profiles,
     variant_artwork,
 )
@@ -260,6 +261,7 @@ async def get_creator(
     person = next((p for p in people if p.id == profile_id), None)
     if not person:
         raise HTTPException(404, "Creator details unavailable.")
+    portrait = creator_artwork.source(people)
     return dict(
         id=person.id,
         name=person.name,
@@ -268,7 +270,8 @@ async def get_creator(
         aliases=person.aliases or [],
         biography=person.biography,
         resource_url=person.resource_url,
-        has_portrait=bool(person.image_url),
+        has_portrait=portrait is not None,
+        portrait_url=f"/api/v1/creators/{person.id}/portrait" if portrait else None,
         checked_at=person.checked_at,
         identity_links=[
             dict(
@@ -282,6 +285,27 @@ async def get_creator(
         ],
         presentation=creator_profiles.presentation(people, await read_source_policies(session)),
     )
+
+
+@router.get("/creators/{profile_id}/portrait")
+async def get_creator_portrait(
+    profile_id: int, _user: AuthenticatedUser, session: DbSession, thumbnail: bool = False
+) -> Response:
+    if not 0 < profile_id <= 2**63 - 1:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    queue = active_queue(session.bind)
+    try:
+        data = await creator_artwork.portrait(
+            session,
+            profile_id,
+            queue.creator_portrait_fetch if queue else None,
+            thumbnail=thumbnail,
+        )
+    except ArtworkDeferredError:
+        return Response(status_code=503, headers={"Cache-Control": "no-store"})
+    if not data:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    return Response(data, media_type="image/jpeg", headers=_REVALIDATING_CACHE_HEADERS)
 
 
 @router.get("/characters/{character_id}")

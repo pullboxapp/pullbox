@@ -84,7 +84,14 @@ async def test_locg_covers_load_one_at_a_time_without_losing_the_second(proxy, m
     assert (peak, calls) == (1, 2)
 
 
-async def test_character_portrait_only_requests_the_expected_cdn_asset(proxy, monkeypatch):
+@pytest.mark.parametrize(
+    ("kind", "path"),
+    [
+        ("character_portrait", "characters/avatars/medium-94241.jpg"),
+        ("creator_portrait", "people/avatars/94241.jpg"),
+    ],
+)
+async def test_portrait_only_requests_the_expected_cdn_asset(proxy, monkeypatch, kind, path):
     buf = io.BytesIO()
     Image.new("RGB", (150, 150)).save(buf, "JPEG")
     seen = []
@@ -98,9 +105,10 @@ async def test_character_portrait_only_requests_the_expected_cdn_asset(proxy, mo
 
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda **kw: httpx.MockTransport(cdn))
     reader = LocgPreviewReader()
-    assert await reader.character_portrait(0) is None
-    assert await reader.character_portrait(94241)
-    assert seen == ["https://s3.amazonaws.com/comicgeeks/characters/avatars/medium-94241.jpg"]
+    fetch = getattr(reader, kind)
+    assert await fetch(0) is None
+    assert await fetch(94241)
+    assert seen == [f"https://s3.amazonaws.com/comicgeeks/{path}"]
 
 
 async def test_locg_full_cover_uses_only_the_large_static_asset(proxy, monkeypatch):

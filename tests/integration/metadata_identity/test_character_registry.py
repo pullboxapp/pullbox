@@ -20,6 +20,7 @@ from pullbox.services.character_presentation import Preferences
 from pullbox.services.metadata_issue_collection import save_issue_catalog
 from pullbox.services.metadata_issue_contents import save_index
 from pullbox.services.metadata_sources import default_policy
+from pullbox.services.provider_artwork import ProviderArtworkClient
 from tests.integration.metadata_identity.test_series_adoption import (
     configured_sources,  # noqa: F401
 )
@@ -371,7 +372,7 @@ async def test_metron_only_on_demand(cast, monkeypatch):
         assert (await profiles.details(db, key)).aliases == ["Kal-El"]
     assert load.await_count == 1
     fetch = AsyncMock(return_value=jpeg())
-    monkeypatch.setattr(art.ProviderArtworkClient, "fetch_cover", fetch)
+    monkeypatch.setattr(ProviderArtworkClient, "fetch_cover", fetch)
     async with factory() as db:
         full = await art.portrait(db, key, None)
         assert full and await art.portrait(db, key, None, thumbnail=True) != full
