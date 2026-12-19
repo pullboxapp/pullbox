@@ -12,6 +12,7 @@ from pullbox.core.exceptions import NotFoundError
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Series
 from pullbox.schemas.metadata_sources import SourceStatus
+from pullbox.services import creator_profiles
 from pullbox.services.character_discovery import discover
 from pullbox.services.character_profiles import enrich_profile
 from pullbox.services.metadata_enrichment import (
@@ -61,7 +62,7 @@ _DISCOVERY_HOLDS = {
 
 
 async def _appearance_item(
-    item_id: str, target: dict[str, Any], context: dict[str, Any]
+    item_id: str, target: dict[str, Any], context: dict[str, Any], *, creators: bool = False
 ) -> ProcessedItem:
     holds = context.setdefault("appearance_holds", {})
     status = holds.get(target["source"]) if target["mode"] in ("online", "local") else None
@@ -69,7 +70,7 @@ async def _appearance_item(
     if status is None:
         try:
             async with context["factory"]() as db:
-                status, count = await discover(db, target)
+                status, count = await discover(db, target, creators=creators)
         except (NotFoundError, ValueError):
             status = SourceStatus.NOT_QUERIED
         except TimeoutError:
@@ -79,7 +80,9 @@ async def _appearance_item(
     notices = {
         **_DISCOVERY_HOLDS,
         SourceStatus.NOT_QUERIED: "The selection, link or cache changed. Preview again.",
-        SourceStatus.EMPTY: "No verified character IDs supplied.",
+        SourceStatus.EMPTY: "No verified creator IDs supplied."
+        if creators
+        else "No verified character IDs supplied.",
         SourceStatus.OK: f"{count} credit{'s' if count != 1 else ''} added.",
     }
     if target["mode"] == "local" and status == SourceStatus.NOT_FOUND:
@@ -107,19 +110,42 @@ async def _profile_item(
     status = context.get("profile_hold")
     refresh = config.get("refresh_profiles", False)
     if status is None:
-        async with context["factory"]() as db:
-            status = await enrich_profile(
-                db,
-                target["id"],
-                target["external_id"],
-                config["series_id"],
-                config["profile_revision"],
-                expected_checked_at=target["checked_at"] if refresh else None,
-            )
+        try:
+            async with context["factory"]() as db:
+                if config.get("creator_profiles"):
+                    status = await creator_profiles.enrich_profile(
+                        db,
+                        target["id"],
+                        target["external_id"],
+                        config["series_id"],
+                        config["creator_profiles"],
+                        config["profile_revision"],
+                        config["catalog_checksum"],
+                    )
+                else:
+                    status = await enrich_profile(
+                        db,
+                        target["id"],
+                        target["external_id"],
+                        config["series_id"],
+                        config["profile_revision"],
+                        expected_checked_at=target["checked_at"] if refresh else None,
+                    )
+        except (NotFoundError, ValueError):
+            status = SourceStatus.NOT_QUERIED
+        except TimeoutError:
+            status = SourceStatus.TIMEOUT
         if status in _PROFILE_HOLDS:
             context["profile_hold"] = status
     saved = status == SourceStatus.OK
     notice = _PROFILE_NOTICES.get(status, "The returned profile could not be verified.")
+    if config.get("creator_profiles") == "gcd_local":
+        if status == SourceStatus.NOT_FOUND:
+            notice = "Creator not found in GCD Local."
+        elif status in _PROFILE_HOLDS:
+            notice = "GCD Local is unavailable or changed. Revalidate it, then preview again."
+    if config.get("creator_profiles") and status == SourceStatus.NOT_QUERIED:
+        notice = "This creator is no longer verified in this selection."
     if refresh:
         if saved:
             notice = "Profile refreshed."
@@ -187,9 +213,11 @@ class EnrichmentExecutor(JobExecutor):
         assert job_context is not None
         target = job_config["targets"][item_data["index"]]
         item_id = item_data["id"]
-        if job_config.get("character_appearances"):
-            return await _appearance_item(item_id, target, job_context)
-        if job_config.get("character_profiles"):
+        if job_config.get("character_appearances") or job_config.get("creator_credits"):
+            return await _appearance_item(
+                item_id, target, job_context, creators=bool(job_config.get("creator_credits"))
+            )
+        if job_config.get("character_profiles") or job_config.get("creator_profiles"):
             return await _profile_item(item_id, target, job_config, job_context)
         applying = job_config["mode"] == "apply"
         lookup = None

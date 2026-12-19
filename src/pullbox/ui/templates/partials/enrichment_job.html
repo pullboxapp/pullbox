@@ -40,7 +40,7 @@
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="section-title-plain break-words">{{ title }}</h2>
-      <span class="text-sm font-medium">{{ "Character appearances" if character_appearances else "Character profiles" if character_profiles else "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
+      <span class="text-sm font-medium">{{ "Creator credits" if creator_credits else "Creator profiles" if creator_profiles else "Character appearances" if character_appearances else "Character profiles" if character_profiles else "Apply" if applying else "Preview" }} &middot; {{ job.state|title }}</span>
     </div>
     <div class="space-y-2" role="status">
       {% if not character_path %}
@@ -51,7 +51,8 @@
           Apply and Preview again use local and cached results only.</p>
       {% endif %}
       <p class="text-sm text-pb-text-sec">{{ done }} of {{ total }} records processed
-        {% if character_appearances %} &middot; Issue links
+        {% if character_appearances or creator_credits %} &middot; Issue links
+        {% elif creator_profiles %} &middot; {{ "GCD Local" if creator_profiles == "gcd_local" else "Metron" }}
         {% elif character_profiles %} &middot; Metron
         {% elif recheck %} &middot; {{ "Rechecked records only" if source_page else "This issue only" if single_issue else "This series record only" }}
         {% elif owned_only %} &middot; Owned issues only
@@ -79,7 +80,9 @@
       </div>
     {% else %}
       <p class="text-sm font-medium">
-        {% if character_appearances %}{{ count }} character credit{{ "" if count == 1 else "s" }} added.
+        {% if creator_credits %}{{ count }} creator credit{{ "" if count == 1 else "s" }} added.
+        {% elif creator_profiles %}Saved {{ count }} creator profile{{ "" if count == 1 else "s" }}.
+        {% elif character_appearances %}{{ count }} character credit{{ "" if count == 1 else "s" }} added.
         {% elif character_profiles %}{{ "Refreshed" if refresh_profiles else "Saved" }} {{ count }} character profile{{ "" if count == 1 else "s" }}.
         {% elif applying %}Filled {{ count }} missing value{{ "" if count == 1 else "s" }} in the library.
         {% elif job.state == "COMPLETED" %}{{ count }} suggested value{{ "" if count == 1 else "s" }} {{ preview_scope }}.
@@ -169,7 +172,9 @@
       <div class="flex flex-wrap justify-end gap-2">
         {% if character_path %}
           <a class="btn-ghost btn-sm" href="{{ character_path }}">Preview again</a>
-          {% if character_appearances and count %}
+          {% if creator_credits and count %}
+            <a class="btn-primary btn-sm" href="{{ base }}/creators?{{ 'scope=library' if whole_library else 'series_id=' ~ series_id }}{{ '&source=metron_api' if creator_credits == 'metron_api' else '' }}">Preview creator profiles</a>
+          {% elif character_appearances and count %}
             <a class="btn-primary btn-sm" href="{{ base }}/characters?{{ 'scope=library' if whole_library else 'series_id=' ~ series_id }}">Preview character profiles</a>
           {% endif %}
         {% elif recheck %}

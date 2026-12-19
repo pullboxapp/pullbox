@@ -4,7 +4,9 @@
 {% set scope_query = "?series_id=" ~ series_id if series_id else "?scope=library" if whole_library else "" %}
 <nav aria-label="Enrichment type" hx-boost="false">
   {{ workspace_tabs("enrichment-type", [
-    {"label": "Series and issue metadata", "href": url, "active": not profiles and not discovery and not reviewing, "base_class": "chip-btn chip-btn-sm"},
+    {"label": "Series and issue metadata", "href": url, "active": not profiles and not discovery and not reviewing and not creator_profiles|default(false) and not creator_credits|default(false), "base_class": "chip-btn chip-btn-sm"},
+    {"label": "Creator credits", "href": url ~ "/creator-credits" ~ scope_query, "active": creator_credits|default(false), "base_class": "chip-btn chip-btn-sm"},
+    {"label": "Creator profiles", "href": url ~ "/creators" ~ scope_query, "active": creator_profiles|default(false), "base_class": "chip-btn chip-btn-sm"},
     {"label": "Character appearances", "href": url ~ "/appearances" ~ scope_query, "active": discovery, "base_class": "chip-btn chip-btn-sm"},
     {"label": "Character profiles", "href": url ~ "/characters" ~ scope_query, "active": profiles, "base_class": "chip-btn chip-btn-sm"},
     {"label": "Character matches", "href": url ~ "/character-matches" ~ scope_query, "active": reviewing, "base_class": "chip-btn chip-btn-sm"}

@@ -5,25 +5,28 @@
 {% from "components/chip_bars.html" import workspace_tabs %}
 {% from "components/pagination.html" import pagination %}
 
-{% set heading = "Character matches" if character_matches else "Character appearances" if character_appearances else "Character profiles" %}
+{% set discovery_mode = character_appearances or creator_credits %}
+{% set heading = "Creator credits" if creator_credits else "Creator profiles" if creator_profiles else "Character matches" if character_matches else "Character appearances" if character_appearances else "Character profiles" %}
 {% block title %}{{ heading }} | {{ instance_name() }}{% endblock %}
 {% block page_title %}Utilities{% endblock %}
 {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
 
 {% block content %}
 {% set url = "/utilities/enrich-metadata" %}
-{% set path = url ~ ("/character-matches" if character_matches else "/appearances" if character_appearances else "/characters") %}
+{% set path = url ~ ("/creator-credits" if creator_credits else "/creators" if creator_profiles else "/character-matches" if character_matches else "/appearances" if character_appearances else "/characters") %}
 {% set selection = path ~ ("?scope=library" if whole_library else "?series_id=" ~ series_id if series_id else "?q=" ~ (query|urlencode)) %}
 <div id="profile-enrichment" class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
+    "Find missing creator credits on verified issue links. Previewing never contacts providers." if creator_credits else
+    "Fill missing creator profiles from GCD Local or Metron. Previewing uses only your library." if creator_profiles else
     "Compare LOCG characters with other providers using saved library credits only." if character_matches else
     "Find character credits missing from verified issue links. Previewing never contacts providers." if character_appearances else "Fetch missing Metron profiles or refresh saved ones. Previewing uses only your library.",
     heading, "db-check", accent="LIBRARY METADATA", back_href=url, back_label="Enrich library metadata"
   ) }}
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     {% include "partials/enrichment_modes.html" %}
-    <nav aria-label="Character scope">
+    <nav aria-label="{{ 'Creator' if creator_credits or creator_profiles else 'Character' }} scope">
       {{ workspace_tabs("profile-scope", [
         {"label": "Selected series", "href": path, "active": not whole_library, "base_class": "chip-btn chip-btn-sm"},
         {"label": "Entire library", "href": path ~ "?scope=library", "active": whole_library, "base_class": "chip-btn chip-btn-sm"}
@@ -43,7 +46,7 @@
           {% for row in matches %}
             <li class="flex flex-wrap items-center justify-between gap-2">
               <span class="min-w-0 break-words">{{ row.title }}{% if row.year_start %} ({{ row.year_start }}){% endif %}</span>
-              <a class="btn-ghost btn-sm" href="{{ path }}?series_id={{ row.id }}">{{ "Review matches" if character_matches else "Preview appearances" if character_appearances else "Preview profiles" }}</a>
+              <a class="btn-ghost btn-sm" href="{{ path }}?series_id={{ row.id }}">{{ "Preview credits" if creator_credits else "Review matches" if character_matches else "Preview appearances" if character_appearances else "Preview profiles" }}</a>
             </li>
           {% else %}
             <li class="text-pb-text-sec">No series found.</li>
@@ -53,21 +56,21 @@
     {% endif %}
     {% if plan and character_matches %}
       {% include "partials/character_matches.html" %}
-    {% elif plan and character_appearances %}
+    {% elif plan and discovery_mode %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
       {% set tabs = [] %}
       {% for key, label in discovery_sources.items() %}
         {% set _ = tabs.append({"label": label, "href": selection ~ "&source=" ~ key, "active": plan.source == key, "base_class": "chip-btn chip-btn-sm"}) %}
       {% endfor %}
-      <nav aria-label="Appearance source">
+      <nav aria-label="{{ 'Credit' if creator_credits else 'Appearance' }} source">
         {{ workspace_tabs("appearance-source", tabs, classes="flex flex-wrap items-center gap-2") }}
       </nav>
       {% set selection = selection ~ "&source=" ~ plan.source %}
       <p class="text-sm text-pb-text-sec">
-        {% if plan.source == "cached" %}Use saved story credits and current cached issue details only.
+        {% if plan.source == "cached" %}Use {{ "saved credits" if creator_credits else "saved story credits" }} and current cached issue details only.
         {% elif plan.source == "gcd_local" %}Check the local GCD catalog for missing story credits.
         {% else %}Use cached details first. Looking up missing issues uses your provider quota.{% endif %}
-        This adds searchable credits without changing the Characters field, downloading portraits or writing files.
+        This adds searchable credits without changing {{ "issue metadata" if creator_credits else "the Characters field" }}, downloading portraits or writing files.
       </p>
       <div class="flex flex-wrap gap-3 text-sm" role="status">
         <span>Issue links to check: {{ plan.missing }}</span>
@@ -84,19 +87,20 @@
           {{ plan.not_in_catalog }} not in the catalog. A new catalog or changed link will trigger a new check on the next run.
         </p>
       {% endif %}
-      <ul class="space-y-2 text-sm" aria-label="Missing character credits">
+      <ul class="space-y-2 text-sm" aria-label="Missing {{ 'creator' if creator_credits else 'character' }} credits">
         {% for target in plan.targets %}
           <li class="flex flex-wrap justify-between gap-2">
             <span class="min-w-0 break-words">{{ target.label }}</span>
-            <span class="text-pb-text-sec">{{ {"saved": "Saved stories", "cache": "Cached details", "local": "Local catalog", "online": "Online lookup"}[target.mode] }}</span>
+            <span class="text-pb-text-sec">{{ {"saved": "Saved credits" if creator_credits else "Saved stories", "cache": "Cached details", "local": "Local catalog", "online": "Online lookup"}[target.mode] }}</span>
           </li>
         {% else %}
           {% if not plan.missing and not plan.catalog_unavailable %}<li class="text-pb-text-sec">No missing credits available from this source.</li>{% endif %}
         {% endfor %}
       </ul>
       {% if plan.locg_counts %}
-        {% set reasons = {"names": "Names without character IDs", "unstructured": "No story data",
-                          "unknown": "No cached details", "stale": "Outdated details", "no_ids": "Stories without character IDs"} %}
+        {% set kind = "creator" if creator_credits else "character" %}
+        {% set reasons = {"names": "Names without " ~ kind ~ " IDs", "unstructured": "No story data",
+                          "unknown": "No cached details", "stale": "Outdated details", "no_ids": "Stories without " ~ kind ~ " IDs"} %}
         <details class="space-y-3 text-sm" id="locg-appearance-gaps"{% if "review_page" in request.query_params %} open{% endif %}>
           <summary class="cursor-pointer font-medium">LOCG details not indexed ({{ plan.locg_counts.values()|sum }})</summary>
           <div class="flex flex-wrap gap-3">
@@ -105,7 +109,7 @@
             {% endfor %}
           </div>
           <p class="text-pb-text-sec">
-            Names alone cannot verify a character. These issues are not queued for LOCG requests.
+            Names alone cannot verify a {{ kind }}. These issues are not queued for LOCG requests.
             To check one, open the issue and choose Edit metadata, then Refresh LOCG.
             If there are no saved details, use Fetch provider values instead.
           </p>
@@ -130,6 +134,41 @@
             </nav>
           {% endif %}
         </details>
+      {% endif %}
+    {% elif plan and creator_profiles %}
+      <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
+      {% set local = creator_source == "gcd_local" %}
+      {% set provider = "GCD Local" if local else "Metron" %}
+      <nav aria-label="Creator profile source">
+        {{ workspace_tabs("creator-source", [
+          {"label": "GCD Local", "href": selection ~ "&source=gcd_local", "active": local, "base_class": "chip-btn chip-btn-sm"},
+          {"label": "Metron", "href": selection ~ "&source=metron_api", "active": not local, "base_class": "chip-btn chip-btn-sm"}
+        ], classes="flex flex-wrap items-center gap-2") }}
+      </nav>
+      {% set selection = selection ~ "&source=" ~ creator_source %}
+      <div class="flex flex-wrap gap-3 text-sm" role="status">
+        <span>Verified creators: {{ plan.cached + plan.missing }}</span>
+        <span>Already cached: {{ plan.cached }}</span>
+        <span class="font-medium">Estimated online lookups: {{ 0 if local else plan.pending }}</span>
+      </div>
+      {% if plan.pending %}
+        <p class="text-sm text-pb-text-sec">Each creator is counted once across issues.
+          {{ "Only the local catalog is used." if local else "Lookups use your Metron quota." }}
+          Portraits load on demand. Issue metadata and files stay unchanged.</p>
+        <ul class="space-y-2 text-sm" aria-label="Missing creator profiles">
+          {% for target in plan.targets %}
+            <li class="flex flex-wrap justify-between gap-2">
+              <span class="min-w-0 break-words">{{ target.label }}</span>
+              <span class="text-pb-text-sec">{{ provider }} #{{ target.external_id }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      {% elif plan.cached %}
+        <p class="text-sm text-pb-text-sec">All {{ provider }} profiles are cached. No lookups are needed.</p>
+      {% else %}
+        <p class="text-sm text-pb-text-sec">No verified {{ provider }} creator credits in this selection.
+          <a class="underline" href="{{ url }}/creator-credits?{{ 'scope=library' if whole_library else 'series_id=' ~ series_id }}">Preview creator credits</a>
+        </p>
       {% endif %}
     {% elif plan %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
@@ -170,8 +209,8 @@
         {{ pagination(page, pages, selection, hx_target="#profile-enrichment", id_prefix="profile-") }}
       </div>
     {% endif %}
-    {% if plan and not character_matches and (plan.missing if character_appearances else plan.pending) %}
-      {% if not character_appearances and plan.blocked %}
+    {% if plan and not character_matches and (plan.missing if discovery_mode else plan.pending) %}
+      {% if not discovery_mode and plan.blocked %}
         <p class="text-sm text-pb-warning">{{ plan.blocked }}</p>
         <a class="btn-ghost btn-sm" href="/settings?tab=metadata">Metadata settings</a>
       {% elif plan.token %}
@@ -179,8 +218,8 @@
               hx-post="{{ path }}" hx-target="#profile-message" hx-disabled-elt="find button">
           <input type="hidden" name="preview_token" value="{{ plan.token }}">
           {% if pages > 1 %}<span class="text-sm text-pb-text-sec">Includes all {{ pages }} pages.</span>{% endif %}
-          {% if character_appearances %}
-            <button type="submit" class="btn-primary">Discover appearances{% if plan.online %} ({{ plan.online }} online){% endif %}</button>
+          {% if discovery_mode %}
+            <button type="submit" class="btn-primary">Discover {{ "creator credits" if creator_credits else "appearances" }}{% if plan.online %} ({{ plan.online }} online){% endif %}</button>
           {% else %}
             <button type="submit" class="btn-primary">{{ "Refresh" if plan.refresh else "Fetch" }} {{ plan.pending }} profile{{ "" if plan.pending == 1 else "s" }}</button>
           {% endif %}

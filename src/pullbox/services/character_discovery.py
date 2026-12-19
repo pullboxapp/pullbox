@@ -1,4 +1,4 @@
-"""Discover missing verified issue credits independently of editable metadata fields."""
+"""Discover missing character and creator credits independently of editable metadata fields."""
 
 import hashlib
 import json
@@ -16,12 +16,21 @@ from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.issue_numbers import format_issue_number, normalize_issue_number_text
 from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.core.metadata_proxy import locg_enabled
-from pullbox.models import CharacterOccurrence, ContentAppearance, Issue, IssueContent, Series
+from pullbox.models import (
+    CharacterOccurrence,
+    ContentAppearance,
+    CreatorCredit,
+    Issue,
+    IssueContent,
+    Series,
+)
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import IssueProviderObservation
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
 from pullbox.models.metadata_source import MetadataSourceConfig
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
+from pullbox.providers.metadata.locg import IssueDetails
+from pullbox.schemas.creator import CreatorEvidence
 from pullbox.schemas.metadata_sources import (
     IndexedContent,
     MetadataFetch,
@@ -29,7 +38,7 @@ from pullbox.schemas.metadata_sources import (
     SourceCapability,
     SourceStatus,
 )
-from pullbox.services import character_checks, locg_cache
+from pullbox.services import character_checks, creator_index, creator_registry, locg_cache
 from pullbox.services.character_registry import index_issue_cast, index_stories, issue_credits
 from pullbox.services.editor_observations import Binding
 from pullbox.services.gcd_local_activation import active_snapshot, mounted_catalog_checksum
@@ -150,7 +159,7 @@ def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def _query() -> Select[*tuple[Any, ...]]:
+def _query(creators: bool = False) -> Select[*tuple[Any, ...]]:
     indexed = (
         select(CharacterOccurrence.id)
         .where(
@@ -158,6 +167,16 @@ def _query() -> Select[*tuple[Any, ...]]:
         )
         .exists()
     )
+    if creators:
+        indexed = (
+            select(CreatorCredit.id)
+            .where(
+                CreatorCredit.identity_id == Link.id,
+                CreatorCredit.parent_id == Parent.id,
+                CreatorCredit.source != creator_registry.LEGACY_CV,
+            )
+            .exists()
+        )
     return (
         select(
             Issue.id,
@@ -231,8 +250,12 @@ async def _saved_stories(db: AsyncSession, rows: list[_Link]) -> set[tuple[int, 
 
 
 async def _locg(
-    db: AsyncSession, rows: list[_Link], plan: DiscoveryPreview | None = None
-) -> dict[int, tuple[IndexedContent, ...]]:
+    db: AsyncSession,
+    rows: list[_Link],
+    plan: DiscoveryPreview | None = None,
+    *,
+    creators: bool = False,
+) -> dict[int, IssueDetails]:
     groups: dict[int, list[_Link]] = defaultdict(list)
     for r in rows:
         if r.source == "locg" and r.parent.isdecimal():
@@ -253,7 +276,7 @@ async def _locg(
             .execution_options(populate_existing=True)
         )
     }
-    result: dict[int, tuple[IndexedContent, ...]] = {}
+    result: dict[int, IssueDetails] = {}
     for parent, group in groups.items():
         hits = await locg_cache.peek_details(
             db,
@@ -281,12 +304,17 @@ async def _locg(
                     hit = saved
             if not hit:
                 reason = "unknown"
+            elif creators:
+                if _locg_credits(hit[1]):
+                    result[r.id] = hit[1]
+                    continue
+                reason = "names" if hit[1].credits else "no_ids"
             elif any(
                 a.kind == "characters" and a.resource_external_id
                 for c in hit[1].contents
                 for a in c.appearances
             ):
-                result[r.id] = hit[1].contents
+                result[r.id] = hit[1]
                 continue
             elif hit[1].characters:
                 reason = "names"
@@ -299,8 +327,16 @@ async def _locg(
     return result
 
 
-def _cast_proof(row: _Link, detail: ProviderIssueRead) -> str | None:
-    pairs = issue_credits(detail)
+def _locg_credits(detail: IssueDetails) -> tuple[CreatorEvidence, ...]:
+    return detail.creator_credits + creator_registry.locg_stories(detail.contents)
+
+
+def _credit_proof(entries: tuple[CreatorEvidence, ...]) -> str:
+    return _digest([item.model_dump(mode="json") for item in entries])
+
+
+def _cast_proof(row: _Link, detail: ProviderIssueRead, creators: bool = False) -> str | None:
+    pairs = detail.creator_credits if creators else issue_credits(detail)
     if (
         not pairs
         or row.parent != detail.series_external_id
@@ -312,21 +348,50 @@ def _cast_proof(row: _Link, detail: ProviderIssueRead) -> str | None:
             return None
     except ValueError:
         return None
-    return _digest(pairs)
+    return _credit_proof(detail.creator_credits) if creators else _digest(pairs)
+
+
+async def _saved_creators(
+    db: AsyncSession, rows: list[_Link]
+) -> dict[int, tuple[CreatorEvidence, ...]]:
+    pending = creator_index.pending_links().where(Link.id.in_([r.binding.id for r in rows]))
+    saved = {}
+    for iid, lid, ns, key, parent in await db.execute(pending):
+        source = {"comicvine": creator_registry.LEGACY_CV, "locg": "locg", "gcd": "gcd_local"}[ns]
+        if items := await creator_index.saved_credits(db, iid, source, key, parent):
+            saved[lid] = items
+    return saved
 
 
 async def _batch(
-    db: AsyncSession, rows: list[_Link], plan: DiscoveryPreview, checksum: str
+    db: AsyncSession,
+    rows: list[_Link],
+    plan: DiscoveryPreview,
+    checksum: str,
+    creators: bool = False,
 ) -> list[dict[str, Any]]:
-    saved = await _saved_stories(db, rows)
-    remaining = [r for r in rows if (r.id, r.source, r.external_id, r.parent) not in saved]
-    stories = await _locg(db, remaining, plan)
+    if creators:
+        saved = (
+            {
+                link_id: _credit_proof(items)
+                for link_id, items in (await _saved_creators(db, rows)).items()
+            }
+            if plan.source == "cached"
+            else {}
+        )
+    else:
+        stories = await _saved_stories(db, rows)
+        saved = {
+            r.binding.id: "" for r in rows if (r.id, r.source, r.external_id, r.parent) in stories
+        }
+    remaining = [r for r in rows if r.binding.id not in saved]
+    locg = await _locg(db, remaining, plan, creators=creators)
     proofs = {
         r.binding.id: r.catalog_proof(checksum)
         for r in remaining
         if plan.source == _GCD and checksum and r.source == _GCD
     }
-    checked = await character_checks.completed(db, proofs)
+    checked = {} if creators else await character_checks.completed(db, proofs)
     cached: dict[tuple[str, str], ProviderIssueRead] = {}
     for api in _API:
         items = [r for r in rows if r.source == api]
@@ -337,11 +402,17 @@ async def _batch(
                 cached[api.value, hit.external_id] = hit
     targets = []
     for row in rows:
-        if (row.id, row.source, row.external_id, row.parent) in saved:
-            targets.append(row.target("saved"))
+        cached_detail = cached.get((row.source, row.external_id))
+        if cached_detail and (cached_proof := _cast_proof(row, cached_detail, creators)):
+            targets.append(row.target("cache", cached_proof))
+        elif row.binding.id in saved:
+            targets.append(row.target("saved", saved[row.binding.id]))
         elif row.source == "locg":
-            if entries := stories.get(row.id):
-                targets.append(row.target("cache", _story_proof(entries)))
+            if info := locg.get(row.id):
+                proof = (
+                    _credit_proof(_locg_credits(info)) if creators else _story_proof(info.contents)
+                )
+                targets.append(row.target("cache", proof))
         elif row.source == _GCD:
             if checked.get(row.binding.id) == SourceStatus.EMPTY:
                 plan.checked_empty += 1
@@ -349,10 +420,7 @@ async def _batch(
                 plan.not_in_catalog += 1
             elif plan.source == _GCD:
                 targets.append(row.target("local", proofs.get(row.binding.id, "")))
-        elif cached_detail := cached.get((row.source, row.external_id)):
-            if proof := _cast_proof(row, cached_detail):
-                targets.append(row.target("cache", proof))
-        elif plan.source == row.source:
+        elif not cached_detail and plan.source == row.source:
             targets.append(row.target("online"))
     return targets
 
@@ -361,8 +429,11 @@ def _story_proof(entries: tuple[IndexedContent, ...]) -> str:
     return _digest([entry.model_dump(mode="json") for entry in entries])
 
 
-def _signer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(get_application_secret(), salt="character-appearances-v1")
+def _signer(creators: bool = False) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(
+        get_application_secret(),
+        salt="creator-credits-v1" if creators else "character-appearances-v1",
+    )
 
 
 async def preview(
@@ -373,6 +444,7 @@ async def preview(
     source: DiscoverySource = "cached",
     *,
     review_page: int = 1,
+    creators: bool = False,
 ) -> DiscoveryPreview:
     title = "Entire library"
     if series_id is not None:
@@ -382,7 +454,7 @@ async def preview(
         title = series.title
     sources = await _sources(db)
     plan = DiscoveryPreview(title, series_id, source, [], review_page=review_page)
-    query = _query().order_by(Issue.series_id, Issue.issue_number, Issue.id, Link.id)
+    query = _query(creators).order_by(Issue.series_id, Issue.issue_number, Issue.id, Link.id)
     if series_id is not None:
         query = query.where(Issue.series_id == series_id)
     if source != "cached":
@@ -395,7 +467,7 @@ async def preview(
     stream = await db.stream(query.execution_options(yield_per=200))
     async for batch in stream.partitions(200):
         rows = [r for row in batch if (r := _link(row, sources))]
-        for target in await _batch(db, rows, plan, checksum or ""):
+        for target in await _batch(db, rows, plan, checksum or "", creators):
             digest.update(_digest(target).encode())
             if page is None or plan.missing // PAGE_SIZE == page - 1:
                 plan.targets.append(target)
@@ -403,15 +475,23 @@ async def preview(
             plan.online += int(target["mode"] == "online")
     plan.digest = digest.hexdigest()
     if page is not None and plan.targets and not plan.catalog_unavailable:
-        plan.token = _signer().dumps([owner, series_id, source, plan.digest, secrets.token_hex(8)])
+        plan.token = _signer(creators).dumps(
+            [owner, series_id, source, plan.digest, secrets.token_hex(8)]
+        )
     return plan
 
 
 async def queue(
-    db: AsyncSession, manager: JobQueueManager, owner: int, name: str, token: str
+    db: AsyncSession,
+    manager: JobQueueManager,
+    owner: int,
+    name: str,
+    token: str,
+    *,
+    creators: bool = False,
 ) -> UtilityJob:
     try:
-        user, sid, source, digest, _ = _signer().loads(token, max_age=900)
+        user, sid, source, digest, _ = _signer(creators).loads(token, max_age=900)
     except BadSignature as exc:
         raise ValueError("Invalid appearance preview") from exc
     if user != owner:
@@ -420,16 +500,16 @@ async def queue(
     existing = await db.get(UtilityJob, key)
     if existing:
         return existing
-    plan = await preview(db, sid, owner, None, source)
+    plan = await preview(db, sid, owner, None, source, creators=creators)
     if not plan.targets or plan.catalog_unavailable or plan.digest != digest:
         raise ValueError("The reviewed selection changed")
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        f"Character appearances: {plan.title}",
+        f"{'Creator credits' if creators else 'Character appearances'}: {plan.title}",
         {
             "mode": "apply",
-            "character_appearances": source,
+            ("creator_credits" if creators else "character_appearances"): source,
             "owner": owner,
             "series_id": sid,
             "whole_library": sid is None,
@@ -441,8 +521,12 @@ async def queue(
     )
 
 
-async def _current(db: AsyncSession, target: dict[str, Any]) -> _Link | None:
-    row = (await db.execute(_query().where(Link.id == target["binding"]["id"]))).one_or_none()
+async def _current(
+    db: AsyncSession, target: dict[str, Any], creators: bool = False
+) -> _Link | None:
+    row = (
+        await db.execute(_query(creators).where(Link.id == target["binding"]["id"]))
+    ).one_or_none()
     if row:
         member = _link(row, await _sources(db))
         if not member or member.target(target["mode"], target["proof"]) != target:
@@ -451,15 +535,54 @@ async def _current(db: AsyncSession, target: dict[str, Any]) -> _Link | None:
             snapshot = await active_snapshot(db)
             if not snapshot or member.catalog_proof(snapshot.sha256) != target["proof"]:
                 return None
-            if await character_checks.completed(db, {member.binding.id: target["proof"]}):
+            if not creators and await character_checks.completed(
+                db, {member.binding.id: target["proof"]}
+            ):
                 return None
         return member
     return None
 
 
-async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStatus, int]:
+async def _index_creators(
+    db: AsyncSession,
+    link: _Link,
+    mode: str,
+    proof: str,
+    detail: ProviderIssueRead | None,
+    reader: MetadataSourceRegistry,
+) -> int | None:
+    source = link.source
+    if mode == "saved":
+        if source == "comicvine_api":
+            source = creator_registry.LEGACY_CV
+        # Verify ownership of legacy IDs again, not just the provider link revision.
+        items = (await _saved_creators(db, [link])).get(link.binding.id, ())
+    elif mode == "cache" and source == "locg":
+        hit = (await _locg(db, [link], creators=True)).get(link.id)
+        items = _locg_credits(hit) if hit else ()
+    elif detail:
+        if is_gcd_unnumbered(detail):
+            await recheck_standalone_issue(db, reader, link.series_id, link.id)
+        items = detail.creator_credits
+    else:
+        return None
+    if not items or (mode in ("saved", "cache") and _credit_proof(items) != proof):
+        return None
+    await creator_registry.index_credits(db, link.id, source, link.external_id, link.parent, items)
+    return await db.scalar(
+        select(func.count(CreatorCredit.id)).where(
+            CreatorCredit.identity_id == link.binding.id,
+            CreatorCredit.parent_id == link.binding.parent_id,
+            CreatorCredit.source == source,
+        )
+    )
+
+
+async def discover(
+    db: AsyncSession, target: dict[str, Any], *, creators: bool = False
+) -> tuple[SourceStatus, int]:
     """Resolve only the approved source. Never widen an offline cache miss to HTTP."""
-    link = await _current(db, target)
+    link = await _current(db, target, creators)
     if not link:
         return SourceStatus.NOT_QUERIED, 0
     mode = target["mode"]
@@ -480,7 +603,12 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
             return SourceStatus.DISABLED, 0
         await db.rollback()
         result = await reader.issue(source, link.external_id)
-        if mode == "local" and result.status == SourceStatus.NOT_FOUND and result.data is None:
+        if (
+            not creators
+            and mode == "local"
+            and result.status == SourceStatus.NOT_FOUND
+            and result.data is None
+        ):
             miss = SourceStatus.NOT_FOUND
         elif result.status != SourceStatus.OK or not result.data:
             return (
@@ -499,13 +627,16 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
             SourceCapability.ISSUE_DETAILS,
             MetadataFetch[ProviderIssueRead],
         )
-        if not detail or _cast_proof(link, detail) != target["proof"]:
+        if not detail or _cast_proof(link, detail, creators) != target["proof"]:
             return SourceStatus.NOT_QUERIED, 0
     if detail:
         before = await issue_editor_state(db, link.id)
         if not await matches_issue(reader, before, MetadataSource(link.source), detail):
             return SourceStatus.INCOMPATIBLE_RESPONSE, 0
-        if detail.source == _GCD:
+        if creators:
+            if not detail.creator_credits:
+                return SourceStatus.EMPTY, 0
+        elif detail.source == _GCD:
             entries = detail.indexed_contents or ()
             if not any(a.kind == "characters" for e in entries for a in e.appearances):
                 miss = SourceStatus.EMPTY
@@ -534,13 +665,18 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
             .with_for_update(read=True)
         )
         current = await issue_editor_state(db, link.id, lock=True)
-        if await _current(db, target) != link or (detail and before != current):
+        if await _current(db, target, creators) != link or (detail and before != current):
             return SourceStatus.NOT_QUERIED, 0
-        if mode == "saved":
+        if creators:
+            count = await _index_creators(db, link, mode, target["proof"], detail, reader)
+            if count is None:
+                return SourceStatus.NOT_QUERIED, 0
+        elif mode == "saved":
             await index_stories(db, link.id, link.source, link.external_id, link.parent, {})
         elif link.source in ("locg", "gcd_local"):
             if link.source == "locg":
-                entries = (await _locg(db, [link])).get(link.id, ())
+                cached = (await _locg(db, [link])).get(link.id)
+                entries = cached.contents if cached else ()
                 if not entries or _story_proof(entries) != target["proof"]:
                     return SourceStatus.NOT_QUERIED, 0
             if detail and is_gcd_unnumbered(detail):
@@ -559,12 +695,13 @@ async def discover(db: AsyncSession, target: dict[str, Any]) -> tuple[SourceStat
                 )
         elif detail:
             await index_issue_cast(db, link.id, detail)
-        count = await db.scalar(
-            select(func.count(CharacterOccurrence.id)).where(
-                CharacterOccurrence.identity_id == link.binding.id,
-                CharacterOccurrence.parent_id == link.binding.parent_id,
+        if not creators:
+            count = await db.scalar(
+                select(func.count(CharacterOccurrence.id)).where(
+                    CharacterOccurrence.identity_id == link.binding.id,
+                    CharacterOccurrence.parent_id == link.binding.parent_id,
+                )
             )
-        )
     if miss:
         await db.commit()
         return miss, 0

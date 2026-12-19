@@ -448,9 +448,17 @@ async def _review(
             json.loads(raw) if raw and state in (ItemState.COMPLETED, ItemState.SKIPPED) else {}
         )
         # Sign every completed receipt in its original order, regardless of the displayed page.
-        if state == ItemState.COMPLETED and raw and config.get("character_appearances"):
+        if (
+            state == ItemState.COMPLETED
+            and raw
+            and (config.get("character_appearances") or config.get("creator_credits"))
+        ):
             review.values += record["credits_added"]
-        elif state == ItemState.COMPLETED and raw and not config.get("character_profiles"):
+        elif (
+            state == ItemState.COMPLETED
+            and raw
+            and not (config.get("character_profiles") or config.get("creator_profiles"))
+        ):
             evidence.update(raw.encode())
             review.values += len(record["proposals"])
             if page is None:
@@ -797,17 +805,21 @@ async def job_view(
 ) -> dict[str, Any]:
     config = json.loads(job.config)
     applying = config["mode"] == "apply"
-    profiles = config.get("character_profiles", False)
-    discovery = config.get("character_appearances")
+    profiles = config.get("character_profiles") or config.get("creator_profiles")
+    discovery = config.get("character_appearances") or config.get("creator_credits")
     character_path = None
     if profiles or discovery:
         kind = "appearances" if discovery else "characters"
+        if config.get("creator_credits"):
+            kind = "creator-credits"
+        elif config.get("creator_profiles"):
+            kind = "creators"
         scope = (
             "scope=library" if config.get("whole_library") else f"series_id={config['series_id']}"
         )
         character_path = f"/utilities/enrich-metadata/{kind}?{scope}"
-        if discovery:
-            character_path += f"&source={discovery}"
+        if discovery or config.get("creator_profiles"):
+            character_path += f"&source={discovery or config['creator_profiles']}"
         elif config.get("refresh_profiles"):
             character_path += "&mode=refresh"
     total = len(config["targets"])
@@ -832,9 +844,11 @@ async def job_view(
         "source_page": _page_proof(job, config, review, result, page),
         "single_issue": bool(config.get("recheck") and config["targets"][0]["id"]),
         "applying": applying,
-        "character_profiles": profiles,
+        "character_profiles": config.get("character_profiles", False),
+        "creator_profiles": config.get("creator_profiles"),
+        "creator_credits": config.get("creator_credits"),
         "refresh_profiles": config.get("refresh_profiles", False),
-        "character_appearances": discovery,
+        "character_appearances": config.get("character_appearances"),
         "character_path": character_path,
         "title": config["title"],
         "owned_only": config.get("owned_only", False),

@@ -1104,6 +1104,10 @@ async def _open_enrichment_job(request: Request, session: DbSession, job: Utilit
 
 
 @page_router.get(_MATCHES, response_class=HTMLResponse, include_in_schema=False)
+@page_router.get(
+    _ENRICHMENT + "/creator-credits", response_class=HTMLResponse, include_in_schema=False
+)
+@page_router.get(_ENRICHMENT + "/creators", response_class=HTMLResponse, include_in_schema=False)
 @page_router.get(_ENRICHMENT + "/appearances", response_class=HTMLResponse, include_in_schema=False)
 @page_router.get(_ENRICHMENT + "/characters", response_class=HTMLResponse, include_in_schema=False)
 async def character_profile_preview(
@@ -1120,13 +1124,21 @@ async def character_profile_preview(
     review_page: int = Query(1, ge=1, lt=2**31),
 ) -> Response:
     params = request.query_params
-    discovery = request.url.path.endswith("/appearances")
+    creator_credits = request.url.path.endswith("/creator-credits")
+    creator_profiles = request.url.path.endswith("/creators")
+    discovery = creator_credits or request.url.path.endswith("/appearances")
     reviewing = request.url.path.endswith("/character-matches")
     allowed = {"scope", "series_id", "q", "page"}
     if discovery:
         allowed.add("source")
         if source == "cached":
             allowed.add("review_page")
+    elif creator_profiles:
+        allowed.add("source")
+        if "source" not in params:
+            source = "gcd_local"
+        if source not in ("gcd_local", "metron_api"):
+            raise HTTPException(422, "Choose GCD Local or Metron for creator profiles.")
     elif reviewing:
         allowed.add("view")
     else:
@@ -1151,11 +1163,22 @@ async def character_profile_preview(
                 plan = await character_matches.preview(session, series_id, user.id, page, view=view)
             elif discovery:
                 plan = await character_discovery.preview(
-                    session, series_id, user.id, page, source, review_page=review_page
+                    session,
+                    series_id,
+                    user.id,
+                    page,
+                    source,
+                    review_page=review_page,
+                    creators=creator_credits,
                 )
             else:
                 plan = await character_enrichment.preview(
-                    session, series_id, user.id, page, refresh=mode == "refresh"
+                    session,
+                    series_id,
+                    user.id,
+                    page,
+                    refresh=mode == "refresh",
+                    creator_source=source if creator_profiles else None,
                 )
         except ValueError as exc:
             raise HTTPException(404, "Series not found.") from exc
@@ -1179,11 +1202,14 @@ async def character_profile_preview(
         _ctx(
             request,
             user,
-            character_profiles=not discovery and not reviewing,
+            character_profiles=not discovery and not reviewing and not creator_profiles,
+            creator_credits=creator_credits,
+            creator_profiles=creator_profiles,
+            creator_source=source,
             character_matches=reviewing,
             match_view=view,
             provider_labels=character_matches.LABELS,
-            character_appearances=discovery,
+            character_appearances=discovery and not creator_credits,
             discovery_sources=await character_discovery.options(session) if discovery else {},
             series_id=series_id,
             whole_library=scope == "library",
@@ -1241,6 +1267,8 @@ async def decide_character_match(
 
 
 @page_router.post(_ENRICHMENT + "/appearances", include_in_schema=False)
+@page_router.post(_ENRICHMENT + "/creator-credits", include_in_schema=False)
+@page_router.post(_ENRICHMENT + "/creators", include_in_schema=False)
 @page_router.post(_ENRICHMENT + "/characters", include_in_schema=False)
 async def start_character_profiles(
     request: Request,
@@ -1255,10 +1283,17 @@ async def start_character_profiles(
     try:
         queue = (
             character_discovery.queue
-            if request.url.path.endswith("/appearances")
+            if request.url.path.endswith(("/appearances", "/creator-credits"))
             else character_enrichment.queue
         )
-        job = await queue(session, _get_manager(), user.id, user.username, preview_token)
+        job = await queue(
+            session,
+            _get_manager(),
+            user.id,
+            user.username,
+            preview_token,
+            creators=request.url.path.endswith(("/creators", "/creator-credits")),
+        )
     except (ValueError, IntegrityError) as exc:
         await session.rollback()
         message = (

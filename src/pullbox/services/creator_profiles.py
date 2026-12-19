@@ -24,7 +24,12 @@ from pullbox.models import (
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
 from pullbox.providers.metadata.metron import MetronSource
-from pullbox.schemas.metadata_sources import MetadataDomain, SourceCapability
+from pullbox.schemas.metadata_sources import (
+    MetadataDomain,
+    MetadataFetch,
+    SourceCapability,
+    SourceStatus,
+)
 from pullbox.services.creator_registry import LEGACY_CV
 from pullbox.services.metadata_discovery import MetadataSourceRegistry
 from pullbox.services.metadata_source_reads import _read
@@ -35,7 +40,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.schemas.creator import CreatorDetails
-    from pullbox.schemas.metadata_sources import MetadataFetch, SourcePolicyRead
+    from pullbox.schemas.metadata_sources import SourcePolicyRead
     from pullbox.services.metadata_discovery import MetadataSourceAdapter
 
 _READERS = {"metron": MetadataSource.METRON_API, "gcd": MetadataSource.GCD_LOCAL}
@@ -99,8 +104,10 @@ def verified_credits() -> Select[CreatorCredit]:
     return _credits().join(CreatorProfile, CreatorProfile.id == CreatorCredit.profile_id)
 
 
-def verified() -> Select[CreatorProfile]:
+def verified(series_id: int | None = None) -> Select[CreatorProfile]:
     credit = _credits().correlate(CreatorProfile)
+    if series_id is not None:
+        credit = credit.where(Issue.series_id == series_id)
     return select(CreatorProfile).where(credit.exists()).execution_options(populate_existing=True)
 
 
@@ -154,13 +161,27 @@ async def _registry(db: AsyncSession, source: MetadataSource) -> MetadataSourceR
     )
 
 
-async def _fetch(db: AsyncSession, namespace: str, key: str) -> CreatorDetails | None:
+async def _read_profile(
+    db: AsyncSession,
+    namespace: str,
+    key: str,
+    revision: int | None = None,
+    checksum: str | None = None,
+) -> MetadataFetch[CreatorDetails]:
     source = _READERS[namespace]
     cap = SourceCapability.ISSUE_DETAILS
     reader = await _registry(db, source)
     if reader.source_availability(source, cap) is not None:
-        return None
+        return MetadataFetch(status=SourceStatus.DISABLED)
     runtime = reader.runtime[source]
+    if revision is not None and (
+        runtime.policy.revision != revision
+        or (
+            namespace == "gcd"
+            and (not runtime.gcd_snapshot or runtime.gcd_snapshot.sha256 != checksum)
+        )
+    ):
+        return MetadataFetch(status=SourceStatus.DISABLED)
     await db.rollback()
 
     async def read(
@@ -181,8 +202,65 @@ async def _fetch(db: AsyncSession, namespace: str, key: str) -> CreatorDetails |
         or current.runtime[source].policy.revision != runtime.policy.revision
         or current.runtime[source].gcd_snapshot != runtime.gcd_snapshot
     ):
-        return None
-    return result.data
+        return MetadataFetch(status=SourceStatus.DISABLED)
+    return result
+
+
+async def _fetch(db: AsyncSession, namespace: str, key: str) -> CreatorDetails | None:
+    return (await _read_profile(db, namespace, key)).data
+
+
+async def _store(db: AsyncSession, person: CreatorProfile, data: CreatorDetails) -> None:
+    person.name = data.name
+    person.aliases = data.aliases
+    person.biography = data.biography
+    person.resource_url = data.resource_url or person.resource_url
+    person.image_url = data.image_url or person.image_url
+    if person.namespace == "metron":
+        person.metron_cv_id = data.cv_id
+        person.metron_gcd_id = data.gcd_id
+    person.checked_at = datetime.now(UTC)
+    await db.flush()
+    db.expunge(person)
+    await db.commit()
+
+
+async def enrich_profile(
+    db: AsyncSession,
+    profile_id: int,
+    key: str,
+    series_id: int | None,
+    source: str,
+    revision: int,
+    checksum: str | None,
+) -> SourceStatus:
+    """Serialize with on-demand reads and recheck scope on both sides of provider I/O."""
+    namespace = MetadataSource(source).identity_namespace.value
+    if _READERS.get(namespace) != source or not resource_id(key):
+        return SourceStatus.NOT_QUERIED
+    async with _locks.setdefault((db.bind, profile_id), asyncio.Lock()):
+        query = verified(series_id).where(
+            CreatorProfile.id == profile_id,
+            CreatorProfile.namespace == namespace,
+            CreatorProfile.external_id == key,
+        )
+        person = await db.scalar(query)
+        if not person:
+            return SourceStatus.NOT_QUERIED
+        if person.checked_at:
+            return SourceStatus.NOT_MODIFIED
+        response = await _read_profile(db, namespace, key, revision, checksum)
+        if response.status != SourceStatus.OK:
+            return response.status
+        if not response.data or response.data.external_id != key:
+            return SourceStatus.INCOMPATIBLE_RESPONSE
+        person = await db.scalar(query.with_for_update())
+        if not person:
+            return SourceStatus.NOT_QUERIED
+        if person.checked_at:
+            return SourceStatus.NOT_MODIFIED
+        await _store(db, person, response.data)
+        return SourceStatus.OK
 
 
 async def details(db: AsyncSession, profile_id: int) -> CreatorProfile | None:
@@ -201,18 +279,7 @@ async def details(db: AsyncSession, profile_id: int) -> CreatorProfile | None:
             return None
         if not data or data.external_id != key or person.checked_at:
             return person
-        person.name = data.name
-        person.aliases = data.aliases
-        person.biography = data.biography
-        person.resource_url = data.resource_url or person.resource_url
-        person.image_url = data.image_url or person.image_url
-        if namespace == "metron":
-            person.metron_cv_id = data.cv_id
-            person.metron_gcd_id = data.gcd_id
-        person.checked_at = datetime.now(UTC)
-        await db.flush()
-        db.expunge(person)
-        await db.commit()
+        await _store(db, person, data)
         return person
 
 

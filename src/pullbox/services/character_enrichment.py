@@ -1,4 +1,4 @@
-"""Preview missing or saved Metron profiles offline and bind each confirmed run."""
+"""Preview character and creator profiles offline and bind each confirmed run."""
 
 import hashlib
 import json
@@ -8,18 +8,21 @@ from datetime import UTC, datetime
 from typing import Any
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.config_resolver import get_application_secret
 from pullbox.core.featured_names import resource_id
 from pullbox.core.metadata_identity import MetadataSource
-from pullbox.models import LibraryCharacter, Series
+from pullbox.models import CreatorProfile, LibraryCharacter, Series
 from pullbox.models.metadata_source_account import MetadataSourceAccount
 from pullbox.schemas.metadata_sources import SourceCapability, SourceStatus
+from pullbox.services import creator_profiles
 from pullbox.services.character_profiles import metron_cast, metron_registry
+from pullbox.services.gcd_local_activation import mounted_catalog_checksum
 from pullbox.services.metadata_account_admission import account_key
 from pullbox.services.metadata_enrichment import PAGE_SIZE
+from pullbox.services.metadata_sources import read_source_policies
 from pullbox.utilities.job_queue import JobQueueManager
 from pullbox.utilities.models import JobType, UtilityJob
 
@@ -38,6 +41,8 @@ class ProfilePreview:
     digest: str
     refresh: bool = False
     token: str | None = None
+    creator_source: str | None = None
+    checksum: str | None = None
 
     @property
     def pending(self) -> int:
@@ -48,8 +53,9 @@ class ProfilePreview:
         return (self.pending + PAGE_SIZE - 1) // PAGE_SIZE
 
 
-def _signer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(get_application_secret(), salt="character-profiles-v1")
+def _signer(creators: bool = False) -> URLSafeTimedSerializer:
+    salt = "creator-profiles-v1" if creators else "character-profiles-v1"
+    return URLSafeTimedSerializer(get_application_secret(), salt=salt)
 
 
 async def _availability(db: AsyncSession) -> tuple[int, str | None]:
@@ -71,7 +77,12 @@ async def _availability(db: AsyncSession) -> tuple[int, str | None]:
 
 
 async def _selection(
-    db: AsyncSession, series_id: int | None, page: int | None, *, refresh: bool
+    db: AsyncSession,
+    series_id: int | None,
+    page: int | None,
+    *,
+    refresh: bool,
+    creator_source: str | None = None,
 ) -> ProfilePreview:
     title = "Entire library"
     if series_id is not None:
@@ -79,16 +90,43 @@ async def _selection(
         if not series:
             raise ValueError("Series not found")
         title = series.title + (f" ({series.year_start})" if series.year_start else "")
-    revision, blocked = await _availability(db)
-    person = LibraryCharacter
+    checksum = None
+    if creator_source == "gcd_local":
+        policy = next(
+            (
+                p
+                for p in await read_source_policies(db)
+                if p.source == MetadataSource.GCD_LOCAL and p.enabled and not p.configuration_status
+            ),
+            None,
+        )
+        checksum = await mounted_catalog_checksum(db) if policy else None
+        revision, blocked = (
+            (policy.revision, None)
+            if policy and checksum
+            else (0, "Enable and revalidate GCD Local before fetching profiles.")
+        )
+    else:
+        revision, blocked = await _availability(db)
+    person = CreatorProfile if creator_source else LibraryCharacter
+    people: Select[CreatorProfile] | Select[LibraryCharacter]
+    if creator_source:
+        if refresh or creator_source not in ("metron_api", "gcd_local"):
+            raise ValueError("Invalid creator profile source")
+        people = creator_profiles.verified(series_id).where(
+            CreatorProfile.namespace == MetadataSource(creator_source).identity_namespace.value
+        )
+    else:
+        people = metron_cast(series_id)
     query = (
-        metron_cast(series_id)
-        .with_only_columns(person.id, person.external_id, person.name, person.checked_at)
+        people.with_only_columns(person.id, person.external_id, person.name, person.checked_at)
         .distinct()
         .order_by(person.name, person.id)
         .execution_options(yield_per=250)
     )
     digest = hashlib.sha256(title.encode())
+    if creator_source:
+        digest.update(json.dumps([creator_source, checksum]).encode())
     targets = []
     cached = missing = 0
     async for cid, key, name, checked_at in await db.stream(query):
@@ -108,26 +146,55 @@ async def _selection(
         if page is None or ((cached if refresh else missing) - 1) // PAGE_SIZE == page - 1:
             targets.append(target)
     return ProfilePreview(
-        title, series_id, revision, cached, missing, targets, blocked, digest.hexdigest(), refresh
+        title,
+        series_id,
+        revision,
+        cached,
+        missing,
+        targets,
+        blocked,
+        digest.hexdigest(),
+        refresh,
+        creator_source=creator_source,
+        checksum=checksum,
     )
 
 
 async def preview(
-    db: AsyncSession, series_id: int | None, owner: int, page: int = 1, *, refresh: bool = False
+    db: AsyncSession,
+    series_id: int | None,
+    owner: int,
+    page: int = 1,
+    *,
+    refresh: bool = False,
+    creator_source: str | None = None,
 ) -> ProfilePreview:
-    plan = await _selection(db, series_id, page, refresh=refresh)
+    plan = await _selection(db, series_id, page, refresh=refresh, creator_source=creator_source)
     if plan.pending and not plan.blocked and page <= plan.pages:
-        plan.token = _signer().dumps(
-            [owner, series_id, plan.revision, plan.digest, refresh, secrets.token_hex(8)]
+        plan.token = _signer(bool(creator_source)).dumps(
+            [
+                owner,
+                series_id,
+                plan.revision,
+                plan.digest,
+                creator_source or refresh,
+                secrets.token_hex(8),
+            ]
         )
     return plan
 
 
 async def queue(
-    db: AsyncSession, manager: JobQueueManager, owner: int, name: str, token: str
+    db: AsyncSession,
+    manager: JobQueueManager,
+    owner: int,
+    name: str,
+    token: str,
+    *,
+    creators: bool = False,
 ) -> UtilityJob:
     try:
-        user, series_id, revision, digest, refresh, _ = _signer().loads(token, max_age=900)
+        user, series_id, revision, digest, action, _ = _signer(creators).loads(token, max_age=900)
     except (BadSignature, ValueError) as exc:
         raise ValueError("Invalid profile preview") from exc
     if user != owner:
@@ -136,16 +203,30 @@ async def queue(
     existing = await db.get(UtilityJob, job_id)
     if existing:
         return existing
-    plan = await _selection(db, series_id, None, refresh=refresh)
+    refresh = False if creators else action
+    plan = await _selection(
+        db, series_id, None, refresh=refresh, creator_source=action if creators else None
+    )
     if plan.blocked or not plan.targets or plan.revision != revision or plan.digest != digest:
         raise ValueError("Profile selection changed")
+    label = (
+        "Creator profiles"
+        if creators
+        else "Refresh character profiles"
+        if refresh
+        else "Character profiles"
+    )
     return await manager.create_job(
         db,
         JobType.METADATA_ENRICHMENT,
-        f"{'Refresh character profiles' if refresh else 'Character profiles'}: {plan.title}",
+        f"{label}: {plan.title}",
         {
             "mode": "apply",
-            "character_profiles": True,
+            **(
+                {"creator_profiles": action, "catalog_checksum": plan.checksum}
+                if creators
+                else {"character_profiles": True}
+            ),
             "refresh_profiles": refresh,
             "owner": owner,
             "series_id": series_id,

@@ -39,7 +39,7 @@ class IndexResult:
     credits: int
 
 
-def _pending() -> Select[int, int, IdentityNamespace, str, str]:
+def pending_links() -> Select[int, int, IdentityNamespace, str, str]:
     """Only consider verified pairs without existing billing in the same scope."""
     legacy = (
         (Link.identity_namespace == "comicvine")
@@ -89,7 +89,7 @@ def _pending() -> Select[int, int, IdentityNamespace, str, str]:
     )
 
 
-async def _saved(
+async def saved_credits(
     db: AsyncSession, iid: int, source: str, issue: str, series: str
 ) -> tuple[CreatorEvidence, ...]:
     items: list[CreatorEvidence] = []
@@ -155,7 +155,7 @@ async def index_saved(
     factory: async_sessionmaker[AsyncSession], *, series_id: int | None = None, apply: bool = False
 ) -> IndexResult:
     """Preview by default. Never load provider clients, change selected credits or rewrite files."""
-    query = _pending()
+    query = pending_links()
     if series_id is not None:
         query = query.where(Series.id == series_id)
     if apply:
@@ -175,7 +175,7 @@ async def index_saved(
             for iid, link_id, ns, issue, series in rows:
                 last_issue, last_link = iid, link_id
                 source = {"gcd": "gcd_local", "locg": "locg", "comicvine": LEGACY_CV}[ns]
-                items = await _saved(db, iid, source, issue, series)
+                items = await saved_credits(db, iid, source, issue, series)
                 if not items:
                     continue
                 if apply:
