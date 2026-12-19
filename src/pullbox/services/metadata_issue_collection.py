@@ -128,6 +128,7 @@ async def save_issue_catalog(
             profile.external_id,
             profile.series_external_id,
             profile.creator_credits,
+            cover_upc=profile.edition_choices.upc if profile.edition_choices else None,
         )
         if profile.alternate_covers:
             await save_cover_listings(

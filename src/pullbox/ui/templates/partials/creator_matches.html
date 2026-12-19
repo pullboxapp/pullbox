@@ -1,0 +1,115 @@
+{% from "components/chip_bars.html" import workspace_tabs %}
+{% from "components/pagination.html" import pagination %}
+{% set path = "/utilities/enrich-metadata/creator-matches" %}
+{% set selection = path ~ ("?series_id=" ~ series_id if series_id else "?scope=library") %}
+{% set tabs = [] %}
+{% for key, count in plan.counts.items() %}
+  {% set _ = tabs.append({"label": key|title ~ " (" ~ count ~ ")", "href": selection ~ "&view=" ~ key,
+    "active": match_view == key, "base_class": "chip-btn chip-btn-sm"}) %}
+{% endfor %}
+
+{% macro profiles(people) %}
+  {% for p in people %}
+    <div class="flex min-w-0 items-center gap-3">
+      {% if p.id in plan.portraits %}
+        <img src="/api/v1/creators/{{ p.id }}/portrait?thumbnail=true&amp;cached_only=true"
+             loading="lazy" width="44" height="44" alt="" class="h-11 w-11 shrink-0 rounded-full object-cover">
+      {% endif %}
+      <div class="min-w-0 break-words">
+        <div class="utility-tool-section-label">{{ p.label }}</div>
+        <div class="font-semibold">{{ p.name }}</div>
+        {% if p.aliases %}<p class="text-pb-text-sec">Aliases: {{ p.aliases|join(", ") }}</p>{% endif %}
+      </div>
+    </div>
+  {% endfor %}
+{% endmacro %}
+
+<div id="creator-match-review" class="space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
+    <nav aria-label="Creator match decisions">
+      {{ workspace_tabs("creator-decisions", tabs, classes="flex flex-wrap items-center gap-2") }}
+    </nav>
+  </div>
+  <p class="text-sm text-pb-text-sec">
+    {% if match_view == "confirmed" %}
+      Automatic matches need the same name and role on at least two verified issues.
+      Undo returns a match to manual review.
+    {% elif match_view == "suggested" %}
+      Confirm only if both profiles identify the same person. Decisions apply across your library.
+      Saved credits and comic files stay unchanged.
+    {% else %}
+      Rejected profiles stay separate. Undo returns them to manual review.
+    {% endif %}
+    Counts are by creator group.
+  </p>
+  <div id="creator-match-status" role="status" class="text-sm">
+    {% if decision|default("") in ("confirm","reject") %}
+      Match {{ decision }}ed. <a class="underline" href="{{ selection }}&view={{ decision }}ed">View {{ decision }}ed matches to undo</a>.
+    {% elif decision|default("") == "undo" %}
+      Decision undone. <a class="underline" href="{{ selection }}">View suggestions</a>.
+    {% endif %}
+  </div>
+  <ul class="divide-y divide-pb-border text-sm" aria-label="{{ match_view|title }} creator matches">
+    {% for card in plan.groups %}
+      <li class="space-y-3 py-4">
+        <div class="flex flex-wrap gap-4">
+          {{ profiles(card.people) }}
+          {% if card.people|length > 1 %}<span class="text-pb-text-sec">Linked by provider ID</span>{% endif %}
+        </div>
+        <ul class="space-y-2">
+          {% for row in card.rows if row.link.state == match_view %}
+            {% set link = row.link %}
+            {% set subject = link.target[0].name ~ " (" ~ link.target[0].label ~ ")" %}
+            <li class="flex flex-col gap-4 rounded-lg border border-pb-border p-3 lg:flex-row lg:items-center lg:justify-between">
+              <div class="min-w-0 space-y-2">
+                {{ profiles(link.target) }}
+                {% if link.state == "confirmed" %}
+                  <span class="font-medium">{{ "Automatic" if link.automatic else "Manual" }}</span>
+                {% endif %}
+              </div>
+              <div class="min-w-0 flex-1 space-y-1">
+                <p class="font-medium">{{ row.shared|length }} shared issue{{ "" if row.shared|length == 1 else "s" }}</p>
+                {% if link.blocked %}
+                  <p class="text-pb-warning">{{ link.blocked }}</p>
+                {% elif link.state == "suggested" %}
+                  <p class="text-pb-text-sec">{{ link.reason }}</p>
+                {% endif %}
+                {% for series_id, issues in row.shared|groupby("issue.series_id") %}
+                  {% for roles, credits in issues|groupby("roles") %}
+                    <div class="flex flex-wrap gap-x-2 gap-y-1 text-pb-text-sec">
+                      <span class="min-w-0 break-words">{{ issues[0].issue.title }} &middot; {{ roles }}:</span>
+                      {% for credit in credits %}
+                        <a class="underline" href="/issues/{{ credit.issue.id }}" aria-label="{{ credit.issue.title }} #{{ credit.issue.number }}">#{{ credit.issue.number }}</a>
+                      {% endfor %}
+                    </div>
+                  {% endfor %}
+                {% endfor %}
+              </div>
+              <form class="flex flex-wrap items-center gap-2" method="post" action="{{ path }}"
+                    hx-post="{{ path }}" hx-sync="#creator-match-review:drop" hx-target="#creator-match-review"
+                    hx-swap="outerHTML settle:0ms" hx-disabled-elt="find button">
+                <input type="hidden" name="review_token" value="{{ row.token }}">
+                {% if link.state == "suggested" %}
+                  <button type="submit" class="btn-ghost btn-sm" name="action" value="reject" aria-label="Reject {{ subject }}">Reject</button>
+                  {% if not link.blocked %}
+                    <button type="submit" class="btn-primary btn-sm" name="action" value="confirm" aria-label="Confirm match for {{ subject }}">Confirm match</button>
+                  {% endif %}
+                {% else %}
+                  <button type="submit" class="btn-ghost btn-sm" name="action" value="undo" aria-label="Undo decision for {{ subject }}">Undo</button>
+                {% endif %}
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      </li>
+    {% else %}
+      <li class="py-4 text-pb-text-sec">No {{ match_view }} matches in this selection.{% if match_view == "suggested" %} Check Confirmed for automatic matches.{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% if plan.pages > 1 %}
+    <div class="overflow-x-auto">
+      {{ pagination(page, plan.pages, selection ~ "&view=" ~ match_view, hx_target="#profile-enrichment", id_prefix="match-") }}
+    </div>
+  {% endif %}
+</div>

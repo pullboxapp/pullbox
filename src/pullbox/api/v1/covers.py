@@ -288,6 +288,7 @@ async def get_creator(
     if not person:
         raise HTTPException(404, "Creator details unavailable.")
     portrait = creator_artwork.source(people)
+    explicit = await creator_profiles.explicit_group(session, profile_id)
     return dict(
         id=person.id,
         name=person.name,
@@ -302,12 +303,12 @@ async def get_creator(
         identity_links=[
             dict(
                 field="cv_id" if target.namespace == "comicvine" else "gcd_id",
-                metron_id=people[0].id,
+                metron_id=explicit[0].id,
                 target_id=target.id,
                 namespace=target.namespace,
                 external_id=target.external_id,
             )
-            for target in people[1:]
+            for target in explicit[1:]
         ],
         presentation=creator_profiles.presentation(people, await read_source_policies(session)),
     )
@@ -315,7 +316,11 @@ async def get_creator(
 
 @router.get("/creators/{profile_id}/portrait")
 async def get_creator_portrait(
-    profile_id: int, _user: AuthenticatedUser, session: DbSession, thumbnail: bool = False
+    profile_id: int,
+    _user: AuthenticatedUser,
+    session: DbSession,
+    thumbnail: bool = False,
+    cached_only: bool = False,
 ) -> Response:
     if not 0 < profile_id <= 2**63 - 1:
         return Response(status_code=404, headers={"Cache-Control": "no-store"})
@@ -326,6 +331,7 @@ async def get_creator_portrait(
             profile_id,
             queue.creator_portrait_fetch if queue else None,
             thumbnail=thumbnail,
+            cached_only=cached_only,
         )
     except ArtworkDeferredError:
         return Response(status_code=503, headers={"Cache-Control": "no-store"})

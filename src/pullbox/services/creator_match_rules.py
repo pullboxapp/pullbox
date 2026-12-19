@@ -1,0 +1,227 @@
+"""Compare verified billing for a single pair of providers at a time."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import unicodedata
+from collections import defaultdict
+from dataclasses import dataclass, field
+from itertools import combinations, product
+from typing import TYPE_CHECKING
+
+from pullbox.services.creator_registry import LEGACY_CV, exact_cover_code
+
+if TYPE_CHECKING:
+    from pullbox.models import CreatorMatch
+
+MIN_SHARED_ISSUES = 2
+LABELS = {"metron": "Metron", "locg": "LOCG", "gcd": "GCD", "comicvine": "Comic Vine"}
+_ROLES = frozenset(
+    (
+        "writer",
+        "script",
+        "plotter",
+        "artist",
+        "penciller",
+        "inker",
+        "colorist",
+        "letterer",
+        "illustrator",
+        "editor",
+        "assistant editor",
+        "associate editor",
+        "designer",
+        "translator",
+        "cover",
+        "cover artist",
+        "cover penciller",
+        "cover inker",
+        "cover colorist",
+    )
+)
+
+type Pair = tuple[int, int]
+type Group = tuple[Person, ...]
+
+
+def normalized(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", value).casefold().split())
+
+
+def _abbreviated(name: str) -> str:
+    parts = name.split()
+    if len(parts) < 2:
+        return ""
+    return " ".join([*(p[0] for p in parts[:-1]), parts[-1]])
+
+
+@dataclass(frozen=True)
+class Person:
+    id: int
+    namespace: str
+    external_id: str
+    name: str
+    aliases: tuple[str, ...]
+    cv: str | None
+    gcd: str | None
+
+    @property
+    def label(self) -> str:
+        return f"{LABELS[self.namespace]} #{self.external_id}"
+
+    def claim(self, namespace: str) -> str | None:
+        return self.cv if namespace == "comicvine" else self.gcd if namespace == "gcd" else None
+
+
+@dataclass(frozen=True)
+class IssueRef:
+    id: int
+    series_id: int
+    title: str
+    number: str
+
+
+@dataclass(frozen=True, order=True)
+class Evidence:
+    role: str
+    scope: str
+    source: str
+    upc: str
+    credited_as: str
+    identity: int
+    parent: int
+    identity_revision: int
+    parent_revision: int
+
+    @property
+    def signal(self) -> tuple[str, str] | None:
+        if self.source == LEGACY_CV or self.role not in _ROLES:
+            return None
+        if self.scope == "cover":
+            code = exact_cover_code(self.upc)
+            return (self.role, code) if code else None
+        if self.scope not in ("issue", "story") or self.role.startswith("cover"):
+            return None
+        return (self.role, "main")
+
+    @property
+    def label(self) -> str:
+        role = self.role.title() or "Unspecified"
+        return (
+            f"Cover: {role}"
+            if self.scope == "cover" and not self.role.startswith("cover")
+            else role
+        )
+
+
+def key(left: Group, right: Group) -> str:
+    identities = [[(p.id, p.namespace, p.external_id) for p in group] for group in (left, right)]
+    return hashlib.sha256(json.dumps(identities).encode()).hexdigest()
+
+
+@dataclass
+class Roster:
+    groups: dict[int, Group]
+    disputed: set[int]
+    saved: dict[Pair, CreatorMatch]
+    issues: dict[int, IssueRef] = field(default_factory=dict)
+    credits: dict[int, dict[int, set[Evidence]]] = field(
+        default_factory=lambda: defaultdict(lambda: defaultdict(set))
+    )
+    names: dict[int, set[str]] = field(default_factory=lambda: defaultdict(set))
+    owners: dict[tuple[str, str], set[int]] = field(default_factory=lambda: defaultdict(set))
+
+    def register(self, p: Person, value: str) -> None:
+        label = normalized(value)
+        if label:
+            self.names[p.id].add(label)
+            self.owners[p.namespace, label].add(p.id)
+
+    def billing(self, group: Group) -> dict[int, set[Evidence]]:
+        result: dict[int, set[Evidence]] = defaultdict(set)
+        for p in group:
+            for iid, credits in self.credits[p.id].items():
+                result[iid].update(credits)
+        return result
+
+    def pairs(self) -> set[Pair]:
+        # Candidate generation is issue-local. A surname or alias by itself is not a link.
+        index: dict[tuple[int, str], set[int]] = defaultdict(set)
+        initials: dict[tuple[int, str], set[int]] = defaultdict(set)
+        short: set[int] = set()
+        for anchor, people in self.groups.items():
+            for p in people:
+                label = normalized(p.name)
+                abbreviation = _abbreviated(label)
+                if abbreviation and any(len(t.rstrip(".")) == 1 for t in label.split()[:-1]):
+                    short.add(anchor)
+                for iid in self.credits[p.id]:
+                    for name in self.names[p.id]:
+                        index[iid, name].add(anchor)
+                    if abbreviation:
+                        initials[iid, abbreviation].add(anchor)
+        pairs = {pair for ids in index.values() for pair in combinations(sorted(ids), 2)}
+        pairs.update(
+            (a, b)
+            for ids in initials.values()
+            for a, b in combinations(sorted(ids), 2)
+            if a in short or b in short
+        )
+        return {
+            pair
+            for pair in pairs
+            if self.groups[pair[0]][0].namespace != self.groups[pair[1]][0].namespace
+        }
+
+    def blocker(self, left: Group, right: Group) -> str:
+        people = left + right
+        if len({p.namespace for p in people}) != len(people):
+            return "These profiles already have different IDs from the same provider."
+        if any(p.id in self.disputed for p in people):
+            return "More than one Metron profile claims the same provider ID."
+        for p in people:
+            for other in people:
+                claim = p.claim(other.namespace)
+                if claim and claim != other.external_id:
+                    return "Metron identifies a different creator. Check the linked provider IDs."
+        return ""
+
+    def reason(self, left: Group, right: Group) -> str:
+        people = left + right
+        name = normalized(people[0].name)
+        if any(normalized(p.name) != name for p in people):
+            return "Primary names differ. Check aliases, initials and credited names."
+        words = re.findall(r"[^\W\d_]+", name)
+        if (
+            len([w for w in words if len(w) > 1 and w not in ("jr", "sr", "ii", "iii", "iv")]) < 2
+            or len(words[0]) < 2
+        ):
+            return "An abbreviated or single name needs confirmation."
+        if any(len(self.owners[ns, name]) > 1 for ns in LABELS):
+            return "Another profile from the same provider uses this name or alias."
+        shared: set[int] = set()
+        cover = False
+        for a, b in product(left, right):
+            # Never combine a single shared credit with each of two different providers.
+            support: dict[str, set[tuple[int, str]]] = defaultdict(set)
+            for iid in self.credits[a.id].keys() & self.credits[b.id].keys():
+                shared.add(iid)
+                one, two = self.credits[a.id][iid], self.credits[b.id][iid]
+                cover |= any(c.scope == "cover" for c in one | two)
+                common = {c.signal for c in one} & {c.signal for c in two}
+                issue = self.issues[iid]
+                for signal in common:
+                    if signal:
+                        role, kind = signal
+                        bucket = "cover" if kind != "main" else "main"
+                        votes = support[f"{bucket}:{role}"]
+                        votes.add((issue.series_id, issue.number))
+                        if len(votes) >= MIN_SHARED_ISSUES:
+                            return ""
+        if len(shared) < MIN_SHARED_ISSUES:
+            return "Fewer than two shared issues."
+        if cover:
+            return "Cover credits need the same role and exact edition on two issues."
+        return "No single provider pair verifies the same eligible role on two issues."

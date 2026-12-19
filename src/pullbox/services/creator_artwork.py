@@ -52,8 +52,30 @@ def source(people: tuple[CreatorProfile, ...]) -> Choice | None:
 
 
 async def portrait(
-    db: AsyncSession, profile_id: int, fetch: LocgFetch | None, *, thumbnail: bool = False
+    db: AsyncSession,
+    profile_id: int,
+    fetch: LocgFetch | None,
+    *,
+    thumbnail: bool = False,
+    cached_only: bool = False,
 ) -> bytes | None:
+    if cached_only:
+        # A review shows each provider's own portrait and must not start a lookup.
+        from pullbox.models import CreatorProfile
+
+        person = await db.scalar(creator_profiles.verified().where(CreatorProfile.id == profile_id))
+        if not person or person.namespace not in ("metron", "locg"):
+            return None
+        folder = await cover_resolver.resolve_covers_dir(db) / "creators"
+        stem = creator_stem(person.namespace, person.external_id)
+
+        async def cached() -> portrait_cache.Portrait:
+            reason, stamp = await asyncio.to_thread(
+                cover_files.audit, folder, stem, None, None, True, portrait=True
+            )
+            return portrait_cache.Portrait(folder / f"{stem}.jpg", reason, stamp, ())
+
+        return await portrait_cache.serve(db, cached, None, thumbnail)
     people = await creator_profiles.group(db, profile_id)
     if not people:
         return None

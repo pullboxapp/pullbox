@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from pullbox.models import Base
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -141,6 +143,15 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
                 ("a" * 64,),
             )
             db.execute("INSERT INTO publishers(id,name) VALUES (91,'Example Press')")
+            db.execute(
+                "INSERT INTO creator_profiles(id,namespace,external_id,name) VALUES "
+                "(1,'metron','45','Test Writer'),(2,'locg','367','Test Writer')"
+            )
+            db.execute(
+                "INSERT INTO creator_matches(anchor_id,target_id,scope_key,decision,revision) "
+                "VALUES(1,2,?,'confirmed',1)",
+                ("c" * 64,),
+            )
             db.execute("UPDATE series SET publisher_id=91")
             db.execute("INSERT INTO imprints(id,publisher_id,name) VALUES(7,91,'Night Line')")
             db.execute(
@@ -271,7 +282,10 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     code, report = run(backup, major, *options)
     assert code == 0, report
     assert report["rehearsal_passed"] and not report["cutover_ready"]
-    assert len(report["verified_tables"]) == 99
+    assert set(report["verified_tables"]) == set(Base.metadata.tables)
+    assert report["verified_tables"]["creator_profiles"] == (0 if old_layout else 2)
+    assert report["verified_tables"]["creator_credits"] == 0
+    assert report["verified_tables"]["creator_matches"] == (0 if old_layout else 1)
     assert report["verified_tables"]["library_characters"] == (0 if old_layout else 2)
     assert report["verified_tables"]["character_matches"] == (0 if old_layout else 1)
     assert report["verified_tables"]["content_arc_references"] == (0 if old_layout else 1)
@@ -297,7 +311,7 @@ def test_complete_verified_rehearsal(backup, major, old_layout):
     if old_layout:
         assert report["source_revision"] == "n1b23456789a"
         assert report["upgrade"]["original_tables_verified"] == 69
-        assert report["upgrade"]["revision"] == "k0a978de9012"
+        assert report["upgrade"]["revision"] == "l1b089ef0123"
         assert report["verified_tables"]["issue_editions"] == 0
     else:
         assert report["verified_tables"]["issue_editions"] == 1

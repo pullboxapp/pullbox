@@ -6,27 +6,29 @@
 {% from "components/pagination.html" import pagination %}
 
 {% set discovery_mode = character_appearances or creator_credits %}
-{% set heading = "Creator credits" if creator_credits else "Creator profiles" if creator_profiles else "Character matches" if character_matches else "Character appearances" if character_appearances else "Character profiles" %}
+{% set reviewing = creator_matches or character_matches %}
+{% set heading = "Creator matches" if creator_matches else "Creator credits" if creator_credits else "Creator profiles" if creator_profiles else "Character matches" if character_matches else "Character appearances" if character_appearances else "Character profiles" %}
 {% block title %}{{ heading }} | {{ instance_name() }}{% endblock %}
 {% block page_title %}Utilities{% endblock %}
 {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
 
 {% block content %}
 {% set url = "/utilities/enrich-metadata" %}
-{% set path = url ~ ("/creator-credits" if creator_credits else "/creators" if creator_profiles else "/character-matches" if character_matches else "/appearances" if character_appearances else "/characters") %}
+{% set path = url ~ ("/creator-matches" if creator_matches else "/creator-credits" if creator_credits else "/creators" if creator_profiles else "/character-matches" if character_matches else "/appearances" if character_appearances else "/characters") %}
 {% set selection = path ~ ("?scope=library" if whole_library else "?series_id=" ~ series_id if series_id else "?q=" ~ (query|urlencode)) %}
 <div id="profile-enrichment" class="utilities-tool-page space-y-6" hx-boost="false">
   {{ utility_workflow_header(
     "utilities-enrichment-header", "utilities-enrichment-back-link", "ENRICH",
     "Find missing creator credits on verified issue links. Previewing never contacts providers." if creator_credits else
     "Fill missing creator profiles from GCD Local or Metron. Previewing uses only your library." if creator_profiles else
+    "Compare creator profiles using saved credits only. Review each provider separately." if creator_matches else
     "Compare LOCG characters with other providers using saved library credits only." if character_matches else
     "Find character credits missing from verified issue links. Previewing never contacts providers." if character_appearances else "Fetch missing Metron profiles or refresh saved ones. Previewing uses only your library.",
     heading, "db-check", accent="LIBRARY METADATA", back_href=url, back_label="Enrich library metadata"
   ) }}
   {% call section_card(class_name="utility-workspace-shell", body_class="utility-workspace-body utility-tool-body") %}
     {% include "partials/enrichment_modes.html" %}
-    <nav aria-label="{{ 'Creator' if creator_credits or creator_profiles else 'Character' }} scope">
+    <nav aria-label="{{ 'Creator' if creator_credits or creator_profiles or creator_matches else 'Character' }} scope">
       {{ workspace_tabs("profile-scope", [
         {"label": "Selected series", "href": path, "active": not whole_library, "base_class": "chip-btn chip-btn-sm"},
         {"label": "Entire library", "href": path ~ "?scope=library", "active": whole_library, "base_class": "chip-btn chip-btn-sm"}
@@ -46,7 +48,7 @@
           {% for row in matches %}
             <li class="flex flex-wrap items-center justify-between gap-2">
               <span class="min-w-0 break-words">{{ row.title }}{% if row.year_start %} ({{ row.year_start }}){% endif %}</span>
-              <a class="btn-ghost btn-sm" href="{{ path }}?series_id={{ row.id }}">{{ "Preview credits" if creator_credits else "Review matches" if character_matches else "Preview appearances" if character_appearances else "Preview profiles" }}</a>
+              <a class="btn-ghost btn-sm" href="{{ path }}?series_id={{ row.id }}">{{ "Preview credits" if creator_credits else "Review matches" if reviewing else "Preview appearances" if character_appearances else "Preview profiles" }}</a>
             </li>
           {% else %}
             <li class="text-pb-text-sec">No series found.</li>
@@ -54,7 +56,9 @@
         </ul>
       {% endif %}
     {% endif %}
-    {% if plan and character_matches %}
+    {% if plan and creator_matches %}
+      {% include "partials/creator_matches.html" %}
+    {% elif plan and character_matches %}
       {% include "partials/character_matches.html" %}
     {% elif plan and discovery_mode %}
       <h2 class="section-title-plain break-words">{{ plan.title }}</h2>
@@ -204,12 +208,12 @@
         <p class="text-sm text-pb-text-sec">No verified Metron character credits in this selection.</p>
       {% endif %}
     {% endif %}
-    {% if pages > 1 and not (plan and character_matches) %}
+    {% if pages > 1 and not (plan and reviewing) %}
       <div class="overflow-x-auto">
         {{ pagination(page, pages, selection, hx_target="#profile-enrichment", id_prefix="profile-") }}
       </div>
     {% endif %}
-    {% if plan and not character_matches and (plan.missing if discovery_mode else plan.pending) %}
+    {% if plan and not reviewing and (plan.missing if discovery_mode else plan.pending) %}
       {% if not discovery_mode and plan.blocked %}
         <p class="text-sm text-pb-warning">{{ plan.blocked }}</p>
         <a class="btn-ghost btn-sm" href="/settings?tab=metadata">Metadata settings</a>

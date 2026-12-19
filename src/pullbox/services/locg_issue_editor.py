@@ -347,6 +347,7 @@ class LocgEditor:
                 self.external_id,
                 self.parent_id,
                 detail.creator_credits,
+                cover_upc=detail.upc,
             )
             await save_index(
                 session, self.local_id, "locg", self.external_id, self.parent_id, detail.contents

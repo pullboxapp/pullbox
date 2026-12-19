@@ -100,3 +100,25 @@ class CreatorCredit(Base, IdentityMixin, TimestampMixin):
     role: Mapped[str] = mapped_column(String(100))
     raw_role: Mapped[str] = mapped_column(String(100))
     credited_as: Mapped[str] = mapped_column(String(255))
+    cover_upc: Mapped[str | None] = mapped_column(String(17))
+
+
+class CreatorMatch(Base, IdentityMixin, TimestampMixin):
+    """Only operator decisions are persisted. Automatic associations are derived."""
+
+    __tablename__ = "creator_matches"
+    __table_args__ = (
+        UniqueConstraint("anchor_id", "target_id", name="uq_creator_match_pair"),
+        CheckConstraint("anchor_id <> target_id", name="ck_creator_match_distinct"),
+        CheckConstraint(
+            "decision IN ('confirmed','rejected','undone')", name="ck_creator_match_decision"
+        ),
+    )
+
+    anchor_id: Mapped[int] = mapped_column(ForeignKey("creator_profiles.id", ondelete="CASCADE"))
+    target_id: Mapped[int] = mapped_column(
+        ForeignKey("creator_profiles.id", ondelete="CASCADE"), index=True
+    )
+    scope_key: Mapped[str] = mapped_column(String(64))
+    decision: Mapped[str] = mapped_column(String(12))
+    revision: Mapped[int] = mapped_column()

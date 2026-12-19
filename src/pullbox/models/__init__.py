@@ -20,7 +20,13 @@ from pullbox.models.client import DownloadClientConfig
 from pullbox.models.config import SystemConfig
 from pullbox.models.content_attribution import ContentAppearance, ContentCredit, ContentLabel
 from pullbox.models.content_references import ContentArcReference, ContentReprint
-from pullbox.models.creator import Creator, CreatorCredit, CreatorProfile, IssueCreator
+from pullbox.models.creator import (
+    Creator,
+    CreatorCredit,
+    CreatorMatch,
+    CreatorProfile,
+    IssueCreator,
+)
 from pullbox.models.dashboard import DashboardMetricRollup, DashboardStorageSnapshot
 from pullbox.models.direct_acquisition import (
     DirectAcquisitionAttempt,
@@ -184,6 +190,7 @@ __all__ = [
     "ContentReprint",
     "Creator",
     "CreatorCredit",
+    "CreatorMatch",
     "CreatorProfile",
     "DashboardMetricRollup",
     "DashboardStorageSnapshot",

@@ -10,6 +10,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from pullbox.core.issue_barcodes import barcode_gtin, upc_supplement
 from pullbox.core.metadata_identity import MetadataSource
 from pullbox.models import Creator, Issue
 from pullbox.models import CreatorCredit as Credit
@@ -113,6 +114,14 @@ async def _profiles(
     return profiles
 
 
+def exact_cover_code(upc: str | None) -> str | None:
+    if not upc:
+        return None
+    gtin = barcode_gtin("upc", upc)
+    suffix = upc_supplement(upc)
+    return gtin + suffix if gtin and len(gtin) == 12 and suffix and len(suffix) == 5 else None
+
+
 async def index_credits(
     db: AsyncSession,
     issue_id: int,
@@ -120,6 +129,8 @@ async def index_credits(
     external_id: str,
     series_external_id: str,
     entries: tuple[CreatorEvidence, ...],
+    *,
+    cover_upc: str | None = None,
 ) -> None:
     """Caller owns transaction and source revision recheck. Never replace a shortened list."""
     if not entries:
@@ -176,8 +187,11 @@ async def index_credits(
         added = []
         for position, (key, c) in enumerate(group.items()):
             values = c.model_dump(exclude={"name", "person_id", "resource_url", "image_url"})
+            # A shared series barcode without the printing/variant add-on is not evidence.
+            edition = exact_cover_code(cover_upc) if c.scope == "cover" else None
             if key in existing:
                 row = existing[key]
+                row.cover_upc = edition
                 row.position = position
                 row.credited_as = c.credited_as
                 row.raw_role = c.raw_role
@@ -192,6 +206,7 @@ async def index_credits(
                     credit_key=key,
                     position=position,
                     profile_id=people[c.person_id],
+                    cover_upc=edition,
                     **values,
                 )
             )

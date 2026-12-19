@@ -126,7 +126,7 @@ async def _owner(db: AsyncSession, namespace: str, key: str) -> CreatorProfile |
     return people[0] if len(people) == 1 else None
 
 
-async def group(db: AsyncSession, profile_id: int) -> tuple[CreatorProfile, ...]:
+async def explicit_group(db: AsyncSession, profile_id: int) -> tuple[CreatorProfile, ...]:
     """Resolve live claims in either direction. An absent or disputed ID is not a link."""
     person = await db.scalar(verified().where(CreatorProfile.id == profile_id))
     if person is None:
@@ -153,6 +153,12 @@ async def group(db: AsyncSession, profile_id: int) -> tuple[CreatorProfile, ...]
         if target:
             people.append(target)
     return tuple(people) if person in people else (person,)
+
+
+async def group(db: AsyncSession, profile_id: int) -> tuple[CreatorProfile, ...]:
+    from pullbox.services.creator_links import resolve_group
+
+    return await resolve_group(db, profile_id)
 
 
 async def _registry(db: AsyncSession, source: MetadataSource) -> MetadataSourceRegistry:

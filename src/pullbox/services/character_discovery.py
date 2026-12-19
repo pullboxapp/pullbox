@@ -331,8 +331,12 @@ def _locg_credits(detail: IssueDetails) -> tuple[CreatorEvidence, ...]:
     return detail.creator_credits + creator_registry.locg_stories(detail.contents)
 
 
-def _credit_proof(entries: tuple[CreatorEvidence, ...]) -> str:
-    return _digest([item.model_dump(mode="json") for item in entries])
+def _credit_proof(entries: tuple[CreatorEvidence, ...], upc: str | None = None) -> str:
+    facts = [item.model_dump(mode="json") for item in entries]
+    edition = creator_registry.exact_cover_code(upc)
+    return _digest(
+        [facts, edition] if edition and any(c.scope == "cover" for c in entries) else facts
+    )
 
 
 def _cast_proof(row: _Link, detail: ProviderIssueRead, creators: bool = False) -> str | None:
@@ -348,7 +352,13 @@ def _cast_proof(row: _Link, detail: ProviderIssueRead, creators: bool = False) -
             return None
     except ValueError:
         return None
-    return _credit_proof(detail.creator_credits) if creators else _digest(pairs)
+    return (
+        _credit_proof(
+            detail.creator_credits, detail.edition_choices.upc if detail.edition_choices else None
+        )
+        if creators
+        else _digest(pairs)
+    )
 
 
 async def _saved_creators(
@@ -410,7 +420,9 @@ async def _batch(
         elif row.source == "locg":
             if info := locg.get(row.id):
                 proof = (
-                    _credit_proof(_locg_credits(info)) if creators else _story_proof(info.contents)
+                    _credit_proof(_locg_credits(info), info.upc)
+                    if creators
+                    else _story_proof(info.contents)
                 )
                 targets.append(row.target("cache", proof))
         elif row.source == _GCD:
@@ -552,6 +564,7 @@ async def _index_creators(
     reader: MetadataSourceRegistry,
 ) -> int | None:
     source = link.source
+    upc = None
     if mode == "saved":
         if source == "comicvine_api":
             source = creator_registry.LEGACY_CV
@@ -560,15 +573,19 @@ async def _index_creators(
     elif mode == "cache" and source == "locg":
         hit = (await _locg(db, [link], creators=True)).get(link.id)
         items = _locg_credits(hit) if hit else ()
+        upc = hit.upc if hit else None
     elif detail:
         if is_gcd_unnumbered(detail):
             await recheck_standalone_issue(db, reader, link.series_id, link.id)
         items = detail.creator_credits
+        upc = detail.edition_choices.upc if detail.edition_choices else None
     else:
         return None
-    if not items or (mode in ("saved", "cache") and _credit_proof(items) != proof):
+    if not items or (mode in ("saved", "cache") and _credit_proof(items, upc) != proof):
         return None
-    await creator_registry.index_credits(db, link.id, source, link.external_id, link.parent, items)
+    await creator_registry.index_credits(
+        db, link.id, source, link.external_id, link.parent, items, cover_upc=upc
+    )
     return await db.scalar(
         select(func.count(CreatorCredit.id)).where(
             CreatorCredit.identity_id == link.binding.id,

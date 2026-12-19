@@ -25,6 +25,7 @@ from pullbox.services import (
     character_discovery,
     character_enrichment,
     character_matches,
+    creator_matches,
     enrichment_jobs,
     metadata_cache_admin,
 )
@@ -1088,6 +1089,7 @@ async def repair_covers(
 
 _ENRICHMENT = "/utilities/enrich-metadata"
 _MATCHES = _ENRICHMENT + "/character-matches"
+_CREATOR_MATCHES = _ENRICHMENT + "/creator-matches"
 
 
 async def _open_enrichment_job(request: Request, session: DbSession, job: UtilityJob) -> Response:
@@ -1104,6 +1106,7 @@ async def _open_enrichment_job(request: Request, session: DbSession, job: Utilit
 
 
 @page_router.get(_MATCHES, response_class=HTMLResponse, include_in_schema=False)
+@page_router.get(_CREATOR_MATCHES, response_class=HTMLResponse, include_in_schema=False)
 @page_router.get(
     _ENRICHMENT + "/creator-credits", response_class=HTMLResponse, include_in_schema=False
 )
@@ -1127,7 +1130,8 @@ async def character_profile_preview(
     creator_credits = request.url.path.endswith("/creator-credits")
     creator_profiles = request.url.path.endswith("/creators")
     discovery = creator_credits or request.url.path.endswith("/appearances")
-    reviewing = request.url.path.endswith("/character-matches")
+    reviewing_creators = request.url.path.endswith("/creator-matches")
+    reviewing = reviewing_creators or request.url.path.endswith("/character-matches")
     allowed = {"scope", "series_id", "q", "page"}
     if discovery:
         allowed.add("source")
@@ -1153,13 +1157,16 @@ async def character_profile_preview(
         character_discovery.DiscoveryPreview
         | character_enrichment.ProfilePreview
         | character_matches.Preview
+        | creator_matches.Preview
         | None
     ) = None
     matches = []
     pages = 0
     if series_id is not None or scope == "library":
         try:
-            if reviewing:
+            if reviewing_creators:
+                plan = await creator_matches.preview(session, series_id, user.id, page, view=view)
+            elif reviewing:
                 plan = await character_matches.preview(session, series_id, user.id, page, view=view)
             elif discovery:
                 plan = await character_discovery.preview(
@@ -1206,7 +1213,8 @@ async def character_profile_preview(
             creator_credits=creator_credits,
             creator_profiles=creator_profiles,
             creator_source=source,
-            character_matches=reviewing,
+            character_matches=reviewing and not reviewing_creators,
+            creator_matches=reviewing_creators,
             match_view=view,
             provider_labels=character_matches.LABELS,
             character_appearances=discovery and not creator_credits,
@@ -1223,6 +1231,7 @@ async def character_profile_preview(
 
 
 @page_router.post(_MATCHES, include_in_schema=False)
+@page_router.post(_CREATOR_MATCHES, include_in_schema=False)
 async def decide_character_match(
     request: Request,
     user: InteractiveOperatorUser,
@@ -1232,8 +1241,11 @@ async def decide_character_match(
 ) -> Response:
     if len((await request.form()).multi_items()) != 2 or request.query_params:
         raise HTTPException(422, "Submit only the reviewed match and decision.")
+    creators = request.url.path.endswith("/creator-matches")
+    decide = creator_matches.decide if creators else character_matches.decide
+    kind = "creator" if creators else "character"
     try:
-        sid, page, view = await character_matches.decide(session, user.id, review_token, action)
+        sid, page, view = await decide(session, user.id, review_token, action)
         await session.commit()
     except (ValueError, IntegrityError) as exc:
         await session.rollback()
@@ -1241,17 +1253,21 @@ async def decide_character_match(
         if request.headers.get("HX-Request"):
             return HTMLResponse(
                 f'<p class="text-sm text-pb-warning" role="alert">{message}</p>',
-                headers={"HX-Retarget": "#character-match-status", "HX-Reswap": "innerHTML"},
+                headers={"HX-Retarget": f"#{kind}-match-status", "HX-Reswap": "innerHTML"},
             )
         raise HTTPException(409, message) from exc
     scope = f"series_id={sid}" if sid else "scope=library"
-    destination = f"{_MATCHES}?{scope}&view={view}&page={page}"
+    destination = f"{_CREATOR_MATCHES if creators else _MATCHES}?{scope}&view={view}&page={page}"
     if not request.headers.get("HX-Request"):
         return RedirectResponse(destination, status_code=303)
-    plan = await character_matches.preview(session, sid, user.id, page, view=view)
+    plan = (
+        await creator_matches.preview(session, sid, user.id, page, view=view)
+        if creators
+        else await character_matches.preview(session, sid, user.id, page, view=view)
+    )
     return _templates().TemplateResponse(
         request,
-        "partials/character_matches.html",
+        f"partials/{kind}_matches.html",
         _ctx(
             request,
             user,

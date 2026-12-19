@@ -60,6 +60,18 @@ async def portraits(identity_probe_db, tmp_path, monkeypatch):
         yield factory, client, ids, fetch, cdn, tmp_path / "creators"
 
 
+async def test_review_only_reads_the_individual_cached_portrait(portraits):
+    _, client, ids, fetch, cdn, _ = portraits
+    url = f"/api/v1/creators/{ids['locg', '71']}/portrait"
+    review = url + "?cached_only=true&thumbnail=true"
+    assert (await client.get(review)).status_code == 404
+    fetch.assert_not_awaited()
+    cdn.assert_not_awaited()
+    assert (await client.get(url)).status_code == 200
+    assert (await client.get(review)).status_code == 200
+    assert cdn.await_count == 1
+
+
 async def test_portrait_is_on_demand_and_shared_only_with_verified_aliases(portraits):
     factory, client, ids, fetch, cdn, root = portraits
     mid, cv, locg = ids["metron", "45"], ids["comicvine", "71"], ids["locg", "71"]
