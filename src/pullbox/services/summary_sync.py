@@ -46,9 +46,28 @@ def _restores_formatting(rich: str, flat: str) -> bool:
     return rich[start:] == flat[cursor:]
 
 
+def collection_summary_source(
+    library: str | None, comicinfo: str | None, metroninfo: str | None
+) -> EmbeddedDocument | None:
+    """Keep a verbatim synopsis with an appended list, never choose by length alone."""
+    if not library:
+        return None
+    candidates = {v for v in (comicinfo, metroninfo) if v and v != library}
+    if len(candidates) != 1:
+        return None
+    full = candidates.pop()
+    if not full.startswith(library) or not re.fullmatch(
+        r"\s+Collect(?:ing|s)\s+[^#<>\n]*#\d[^<>\n]*", full[len(library) :]
+    ):
+        return None
+    return "ComicInfo.xml" if full == comicinfo else "MetronInfo.xml"
+
+
 def summary_source(
     library: str | None, comicinfo: str | None, metroninfo: str | None
 ) -> EmbeddedDocument | None:
+    if source := collection_summary_source(library, comicinfo, metroninfo):
+        return source
     if not comicinfo or not metroninfo or comicinfo == metroninfo:
         return None
     if library and library not in (comicinfo, metroninfo):

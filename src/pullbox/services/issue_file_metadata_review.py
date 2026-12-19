@@ -116,6 +116,53 @@ def _credit_labels(pairs: set[tuple[str, str]]) -> list[str]:
     return [f"{name} ({role})" if role else name for name, role in sorted(pairs)]
 
 
+def unpaired_credit_additions(
+    metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
+) -> list[str]:
+    """Only extend an exactly identified ComicInfo from the saved, authoritative roster."""
+    member = metadata.issues[0]
+    ci = archive.comicinfo
+    embedded, saved = ci.issue.credits, issue.values.credits
+    if (
+        not embedded
+        or not saved
+        or archive.files.metroninfo.entry_count
+        or archive.identity_conflicts
+        or archive.files.legacy_artist_projection
+        or not ci.series.title
+        or ci.series.title != metadata.series.values.title
+        or not ci.issue.issue_number_text
+        or ci.issue.issue_number_text != member.values.issue_number_text
+        or not member.baseline
+        or saved != member.values.credits
+        or saved != member.baseline.values.credits
+        or not (
+            _verified_source(member, issue, "credits")
+            or any(o.field == "credits" and o.user_override for o in member.baseline.origins)
+        )
+    ):
+        return []
+    evidence = {item.identity for item in ci.evidence}
+    if not any(
+        ref in evidence and parent in evidence and ref.namespace == parent.namespace
+        for ref in member.identities
+        for parent in metadata.series.identities
+    ):
+        return []
+    projected = comicinfo_credits(saved, existing=embedded)
+    existing, current = _billing(embedded), _billing(xml_credits(saved))
+    if (
+        not existing
+        or not existing <= _billing(projected)
+        or not existing < current
+        or len({c.name.casefold() for c in saved}) != len(saved)
+        or any(not c.role or "," in c.name for c in (*saved, *embedded))
+        or not {role.title() for _, role in current} <= set(metron_credit_roles())
+    ):
+        return []
+    return _credit_labels(current - existing)
+
+
 def additive_credits(
     metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
 ) -> list[str]:

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pullbox.core.archive_metadata_fields import xml_credit_role
 from pullbox.schemas.creator import CreatorEvidence, billing
 from pullbox.schemas.metadata_catalog import CatalogCover, LocgContent
-from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredits, parse_credits
+from pullbox.schemas.metadata_credits import MetadataCredits, parse_credits
 from pullbox.schemas.metadata_issue_universes import IssueUniverseList, universe_choices
 from pullbox.schemas.metadata_labels import MAX_ISSUE_CHARACTERS, selectable_labels
 from pullbox.schemas.metadata_sources import (
@@ -307,7 +307,8 @@ def restore_story_choices(value: object) -> object:
     if recover_billing and stories and all(e.credits for e in stories):
         evidence = tuple(map(CreatorEvidence.model_validate, value["creator_credits"]))
         if all(c.scope in {"cover", "production"} for c in evidence) and (
-            sum(len(e.credits) for e in stories) + len(evidence) > MAX_CREDITS
+            # This is the old cache writer's cutoff, not today's validation limit.
+            sum(len(e.credits) for e in stories) + len(evidence) > 128
             or any(
                 c.scope == "cover"
                 and c.role

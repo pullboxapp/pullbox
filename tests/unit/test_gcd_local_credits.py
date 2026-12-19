@@ -150,11 +150,11 @@ async def test_invalid_or_oversized_credit_profile_fails_safely(tmp_path, proble
         else:
             db.executemany(
                 "INSERT INTO gcd_creator_name_detail VALUES (?,?,?,0)",
-                [(1000 + n, 9000 + n, f"Author {n}") for n in range(129)],
+                [(1000 + n, 9000 + n, f"Author {n}") for n in range(513)],
             )
             db.executemany(
                 "INSERT INTO gcd_story_credit VALUES (?,202,?,1,'',0,0)",
-                [(1000 + n, 1000 + n) for n in range(129)],
+                [(1000 + n, 1000 + n) for n in range(513)],
             )
     adapter = GcdLocalSource(await validate_candidate(str(path)))
     with pytest.raises(MetadataSourceError) as failed:

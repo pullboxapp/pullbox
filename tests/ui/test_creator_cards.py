@@ -114,7 +114,7 @@ async def protect(db, saved):
 
 
 @pytest.mark.parametrize("blank", [False, True])
-async def test_protected_creator_list_is_authoritative_even_when_empty(sec_db, blank):
+async def test_protected_creator_list_is_separate_from_verified_contributors(sec_db, blank):
     async with sec_db.begin() as db:
         await credits(
             db,
@@ -127,9 +127,38 @@ async def test_protected_creator_list_is_authoritative_even_when_empty(sec_db, b
             await save_credit(db, "My Credit", "letterer")
         await protect(db, () if blank else (dict(name="My Credit", role="letterer"),))
         cards = await creator_presentation.issue_cards(db, 1)
-        assert [(card.name, card.role) for card in cards] == (
+        assert [(card.name, card.role) for card in cards if not card.additional] == (
             [] if blank else [("My Credit", "letterer")]
         )
+        assert [(card.name, card.role) for card in cards if card.additional] == (
+            [("My Credit", "letterer, writer"), ("New Name", "editor")]
+            if blank
+            else [("New Name", "editor")]
+        )
+        assert len((await db.scalars(select(IssueCreator))).all()) == int(not blank)
+
+
+async def test_protected_billing_does_not_merge_or_repeat_same_verified_role(
+    authenticated_client, sec_db
+):
+    async with sec_db.begin() as db:
+        _, people = await credits(
+            db,
+            1,
+            providers=("comicvine", "locg", "metron"),
+            names=("Scott Snyder", "Scott Snyder", "Greg Capullo"),
+            roles=("writer", "writer", "penciller"),
+        )
+        await save_credit(db, "Scott Snyder", "writer", 71)
+        await protect(db, (dict(name="Scott Snyder", role="writer"),))
+    for path in ("/issues/1", "/htmx/issues/1/metadata"):
+        page = (await authenticated_client.get(path)).text
+        assert "Additional verified contributors" in page
+        assert page.count('class="issue-domain-creator-card"') == 2
+        assert f'hx-get="/htmx/creators/{people["comicvine"].id}/issues"' in page
+        assert f'hx-get="/htmx/creators/{people["locg"].id}/issues"' not in page
+        assert f'hx-get="/htmx/creators/{people["metron"].id}/issues"' in page
+        assert "Review matches" in page
 
 
 async def test_saved_creator_card_and_profile(authenticated_client, sec_db, monkeypatch):
@@ -228,7 +257,11 @@ async def test_no_navigation_on_name_alone(authenticated_client, sec_db, scope, 
     async with sec_db.begin() as db:
         await protect(db, (dict(name="Kurt Busiek", role=role),))
     protected = (await authenticated_client.get("/htmx/issues/1/metadata")).text
-    assert 'hx-get="/htmx/creators/' not in protected
+    assert '<p class="issue-domain-creator-name">Kurt Busiek</p>' in protected
+    saved, _, extra = protected.partition("Additional verified contributors")
+    assert 'hx-get="/htmx/creators/' not in saved
+    if scope not in ("preview", "supplement") and (role != "writer" or scope == "cover"):
+        assert f'hx-get="/htmx/creators/{people["locg"].id}/issues"' in extra
 
 
 async def test_explicit_id_and_distinct_cover_role(authenticated_client, sec_db):

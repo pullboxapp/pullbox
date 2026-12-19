@@ -182,14 +182,14 @@ def test_unknown_rich_content_still_prevents_claiming_lossless_rewrite(xml: str)
     }
 
 
-@pytest.mark.parametrize("count", [128, 129])
+@pytest.mark.parametrize("count", [128, 129, 512, 513])
 def test_credit_limit_rejects_entire_list_instead_of_truncating(count: int) -> None:
     data = parse_metroninfo(
         _xml("<Credits>" + "<Credit><Creator>A</Creator></Credit>" * count + "</Credits>")
     )
     assert "credits" in asdict(data)
-    assert len(asdict(data)["credits"]) == (count if count == 128 else 0)
-    assert (Code.COMPLEXITY_LIMIT in {item.code for item in data.diagnostics}) == (count > 128)
+    assert len(asdict(data)["credits"]) == (count if count <= 512 else 0)
+    assert (Code.COMPLEXITY_LIMIT in {item.code for item in data.diagnostics}) == (count > 512)
 
 
 @pytest.mark.parametrize("count", [32, 33])

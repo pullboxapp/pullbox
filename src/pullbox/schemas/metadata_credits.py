@@ -4,7 +4,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
-MAX_CREDITS = 128
+MAX_CREDITS = 512
 # Equivalent provider spellings for MetronInfo roles; keep unknown roles intact.
 _ROLE_ALIASES = {"penciler": "penciller", "illustrations": "illustrator"}
 

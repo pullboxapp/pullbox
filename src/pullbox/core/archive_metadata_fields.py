@@ -108,7 +108,9 @@ _COVER_ART_ROLES = frozenset(
 
 
 def xml_credit_role(role: str) -> str:
-    """Both XML formats have one cover-art role. Never infer an interior role."""
+    """Use schema spellings without inferring an interior role from cover art."""
+    if role == "editor-in-chief":
+        return "editor in chief"
     return "cover" if role in _COVER_ART_ROLES else role
 
 
@@ -117,12 +119,11 @@ def xml_credits(credits: tuple[MetadataCredit, ...]) -> tuple[MetadataCredit, ..
     result = []
     for credit in credits:
         roles = credit.role.split(", ")
-        if _COVER_ART_ROLES.isdisjoint(roles):
+        projected = [xml_credit_role(role) for role in roles]
+        if roles == projected:
             result.append(credit)
         else:
-            result.append(
-                MetadataCredit(name=credit.name, role=", ".join(map(xml_credit_role, roles)))
-            )
+            result.append(MetadataCredit(name=credit.name, role=", ".join(projected)))
     return tuple(result)
 
 

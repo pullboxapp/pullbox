@@ -296,6 +296,17 @@ def test_large_book_preserves_cast_and_groups_repeated_billing_before_limits():
         custom_issue_value("characters", "\n".join(f"Hero {i}" for i in range(513)))
 
 
+def test_omnibus_recovers_complete_credits_from_cached_stories_and_production():
+    stories = "".join(story(i, "Story", f"Hero {i}") for i in range(1, 134))
+    cover = """<section id="cover-artists"><div class="col-auto">
+        <div class="name"><a href="/people/301/person">Cover Artist</a></div>
+        <span class="role">Cover Artist</span></div></section>"""
+    data = detail('<div id="stories">' + stories + "</div>" + cover)
+    assert data.credits and len(data.credits) == 134
+    cached = data.model_dump(mode="json", exclude_none=True, exclude={"credits"})
+    assert IssueDetails.model_validate(cached).credits == data.credits
+
+
 def test_large_cached_book_does_not_expose_partial_or_ambiguous_data():
     stories = "".join(story(i, "Story", f"Hero {i}") for i in range(1, 131))
     broken = (

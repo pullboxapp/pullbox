@@ -4,6 +4,12 @@
   <h2 id="issue-creators-title" data-testid="issue-creators-title" class="series-domain-section-title">Creators</h2>
   <div data-testid="issue-creators-grid" class="issue-domain-creators-grid">
     {% for creator in creator_cards %}
+    {% if creator.additional and (loop.first or not loop.previtem.additional) %}
+    <div class="col-span-full">
+      <h3 class="text-sm font-semibold text-pb-text">Additional verified contributors</h3>
+      <p class="text-xs text-pb-text-sec">From linked providers. Your locked creator credits are unchanged.</p>
+    </div>
+    {% endif %}
     <div class="issue-domain-creator-card">
       {% set image = "/api/v1/creators/" ~ creator.portrait_id ~ "/portrait?thumbnail=true&cached_only=true" if creator.portrait_id else none %}
       {{ portrait(creator.initials, image) }}

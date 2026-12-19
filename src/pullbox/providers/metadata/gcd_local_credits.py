@@ -12,7 +12,7 @@ from pullbox.providers.metadata.gcd_local_database import (
     optional_profile,
     rows,
 )
-from pullbox.schemas.metadata_credits import MetadataCredit, parse_credits
+from pullbox.schemas.metadata_credits import MAX_CREDITS, MetadataCredit, parse_credits
 from pullbox.schemas.metadata_sources import SourceStatus
 from pullbox.services.metadata_source_reads import PAGE_SIZE
 
@@ -29,7 +29,7 @@ CREDIT_COLUMNS = ("id", "creator_id", "credit_type_id", "credit_name", "uncertai
 STORY_CREDIT = table("gcd_story_credit", *map(column, (*CREDIT_COLUMNS, "story_id")))
 ISSUE_CREDIT = table("gcd_issue_credit", *map(column, (*CREDIT_COLUMNS, "issue_id")))
 PROFILE = (STORY, NAME, ROLE, STORY_CREDIT, ISSUE_CREDIT)
-MAX_ROWS = PAGE_SIZE * 128
+MAX_ROWS = PAGE_SIZE * MAX_CREDITS
 # GCD's CORE_TYPES: cartoon, cover/reprint, photo story, comic story, text story.
 CORE_STORY_TYPES = (5, 6, 7, 13, 19, 21)
 

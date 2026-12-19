@@ -19,6 +19,7 @@ from pullbox.providers.metadata.gcd_local_credits import (
 )
 from pullbox.providers.metadata.gcd_local_database import GcdDatabaseError, optional_profile, rows
 from pullbox.schemas.creator import CreatorDetails, CreatorEvidence, Scope, billing
+from pullbox.schemas.metadata_credits import MAX_CREDITS
 
 if TYPE_CHECKING:
     import sqlite3
@@ -191,10 +192,10 @@ def read_creator_credits(
                 n.deleted == 0,
             )
             .order_by(c.id)
-            .limit(129)
+            .limit(MAX_CREDITS + 1)
         )
         found = rows(db, query)
-        if len(found) <= 128:
+        if len(found) <= MAX_CREDITS:
             for person, name, alias, custom, role, credit, key, kind in found:
                 add_credit(
                     result,

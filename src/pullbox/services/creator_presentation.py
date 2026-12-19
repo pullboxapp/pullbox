@@ -29,6 +29,7 @@ class Card:
     portrait_id: int | None
     review: bool
     provider: str | None = None
+    additional: bool = False
 
 
 def initials(name: str) -> str:
@@ -53,12 +54,12 @@ def provider_link(person: CreatorProfile) -> tuple[str, str | None]:
     return label, url if valid else None
 
 
-async def _credit_policy(db: AsyncSession, issue_id: int) -> tuple[bool, str | None]:
+async def _credit_policy(db: AsyncSession, issue_id: int) -> tuple[bool, str | None] | None:
     try:
         baseline = await load_metadata_baseline(db, MetadataEntityKind.ISSUE, issue_id)
     except MetadataBaselineConflictError:
         # If the lock cannot be read, only present saved library credits.
-        return True, None
+        return None
     if baseline:
         for origin in baseline.snapshot.origins:
             if origin.field == "credits":
@@ -120,9 +121,8 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
     ).all()
     if len(saved) > MAX_CREDITS:
         raise ValueError("Stored creator credits exceed the bounded metadata limit.")
-    locked, saved_source = await _credit_policy(db, issue_id)
-    if locked and not saved:
-        return []
+    policy = await _credit_policy(db, issue_id)
+    locked, saved_source = policy or (True, None)
     rows = (
         await db.execute(
             creator_profiles.verified_credits()
@@ -178,9 +178,11 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
     # billing on this very issue, with no competing group for any saved role.
     cards: list[Card] = []
     linked: dict[int, list[MetadataCredit]] = {}
+    saved_billing: set[tuple[str, str]] = set()
     counts = Counter(normalized(row.name) for row in saved)
     for name, external_id, raw_role in saved:
         credit = MetadataCredit(name=name, role=raw_role)
+        saved_billing.add((credit.name, credit.role))
         candidates: set[int] = set()
         if external_id is not None:
             if str(external_id) in cv:
@@ -208,25 +210,38 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
             ):
                 continue
             cards.append(Card(credit.name, credit.role, initials(credit.name), None, None, review))
-    keys = set(linked) if locked else set(roles)
+    keys = set(linked) if policy is None else set(roles)
+    review_ids = {i for pair in suggested for i in pair}
+    if locked:
+        # Deduplicate the displayed billing, not provider identities. Only a
+        # confirmed link can attach a profile to a saved library credit.
+        keys = {
+            key
+            for key in keys
+            if key in linked
+            or key not in review_ids
+            or not any(
+                (person.name, ", ".join(sorted(roles[key]))) in saved_billing
+                for person in groups[key]
+            )
+        }
     if keys:
         policies = await read_source_policies(db)
         core = creator_profiles.provider_ranks(policies, MetadataDomain.CORE)
         art = creator_profiles.provider_ranks(policies, MetadataDomain.ARTWORK)
         cached = await creator_artwork.cached_ids(db, (p for key in keys for p in groups[key]))
-        review_ids = {i for pair in suggested for i in pair} if not locked else set()
         for key in sorted(keys):
-            cards.append(
-                _provider_card(
-                    groups[key],
-                    linked.get(key, []),
-                    None if locked else roles[key],
-                    core,
-                    art,
-                    cached,
-                    key in review_ids,
-                )
+            additional = locked and key not in linked
+            card = _provider_card(
+                groups[key],
+                linked.get(key, []),
+                None if locked and not additional else roles[key],
+                core,
+                art,
+                cached,
+                key in review_ids,
             )
+            cards.append(replace(card, additional=True) if additional else card)
     # Only disambiguate names that repeat. Never collapse unconfirmed people by spelling.
     names_seen = Counter(normalized(c.name) for c in cards)
     cards = [
@@ -235,4 +250,4 @@ async def issue_cards(db: AsyncSession, issue_id: int) -> list[Card]:
         )
         for c in cards
     ]
-    return sorted(cards, key=lambda card: card.name.casefold())
+    return sorted(cards, key=lambda card: (card.additional, card.name.casefold()))

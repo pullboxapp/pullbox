@@ -23,6 +23,7 @@ from pullbox.core.metadata_xml import (
     MetadataXmlError,
     parse_metadata_xml,
 )
+from pullbox.schemas.metadata_credits import MAX_CREDITS
 
 if TYPE_CHECKING:
     from xml.etree import ElementTree
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
 MAX_METRONINFO_BYTES = MAX_METADATA_XML_BYTES
 MAX_METRONINFO_DEPTH = MAX_METADATA_XML_DEPTH
 MAX_METRONINFO_NODES = MAX_METADATA_XML_NODES
-MAX_METRONINFO_CREDITS = 128
+MAX_METRONINFO_CREDITS = MAX_CREDITS
 MAX_METRONINFO_ROLES = 32
 MAX_METRONINFO_FIELD_LENGTH = 4096
 _CALENDAR_TIMEZONE = r"(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))?"

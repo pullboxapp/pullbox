@@ -170,7 +170,7 @@ def test_issue_overview_with_story_rosters_and_nested_avatars():
         card(12, "Unknown", "Writer").replace("/people/", "/character/"),
         card(12, "Unknown", "Writer").replace("/people/", "https://example.org/people/"),
         card(12, "B" * 256, "Writer"),
-        card(12, "Second", "Colorist") * 128,
+        card(12, "Second", "Colorist") * 512,
     ],
 )
 def test_incomplete_credits_do_not_drop_other_fields_or_offer_a_partial_list(extra):
@@ -180,3 +180,11 @@ def test_incomplete_credits_do_not_drop_other_fields_or_offer_a_partial_list(ext
     assert parsed.credits is None
     assert "credits" not in locg_choices(parsed)
     assert parsed.page_count == 28
+
+
+@pytest.mark.parametrize("count", [129, 512])
+def test_complete_large_creator_grid_is_selectable(count):
+    parsed = detail(
+        contributors("".join(card(n, f"Name {n}", "Writer") for n in range(1, count + 1)))
+    )
+    assert parsed.credits and len(parsed.credits) == count

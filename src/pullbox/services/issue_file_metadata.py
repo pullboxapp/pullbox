@@ -97,6 +97,7 @@ from pullbox.services.issue_file_metadata_review import (
     additive_credits,
     review_credit_losses,
     review_metadata_fields,
+    unpaired_credit_additions,
     verified_comicinfo_corrections,
 )
 from pullbox.services.issue_sync_choices import (
@@ -700,20 +701,19 @@ async def prepare_file_metadata(
                 repairs = await verified_repairs(
                     session, binding.metadata, archive, unresolved, edits
                 )
-            if (
-                "issue.credits" in unresolved
-                and "credits" not in edits
-                and archive.metroninfo.issue.credits
-            ):
+            if "issue.credits" in unresolved and "credits" not in edits:
                 from pullbox.services.legacy_credit_sync import verified_credit_output
 
-                proposed = await asyncio.to_thread(
-                    additive_credits, binding.metadata, archive, prepared.issue
-                )
-                if proposed and await verified_credit_output(
-                    session, target, archive.metroninfo.issue.credits
-                ):
-                    additions = proposed
+                previous = archive.metroninfo.issue.credits
+                if previous:
+                    proposed = await asyncio.to_thread(
+                        additive_credits, binding.metadata, archive, prepared.issue
+                    )
+                    if proposed and await verified_credit_output(session, target, previous):
+                        additions = proposed
+                else:
+                    additions = unpaired_credit_additions(binding.metadata, archive, prepared.issue)
+                if additions:
                     repairs = repairs | {"issue.credits"}
         # Rebuild a blocked preview once, with the independently checked corrections.
         if archive is not None and (paired_date or repairs or (verified_title and title_conflict)):
@@ -1451,6 +1451,15 @@ def _prepare(
     sync_conflicts = set()
     if managed_sync:
         saved_issue = binding.metadata.issues[0]
+        prices = saved_issue.values.prices
+        if (
+            prices
+            and all(p.country for p in prices)
+            and issue.values.prices == prices
+            and roots[1].find("Prices") is None
+            and not (editor and "prices" in editor.edits)
+        ):
+            corrections = corrections | {"issue.prices"}
         if (
             not (editor and {"age_rating", "content_rating"}.intersection(editor.edits))
             and saved_issue.values.content_rating == issue.values.content_rating

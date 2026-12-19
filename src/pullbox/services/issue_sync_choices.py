@@ -25,7 +25,7 @@ from pullbox.services.issue_metadata_editor import custom_issue_value, display_e
 from pullbox.services.metadata_editor_origins import choice_proof
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 from pullbox.services.summary_cleanup import suggest_summary_cleanup
-from pullbox.services.summary_sync import summary_source
+from pullbox.services.summary_sync import collection_summary_source, summary_source
 
 
 def repeated_labels(
@@ -255,6 +255,15 @@ def suggest_sync_choices(
             continue
         key = field.key.removeprefix("issue.")
         row.label = field.label
+        if key == "description" and (field.overridden or key in protected) and not row.note:
+            texts = {o.source: o.value for o in field.options}
+            if longer := collection_summary_source(
+                field.current, texts.get("ComicInfo.xml"), texts.get("MetronInfo.xml")
+            ):
+                row.note = (
+                    f"{longer} includes your full locked Summary plus the collected issues. "
+                    f"Unlock Summary and choose {longer} to keep the list."
+                )
         if key in {"genres", "tags"} and row.options:
             row.note = ""
         if (

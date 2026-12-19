@@ -106,6 +106,174 @@ def change_bytes(path):
 
 
 @pytest.mark.parametrize(
+    "case", ["add", "missing_id", "lost_role", "locked_summary", "different", "large"]
+)
+async def test_identified_single_xml_omnibus(sec_db, tmp_path, case):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_library_editor import issue_editor_state, save_issue_library
+    from tests.api.test_legacy_catalog_count_sync import legacy_copy
+
+    short = "The finale!"
+    full = short + "\n\nCollecting Example #1-7, and Another #1."
+    if case == "different":
+        full = short + " A different ending."
+    marker = "[cv_vol_id:300]" if case == "missing_id" else "[cv_vol_id:300] [cv_issue_id:400]"
+    xml = (
+        f"<Series>Example</Series><Notes>{marker}</Notes><Writer>Scott Snyder</Writer>"
+        f"<Summary>{full}</Summary>"
+    )
+    if case == "lost_role":
+        xml += "<Inker>Scott Snyder</Inker>"
+    if case == "locked_summary":
+        xml += "<Format>Trade Paper Back</Format>"
+    roster = (
+        "Scott Snyder | writer\nGreg Capullo | penciller, cover penciller\n"
+        "Marie Javins | editor-in-chief"
+    )
+    if case == "large":
+        roster += "".join(f"\nWriter {n} | writer" for n in range(131))
+    async with legacy_copy(sec_db, tmp_path, count=2, provisional=False, credits=xml) as (
+        path,
+        _,
+        iid,
+    ):
+        async with sec_db.begin() as session:
+            state = await issue_editor_state(session, iid)
+            await save_issue_library(
+                session,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": issue_library_revision(state),
+                        "edits": {
+                            "credits": {"source": "custom", "value": roster, "protect": True},
+                            "prices": {
+                                "source": "custom",
+                                "protect": True,
+                                "value": "US 125.00 USD\nCA 163.00 CAD",
+                            },
+                            "description": {
+                                "source": "custom",
+                                "value": short,
+                                "protect": case == "locked_summary",
+                            },
+                        },
+                    }
+                ),
+            )
+        before = path.read_bytes()
+        async with sec_db() as session:
+            view = await inspect_issue_sync(session, iid)
+            auto = await prepare_file_metadata(session, iid, automatic_pair=True)
+        assert path.read_bytes() == before
+        for plan in (auto, view):
+            conflicts = {row.key: row for row in plan.preview.conflicts if not row.fill_source}
+            assert ("issue.credits" in conflicts) == (case in {"lost_role", "missing_id"})
+            assert "xml.Prices" not in conflicts
+            if case == "locked_summary":
+                assert "series.series_type" in conflicts and "issue.description" in conflicts
+                assert plan.issue.values.description == short
+            if case == "different":
+                assert "issue.description" in conflicts
+        if case not in {"add", "large"}:
+            assert pair_review_reason(auto)
+            if case == "locked_summary":
+                row = next(c for c in view.preview.conflicts if c.key == "issue.description")
+                assert "Unlock Summary" in row.note and not row.fill_source
+            return
+        assert auto.preview.ready and auto.issue.values.description == full
+        assert view.preview.credit_additions and not view.preview.credit_removals
+        assert (
+            next(r for r in view.preview.conflicts if r.key == "issue.description").fill_source
+            == "ComicInfo.xml"
+        )
+        editor = None
+        if case == "large":
+            assert pair_review_reason(auto)  # Large change sets still require an explicit review.
+            editor = ManagedIssueReview.model_validate(
+                {
+                    "library_revision": issue_library_revision(view.target.binding.metadata),
+                    "file_revision": view.preview.editor_file_revision,
+                    "edits": {"description": {"source": "custom", "value": full, "protect": False}},
+                }
+            )
+            async with sec_db() as session:
+                auto = await prepare_file_metadata(session, iid, editor=editor)
+            assert auto.preview.ready and not auto.preview.editor_direct_save
+        else:
+            assert not pair_review_reason(auto)
+        await write_file_metadata(
+            sec_db,
+            iid,
+            auto.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            automatic_pair=editor is None,
+            editor=editor,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        with ZipFile(path) as z:
+            assert z.read("page.jpg") == b"page bytes"
+            ci = fromstring(z.read("ComicInfo.xml"))
+            mi = fromstring(z.read("MetronInfo.xml"))
+            assert "Scott Snyder" in ci.findtext("Writer").split(", ")
+            assert ci.findtext("Penciller") == "Greg Capullo"
+            assert len(mi.findall("Credits/Credit")) == (134 if case == "large" else 3)
+            assert ci.findtext("Summary") == mi.findtext("Summary") == full
+            assert [(x.get("country"), x.text) for x in mi.findall("Prices/Price")] == [
+                ("US", "125.00"),
+                ("CA", "163.00"),
+            ]
+            assert "Editor In Chief" in [r.text for r in mi.findall("Credits/Credit/Roles/Role")]
+        async with sec_db() as session:
+            after = await inspect_issue_sync(session, iid)
+            assert after.preview.unchanged and not after.preview.conflicts
+            assert {"credits", "prices"} <= {
+                o.field for o in after.issue.origins if o.user_override
+            }
+            assert any(c.role == "editor-in-chief" for c in after.issue.values.credits)
+
+
+async def test_missing_prices_can_sync_into_an_existing_pair(sec_db, tmp_path):
+    from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+    from pullbox.services.issue_library_editor import issue_editor_state, save_issue_library
+
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid = plan.target.binding.metadata.issues[0].local_id
+        saved = await record(sec_db, plan)
+        async with sec_db.begin() as session:
+            await publish_archive_publication(session, saved.operation_id)
+        assert await recover_file_metadata(sec_db, saved.operation_id) == PublicationState.FINALIZED
+        before = path.read_bytes()
+        async with sec_db.begin() as session:
+            session.add(SystemConfig(key="metadata_sync_comics", value="true", value_type="bool"))
+            await session.flush()
+            state = await issue_editor_state(session, iid)
+            await save_issue_library(
+                session,
+                iid,
+                IssueMetadataEditorReview.model_validate(
+                    {
+                        "library_revision": issue_library_revision(state),
+                        "edits": {
+                            "prices": {
+                                "source": "custom",
+                                "value": "US 125.00 USD",
+                                "protect": True,
+                            }
+                        },
+                    }
+                ),
+            )
+        async with sec_db() as session:
+            auto = await prepare_file_metadata(session, iid, automatic_pair=True)
+            assert auto.preview.changes and all(c.before is None for c in auto.preview.changes)
+            assert not pair_review_reason(auto), auto.preview.changes
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "auto",

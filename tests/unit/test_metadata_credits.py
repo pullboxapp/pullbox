@@ -128,11 +128,25 @@ def test_empty_provider_credits_allow_fallback_without_merging_lists():
 
 
 @pytest.mark.parametrize(
-    "invalid", ["not a list", [None], metron_credits(role="x" * 101), metron_credits() * 129]
+    "invalid", ["not a list", [None], metron_credits(role="x" * 101), metron_credits() * 513]
 )
 def test_invalid_metron_credits_are_not_silently_discarded(invalid):
     with pytest.raises(ValueError):
         candidate(credits=invalid)
+
+
+def test_large_issue_credits_are_bounded_and_normalized_only_for_xml():
+    from pullbox.core.archive_metadata_fields import xml_credits
+
+    saved = parse_credits(
+        [{"name": f"Author {i}", "role": "Writer"} for i in range(511)]
+        + [{"name": "Chief", "role": "editor-in-chief, editor"}]
+    )
+    assert len(saved) == 512
+    assert xml_credits(saved)[-1].role == "editor, editor in chief"
+    assert saved[-1].role == "editor, editor-in-chief"
+    with pytest.raises(ValueError):
+        parse_credits([*saved, {"name": "Overflow", "role": "writer"}])
 
 
 def test_normalized_roles_must_still_fit_database_storage():

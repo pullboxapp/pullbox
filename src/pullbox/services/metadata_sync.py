@@ -256,6 +256,13 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
         return distinct_penciller_billing(change.before, names) == change.after
     if change.before is None and change.after is not None:
         saved = prepared.target.binding.metadata.issues[0].values
+        if (
+            "issue.prices" in prepared.comicinfo_corrections
+            and saved.prices
+            and saved.prices == prepared.issue.values.prices
+            and xml_changes_match({"prices"}, [change])
+        ):
+            return True
         if any(
             getattr(saved, field)
             and getattr(saved, field) == getattr(prepared.issue.values, field)
