@@ -226,11 +226,57 @@ async def test_live_catalog_search_api_keeps_per_source_outcomes(
     )
     assert result.status_code == 200
     assert result.json()["results"][0]["external_id"] == "10"
+    assert (
+        result.json()["results"][0]["page_url"] == "https://comicvine.gamespot.com/volume/4050-10/"
+    )
     assert [item["status"] for item in result.json()["sources"]] == ["ok", "disabled"]
     assert result.json()["sources"][0]["total"] is None
     assert result.json()["access_notices"] == {
         "metron_api": "Metron: disabled in Metadata settings."
     }
+
+
+@pytest.mark.parametrize(
+    "kind,path", [("series", "series"), ("issue", "issue"), ("story_arc", "arc")]
+)
+async def test_metron_result_opens_only_the_requested_public_page(
+    authenticated_client, monkeypatch, kind, path
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pullbox.core.metadata_identity import MetadataSource
+    from pullbox.schemas.metadata_sources import SourceStatus
+    from pullbox.services.metadata_discovery import MetadataSourceRegistry
+
+    source = MetadataSource.METRON_API
+    url = f"https://metron.cloud/{path}/test-2026/"
+    data = SimpleNamespace(
+        source=source,
+        identity_namespace=source.identity_namespace,
+        external_id="42",
+        resource_url=url,
+    )
+    read = AsyncMock(return_value=SimpleNamespace(status=SourceStatus.OK, data=data))
+    monkeypatch.setattr(MetadataSourceRegistry, kind, read)
+    endpoint = f"/api/v1/metadata/metron/{kind}/42/page"
+    response = await authenticated_client.get(endpoint, follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == url
+    assert response.headers["referrer-policy"] == "no-referrer"
+    read.assert_awaited_once_with(source, "42")
+    for invalid in (
+        "https://example.com/series/test/",
+        url + "?token=private",
+        "https://metron.cloud/api/series/42/",
+        None,
+    ):
+        data.resource_url = invalid
+        response = await authenticated_client.get(endpoint, follow_redirects=False)
+        assert response.status_code == 503 and "location" not in response.headers
+        assert "private" not in response.text
+    data.resource_url, data.external_id = url, "43"
+    response = await authenticated_client.get(endpoint, follow_redirects=False)
+    assert response.status_code == 503 and "location" not in response.headers
 
 
 async def test_search_releases_transaction_before_provider_work(authenticated_client, monkeypatch):

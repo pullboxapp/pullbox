@@ -168,6 +168,7 @@ def test_search_then_review_and_link_without_a_suggestion(
                     },
                     "existing_id": None,
                     "source_label": "Comic Vine",
+                    "page_url": f"https://comicvine.gamespot.com/story-arc/4045-{key}/",
                 }
             ]
         }
@@ -182,6 +183,9 @@ def test_search_then_review_and_link_without_a_suggestion(
     picker.get_by_label("Provider", exact=True).click()
     picker.get_by_role("option", name="ComicVine API").click()
     picker.get_by_role("button", name="Search provider").click()
+    expect(picker.get_by_role("link", name="Matching arc")).to_have_attribute(
+        "href", f"https://comicvine.gamespot.com/story-arc/4045-{key}/"
+    )
     picker.get_by_role("button", name="Review chapters").click()
     review = page.get_by_role("dialog", name="Review provider link")
     expect(

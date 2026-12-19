@@ -14,6 +14,7 @@ from pullbox.core.metadata_proxy import locg_enabled
 from pullbox.models.issue import Issue
 from pullbox.models.metadata_identity import IssueExternalIdentity, SeriesExternalIdentity
 from pullbox.providers.metadata.locg import LocgDiscovery
+from pullbox.services.locg_addresses import publication_page, series_page
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -49,7 +50,6 @@ def _card(
         "publisher_name": publisher,
         "issue_count": None,
         "cover_url": None,
-        "resource_url": None,
         "volume": None,
         "description": None,
         "already_added": False,
@@ -113,6 +113,9 @@ async def locg_cards(
         label = (result.publication.format_label if result.publication else None) or "Series"
         card = _card(row, kind, label, result.parent.publisher)
         card.update(
+            resource_url=publication_page(str(row.id), row.slug)
+            if result.publication
+            else series_page(result.parent),
             locg_query=query,
             locg_parent=str(result.parent.id),
             locg_publication=str(row.id) if result.publication else "",

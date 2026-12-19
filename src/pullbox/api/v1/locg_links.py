@@ -14,10 +14,12 @@ from pullbox.providers.metadata.locg import (
     CatalogPreviewError,
     LocgDiscovery,
     LocgPausedError,
+    Publication,
     SeriesHit,
 )
 from pullbox.services import locg_editions
 from pullbox.services import series_provider_sync as sync
+from pullbox.services.locg_addresses import publication_page, series_page
 from pullbox.services.locg_issue_linking import check_series_issues
 from pullbox.services.locg_links import (
     LinkChoice,
@@ -138,6 +140,10 @@ async def resume_access(
     return {"resumed": True}
 
 
+def _edition_card(parent: SeriesHit, row: Publication) -> dict[str, object]:
+    return {**edition_result(parent, row), "page_url": publication_page(str(row.id), row.slug)}
+
+
 @router.post("/series/{local_id}/metadata-links/locg/search")
 async def search(
     request: Request,
@@ -182,18 +188,17 @@ async def search(
                 raise HTTPException(429, str(exc)) from exc
             except CatalogPreviewError as exc:
                 raise HTTPException(409, str(exc)) from exc
-            rows.append(edition_result(group.series, page.items[0]))
+            rows.append(_edition_card(group.series, page.items[0]))
             continue
+        card = {**series_result(group.series), "page_url": series_page(group.series)}
         if target.kind not in locg_editions.EDITION_ONLY:
-            rows.append(series_result(group.series))
+            rows.append(card)
         if editions:
             if group.publications is None and not group.failed:
-                rows.append({**series_result(group.series), "browse_editions": True})
+                rows.append({**card, "browse_editions": True})
             elif group.publications and not group.publications.more and not group.editions:
-                rows.append(
-                    {**series_result(group.series), "browse_editions": True, "check_single": True}
-                )
-            rows.extend(edition_result(group.series, row) for row, _ in group.editions)
+                rows.append({**card, "browse_editions": True, "check_single": True})
+            rows.extend(_edition_card(group.series, row) for row, _ in group.editions)
     if not rows and found.notice:
         raise HTTPException(409, found.notice)
     end = body.offset + 10
@@ -220,14 +225,18 @@ async def candidates(
             if cached:
                 await session.rollback()
                 await reader.store.hit()
-                return dict(next_page=None, results=[cached[0]])
+                row, release_slug = cached
+                page_url = publication_page(str(row["external_id"]), release_slug)
+                return dict(next_page=None, results=[{**row, "page_url": page_url}])
         await session.rollback()
         next_page = await reader.linked_catalog(
             parent, body.page, stepwise=request.headers.get("X-Pullbox-Catalog-Steps") == "1"
         )
         if next_page is not None:
             return dict(next_page=next_page, results=[])
-        candidate, _, _ = issue_result(reader, parent, issue.current)
+        candidate, _, slug = issue_result(reader, parent, issue.current)
+        if candidate:
+            candidate["page_url"] = publication_page(str(candidate["external_id"]), slug)
         return dict(next_page=None, results=[candidate] if candidate else [])
     except CatalogPendingError as pending:
         return {"catalog_progress": pending.progress}

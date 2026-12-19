@@ -60,6 +60,7 @@ async def test_add_page_displays_source_control_partial_results_and_source_bound
     assert "Metron match" in response.text
     assert 'data-series-source="metron_api"' in response.text
     assert 'data-series-external-id="42"' in response.text
+    assert 'href="/api/v1/metadata/metron/series/42/page"' in response.text
     assert "ComicVine API: timed out" in response.text
     assert 'data-testid="add-series-source-outcomes"' in response.text
     assert "No online search was made" not in response.text
@@ -67,6 +68,37 @@ async def test_add_page_displays_source_control_partial_results_and_source_bound
     assert query.sources is None and query.limit_per_source == 100
     assert query.search_mode == "full"
     discovery[1].assert_not_awaited()
+
+
+async def test_result_title_opens_the_correct_provider_without_detail_requests(
+    authenticated_client, discovery, monkeypatch
+):
+    import re
+
+    detail = AsyncMock()
+    monkeypatch.setattr(MetadataSourceRegistry, "series", detail)
+    rows = [
+        candidate(source, 42, "Same title")
+        for source in (Source.COMICVINE_API, Source.GCD_LOCAL, Source.METRON_API)
+    ]
+    rows[2].resource_url = "https://metron.cloud/series/same-title-2026/"
+    discovery[0].return_value.results = rows
+    response = await authenticated_client.get("/series/add?q=Same+title")
+    titles = re.findall(r'<h3 data-testid="add-series-result-title".*?</h3>', response.text, re.S)
+    assert len(titles) == 3
+    for url in (
+        "https://comicvine.gamespot.com/volume/4050-42/",
+        "https://www.comics.org/series/42/",
+        rows[2].resource_url,
+    ):
+        assert any(
+            f'href="{url}"' in title
+            and 'target="_blank"' in title
+            and 'rel="noopener noreferrer"' in title
+            and 'hx-boost="false"' in title
+            for title in titles
+        )
+    detail.assert_not_awaited()
 
 
 async def test_result_shows_provider_volume_and_distinguishes_zero_issues_from_unknown(

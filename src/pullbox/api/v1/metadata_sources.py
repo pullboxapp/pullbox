@@ -6,11 +6,12 @@ from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import ValidationError
 
 from pullbox.api.deps import AuthenticatedUser, DbSession, InteractiveOperatorUser, Settings
 from pullbox.core.exceptions import ConfigurationError
-from pullbox.core.metadata_identity import MetadataSource
+from pullbox.core.metadata_identity import IdentityNamespace, MetadataSource
 from pullbox.models.library import LibraryRoot
 from pullbox.providers.metadata.gcd_api_v2 import GCD_API_ORIGIN
 from pullbox.providers.metadata.gcd_local import GcdLocalSource
@@ -31,6 +32,7 @@ from pullbox.schemas.metadata_sources import (
     SeriesIssuePageRead,
     SeriesPreviewRead,
     SeriesSearchResponse,
+    SeriesSearchResult,
     SourceAccessRead,
     SourceDescriptor,
     SourceOutcome,
@@ -61,6 +63,7 @@ from pullbox.services.metadata_discovery import (
     MetadataSourceRegistry,
     describe_source_policies,
 )
+from pullbox.services.metadata_provider_pages import PageKind, metron_page, result_page
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_series_adoption import SeriesAdoptionError
 from pullbox.services.metadata_series_artwork import representative_series_cover
@@ -545,6 +548,50 @@ async def _save_source(
     return result
 
 
+@router.get("/metron/{kind}/{external_id}/page", response_class=RedirectResponse)
+async def open_metron_page(
+    kind: PageKind,
+    external_id: Annotated[str, Path(pattern=r"^[1-9][0-9]{0,17}$")],
+    session: DbSession,
+    _user: InteractiveOperatorUser,
+    settings: Settings,
+) -> Response:
+    """Resolve missing slugs on click, using the normal cache, credentials and quota."""
+    runtime = await load_source_runtime(
+        session, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
+    )
+    await session.rollback()
+    registry = MetadataSourceRegistry(
+        runtime,
+        gcd_api_enabled=settings.metadata_gcd_api_v2_enabled,
+        read_cache=source_read_cache(session),
+    )
+    source = MetadataSource.METRON_API
+    result = (
+        await registry.series(source, external_id)
+        if kind == "series"
+        else await registry.issue(source, external_id)
+        if kind == "issue"
+        else await registry.story_arc(source, external_id)
+    )
+    item = result.data
+    headers = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"}
+    if (
+        result.status is SourceStatus.OK
+        and item is not None
+        and item.source is source
+        and item.identity_namespace is IdentityNamespace.METRON
+        and item.external_id == external_id
+        and (url := metron_page(kind, item.resource_url))
+    ):
+        return RedirectResponse(url, status_code=303, headers=headers)
+    return PlainTextResponse(
+        "The Metron page is unavailable. Return to your search results and try again later.",
+        status_code=503,
+        headers=headers,
+    )
+
+
 @router.post("/search", response_model=SeriesSearchResponse)
 async def search(
     body: SeriesDiscoveryQuery, session: DbSession, _user: AuthenticatedUser, settings: Settings
@@ -559,8 +606,15 @@ async def search(
         read_cache=source_read_cache(session),
     )
     snapshot = await registry.discover(body)
+    rows = [
+        SeriesSearchResult.model_validate(row, from_attributes=True) for row in snapshot.results
+    ]
+    for row in rows:
+        row.page_url = result_page(
+            "series", row.identity_namespace, row.external_id, row.resource_url
+        )
     return SeriesSearchResponse(
-        results=snapshot.results,
+        results=rows,
         sources=snapshot.sources,
         access_notices={
             outcome.source: f"{SOURCE_LABELS[outcome.source]}: {detail}."

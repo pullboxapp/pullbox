@@ -21,6 +21,7 @@ from pullbox.services.metadata_discovery import (
     MetadataSourceRegistry,
     describe_source_policies,
 )
+from pullbox.services.metadata_provider_pages import result_page
 from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_search_cache import MetadataSearchBusyError, discovery_cache_key
 from pullbox.services.metadata_sources import load_source_runtime
@@ -141,6 +142,9 @@ async def arc_search_context(
                     else None,
                 },
                 "existing_id": owners.get((row.identity_namespace, row.external_id)),
+                "page_url": result_page(
+                    "story_arc", row.identity_namespace, row.external_id, row.resource_url
+                ),
                 "source_label": SOURCE_LABELS[row.source],
                 "also_from_labels": [SOURCE_LABELS[source] for source in row.also_from],
                 "dom_id": f"arc-result-{row.source.value}-{row.external_id}",

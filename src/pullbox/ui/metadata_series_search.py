@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from sqlalchemy import and_, or_, select
 
@@ -28,6 +27,7 @@ from pullbox.services.metadata_discovery import (
     MetadataSourceRegistry,
     group_series_matches,
 )
+from pullbox.services.metadata_provider_pages import result_page
 from pullbox.services.metadata_search_cache import MetadataSearchCache, discovery_cache_key
 from pullbox.services.metadata_source_notices import source_access_detail
 from pullbox.services.provider_artwork import allowed_artwork_url, browser_cover
@@ -50,36 +50,7 @@ SOURCE_LABELS = {
 
 
 def _resource_url(row: ProviderSeriesRead) -> str | None:
-    if not row.resource_url:
-        return None
-    try:
-        url = urlsplit(row.resource_url)
-        hosts, path = {
-            IdentityNamespace.COMICVINE: (
-                {"comicvine.gamespot.com", "comicvine.com"},
-                f"/volume/4050-{row.external_id}/",
-            ),
-            IdentityNamespace.METRON: ({"metron.cloud"}, f"/series/{row.external_id}/"),
-            IdentityNamespace.GCD: (
-                {"www.comics.org", "comics.org"},
-                f"/series/{row.external_id}/",
-            ),
-        }.get(row.identity_namespace, (set(), ""))
-        if (
-            url.scheme == "https"
-            and url.hostname in hosts
-            and url.port in {None, 443}
-            and url.path == path
-            and not url.username
-            and not url.password
-            and not url.query
-            and not url.fragment
-            and not any(char.isspace() or ord(char) < 32 for char in row.resource_url)
-        ):
-            return row.resource_url
-    except ValueError:
-        pass
-    return None
+    return result_page("series", row.identity_namespace, row.external_id, row.resource_url)
 
 
 def source_messages(snapshot: SeriesDiscoveryRead | StoryArcDiscoveryRead) -> list[str]:

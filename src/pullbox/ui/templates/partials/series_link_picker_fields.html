@@ -1,4 +1,5 @@
 {% from "components/provider_link_dialog.html" import picker_fields %}
+{% from "components/comicvine_result_card.html" import picker_result_title %}
 <p class="text-sm text-pb-error" role="alert" x-show="error" x-text="error"></p>
 <p class="flex items-center gap-2 text-sm text-pb-text-sec" role="status" x-show="busy">
   <svg x-show="linking" class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
@@ -39,7 +40,10 @@
     {% endif %}
     <template x-for="result in results" :key="result.source + ':' + (result.edition_parent_id || (result.browse_editions ? 'browse' : 'series')) + ':' + result.external_id">
       <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
-        <div class="min-w-0"><p class="text-sm font-semibold text-pb-text break-words" x-text="result.title"></p><p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p></div>
+        <div class="min-w-0">
+          {{ picker_result_title("result.title") }}
+          <p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p>
+        </div>
         <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="(result.check_single ? 'Check single issue for ' : result.browse_editions ? 'Show editions for ' : 'Review ') + result.title" x-text="result.check_single ? 'Check single issue' : result.browse_editions ? 'Show editions' : 'Review'">Review</button>
       </article>
     </template>

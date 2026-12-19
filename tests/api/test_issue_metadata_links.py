@@ -144,6 +144,10 @@ async def test_issue_review_candidates_confirmation_and_panel(
     )
     assert candidates.status_code == 200
     assert candidates.json()["data"]["results"][0]["issue_number_text"] == "50-x"
+    assert (
+        candidates.json()["data"]["results"][0]["page_url"]
+        == "/api/v1/metadata/metron/issue/123/page"
+    )
     result = await preview(authenticated_client, issue_target)
     assert result.status_code == 200
     data = result.json()

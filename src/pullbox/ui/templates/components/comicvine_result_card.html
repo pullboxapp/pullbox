@@ -16,6 +16,26 @@
 </article>
 {% endmacro %}
 
+{% macro result_link(url, title, provider) -%}
+  {%- if url -%}
+    <a href="{{ url }}" target="_blank" rel="noopener noreferrer" hx-boost="false"
+       class="text-pb-text-link hover:underline" title="Open on {{ provider }} in a new tab">{{ title }}</a>
+  {%- else -%}
+    {{ title }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro picker_result_title(expression) %}
+  <p class="text-sm font-semibold text-pb-text break-words">
+    <template x-if="result.page_url">
+      <a :href="result.page_url" target="_blank" rel="noopener noreferrer" hx-boost="false"
+         class="text-pb-text-link hover:underline"
+         :title="'Open on ' + label(result.identity_namespace) + ' in a new tab'" x-text="{{ expression }}"></a>
+    </template>
+    <span x-show="!result.page_url" x-text="{{ expression }}"></span>
+  </p>
+{% endmacro %}
+
 {% macro result_sources(primary, also_from) %}
   {% if primary %}<span class="pill pill-info">{{ primary }}</span>{% endif %}
   {% if also_from %}<span>Same catalog ID in {{ also_from|join(", ") }}</span>{% endif %}

@@ -1,4 +1,5 @@
 {% from "components/provider_link_dialog.html" import picker_fields %}
+{% from "components/comicvine_result_card.html" import result_link %}
 <div class="modal-body min-h-0 space-y-4 p-5 text-sm" role="region" aria-label="Find a provider match">
   {% if suggestions %}
     <h3 class="text-sm font-semibold text-pb-text">Suggested matches</h3>
@@ -21,7 +22,7 @@
     <ul class="space-y-2" aria-label="Provider matches">
     {% for row in search.results %}
       <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-pb-border p-3">
-        <div><strong>{{ row.metadata.title }}</strong>
+        <div><strong>{{ result_link(row.page_url, row.metadata.title, row.source_label) }}</strong>
           <p class="text-xs text-pb-text-sec">{{ row.source_label }} {{ row.metadata.provider_id }}{% if row.metadata.publisher %} · {{ row.metadata.publisher }}{% endif %}{% if row.metadata.declared_issue_count is not none %} · {{ row.metadata.declared_issue_count }} chapters{% endif %}</p>
         </div>
         {% if row.existing_id %}<span class="pill pill-warning">Already linked</span>{% else %}

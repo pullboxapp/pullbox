@@ -1,5 +1,6 @@
 {% from "components/metadata_sources_card.html" import card_class, metadata_sources_card, provider_row %}
 {% from "components/provider_link_dialog.html" import entity_link_dialog, provider_select %}
+{% from "components/comicvine_result_card.html" import picker_result_title %}
 <section class="{{ card_class }}" data-testid="issue-metadata-links" x-data="issueMetadataLinks({{ issue.id }})" @compare-issue-provider.window="compareEmbedded($event.detail)" @issue-file-metadata-accepted="syncReview = false" @issue-file-metadata-complete.window="syncReview = false; load()" aria-labelledby="issue-metadata-heading">
   {% call(slot) metadata_sources_card("issue-metadata-heading") %}
     {% if slot == "providers" %}
@@ -50,7 +51,10 @@
       <div class="space-y-2" data-testid="issue-link-results">
         <template x-for="result in results" :key="result.source + ':' + result.external_id">
           <article class="flex items-center justify-between gap-3 rounded-lg border border-pb-border p-3">
-            <div class="min-w-0"><p class="text-sm font-semibold text-pb-text break-words" x-text="'#' + result.issue_number_text + ' · ' + (result.title || current.series_title)"></p><p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p></div>
+            <div class="min-w-0">
+              {{ picker_result_title("'#' + result.issue_number_text + ' · ' + (result.title || current.series_title)") }}
+              <p class="text-xs text-pb-text-sec" x-text="describe(result)"></p><p class="text-xs text-pb-text-sec" x-text="label(result.identity_namespace) + ' ' + result.external_id"></p>
+            </div>
             <button type="button" class="btn-ghost btn-sm shrink-0" @click="preview(result)" :disabled="busy" :aria-label="'Review issue ' + result.issue_number_text">Review</button>
           </article>
         </template>

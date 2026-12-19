@@ -771,7 +771,17 @@ class SeriesDiscoveryRead(BaseModel):
     sources: list[SourceOutcome]
 
 
-class SeriesSearchResponse(SeriesDiscoveryRead):
+class SeriesSearchResult(ProviderSeriesRead):
+    page_url: str | None = None
+
+
+class IssueSearchResult(ProviderIssueRead):
+    page_url: str | None = None
+
+
+class SeriesSearchResponse(BaseModel):
+    results: list[SeriesSearchResult]
+    sources: list[SourceOutcome]
     access_notices: dict[MetadataSource, str]
 
 

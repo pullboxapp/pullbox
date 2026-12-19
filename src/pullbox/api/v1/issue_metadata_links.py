@@ -36,9 +36,9 @@ from pullbox.schemas.issue_unlink import UnlinkApproval, UnlinkPreview, UnlinkRe
 from pullbox.schemas.metadata_sources import (
     Comparison,
     IssueComparisonRequest,
+    IssueSearchResult,
     MetadataFetch,
     MetadataPage,
-    ProviderIssueRead,
 )
 from pullbox.schemas.series_metadata_links import MetadataLinkReceipt, SeriesLinkConfirm
 from pullbox.services.archive_metadata_binding import ArchiveMetadataBindingError
@@ -61,6 +61,7 @@ from pullbox.services.issue_metadata_override_release import released_override
 from pullbox.services.issue_unlink import issue_unlink
 from pullbox.services.issue_unlink_library import STALE, UnlinkBlockedError
 from pullbox.services.metadata_issue_refresh import refresh_issue_from_sources
+from pullbox.services.metadata_provider_pages import result_page
 from pullbox.utilities.executors.archive_metadata_staging import ArchiveMetadataStagingError
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 from pullbox.utilities.models import JobType, UtilityJob, UtilityJobItem
@@ -139,7 +140,7 @@ async def links(
 
 @router.post(
     "/{issue_id}/metadata-links/candidates",
-    response_model=MetadataFetch[MetadataPage[ProviderIssueRead]],
+    response_model=MetadataFetch[MetadataPage[IssueSearchResult]],
 )
 async def candidates(
     issue_id: LocalId,
@@ -147,11 +148,20 @@ async def candidates(
     session: DbSession,
     _user: InteractiveOperatorUser,
     settings: Settings,
-) -> MetadataFetch[MetadataPage[ProviderIssueRead]]:
+) -> MetadataFetch[MetadataPage[IssueSearchResult]]:
     try:
-        return await issue_link_candidates(
+        result = await issue_link_candidates(
             session, issue_id, body, gcd_api_enabled=settings.metadata_gcd_api_v2_enabled
         )
+        response = MetadataFetch[MetadataPage[IssueSearchResult]].model_validate(
+            result, from_attributes=True
+        )
+        if response.data:
+            for row in response.data.results:
+                row.page_url = result_page(
+                    "issue", row.identity_namespace, row.external_id, row.resource_url
+                )
+        return response
     except (ValueError, ValidationError) as exc:
         raise HTTPException(409, str(exc)) from exc
 

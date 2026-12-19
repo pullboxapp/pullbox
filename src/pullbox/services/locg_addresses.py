@@ -15,11 +15,22 @@ _ROOT = "https://leagueofcomicgeeks.com/comic/"
 _SLUG = r"[a-zA-Z0-9_-]{1,200}"
 
 
+def series_page(hit: SeriesHit) -> str | None:
+    if not hit.slug or not re.fullmatch(_SLUG, hit.slug):
+        return None
+    return f"https://leagueofcomicgeeks.com/comics/series/{hit.id}/{hit.slug}"
+
+
+def publication_page(key: str, slug: str | None) -> str | None:
+    if not slug or not re.fullmatch(_SLUG, slug) or not re.fullmatch(r"[1-9][0-9]{0,18}", key):
+        return None
+    return f"{_ROOT}{key}/{slug}"
+
+
 async def remember_series_address(session: AsyncSession, series_id: int, hit: SeriesHit) -> None:
-    if not hit.slug:
+    if not (page := series_page(hit)):
         return
     link = SeriesExternalIdentity
-    page = f"https://leagueofcomicgeeks.com/comics/series/{hit.id}/{hit.slug}"
     await session.execute(
         update(link)
         .where(

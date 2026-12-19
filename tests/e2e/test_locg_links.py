@@ -81,6 +81,18 @@ def test_link_standalone_book_and_preview_publication_unlink(
     dialog.get_by_role("button", name="Show editions for Marvel Weddings", exact=True).click(
         timeout=5000
     )
+    link = dialog.get_by_role("link", name="Marvel Weddings TPB", exact=True)
+    url = "https://leagueofcomicgeeks.com/comic/74/marvel-weddings-tpb"
+    expect(link).to_have_attribute("href", url)
+    expect(link).to_have_attribute("rel", "noopener noreferrer")
+    page.context.route(
+        url, lambda route: route.fulfill(body="Book preview", content_type="text/html")
+    )
+    with page.context.expect_page() as opened:
+        link.click()
+    expect(opened.value).to_have_url(url)
+    opened.value.close()
+    expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="Review Marvel Weddings TPB").click(timeout=5000)
     expect(dialog).to_contain_text("Confirm this is the same edition")
     dialog.get_by_role("button", name="Link this series").click()
@@ -263,6 +275,10 @@ def test_link_locg_series_then_issue(authed_page, seeded_server, monkeypatch):
             )
         else:
             expect(dialog.get_by_test_id("series-link-results")).to_contain_text(summary)
+        resource = "comic/1/batman-1" if kind == "issue" else "comics/series/42/batman"
+        link = dialog.get_by_test_id(kind + "-link-results").get_by_role("link")
+        expect(link).to_have_attribute("href", "https://leagueofcomicgeeks.com/" + resource)
+        expect(link).to_have_attribute("target", "_blank")
         dialog.get_by_role("button", name=review, exact=True).click(timeout=5000)
         expect(dialog.get_by_test_id(kind + "-link-review")).to_contain_text("LOCG " + external_id)
         if kind == "issue":

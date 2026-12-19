@@ -200,6 +200,8 @@ async def test_catalog_search_marks_already_added_and_does_not_create(
     )
     assert response.status_code == 200
     assert 'href="/story-arcs/catalog/comicvine_api/42"' in response.text
+    assert 'href="https://comicvine.gamespot.com/story-arc/4045-42/"' in response.text
+    assert 'href="https://comicvine.gamespot.com/story-arc/4045-43/"' in response.text
     assert f'href="/story-arcs/{arc_id}"' in response.text
     assert 'class="pill pill-success"' in response.text
     assert "In Library" in response.text

@@ -1,5 +1,5 @@
 {% from "components/comicvine_result_cover.html" import comicvine_result_cover %}
-{% from "components/comicvine_result_card.html" import comicvine_result_card, comicvine_in_library_badge, result_sources %}
+{% from "components/comicvine_result_card.html" import comicvine_result_card, comicvine_in_library_badge, result_sources, result_link %}
 {% set result_card_mode = result_card_mode|default("add") %}
 {% set result_card_is_add = result_card_mode == "add" %}
 {% set result_card_is_import_override = result_card_mode == "import_override" %}
@@ -31,7 +31,9 @@
             >
               {{ result_title }}{% if result_year %} ({{ result_year }}){% endif %}
             </a>
-          {% elif result_cv_url and not result_card_is_add %}
+          {% elif result_card_is_add %}
+            {{ result_link(result_cv_url, result_title ~ (" (" ~ result_year ~ ")" if result_year else ""), r.source_label) }}
+          {% elif result_cv_url %}
             <a
               href="{{ result_cv_url }}"
               target="_blank"
@@ -58,8 +60,8 @@
           {% endif %}
           {% if result_card_is_add %}
             {{ result_sources(r.source_label, r.also_from_labels) }}
-            {% if result_cv_url %}
-              <a href="{{ result_cv_url }}" target="_blank" rel="noopener noreferrer" class="break-all text-pb-text-link hover:underline">{{ r.identity_namespace }} {{ result_id }}</a>
+            {% if result_cv_url and library_href %}
+              {{ result_link(result_cv_url, r.identity_namespace ~ " " ~ result_id, r.source_label) }}
             {% else %}
               <span class="break-all">{{ r.identity_namespace }} {{ result_id }}</span>
             {% endif %}

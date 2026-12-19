@@ -507,6 +507,28 @@ async def test_read_only_full_catalog_needs_a_current_selection(
         assert not await session.scalar(select(func.count(SeriesExternalIdentity.id)))
 
 
+async def test_locg_search_links_only_the_exact_series_and_book(authenticated_client, reader):
+    page = reader.series.return_value
+    reader.series.return_value = page.model_copy(
+        update={"items": (page.items[0].model_copy(update={"slug": "thor"}),)}
+    )
+    editions = reader.publications.return_value
+    reader.publications.return_value = editions.model_copy(
+        update={
+            "items": tuple(
+                item.model_copy(update={"slug": "book-hc"}) if item.id == 108391 else item
+                for item in editions.items
+            )
+        }
+    )
+    response = await authenticated_client.get(QUERY)
+    assert 'href="https://leagueofcomicgeeks.com/comics/series/108391/thor"' in response.text
+    assert 'href="https://leagueofcomicgeeks.com/comic/108391/book-hc"' in response.text
+    assert "leagueofcomicgeeks.com/comic/9827427" not in response.text
+    assert response.text.count('data-add-series-trigger="true"') == 4
+    reader.issue_details.assert_not_awaited()
+
+
 async def test_cached_preview_and_scoped_editions_do_not_create_series(
     authenticated_client, reader, sec_db
 ):

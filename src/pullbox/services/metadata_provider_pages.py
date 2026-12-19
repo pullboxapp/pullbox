@@ -1,4 +1,4 @@
-"""Project verified series and arc identities into public pages without provider requests."""
+"""Build public provider pages from identities, never from arbitrary search URLs."""
 
 import re
 from typing import Literal
@@ -22,6 +22,7 @@ from pullbox.services.metadata_read_cache import source_read_cache
 from pullbox.services.metadata_sources import read_source_policies
 
 _METRON_SERIES = "https://metron.cloud/series/"
+type PageKind = Literal["series", "issue", "story_arc"]
 
 
 def _public_page(prefix: str, address: object) -> str | None:
@@ -30,6 +31,29 @@ def _public_page(prefix: str, address: object) -> str | None:
     ):
         return address
     return None
+
+
+def metron_page(kind: PageKind, address: str | None) -> str | None:
+    path = "arc" if kind == "story_arc" else kind
+    return _public_page(f"https://metron.cloud/{path}/", address)
+
+
+def result_page(
+    kind: PageKind, provider: IdentityNamespace, key: str, address: str | None
+) -> str | None:
+    """A display link is not a provider claim. List responses can omit Metron slugs."""
+    if not re.fullmatch(r"[1-9][0-9]{0,254}", key):
+        return None
+    if provider is IdentityNamespace.METRON:
+        return metron_page(kind, address) or f"/api/v1/metadata/metron/{kind}/{key}/page"
+    if provider not in (IdentityNamespace.COMICVINE, IdentityNamespace.GCD):
+        return None
+    if kind == "issue":
+        return ProviderIssueLink.page(provider, key, None)
+    if provider is IdentityNamespace.GCD:
+        return f"https://www.comics.org/{kind}/{key}/"
+    path = "volume/4050" if kind == "series" else "story-arc/4045"
+    return f"https://comicvine.gamespot.com/{path}-{key}/"
 
 
 async def remember_metron_series_page(
@@ -152,11 +176,8 @@ async def provider_page(
 ) -> str | None:
     if state is not State.VERIFIED or not re.fullmatch(r"[1-9][0-9]{0,254}", key):
         return None
-    if provider == "comicvine":
-        path = "volume/4050" if kind == "series" else "story-arc/4045"
-        return f"https://comicvine.gamespot.com/{path}-{key}/"
-    if provider == "gcd":
-        return f"https://www.comics.org/{kind}/{key}/"
+    if provider in ("comicvine", "gcd"):
+        return result_page(kind, IdentityNamespace(provider), key, address)
     if provider == "locg" and kind == "series":
         return await _locg_page(session, key, address)
     if provider != "metron":

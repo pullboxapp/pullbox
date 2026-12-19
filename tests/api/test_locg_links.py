@@ -240,6 +240,7 @@ async def test_cached_release_link_requires_review_without_live_access(
     assert response.json()["next_page"] is None
     (row,) = response.json()["results"]
     assert row["external_id"] == "74" and row["title"] == "Book #1A"
+    assert row["page_url"] == release()["locg_url"]
     assert row["store_date"] == "2011-02-09" and row["price"] == "3.99 USD"
     choice = dict(parent_id="42", external_id="74", release_revision=row["release_revision"])
     assert (
