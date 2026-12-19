@@ -574,6 +574,17 @@ async def test_catalog_rejects_mismatched_envelope(transport, change):
         await LocgPreviewReader().catalog(42, 0)
 
 
+def large_search(count):
+    body = titles()
+    body["count"] = body["series_count"] = body["configurator"]["result_count"] = count
+    rows = "".join(
+        f'<li><div class="title"><a href="/comics/series/{i}/book">private-response</a></div></li>'
+        for i in range(1, count + 1)
+    )
+    body["list"] = f'<ul id="comic-list-titles">{rows}</ul>'
+    return body
+
+
 def large_publications(count):
     body = editions()
     body["count"] = count
@@ -778,17 +789,87 @@ async def test_lazy_catalog_keeps_rejecting_bad_rows_and_cursors(transport, prob
     get.assert_awaited_once()
 
 
-async def test_catalog_can_verify_more_than_200_rows_but_search_stays_bounded(transport):
+@pytest.mark.parametrize("size", [201, 1000])
+async def test_large_search_and_edition_responses_are_validated_and_cached(transport, size):
     _, get = transport
-    body = large_publications(1000)
+    get.side_effect = response(large_search(size))
+    discovery = LocgDiscovery(LocgPreviewReader())
+    search = await discovery.search("Book", series_only=True)
+    assert len(search.groups) == size and search.groups[-1].series.id == size
+    assert (await discovery.search("Book", cached_only=True)).groups == search.groups
+    get.assert_awaited_once()
+    assert len((await LocgPreviewReader().standard_series("Book")).items) == size
+    body = large_publications(size)
     get.side_effect = response(body)
-    with pytest.raises(RuntimeError, match="200-row"):
-        await LocgPreviewReader().publications("Book", 42)
+    editions_page = await LocgPreviewReader().publications("Book", 42)
+    assert len(editions_page.items) == editions_page.total == size
 
     body["configurator"]["list"] = "series"
     result = await LocgPreviewReader().catalog(42, 0)
-    assert len(result.items) == result.total == 1000
-    assert result.items[-1].id == 1000
+    assert len(result.items) == result.total == size
+    assert result.items[-1].id == size
+    assert get.await_count == 4
+
+
+@pytest.mark.parametrize("operation", ["Search", "Issue counts", "Editions", "Catalog"])
+async def test_row_ceiling_skips_one_lookup_with_safe_diagnostics(
+    transport, monkeypatch, operation
+):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    wait = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    reader = LocgPreviewReader(clock=lambda: 1.0)
+    body = (
+        large_search(1001) if operation in ("Search", "Issue counts") else large_publications(1001)
+    )
+    if operation == "Catalog":
+        body["configurator"]["list"] = "series"
+    get.side_effect = response(body)
+    with pytest.raises(CatalogPreviewError, match="1,000") as exc:
+        if operation == "Search":
+            await reader.series("private-query")
+        elif operation == "Issue counts":
+            await reader.standard_series("private-query")
+        elif operation == "Editions":
+            await reader.publications("", 42)
+        else:
+            await reader.catalog(42, 0)
+    if operation in ("Search", "Issue counts"):
+        assert "narrow" in str(exc.value).lower()
+    elif operation == "Editions":
+        assert "edition list" in str(exc.value) and "narrow" not in str(exc.value).lower()
+    else:
+        assert "catalog page" in str(exc.value)
+    log.warning.assert_called_once()
+    assert log.warning.call_args.args == ("locg_response_row_limit",)
+    fields = log.warning.call_args.kwargs
+    assert fields["operation"] == operation
+    assert fields["reported_rows"] == fields["observed_rows"] == 1001
+    assert fields["row_limit"] == 1000 and fields["http_status"] == 200
+    assert "private" not in str(log.mock_calls) + str(exc.value)
+    get.assert_awaited_once()
+    get.side_effect = response(titles())
+    assert (await reader.series("Other")).items[0].id == 42
+    wait.assert_awaited_once_with(30)
+    assert get.await_count == 2
+
+
+async def test_oversize_editions_keep_series_and_explain_the_limit(transport, monkeypatch):
+    _, get = transport
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    reader = LocgDiscovery(LocgPreviewReader())
+    get.side_effect = response(titles())
+    await reader.search("Book", series_only=True)
+    get.side_effect = response(large_publications(1001))
+    for _ in range(2):
+        result = await reader.search("Book", selected=42)
+        assert result.groups[0].series.id == 42 and not result.groups[0].editions
+        assert "1,000" in result.notice and "edition list" in result.notice
     assert get.await_count == 2
 
 
@@ -843,7 +924,7 @@ async def test_catalog_validation_explains_bad_totals_and_duplicates(
     "failure,description",
     [
         ("denied", "HTTP 403"),
-        ("size", "1000-row"),
+        ("count_mismatch", "page count"),
         ("total", "total"),
         ("identity", "identity"),
         ("challenge", "expected response"),
@@ -857,7 +938,7 @@ async def test_catalog_stops_with_safe_specific_reason(transport, failure, descr
     data = editions()
     data["configurator"] = {"list": "series", "series_id": 42, "extendable": "0", "result_count": 3}
     data["private"] = "private-response"
-    if failure == "size":
+    if failure == "count_mismatch":
         data["count"] = 1001
     elif failure == "total":
         data["result_count"] = 4
@@ -945,7 +1026,7 @@ async def test_limit_keeps_verified_editions_and_counts_failed_attempts(monkeypa
         series_id=42, items=(Publication(id=52, title="Book Annual #1"),), total=1
     )
     monkeypatch.setattr(
-        locg_reader, "_parse", lambda _, key, offset, *, standard: series if key is None else page
+        locg_reader, "_parse", lambda _, key, offset, *, operation: series if key is None else page
     )
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     cached = await source.search("Book")

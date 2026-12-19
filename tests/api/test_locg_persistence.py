@@ -462,6 +462,41 @@ async def test_queued_request_rechecks_proxy_after_reserving(sec_db, transport, 
     await reader.aclose()
 
 
+async def test_oversize_series_search_is_not_cached_or_held_across_readers(
+    sec_db, transport, monkeypatch
+):
+    from tests.unit.test_locg_reader import large_search
+
+    now = datetime.now(UTC)
+    waits = []
+
+    async def advance(seconds):
+        nonlocal now
+        waits.append(seconds)
+        now += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    _, get = transport
+    store = storage(sec_db, now=lambda: now)
+
+    def discovery():
+        return LocgDiscovery(LocgPreviewReader(store=store), store=store)
+
+    get.side_effect = response(large_search(1001))
+    rejected = await discovery().search("Broad", series_only=True)
+    assert not rejected.groups and "1,000" in rejected.notice
+    assert await store.search("Broad") is None
+    state = await store.diagnostics()
+    assert state.used == 1 and not state.hold and not state.paused_until and not state.active_until
+    assert not state.last_success
+    get.side_effect = response(large_search(1000))
+    for _ in range(2):
+        accepted = await discovery().search("Specific", series_only=True)
+        assert len(accepted.groups) == 1000
+    assert waits == [30] and get.await_count == 2
+    assert (await store.diagnostics()).used == 2
+
+
 async def test_oversize_detail_counts_once_without_stopping_the_next_issue(
     sec_db, transport, monkeypatch
 ):

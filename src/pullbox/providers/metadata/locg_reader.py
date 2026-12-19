@@ -45,6 +45,7 @@ from pullbox.providers.metadata.locg import (
     LocgDiscovery,
     LocgPausedError,
     LocgProxyError,
+    LocgResponseLimitError,
     Publication,
     PublicationPage,
     SeriesHit,
@@ -186,7 +187,7 @@ def _catalog_total(data: dict[str, Any], count: int, *, lazy: bool) -> int | Non
 
 
 def _parse(
-    raw: bytearray, series_id: int | None, offset: int | None = None, *, standard: bool = False
+    raw: bytearray, series_id: int | None, offset: int | None, *, operation: Operation
 ) -> SeriesPage | PublicationPage | CatalogPage:
     data = json.loads(raw)
     cfg = data["configurator"]
@@ -202,10 +203,6 @@ def _parse(
         raise ValueError
     count = _count(data["count"])
     limit = SEARCH_ROW_LIMIT if offset is None else CATALOG_ROW_LIMIT
-    if count > limit:
-        raise CatalogPreviewError(
-            f"LOCG returned more than the {limit}-row limit for one response."
-        )
     more = str(cfg["extendable"]) == "1"
     lazy = offset is not None and str(cfg.get("lazy")) == "1"
     # LOCG resets the echoed cursor to zero on the last lazy page. Keep the
@@ -224,8 +221,30 @@ def _parse(
         )
     tree = import_module("selectolax.parser").HTMLParser(data["list"])
     nodes = tree.css("#comic-list-titles > li" if grouped else "#comic-list-issues > li")
+    if max(count, len(nodes)) > limit:
+        logger.warning(
+            "locg_response_row_limit",
+            operation=operation,
+            http_status=200,
+            reported_rows=count,
+            observed_rows=len(nodes),
+            row_limit=limit,
+            response_bytes=len(raw),
+            locg_series_id=series_id,
+            offset=offset,
+        )
     if len(nodes) != count:
         raise CatalogPreviewError("The publication rows did not match LOCG's page count.")
+    if count > limit:
+        if operation == "Catalog":
+            guidance = "The catalog page was skipped. No partial results were used."
+        elif operation == "Editions":
+            guidance = "Only the edition list was skipped. Series matches are still available."
+        else:
+            guidance = "Narrow your search with a more specific title or year."
+        raise LocgResponseLimitError(
+            f"LOCG returned {count:,} rows, above the {limit:,}-row limit. {guidance}"
+        )
     if offset is not None:
         if series_id is None:
             raise CatalogPreviewError("LOCG did not confirm the selected series ID.")
@@ -248,7 +267,7 @@ def _parse(
     if series_id is None:
         if _count(data.get("series_count", total)) != total:
             raise ValueError
-        verified_filter = standard and cfg.get("format") == ["1"]
+        verified_filter = operation == "Issue counts" and cfg.get("format") == ["1"]
         return SeriesPage(
             items=tuple(_series(node, standard=verified_filter) for node in nodes),
             total=total,
@@ -1081,7 +1100,7 @@ class LocgPreviewReader:
         )
         async with self._paced(operation) as proxy:
             raw = await _fetch(query, series_id, proxy, self._session, offset, standard=standard)
-            return _parse(raw, series_id, offset, standard=standard)
+            return _parse(raw, series_id, offset, operation=operation)
 
     @asynccontextmanager
     async def _paced(self, operation: Operation) -> AsyncIterator[LocgRoute]:
@@ -1130,7 +1149,7 @@ class LocgPreviewReader:
             except LocgProxyError:
                 # Turning off a queued lookup must not create a provider denial hold.
                 raise
-            except LocgDetailTooLargeError:
+            except LocgResponseLimitError:
                 # Still account for this attempt and the full spacing in finally.
                 raise
             except CatalogPreviewError as exc:

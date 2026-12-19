@@ -29,7 +29,7 @@ from pullbox.schemas.metadata_sources import MAX_INDEXED_CONTENTS
 if TYPE_CHECKING:
     from pullbox.services.locg_cache import LocgStore
 
-SEARCH_ROW_LIMIT = 200
+SEARCH_ROW_LIMIT = 1000
 CATALOG_ROW_LIMIT = 1000
 DETAIL_BYTE_LIMIT = 5 * 1024 * 1024
 CATALOG_TTL = timedelta(hours=24)
@@ -197,7 +197,11 @@ class CatalogPreviewError(RuntimeError):
     """A safe explanation for an unavailable selection or continuation."""
 
 
-class LocgDetailTooLargeError(CatalogPreviewError):
+class LocgResponseLimitError(CatalogPreviewError):
+    """A local size limit rejected this lookup, not access to the provider."""
+
+
+class LocgDetailTooLargeError(LocgResponseLimitError):
     """The local response cap applies to this issue, not to provider access."""
 
     def __init__(self) -> None:
@@ -591,7 +595,7 @@ class _Entry:
     page: SeriesPage
     expires: float
     editions: dict[int, PublicationPage] = field(default_factory=dict)
-    failed: set[int] = field(default_factory=set)
+    failed: dict[int, str] = field(default_factory=dict)
     generation: str = field(default_factory=lambda: secrets.token_hex(16))
     counts: dict[int, int] | None = None
 
@@ -828,10 +832,10 @@ class LocgDiscovery:
             )
         if any(g.publications and g.publications.more for g in groups):
             notices.append("LOCG returned additional editions. Only the first page is shown.")
-        if any(row.series.id in entry.failed for row in groups):
-            notices.append(
-                "LOCG editions could not be verified. Series matches are still available."
-            )
+        for group in groups:
+            if reason := entry.failed.get(group.series.id):
+                notices.append(reason)
+                break
         needs_counts = (
             allow_counts
             and entry.counts is None
@@ -1295,6 +1299,10 @@ class LocgDiscovery:
                     # Keep the series and its Show editions action; no automatic retry.
                     result = self._result(entry, selected)
                     return Discovery(result.groups, f"{result.notice} {exc}".strip())
+                except LocgResponseLimitError as exc:
+                    entry.failed[target] = str(exc)
                 except (OSError, ValueError, RuntimeError):
-                    entry.failed.add(target)
+                    entry.failed[target] = (
+                        "LOCG editions could not be verified. Series matches are still available."
+                    )
             return self._result(entry, selected, allow_counts=True)
