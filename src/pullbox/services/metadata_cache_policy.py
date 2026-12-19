@@ -6,7 +6,18 @@ from datetime import datetime, timedelta
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import LargeBinary, Text, bindparam, cast, delete, func, or_, select, update
+from sqlalchemy import (
+    LargeBinary,
+    Text,
+    bindparam,
+    cast,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -32,10 +43,12 @@ LEGACY_KINDS = (
 
 # This table also stores access holds, quota ledgers and pending artwork jobs.
 # Never delete by provider alone, even when the user clears the whole cache.
+# Bind each value separately: the batched recency UPDATE cannot use expanding IN parameters.
 RESPONSES = or_(
-    Entry.provider_name.in_(API_NAMES) & (Entry.cache_kind == READ_KIND),
-    (Entry.provider_name == "comicvine") & Entry.cache_kind.in_(LEGACY_KINDS),
-    (Entry.provider_name == "locg") & Entry.cache_kind.in_(LOCG_KINDS),
+    Entry.provider_name.in_([literal(name) for name in API_NAMES])
+    & (Entry.cache_kind == READ_KIND),
+    (Entry.provider_name == "comicvine") & Entry.cache_kind.in_([literal(k) for k in LEGACY_KINDS]),
+    (Entry.provider_name == "locg") & Entry.cache_kind.in_([literal(k) for k in LOCG_KINDS]),
 )
 
 

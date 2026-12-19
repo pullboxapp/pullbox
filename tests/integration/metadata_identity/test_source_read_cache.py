@@ -85,6 +85,59 @@ async def test_restart_reuses_snapshot_then_revalidates_outside_transactions(ide
         assert row.provider_name == "metron_api"
 
 
+async def test_refresh_persists_issue_credits_after_hits_on_two_providers(identity_probe_db):
+    from pullbox.schemas.creator import billing
+
+    _, factory, _ = identity_probe_db
+    now = datetime.now(UTC)
+    cache = MetadataReadCache(factory, now=lambda: now)
+    model = MetadataFetch[ProviderIssueRead]
+    credits = billing("317", "A. Artist", "Cover Artist")
+
+    async def fetch(source, *, refresh=False):
+        async def load(validator):
+            return model(
+                status=SourceStatus.OK,
+                data=ProviderIssueRead(
+                    source=source,
+                    identity_namespace=source.identity_namespace,
+                    external_id="42",
+                    series_external_id="1",
+                    issue_number_text="2",
+                    creator_credits=credits if refresh else (),
+                ),
+            )
+
+        return await cache.get(
+            source,
+            1,
+            SourceCapability.ISSUE_DETAILS,
+            "42",
+            1,
+            model,
+            load,
+            lambda row: None,
+            conditional=False,
+            revalidate=refresh,
+        )
+
+    sources = (Source.COMICVINE_API, Source.METRON_API)
+    for source in sources:
+        await fetch(source)
+    now += timedelta(minutes=1)
+    for source in sources:
+        assert await cache.peek_issue(source, 1, "42") is not None
+    assert (await fetch(Source.METRON_API, refresh=True)).data.creator_credits == credits
+
+    fresh_reader = MetadataReadCache(factory, now=lambda: now)
+    stored = await fresh_reader.peek_issue(Source.METRON_API, 1, "42")
+    assert stored is not None and stored[1].creator_credits == credits
+    async with factory() as session:
+        other = await session.scalar(select(Entry).where(Entry.provider_name == "comicvine_api"))
+        assert other.updated_at == now
+        assert other.fetched_at < now
+
+
 @pytest.mark.parametrize("source", [Source.METRON_API, Source.COMICVINE_API])
 async def test_cover_listings_survive_shared_cache_but_stay_private(identity_probe_db, source):
     from pullbox.schemas.creator import billing
