@@ -1216,6 +1216,94 @@ def test_detail_rejects_another_edition_or_parent(before, after):
     assert _parse_detail(detail_html().replace(before, after).encode(), 42, row) is None
 
 
+@pytest.mark.parametrize(
+    ("reason", "status"),
+    [
+        ("response_too_large", None),
+        ("transport_error", None),
+        ("parse_error", 200),
+        ("validation_error", 200),
+    ],
+)
+async def test_detail_failure_diagnostics_are_bounded_and_private(
+    transport, monkeypatch, reason, status
+):
+    from pullbox.providers.metadata import locg_reader
+    from pullbox.providers.metadata.locg import CatalogPreviewError, IssueDetails, Publication
+
+    _, get = transport
+    reader = LocgPreviewReader()
+    row = Publication(id=321, title="Private title", slug="private-slug")
+    log = Mock()
+    monkeypatch.setattr(locg_reader, "logger", log)
+    body = b"<html>private payload</html>"
+    limit = 5 * 1024 * 1024
+
+    async def send(*args, content_callback, **kwargs):
+        if reason == "response_too_large":
+            content_callback(b"x" * limit)
+            try:
+                content_callback(body)
+            except ValueError:
+                # A transport may replace the callback error with its own.
+                raise RuntimeError("private callback message") from None
+        content_callback(body)
+        if reason == "transport_error":
+            raise RuntimeError("private transport message")
+        return SimpleNamespace(status_code=200)
+
+    def parse(*args):
+        if reason == "validation_error":
+            return IssueDetails.model_validate({"page_count": "private input"})
+        raise ValueError("private parse message")
+
+    get.side_effect = send
+    monkeypatch.setattr(locg_reader, "_parse_detail", parse)
+    with pytest.raises(CatalogPreviewError) as exc:
+        await reader.issue_details(42, row)
+    log.warning.assert_called_once()
+    assert log.warning.call_args.args == ("locg_issue_detail_failed",)
+    fields = log.warning.call_args.kwargs
+    assert fields["locg_series_id"] == 42 and fields["locg_issue_id"] == 321
+    assert fields["reason"] == reason and fields["http_status"] == status
+    assert fields["byte_limit"] == limit
+    assert fields["observed_bytes"] == len(body) + (limit if reason == "response_too_large" else 0)
+    if reason == "validation_error":
+        assert fields["validation_field"] == "page_count"
+        assert fields["validation_code"] == "int_parsing"
+    assert "private" not in (str(log.mock_calls) + str(exc.value)).lower()
+    if reason == "response_too_large":
+        assert "5 MiB" in str(exc.value)
+        assert get.await_count == 1
+        return
+    with pytest.raises(CatalogPreviewError):
+        await reader.issue_details(42, row)
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode", ["search", "catalog"])
+async def test_non_detail_responses_still_stop_at_two_mib(transport, mode):
+    from pullbox.providers.metadata.locg import CatalogPreviewError
+
+    _, get = transport
+    received = []
+
+    async def send(*args, content_callback, **kwargs):
+        received.append(content_callback(b"x" * (2 * 1024 * 1024)))
+        received.append(content_callback(b"x"))
+        return SimpleNamespace(status_code=200)
+
+    get.side_effect = send
+    reader = LocgPreviewReader()
+    with pytest.raises(CatalogPreviewError):
+        if mode == "search":
+            await reader.series("Book")
+        else:
+            await reader.catalog(42, 0)
+    assert received == [2 * 1024 * 1024]
+    get.assert_awaited_once()
+
+
 @pytest.mark.parametrize("status", [403, 429, 503])
 async def test_detail_denial_stops_the_shared_reader(transport, status):
     from pullbox.providers.metadata.locg import CatalogPreviewError, LocgPausedError, Publication

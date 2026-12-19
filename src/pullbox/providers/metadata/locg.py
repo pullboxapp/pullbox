@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 SEARCH_ROW_LIMIT = 200
 CATALOG_ROW_LIMIT = 1000
+DETAIL_BYTE_LIMIT = 5 * 1024 * 1024
 CATALOG_TTL = timedelta(hours=24)
 MIN_INTERVAL = 30
 _PREVIEW_PAGE_SIZE = 200
@@ -194,6 +195,16 @@ class PublicationPage(_Page[Publication]):
 
 class CatalogPreviewError(RuntimeError):
     """A safe explanation for an unavailable selection or continuation."""
+
+
+class LocgDetailTooLargeError(CatalogPreviewError):
+    """The local response cap applies to this issue, not to provider access."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"LOCG issue details exceeded the {DETAIL_BYTE_LIMIT // (1024 * 1024)} MiB limit. "
+            "Only this lookup was skipped."
+        )
 
 
 class CatalogPendingError(Exception):

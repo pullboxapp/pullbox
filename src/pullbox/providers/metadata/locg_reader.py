@@ -9,6 +9,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, Literal
@@ -16,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import structlog
+from pydantic import ValidationError
 
 from pullbox.config import get_settings
 from pullbox.core import metadata_cache_metrics as metrics
@@ -32,12 +34,14 @@ from pullbox.core.provider_cooldown import retry_after_seconds
 from pullbox.providers.metadata import locg_contents
 from pullbox.providers.metadata.locg import (
     CATALOG_ROW_LIMIT,
+    DETAIL_BYTE_LIMIT,
     SEARCH_ROW_LIMIT,
     CatalogPage,
     CatalogPreviewError,
     IssueDetails,
     LinkedPublication,
     LocgDeniedError,
+    LocgDetailTooLargeError,
     LocgDiscovery,
     LocgPausedError,
     LocgProxyError,
@@ -574,6 +578,8 @@ def _parse_detail(raw: bytes | bytearray, parent_id: int, row: Publication) -> I
     )
     if len(headings) > 1:
         report("multiple_headings", detail)
+    elif len(raw) > _BYTE_LIMIT:
+        report("large_detail", detail)
     return detail
 
 
@@ -749,17 +755,68 @@ class _MissingIssueError(Exception):
         self.status = status
 
 
+@dataclass(slots=True)
+class _DetailDiagnostics:
+    observed_bytes: int = 0
+    http_status: int | None = None
+
+    def report(self, series_id: int, issue_id: int, exc: Exception) -> None:
+        # Never log the response, exception text, arbitrary field names or validation inputs.
+        field = code = None
+        if self.observed_bytes > DETAIL_BYTE_LIMIT:
+            reason = "response_too_large"
+        elif self.http_status is None:
+            reason = "transport_error"
+        elif isinstance(exc, ValidationError):
+            reason = "validation_error"
+            errors = exc.errors(include_input=False, include_context=False, include_url=False)
+            if errors:
+                location = errors[0]["loc"]
+                if location and location[0] in IssueDetails.model_fields:
+                    field = location[0]
+                kind = errors[0]["type"]
+                if kind in {
+                    "too_long",
+                    "string_too_long",
+                    "int_parsing",
+                    "greater_than",
+                    "less_than_equal",
+                    "missing",
+                    "extra_forbidden",
+                    "value_error",
+                }:
+                    code = kind
+        else:
+            reason = "parse_error"
+        logger.warning(
+            "locg_issue_detail_failed",
+            reason=reason,
+            locg_series_id=series_id,
+            locg_issue_id=issue_id,
+            http_status=self.http_status,
+            observed_bytes=self.observed_bytes,
+            byte_limit=DETAIL_BYTE_LIMIT,
+            validation_field=field,
+            validation_code=code,
+        )
+
+
 async def _download(
     proxy: LocgRoute,
     session: _LocgSession,
     *,
     params: list[tuple[str, str]] | None = None,
     publication: Publication | None = None,
+    diagnostics: _DetailDiagnostics | None = None,
 ) -> bytearray:
     buf = bytearray()
+    limit = DETAIL_BYTE_LIMIT if publication is not None else _BYTE_LIMIT
 
     def receive(chunk: bytes) -> int:
-        if len(buf) + len(chunk) > _BYTE_LIMIT:
+        if diagnostics is not None:
+            # The client may wrap a callback failure before handing control back.
+            diagnostics.observed_bytes = len(buf) + len(chunk)
+        if len(buf) + len(chunk) > limit:
             raise ValueError("LOCG response exceeded preview limit")
         buf.extend(chunk)
         return len(chunk)
@@ -986,8 +1043,22 @@ class LocgPreviewReader:
             return None
         try:
             async with self._paced("Issue details") as proxy:
-                raw = await _download(proxy, self._session, publication=row)
-                return _parse_detail(raw, series_id, row)
+                diagnostics = _DetailDiagnostics()
+                try:
+                    raw = await _download(
+                        proxy, self._session, publication=row, diagnostics=diagnostics
+                    )
+                    diagnostics.http_status = 200
+                    if diagnostics.observed_bytes > DETAIL_BYTE_LIMIT:
+                        raise LocgDetailTooLargeError()
+                    return _parse_detail(raw, series_id, row)
+                except (_MissingIssueError, LocgDeniedError, LocgPausedError, LocgProxyError):
+                    raise
+                except Exception as exc:
+                    diagnostics.report(series_id, row.id, exc)
+                    if diagnostics.observed_bytes > DETAIL_BYTE_LIMIT:
+                        raise LocgDetailTooLargeError() from None
+                    raise
         except _MissingIssueError:
             return None
 
@@ -1058,6 +1129,9 @@ class LocgPreviewReader:
                 raise
             except LocgProxyError:
                 # Turning off a queued lookup must not create a provider denial hold.
+                raise
+            except LocgDetailTooLargeError:
+                # Still account for this attempt and the full spacing in finally.
                 raise
             except CatalogPreviewError as exc:
                 if isinstance(exc, LocgDeniedError):

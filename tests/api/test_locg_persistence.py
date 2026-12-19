@@ -462,6 +462,49 @@ async def test_queued_request_rechecks_proxy_after_reserving(sec_db, transport, 
     await reader.aclose()
 
 
+async def test_oversize_detail_counts_once_without_stopping_the_next_issue(
+    sec_db, transport, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from tests.unit.test_locg_reader import detail_html
+
+    now = datetime.now(UTC)
+    waits = []
+
+    async def advance(seconds):
+        nonlocal now
+        waits.append(seconds)
+        now += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    _, get = transport
+    store = storage(sec_db, now=lambda: now)
+    reader = LocgPreviewReader(store=store)
+    body = detail_html().encode().ljust(5 * 1024 * 1024)
+
+    async def send(url, content_callback, **kwargs):
+        content_callback(body)
+        if url.endswith("/too-large"):
+            content_callback(b"x")
+        return SimpleNamespace(status_code=200)
+
+    get.side_effect = send
+    oversized = Publication(id=322, title="Too large", slug="too-large")
+    with pytest.raises(CatalogPreviewError, match="5 MiB"):
+        await reader.issue_details(42, oversized)
+    state = await store.diagnostics()
+    assert state.used == 1 and not state.hold and not state.paused_until and not state.active_until
+    assert not state.last_success
+    get.assert_awaited_once()
+
+    result = await reader.issue_details(42, Publication(id=321, title="Book #1", slug="book-1"))
+    assert result and result.page_count == 28
+    assert waits == [30] and get.await_count == 2
+    state = await store.diagnostics()
+    assert state.used == 2 and state.last_status == 200 and not state.hold
+
+
 async def test_restart_preserves_limit_and_spacing(sec_db, transport, monkeypatch):
     now = datetime.now(UTC)
 

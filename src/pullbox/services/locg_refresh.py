@@ -12,6 +12,7 @@ from pullbox.providers.metadata.locg import (
     CatalogProgress,
     IssueDetails,
     LocgDeniedError,
+    LocgDetailTooLargeError,
     LocgDiscovery,
     LocgPausedError,
     LocgProxyError,
@@ -136,6 +137,9 @@ async def issue_details(
     except LocgProxyError:
         timing.failure = "configuration"
         return None, "Check the LOCG connection in Metadata settings."
+    except LocgDetailTooLargeError as exc:
+        timing.failure = "response_too_large"
+        return None, str(exc)
     except CatalogPreviewError as exc:
         timing.failure = "invalid_response"
         return None, str(exc)
