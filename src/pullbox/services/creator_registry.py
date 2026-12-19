@@ -17,6 +17,7 @@ from pullbox.models import CreatorCredit as Credit
 from pullbox.models import CreatorProfile as Person
 from pullbox.models.metadata_identity import IssueExternalIdentity as Link
 from pullbox.models.metadata_identity import SeriesExternalIdentity as Parent
+from pullbox.providers.metadata.gcd_local_credits import page_assignment
 from pullbox.schemas.creator import CreatorEvidence, billing
 
 if TYPE_CHECKING:
@@ -122,6 +123,59 @@ def exact_cover_code(upc: str | None) -> str | None:
     return gtin + suffix if gtin and len(gtin) == 12 and suffix and len(suffix) == 5 else None
 
 
+async def _exact_page_splits(
+    db: AsyncSession, missing: dict[str, Credit], incoming: dict[str, CreatorEvidence]
+) -> bool:
+    """Only supersede the complete, reproducible output of the old GCD parser."""
+    expected: dict[str, CreatorEvidence] = {}
+    for item in incoming.values():
+        note = item.page_assignment
+        if not (
+            note and page_assignment(note) and item.credit_id and item.name_id and item.role_id
+        ):
+            continue
+        parts = billing(item.person_id, item.credited_as, note, scope=item.scope)
+        old = keyed(
+            tuple(
+                item.model_copy(update={"role": part.role, "raw_role": part.raw_role})
+                for part in parts
+            )
+        )
+        if old.keys() & missing.keys():
+            expected.update(old)
+    if expected.keys() != missing.keys():
+        return False
+
+    people: dict[int, str] = {}
+    for batch in batched(sorted({row.profile_id for row in missing.values()}), 400):
+        people.update(
+            (
+                await db.execute(
+                    select(Person.id, Person.external_id)
+                    .where(Person.namespace == "gcd", Person.id.in_(batch))
+                    .with_for_update()
+                )
+            )
+            .tuples()
+            .all()
+        )
+    for key, row in missing.items():
+        item = expected[key]
+        if not (
+            people.get(row.profile_id) == item.person_id
+            and row.name_id == item.name_id
+            and row.credited_as == item.credited_as
+            and row.raw_role == item.raw_role
+            and row.role == item.role
+            and row.role_id == item.role_id
+            and row.credit_id == item.credit_id
+            and row.scope == item.scope
+            and row.content_external_id == item.content_external_id
+        ):
+            return False
+    return True
+
+
 async def index_credits(
     db: AsyncSession,
     issue_id: int,
@@ -170,23 +224,31 @@ async def index_credits(
         existing = {
             row.credit_key: row
             for row in await db.scalars(
-                select(Credit).where(
+                select(Credit)
+                .where(
                     Credit.identity_id == identity,
                     Credit.source == source,
                     Credit.content_external_id.is_not(None)
                     if content
                     else Credit.content_external_id.is_(None),
                 )
+                .with_for_update()
             )
         }
-        if not existing.keys() <= group.keys() or any(
-            row.parent_id != parent for row in existing.values()
-        ):
+        if any(row.parent_id != parent for row in existing.values()):
             continue
+        missing = {k: row for k, row in existing.items() if k not in group}
+        if missing:
+            if source != "gcd_local" or not await _exact_page_splits(db, missing, group):
+                continue
+            for row in missing.values():
+                await db.delete(row)
         people = await _profiles(db, namespace, {c.person_id: c for c in group.values()})
         added = []
         for position, (key, c) in enumerate(group.items()):
-            values = c.model_dump(exclude={"name", "person_id", "resource_url", "image_url"})
+            values = c.model_dump(
+                exclude={"name", "person_id", "resource_url", "image_url", "page_assignment"}
+            )
             # A shared series barcode without the printing/variant add-on is not evidence.
             edition = exact_cover_code(cover_upc) if c.scope == "cover" else None
             if key in existing:

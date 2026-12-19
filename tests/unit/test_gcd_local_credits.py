@@ -79,6 +79,18 @@ async def test_structured_story_and_issue_credits_survive_read_without_writes(tm
     assert sorted(p.name for p in tmp_path.iterdir()) == ["gcd.db"]
 
 
+@pytest.mark.parametrize(
+    "assignment", ["pages 4-11, 19, 22, 25-29, 32", "Page 1", "pp. 2\u20134, 8"]
+)
+async def test_page_assignments_are_not_issue_or_cover_roles(tmp_path, assignment):
+    path = credited_dump(tmp_path / "gcd.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE gcd_story_credit SET credit_name=? WHERE id in (1,5)", (assignment,))
+        db.execute("UPDATE gcd_issue_credit SET credit_name=? WHERE id=12", (assignment,))
+    adapter = GcdLocalSource(await validate_candidate(str(path)))
+    assert (await adapter.issue("10")).data.model_dump(mode="json")["credits"] == EXPECTED
+
+
 async def test_absent_optional_tables_or_records_are_unknown_not_authoritative_clears(tmp_path):
     adapter = GcdLocalSource(await validate_candidate(str(gcd_dump(tmp_path / "basic.db"))))
     assert (await adapter.issue("10")).data.credits is None

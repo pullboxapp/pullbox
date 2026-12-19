@@ -38,6 +38,8 @@ class CreatorEvidence(BaseModel):
     credit_id: PersonId | None = None
     name_id: PersonId | None = None
     role_id: PersonId | None = None
+    # Transient proof for legacy GCD rows. The original note stays on ContentCredit.
+    page_assignment: Name | None = Field(default=None, exclude_if=lambda v: v is None)
     resource_url: str | None = Field(default=None, max_length=2048)
     image_url: str | None = Field(default=None, max_length=2048, exclude_if=lambda v: v is None)
 

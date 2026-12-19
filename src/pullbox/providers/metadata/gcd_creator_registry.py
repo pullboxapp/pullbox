@@ -9,7 +9,12 @@ from sqlalchemy import column, func, select, table
 
 from pullbox.core.featured_names import resource_id
 from pullbox.core.html_sanitizer import sanitize_rich_html
-from pullbox.providers.metadata.gcd_local_credits import CREDIT_COLUMNS, ROLE, ROLE_WORDS
+from pullbox.providers.metadata.gcd_local_credits import (
+    CREDIT_COLUMNS,
+    ROLE,
+    ROLE_WORDS,
+    page_assignment,
+)
 from pullbox.providers.metadata.gcd_local_database import GcdDatabaseError, optional_profile, rows
 from pullbox.schemas.creator import CreatorDetails, CreatorEvidence, Scope, billing
 
@@ -87,7 +92,14 @@ def add_credit(
     credit_id: object,
     name_id: object,
     role_id: object,
+    *,
+    credit_name: str | None = None,
 ) -> None:
+    if credit_name is not None and (not isinstance(credit_name, str) or len(credit_name) > 255):
+        return
+    note = credit_name if page_assignment(credit_name) else None
+    if credit_name and not note:
+        role = credit_name
     if not isinstance(role, str) or not all(
         resource_id(v) for v in (person, credit_id, name_id, role_id)
     ):
@@ -103,6 +115,7 @@ def add_credit(
                         "role": ROLE_WORDS.get(item.role, item.role),
                         "name_id": str(name_id),
                         "credit_id": str(credit_id),
+                        "page_assignment": note,
                     }
                 )
             )
@@ -128,12 +141,13 @@ def read_creator_credits(
                     result,
                     item.creator_external_id,
                     item.credited_as or item.creator_name,
-                    item.credit_name or item.role,
+                    item.role,
                     credit_scope(entry.content_type),
                     entry.external_id,
                     item.external_id,
                     item.name_external_id,
                     item.role_external_id,
+                    credit_name=item.credit_name,
                 )
     if issue_billing:
         c, n, r = _ISSUE.c, _NAMES.c, ROLE.c
@@ -164,7 +178,16 @@ def read_creator_credits(
         if len(found) <= 128:
             for person, name, alias, custom, role, credit, key, kind in found:
                 add_credit(
-                    result, person, alias or name, custom or role, "issue", None, credit, key, kind
+                    result,
+                    person,
+                    alias or name,
+                    role,
+                    "issue",
+                    None,
+                    credit,
+                    key,
+                    kind,
+                    credit_name=custom,
                 )
     if len(result) > 4096:
         return ()

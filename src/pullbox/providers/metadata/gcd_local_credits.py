@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import column, func, literal, not_, select, table
@@ -44,8 +45,18 @@ ROLE_WORDS = {
 ART_ROLES = frozenset({"penciller", "inker", "colorist", "painting"})
 
 
+_PAGES = re.compile(
+    r"(?:pages?|pp?\.?)\s*[0-9]+(?:\s*(?:[-\u2013\u2014,;&]|and)\s*[0-9]+)*", re.IGNORECASE
+)
+
+
+def page_assignment(custom: str | None) -> bool:
+    """A page list qualifies a GCD credit; it does not replace its structured role."""
+    return bool(custom and _PAGES.fullmatch(custom.strip()))
+
+
 def _role(value: str, custom: str, *, cover: bool) -> str:
-    text = custom.strip() or value.strip()
+    text = value.strip() if page_assignment(custom) else custom.strip() or value.strip()
     tokens = text.casefold().replace(", and ", ", ").replace(" and ", ", ").split(",")
     mapped = [ROLE_WORDS.get(token.strip(), token.strip()) for token in tokens]
     if cover:

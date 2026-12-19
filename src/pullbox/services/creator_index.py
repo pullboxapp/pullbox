@@ -141,12 +141,13 @@ async def saved_credits(
                     items,
                     c.creator_external_id,
                     c.credited_as or c.creator_name,
-                    c.credit_name or c.role,
+                    c.role,
                     credit_scope(entry.content_type),
                     entry.external_id,
                     c.external_id,
                     c.name_external_id,
                     c.role_external_id,
+                    credit_name=c.credit_name,
                 )
     return tuple(keyed(tuple(items)).values()) if len(items) <= _MAX else ()
 

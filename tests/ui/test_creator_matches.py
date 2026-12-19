@@ -219,6 +219,40 @@ async def test_prior_decision_does_not_extend_to_new_explicit_profiles(
     await post(client, PATH, review_token=undo, action="undo")
 
 
+@pytest.mark.parametrize("matching_provider", ["metron", "comicvine"])
+async def test_explicit_link_keeps_pair_specific_name_and_role_evidence(sec_db, matching_provider):
+    async with sec_db.begin() as db:
+        names = {"metron": "Rogê Antônio", "comicvine": "Roge Antonio"}
+        _, people = await credits(
+            db,
+            providers=("metron", "comicvine", "locg", "gcd"),
+            names=(*names.values(), names[matching_provider], names[matching_provider]),
+            roles=("Artist", "Artist", "Artist", "Penciller"),
+        )
+        person = people["metron"]
+        person.checked_at = datetime.now(UTC)
+        person.metron_cv_id = "72"
+        await db.flush()
+        for ns in ("metron", "comicvine", "locg"):
+            group = await creator_profiles.group(db, people[ns].id)
+            assert {p.namespace for p in group} == {"metron", "comicvine", "locg"}
+        assert len(await creator_profiles.group(db, people["gcd"].id)) == 1
+
+
+async def test_name_and_compatible_roles_must_come_from_the_same_pair(sec_db):
+    async with sec_db.begin() as db:
+        _, people = await credits(
+            db,
+            providers=("metron", "comicvine", "locg"),
+            names=("Rogê Antônio", "Roge Antonio", "Rogê Antônio"),
+            roles=("Penciller", "Artist", "Artist"),
+        )
+        people["metron"].checked_at = datetime.now(UTC)
+        people["metron"].metron_cv_id = "72"
+        await db.flush()
+        assert len(await creator_profiles.group(db, people["locg"].id)) == 1
+
+
 async def test_alias_ambiguity_and_split_evidence_require_review(sec_db):
     async with sec_db.begin() as db:
         _, people = await credits(db, 2, providers=("metron", "comicvine", "locg"))

@@ -188,10 +188,9 @@ class Roster:
                     return "Metron identifies a different creator. Check the linked provider IDs."
         return ""
 
-    def reason(self, left: Group, right: Group) -> str:
-        people = left + right
-        name = normalized(people[0].name)
-        if any(normalized(p.name) != name for p in people):
+    def _name_reason(self, a: Person, b: Person) -> str:
+        name = normalized(a.name)
+        if normalized(b.name) != name:
             return "Primary names differ. Check aliases, initials and credited names."
         words = re.findall(r"[^\W\d_]+", name)
         if (
@@ -201,10 +200,18 @@ class Roster:
             return "An abbreviated or single name needs confirmation."
         if any(len(self.owners[ns, name]) > 1 for ns in LABELS):
             return "Another profile from the same provider uses this name or alias."
+        return ""
+
+    def reason(self, left: Group, right: Group) -> str:
+        # Explicit IDs can join spelling variants. Require both the name and
+        # the two qualifying credits on one pair, not on every linked profile.
+        name_reason = ""
         shared: set[int] = set()
         cover = False
         for a, b in product(left, right):
-            # Never combine a single shared credit with each of two different providers.
+            if reason := self._name_reason(a, b):
+                name_reason = name_reason or reason
+                continue
             support: dict[str, set[tuple[int, str]]] = defaultdict(set)
             for iid in self.credits[a.id].keys() & self.credits[b.id].keys():
                 shared.add(iid)
@@ -220,6 +227,8 @@ class Roster:
                         votes.add((issue.series_id, issue.number))
                         if len(votes) >= MIN_SHARED_ISSUES:
                             return ""
+        if not shared and name_reason:
+            return name_reason
         if len(shared) < MIN_SHARED_ISSUES:
             return "Fewer than two shared issues."
         if cover:

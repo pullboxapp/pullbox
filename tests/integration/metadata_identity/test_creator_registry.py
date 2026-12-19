@@ -1,5 +1,6 @@
 """A provider billing index is not authority to edit the user's selected credits."""
 
+import pytest
 from sqlalchemy import select
 
 from pullbox.models import Base, IssueCreator
@@ -188,6 +189,69 @@ async def test_story_billing_is_provider_scoped_and_previews_are_not_issue_credi
             "metron",
         ]
         assert not await db.scalar(select(IssueCreator.creator_id))
+
+
+@pytest.mark.parametrize("damage", ["none", "partial", "wrong_name_id", "drift", "stale"])
+async def test_only_reconcile_exact_gcd_page_splits(identity_probe_db, tmp_path, damage):
+    import sqlite3
+    from contextlib import closing
+
+    from pullbox.models import ContentCredit, CreatorCredit
+    from pullbox.providers.metadata.gcd_creator_registry import add_credit
+    from pullbox.services.creator_index import saved_credits
+    from pullbox.services.creator_registry import index_credits
+    from tests.integration.metadata_identity.test_content_attribution import rich_dump
+    from tests.integration.metadata_identity.test_issue_contents import refresh
+    from tests.integration.metadata_identity.test_issue_refresh import seed_gcd_link
+
+    _, factory, _ = identity_probe_db
+    iid, _ = await seed_gcd_link(factory)
+    path = rich_dump(tmp_path / "gcd.db")
+    note = "pages 4-11, 19, 22, 25-29, 32"
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("""
+            CREATE TABLE gcd_creator(id INTEGER PRIMARY KEY,gcd_official_name TEXT,deleted INTEGER);
+            INSERT INTO gcd_creator VALUES (73,'Sam One',0),(74,'Sam Two',0),(75,'Deleted',1);
+        """)
+        conn.execute("UPDATE gcd_story_credit SET credit_name=? WHERE id=8", (note,))
+    legacy = []
+    add_credit(legacy, "74", "Sam", note, "story", "101", "8", "11", "2")
+    if damage == "partial":
+        legacy.pop()
+    async with factory.begin() as db:
+        await index_credits(db, iid, "gcd_local", "9000", "2999", tuple(legacy))
+        first = await db.scalar(select(CreatorCredit).order_by(CreatorCredit.id))
+        if damage == "wrong_name_id":
+            first.name_id = "12"
+        if damage == "drift":
+            first.credited_as = "Different alias"
+        if damage == "stale":
+            link = await db.get(IssueExternalIdentity, first.identity_id)
+            link.verification_state = "stale"
+    query = select(CreatorCredit).where(CreatorCredit.credit_id == "8")
+    if damage == "stale":
+        async with factory.begin() as db:
+            corrected = []
+            add_credit(
+                corrected, "74", "Sam", "inks", "story", "101", "8", "11", "2", credit_name=note
+            )
+            await index_credits(db, iid, "gcd_local", "9000", "2999", tuple(corrected))
+    else:
+        await refresh(factory, iid, path)
+    async with factory() as db:
+        rows = (await db.scalars(query.order_by(CreatorCredit.id))).all()
+        if damage != "none":
+            assert [c.role for c in rows] == [c.role for c in legacy]
+            return
+        assert [(c.role, c.raw_role, c.name_id) for c in rows] == [("inker", "inks", "11")]
+        saved = await db.scalar(select(ContentCredit).where(ContentCredit.external_id == "8"))
+        assert (saved.role, saved.credit_name) == ("inks", note)
+        items = await saved_credits(db, iid, "gcd_local", "9000", "2999")
+        assert [c.role for c in items if c.credit_id == "8"] == ["inker"]
+        before = rows[0].id
+    await refresh(factory, iid, path)
+    async with factory() as db:
+        assert [r.id for r in await db.scalars(query)] == [before]
 
 
 async def test_gcd_name_authority_is_not_the_person_and_uncertain_is_not_proof(
